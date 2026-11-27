@@ -17,4 +17,5 @@ HS 的 `filerecordcmd` / `streamrecordcmd` 仍属耳机协议，不在本库。
 
 - Phase 1：模块骨架、边界校验、扫描、独立 app 入口
 - Phase 2：`YoBleRecordLink` 连接协商（HIGH / MTU 517 / 2M PHY）+ 串行双 TX 订阅 + RX 文本写 + 吞吐统计
-- Phase 3（当前）：`VideoStreamDecoder` / `AudioStreamDecoder` / `PcmNormalizer` 硬解播放；独立页 TextureView；旁路 MP4 录制
+- Phase 3：`VideoStreamDecoder` / `AudioStreamDecoder` / `PcmNormalizer` 硬解播放；独立页 TextureView；旁路 MP4 录制
+- Phase 4（当前）：Control TX（`…5404`）notify 下发 RTSP URL；Media3 `RtspPreview` 同 Surface 预览（录制暂不支持）

@@ -3,6 +3,7 @@ package com.ggec.earbuds.provider.biz_ggec_record;
 import com.ggec.earbuds.domain.record.model.RecordConnectionState;
 import com.ggec.earbuds.domain.record.model.RecordLinkStats;
 import com.ggec.earbuds.domain.record.model.RecordNearbyDevice;
+import com.ggec.earbuds.domain.record.model.RecordPreviewMode;
 import com.ggec.earbuds.domain.record.model.RecordScanFailure;
 import com.ggec.earbuds.domain.record.model.RecordVideoCodec;
 
@@ -50,5 +51,13 @@ public final class RecordMappers {
     public static RecordNearbyDevice device(
             com.yovo.biz_ggec_record.model.RecordNearbyDevice device) {
         return new RecordNearbyDevice(device.macAddress(), device.name(), device.rssi());
+    }
+
+    public static RecordPreviewMode previewMode(
+            com.yovo.biz_ggec_record.model.RecordPreviewMode mode) {
+        return switch (mode) {
+            case BLE_AV -> RecordPreviewMode.BLE_AV;
+            case RTSP -> RecordPreviewMode.RTSP;
+        };
     }
 }

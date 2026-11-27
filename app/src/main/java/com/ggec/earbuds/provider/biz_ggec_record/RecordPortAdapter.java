@@ -94,6 +94,16 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
                 target.onRecordingFailed(message);
             }
         }
+
+        @Override
+        public void onPreviewModeChanged(
+                @NonNull com.yovo.biz_ggec_record.model.RecordPreviewMode mode,
+                @NonNull String rtspUrl) {
+            RecordObserver target = observer;
+            if (target != null) {
+                target.onPreviewModeChanged(RecordMappers.previewMode(mode), rtspUrl);
+            }
+        }
     };
 
     public RecordPortAdapter(@NonNull RecordRuntime runtime) {

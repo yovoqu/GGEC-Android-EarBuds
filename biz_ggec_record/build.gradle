@@ -39,6 +39,8 @@ dependencies {
     // 录音文件命名复用 lib_ggec_audio.record.RecordFileName（型号+类型+时间的唯一格式化实现）。
     implementation project(':lib_ggec_audio')
     implementation 'androidx.annotation:annotation:1.9.1'
+    implementation 'androidx.media3:media3-exoplayer:1.5.1'
+    implementation 'androidx.media3:media3-exoplayer-rtsp:1.5.1'
     testImplementation 'junit:junit:4.13.2'
 }
 
@@ -62,6 +64,7 @@ tasks.register('checkBizGgecRecordBoundary') {
             def inInternalMedia = path.contains('/internal/video/') ||
                     path.contains('/internal/audio/') ||
                     path.contains('/internal/mux/') ||
+                    path.contains('/internal/rtsp/') ||
                     path.contains('/internal/link/')
             file.eachLine { line, index ->
                 if (line =~ /import\s+com\.yovo\.lib_bluetooth\.internal\./) {
