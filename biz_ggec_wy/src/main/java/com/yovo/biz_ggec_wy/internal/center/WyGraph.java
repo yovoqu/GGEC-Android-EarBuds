@@ -11,7 +11,7 @@ import com.yovo.biz_ggec_wy.internal.record.WyStreamRecordSession;
 import com.yovo.biz_ggec_wy.internal.scan.WyClassicScanner;
 import com.yovo.biz_ggec_wy.provider.lib_bluetooth.WyClassicRadio;
 import com.yovo.biz_ggec_wy.provider.lib_common.log.WyLog;
-import com.yovo.biz_ggec_wy.provider.lib_ggec_opus.WyOpusCodecProvider;
+import com.yovo.biz_ggec_wy.provider.lib_ggec_audiocodec.WyAudioCodecProvider;
 
 /**
  * 组合根：装配 Provider 适配层、中层协议与扫描/会话/录音组件。
@@ -41,7 +41,7 @@ public final class WyGraph {
         WyLog.requireInitialized();
 
         WyClassicRadio radio = WyClassicRadio.open(target);
-        WyOpusCodecProvider opusCodecProvider = new WyOpusCodecProvider();
+        WyAudioCodecProvider audioCodecProvider = new WyAudioCodecProvider();
         WyCatalogImpl catalog = new WyCatalogImpl();
 
         WyClassicScanner scanner = new WyClassicScanner(radio);
@@ -49,7 +49,7 @@ public final class WyGraph {
         // 录音文件名带产品型号：绑定当前连接型号（连接前为空 → 命名回落 UNKNOWN）。
         WyRecordPathResolver pathResolver = new WyRecordPathResolver(target,
                 () -> session.peer().modelId());
-        WyStreamRecordSession recordSession = new WyStreamRecordSession(radio, opusCodecProvider, pathResolver);
+        WyStreamRecordSession recordSession = new WyStreamRecordSession(radio, audioCodecProvider, pathResolver);
 
         // 音频数据路由：Audio SPP 接收到的原始音频字节送入录音会话
         session.setAudioChunkConsumer(recordSession::onAudioChunkReceived);

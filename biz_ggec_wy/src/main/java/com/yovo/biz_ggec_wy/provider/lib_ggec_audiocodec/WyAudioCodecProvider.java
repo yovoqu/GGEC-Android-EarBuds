@@ -1,4 +1,4 @@
-package com.yovo.biz_ggec_wy.provider.lib_ggec_opus;
+package com.yovo.biz_ggec_wy.provider.lib_ggec_audiocodec;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -6,23 +6,27 @@ import androidx.annotation.Nullable;
 import com.yovo.lib_ggec_audio.record.AudioCodecProviderPort;
 import com.yovo.lib_ggec_audio.record.AudioDecoder;
 import com.yovo.lib_ggec_audio.record.AudioFileWriter;
-import com.yovo.lib_ggec_opus.YoOpusSdk;
-import com.yovo.lib_ggec_opus.api.YoOpusDecoder;
-import com.yovo.lib_ggec_opus.api.YoPcmWriter;
+import com.yovo.lib_ggec_audiocodec.GgecAudioCodecSdk;
+import com.yovo.lib_ggec_audiocodec.api.AudioCodecFormat;
+import com.yovo.lib_ggec_audiocodec.api.AudioPcmSink;
 
 import java.io.File;
 import java.util.Objects;
 
 /**
- * 把 {@code lib_ggec_opus} 的音频编解码与落盘能力适配为共享录音端口
+ * 把 {@code lib_ggec_audiocodec} 的音频编解码与落盘能力适配为共享录音端口
  * {@link AudioCodecProviderPort}。
+ *
+ * <p>本类是 {@code biz_ggec_wy} 内部唯一允许 {@code import com.yovo.lib_ggec_audiocodec} 的地方，
+ * 只做类型翻译与生命周期持有，不含产品策略。</p>
  */
-public final class WyOpusCodecProvider implements AudioCodecProviderPort {
+public final class WyAudioCodecProvider implements AudioCodecProviderPort {
 
     @NonNull
     @Override
     public AudioDecoder createDecoder() {
-        YoOpusDecoder delegate = YoOpusSdk.openDecoder();
+        com.yovo.lib_ggec_audiocodec.api.AudioDecoder delegate =
+                GgecAudioCodecSdk.openDecoder(AudioCodecFormat.OPUS);
         return new AudioDecoder() {
             @Nullable
             @Override
@@ -40,7 +44,8 @@ public final class WyOpusCodecProvider implements AudioCodecProviderPort {
     @NonNull
     @Override
     public AudioFileWriter createPcmFileWriter(@NonNull File targetFile) {
-        YoPcmWriter delegate = YoOpusSdk.openPcmWriter(Objects.requireNonNull(targetFile, "targetFile"));
+        AudioPcmSink delegate = GgecAudioCodecSdk.openPcmSink(
+                Objects.requireNonNull(targetFile, "targetFile"));
         return new AudioFileWriter() {
             @Override
             public void writePcm(@NonNull byte[] pcmData) {
