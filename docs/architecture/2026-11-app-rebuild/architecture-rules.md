@@ -8,7 +8,7 @@
 ## 1. 自底而上的四层
 
 ```
-L0 lib_*        平台与协议机制：不知道产品、不知道业务（lib_common / lib_bluetooth / lib_ai / lib_ggec_opus）
+L0 lib_*        平台与协议机制：不知道产品、不知道业务（lib_common / lib_bluetooth / lib_ai / lib_ggec_audiocodec / lib_ggec_audio）
 L1 biz_*        产品与协议族的知识真源：型号目录、能力、命令表（biz_ggec_hs / biz_ggec_wy / biz_ggec_record / biz_appupdate）
 L2 app/domain   应用领域：状态机、用例、端口；纯 Java，不认识 SDK/Android/JSON
 L3 app/data     持久化：DocumentStore + 严格编解码 + 单写者仓库
@@ -153,5 +153,6 @@ Provider **严禁**：
 | biz_ggec_wy | `provider/biz_ggec_wy/` | `device/`、`record/`、`value/` |
 | biz_appupdate | `provider/biz_appupdate/` | 单目录（API 少） |
 | biz_ggec_record | 隔离，本轮不纳入 | — |
+| lib_ggec_audiocodec（L0 编解码：Opus/PCM/MP3） | 不由 app 直接依赖；由 `lib_ggec_audio` 与 `biz_ggec_hs`/`biz_ggec_wy` 依赖 | — |
 | lib_ggec_audio（L1 共享音频装配） | 不由 app 直接依赖；由 `biz_ggec_hs`/`biz_ggec_wy` 依赖 | — |
 | biz_appupdate | `provider/biz_appupdate/` | 单目录（`AppUpdateProviders`/`UpdateUiHostAdapter`/`UpdateUiMapper`） |
