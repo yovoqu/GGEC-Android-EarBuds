@@ -50,6 +50,12 @@ public interface YoRecordClient {
     void sendText(@NonNull String text);
 
     /**
+     * 调试/直连：不经 BLE Control TX，直接用 RTSP URL 开预览。
+     * 非法 URL 时通过 {@link RecordSessionObserver#onSessionError} 回报。
+     */
+    void previewRtsp(@NonNull String url);
+
+    /**
      * 边预览边录制：旁路封装当前压缩码流为 MP4。
      * 默认写入应用专属目录 {@code record/<设备标识>_av_<yyyyMMdd_HHmmss>.mp4}；
      * 未提供设备标识时回落 {@code UNKNOWN_av_<yyyyMMdd_HHmmss>.mp4}。

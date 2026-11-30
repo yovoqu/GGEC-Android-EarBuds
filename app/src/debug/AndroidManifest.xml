@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Debug only：允许 adb 直启 Record 页测 RTSP；release 仍 exported=false。 -->
+    <application>
+        <activity
+            android:name=".record.ui.RecordMainActivity"
+            android:exported="true"
+            tools:replace="android:exported" />
+    </application>
+</manifest>

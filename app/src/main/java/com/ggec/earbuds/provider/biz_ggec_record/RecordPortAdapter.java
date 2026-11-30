@@ -104,6 +104,14 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
                 target.onPreviewModeChanged(RecordMappers.previewMode(mode), rtspUrl);
             }
         }
+
+        @Override
+        public void onRtspPlaying() {
+            RecordObserver target = observer;
+            if (target != null) {
+                target.onRtspPlaying();
+            }
+        }
     };
 
     public RecordPortAdapter(@NonNull RecordRuntime runtime) {
@@ -142,6 +150,11 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
     @Override
     public void setVideoSurface(Object surface) {
         client.setVideoSurface(surface == null ? null : (Surface) surface);
+    }
+
+    @Override
+    public void previewRtsp(String url) {
+        client.previewRtsp(url != null ? url : "");
     }
 
     @Override

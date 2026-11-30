@@ -24,6 +24,11 @@ public interface RecordControlPort {
     /** @param surface 不透明 Android Surface 句柄，传 null 表示停止视频输出。 */
     void setVideoSurface(Object surface);
 
+    /**
+     * 调试直连：跳过 BLE，直接用 RTSP URL 开预览（仅测 ExoPlayer）。
+     */
+    void previewRtsp(String url);
+
     void startRecording();
 
     void stopRecording();

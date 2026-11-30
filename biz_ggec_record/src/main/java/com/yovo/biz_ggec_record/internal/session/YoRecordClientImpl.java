@@ -113,6 +113,10 @@ public final class YoRecordClientImpl implements YoRecordClient {
 
             @Override
             public void onPlaying() {
+                RecordSessionObserver session = sessionObserver;
+                if (session != null) {
+                    mainHandler.post(session::onRtspPlaying);
+                }
             }
         });
         videoDecoder.setListener(new VideoStreamDecoder.Listener() {
@@ -287,12 +291,10 @@ public final class YoRecordClientImpl implements YoRecordClient {
     public void setVideoSurface(@Nullable Surface surface) {
         synchronized (pipelineLock) {
             videoSurface = surface;
-            if (state == RecordConnectionState.READY) {
-                if (rtspMode) {
-                    rtspPreview.setSurface(surface);
-                } else {
-                    restartVideoLocked();
-                }
+            if (rtspMode) {
+                rtspPreview.setSurface(surface);
+            } else if (state == RecordConnectionState.READY) {
+                restartVideoLocked();
             }
         }
     }
@@ -330,6 +332,16 @@ public final class YoRecordClientImpl implements YoRecordClient {
     @Override
     public void sendText(@NonNull String text) {
         link.writeRxText(Objects.requireNonNull(text, "text"));
+    }
+
+    @Override
+    public void previewRtsp(@NonNull String url) {
+        String parsed = RtspControlParser.parseUrl(Objects.requireNonNull(url, "url"));
+        if (parsed == null) {
+            notifySessionError("无效的 RTSP URL");
+            return;
+        }
+        mainHandler.post(() -> enterRtspMode(parsed));
     }
 
     @Override
