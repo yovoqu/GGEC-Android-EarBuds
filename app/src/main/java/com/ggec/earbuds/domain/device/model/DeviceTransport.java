@@ -18,5 +18,12 @@ public enum DeviceTransport {
      * Ambiq 音视频录播专用 BLE 会话。
      * 与 {@link #BLE} 分离，避免 Gateway 按传输路由时与 HS 端点冲突。
      */
-    BLE_AV
+    BLE_AV,
+
+    /**
+     * CG01 眼镜自定义通道（BF 帧）专用 BLE 会话。
+     * 与 {@link #BLE}（HS 耳机）分离：两者都走 GATT，但是不同 SDK 实例与不同设备族，
+     * Gateway 每个传输只允许一个端点，因此单列。
+     */
+    BLE_CG
 }

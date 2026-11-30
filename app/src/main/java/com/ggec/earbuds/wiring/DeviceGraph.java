@@ -45,6 +45,7 @@ import com.ggec.earbuds.wiring.device.DeviceEndpoint;
 import com.ggec.earbuds.wiring.device.DeviceEndpoints;
 import com.ggec.earbuds.wiring.device.DeviceGateway;
 import com.ggec.earbuds.wiring.device.HsDeviceEndpoint;
+import com.ggec.earbuds.wiring.device.CgDeviceEndpoint;
 import com.ggec.earbuds.wiring.device.RecordDeviceEndpoint;
 import com.ggec.earbuds.wiring.device.WyDeviceEndpoint;
 
@@ -96,6 +97,7 @@ public final class DeviceGraph {
         this.appContext = app;
         this.endpoints = new DeviceEndpoints(List.<DeviceEndpoint>of(
                 new HsDeviceEndpoint(app),
+                new CgDeviceEndpoint(app),
                 new WyDeviceEndpoint(app),
                 new RecordDeviceEndpoint(app)));
         this.gateway = new DeviceGateway(endpoints);
