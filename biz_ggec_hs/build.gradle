@@ -37,7 +37,7 @@ dependencies {
     implementation project(':lib_bluetooth')
     implementation project(':lib_common')
     api project(':lib_ggec_audio')
-    implementation project(':lib_ggec_opus')
+    implementation project(':lib_ggec_audiocodec')
     implementation 'androidx.annotation:annotation:1.9.1'
     testImplementation 'junit:junit:4.13.2'
 }
@@ -84,7 +84,7 @@ tasks.register('checkBizGgecHsBoundary') {
                     || relative.startsWith('/src/main/java/com/yovo/biz_ggec_hs/internal/center/catalog/')
             def inBtProvider = relative.startsWith('/src/main/java/com/yovo/biz_ggec_hs/provider/lib_bluetooth/')
             def inLogProvider = relative.startsWith('/src/main/java/com/yovo/biz_ggec_hs/provider/lib_common/log/')
-            def inOpusProvider = relative.startsWith('/src/main/java/com/yovo/biz_ggec_hs/provider/lib_ggec_opus/')
+            def inAudioCodecProvider = relative.startsWith('/src/main/java/com/yovo/biz_ggec_hs/provider/lib_ggec_audiocodec/')
             def inProvider = relative.startsWith('/src/main/java/com/yovo/biz_ggec_hs/provider/')
             def inMain = relative.startsWith('/src/main/java/')
             def logSeam = 'com.yovo.biz_ggec_hs.provider.lib_common.log.'
@@ -153,21 +153,21 @@ tasks.register('checkBizGgecHsBoundary') {
                         offenders << "${location}: 鏃ュ織缂濆彧濮旀墭 lib_common.log -> ${target}"
                     }
                 }
-                if (inProvider && !inBtProvider && !inLogProvider && !inOpusProvider) {
-                    offenders << "${location}: provider 鍙厑璁?lib_bluetooth銆乴ib_common/log 涓?lib_ggec_opus -> ${target}"
+                if (inProvider && !inBtProvider && !inLogProvider && !inAudioCodecProvider) {
+                    offenders << "${location}: provider 鍙厑璁?lib_bluetooth銆乴ib_common/log 涓?lib_ggec_audiocodec -> ${target}"
                 }
-                if (inOpusProvider) {
+                if (inAudioCodecProvider) {
                     def allowed = target.startsWith('java.')
                             || target.startsWith('androidx.')
-                            || (target.startsWith('com.yovo.lib_ggec_opus.') && !target.startsWith('com.yovo.lib_ggec_opus.internal.'))
+                            || (target.startsWith('com.yovo.lib_ggec_audiocodec.') && !target.startsWith('com.yovo.lib_ggec_audiocodec.internal.'))
                             || target.startsWith('com.yovo.lib_ggec_audio.record.')
                             || target.startsWith('com.yovo.biz_ggec_hs.internal.center.port.')
                     if (!allowed) {
-                        offenders << "${location}: provider/lib_ggec_opus 鍙兘渚濊禆 lib_ggec_opus 鍏叡濂戠害銆佸叡浜綍闊冲绾︿笌鍐呴儴绔彛 -> ${target}"
+                        offenders << "${location}: provider/lib_ggec_audiocodec 鍙兘渚濊禆 lib_ggec_audiocodec 鍏叡濂戠害銆佸叡浜綍闊冲绾︿笌鍐呴儴绔彛 -> ${target}"
                     }
                 }
-                if (inMain && !inProvider && target.startsWith('com.yovo.lib_ggec_opus.')) {
-                    offenders << "${location}: 鍙湁 provider 鍙互 import lib_ggec_opus -> ${target}"
+                if (inMain && !inProvider && target.startsWith('com.yovo.lib_ggec_audiocodec.')) {
+                    offenders << "${location}: 鍙湁 provider 鍙互 import lib_ggec_audiocodec -> ${target}"
                 }
                 if (inMain && !inLogProvider && target.startsWith('com.yovo.lib_common.')) {
                     offenders << "${location}: 鍙湁鏃ュ織缂濆彲浠?import lib_common -> ${target}"

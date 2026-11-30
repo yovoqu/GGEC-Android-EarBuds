@@ -53,7 +53,7 @@ internal/link/       连接会话（HsSessionImpl）、失败映射、就绪看�
 internal/record/     录音会话：随录随传（共享 PCM 管线 + HS 命令表）、设备录音同步、路径解析、
                      820003 控制报文分类器、文件 ID 契约校验
 internal/scan/       扫描实现、注册表、排序与 ticker
-provider/            依赖适配：lib_bluetooth（蓝牙栈）、lib_common/log（日志缝）、lib_ggec_opus（编解码）
+provider/            依赖适配：lib_bluetooth（蓝牙栈）、lib_common/log（日志缝）、lib_ggec_audiocodec（编解码）
 ```
 
 ## 4. 与其他模块的边界
@@ -62,5 +62,5 @@ provider/            依赖适配：lib_bluetooth（蓝牙栈）、lib_common/lo
   振幅 → 分流 / 落盘 → 收尾）都在 `lib_ggec_audio` 的 `record` 包里，本模块不再保有副本；
   `internal/record` 只保留自己的**命令表与产品差异**：开始/停止协议命令、820003 控制上报码
   （`HsAudioPacketClassifier`）、路径解析、日志接线的三条转发（`HsRecordLog`）。
-- 依赖只向下：`lib_bluetooth`、`lib_common`、`lib_ggec_audio`（其内部只依赖 `lib_ggec_opus`）。
+- 依赖只向下：`lib_bluetooth`、`lib_common`、`lib_ggec_audio`（其内部只依赖 `lib_ggec_audiocodec`）。
 - 结构门禁在 `build.gradle` 的 `checkBizGgecHsBoundary`：按目录 + import 归属判定，无类名/文件名白名单。

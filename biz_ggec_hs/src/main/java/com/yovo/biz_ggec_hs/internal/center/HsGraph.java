@@ -14,7 +14,7 @@ import com.yovo.biz_ggec_hs.provider.lib_bluetooth.YoBleAudioDataLink;
 import com.yovo.biz_ggec_hs.provider.lib_bluetooth.YoBleCommandLink;
 import com.yovo.biz_ggec_hs.provider.lib_bluetooth.YoClassicRadio;
 import com.yovo.biz_ggec_hs.provider.lib_common.log.HsLog;
-import com.yovo.biz_ggec_hs.provider.lib_ggec_opus.YoOpusCodecProvider;
+import com.yovo.biz_ggec_hs.provider.lib_ggec_audiocodec.HsAudioCodecProvider;
 
 /**
  * 组合根：把 provider 的链路适配、中层协议引擎、上层会话/扫描与设备目录装在一起。
@@ -52,7 +52,7 @@ public final class HsGraph {
         HsRecordPathResolver pathResolver = new HsRecordPathResolver(context,
                 () -> session.peer().modelId());
         HsRecordManager recordManager = new HsRecordManager(engine, audioLink, pathResolver,
-                new YoOpusCodecProvider(), session::applyCompletion);
+                new HsAudioCodecProvider(), session::applyCompletion);
         return new HsGraph(
                 HsNearbyImpl.open(new HsNearbyScanner(link.bleClient()), catalog),
                 session,
