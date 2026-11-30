@@ -25,6 +25,7 @@ import com.ggec.earbuds.domain.device.port.ScanPermissionRequest;
 import com.ggec.earbuds.domain.device.port.ScanPermissionResult;
 import com.ggec.earbuds.domain.record.model.RecordConnectionState;
 import com.ggec.earbuds.domain.record.model.RecordLinkStats;
+import com.ggec.earbuds.domain.record.model.RecordPreviewMode;
 import com.ggec.earbuds.domain.record.model.RecordNearbyDevice;
 import com.ggec.earbuds.domain.record.model.RecordScanFailure;
 import com.ggec.earbuds.domain.record.model.RecordVideoCodec;
@@ -74,6 +75,8 @@ public final class RecordMainActivity extends AppCompatActivity {
     private RecordVideoCodec videoCodec = RecordVideoCodec.H265;
     @Nullable
     private Surface videoSurface;
+    @NonNull
+    private RecordPreviewMode previewMode = RecordPreviewMode.BLE_AV;
 
     @NonNull
     public static Intent intent(@NonNull Context context) {
@@ -189,12 +192,16 @@ public final class RecordMainActivity extends AppCompatActivity {
         control.setObserver(new RecordObserver() {
             @Override
             public void onConnectionStateChanged(@NonNull RecordConnectionState state) {
-                statusView.setText(labelFor(state));
+                if (state != RecordConnectionState.READY) {
+                    previewMode = RecordPreviewMode.BLE_AV;
+                }
+                statusView.setText(statusLabelFor(state));
                 boolean playing = state == RecordConnectionState.READY;
                 videoPlaceholder.setVisibility(playing ? View.GONE : View.VISIBLE);
                 if (!playing) {
                     statsView.setText(R.string.record_stats_idle);
                     resetCaptureButton();
+                    applyPreviewModeUi();
                 }
                 if (state == RecordConnectionState.READY
                         || state == RecordConnectionState.CONNECTING
@@ -251,6 +258,15 @@ public final class RecordMainActivity extends AppCompatActivity {
                 resetCaptureButton();
                 statusView.setText(getString(R.string.record_capture_failed, message));
             }
+
+            @Override
+            public void onPreviewModeChanged(@NonNull RecordPreviewMode mode, @NonNull String rtspUrl) {
+                previewMode = mode;
+                if (mode == RecordPreviewMode.RTSP) {
+                    statusView.setText(R.string.record_state_rtsp);
+                }
+                applyPreviewModeUi();
+            }
         });
 
         maybeConnectFromIntent();
@@ -281,6 +297,22 @@ public final class RecordMainActivity extends AppCompatActivity {
         captureButton.setText(R.string.record_capture_start);
         captureButton.setBackgroundTintList(
                 android.content.res.ColorStateList.valueOf(getColor(R.color.record_accent)));
+    }
+
+    private void applyPreviewModeUi() {
+        boolean rtsp = previewMode == RecordPreviewMode.RTSP;
+        int captureVisibility = rtsp ? View.GONE : View.VISIBLE;
+        captureButton.setVisibility(captureVisibility);
+        codecH264.setVisibility(captureVisibility);
+        codecH265.setVisibility(captureVisibility);
+    }
+
+    @NonNull
+    private String statusLabelFor(@NonNull RecordConnectionState state) {
+        if (state == RecordConnectionState.READY && previewMode == RecordPreviewMode.RTSP) {
+            return getString(R.string.record_state_rtsp);
+        }
+        return labelFor(state);
     }
 
     @Override

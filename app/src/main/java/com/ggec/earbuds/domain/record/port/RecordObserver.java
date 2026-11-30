@@ -2,6 +2,7 @@ package com.ggec.earbuds.domain.record.port;
 
 import com.ggec.earbuds.domain.record.model.RecordConnectionState;
 import com.ggec.earbuds.domain.record.model.RecordLinkStats;
+import com.ggec.earbuds.domain.record.model.RecordPreviewMode;
 
 /**
  * Record 会话事件（领域侧观察者）。与 biz 两组 observer 由 provider 归并为单一回调面。
@@ -27,5 +28,8 @@ public interface RecordObserver {
     }
 
     default void onRecordingFailed(String message) {
+    }
+
+    default void onPreviewModeChanged(RecordPreviewMode mode, String rtspUrl) {
     }
 }

@@ -54,11 +54,15 @@ public final class YoBleRecordLink {
             UUID.fromString("00002760-08c2-11e1-9073-0e8ac72e5402");
     public static final UUID AUDIO_TX_UUID =
             UUID.fromString("00002760-08c2-11e1-9073-0e8ac72e5403");
+    public static final UUID CONTROL_TX_UUID =
+            UUID.fromString("00002760-08c2-11e1-9073-0e8ac72e5404");
 
     private static final BleGattTarget VIDEO_TX =
             BleGattTarget.characteristic(SERVICE_UUID, VIDEO_TX_UUID);
     private static final BleGattTarget AUDIO_TX =
             BleGattTarget.characteristic(SERVICE_UUID, AUDIO_TX_UUID);
+    private static final BleGattTarget CONTROL_TX =
+            BleGattTarget.characteristic(SERVICE_UUID, CONTROL_TX_UUID);
     private static final BleGattTarget RX =
             BleGattTarget.characteristic(SERVICE_UUID, RX_UUID);
 
@@ -88,6 +92,8 @@ public final class YoBleRecordLink {
         void onVideoBytes(@NonNull byte[] payload);
 
         void onAudioBytes(@NonNull byte[] payload);
+
+        void onControlText(@NonNull String text);
     }
 
     private final YoBleClient client;
@@ -104,6 +110,9 @@ public final class YoBleRecordLink {
     private BleOperationHandle videoSubscription;
     @Nullable
     private BleOperationHandle audioSubscription;
+    @Nullable
+    private BleOperationHandle controlSubscription;
+    private boolean controlSubscribeAttempted;
     private boolean ready;
     private boolean released;
     private boolean videoSubscribed;
@@ -438,11 +447,46 @@ public final class YoBleRecordLink {
         if (current != null) {
             current.onReady();
         }
+        subscribeControlBestEffort(currentGeneration);
+    }
+
+    /** 不影响 READY：缺特征或订阅失败仅记录日志。 */
+    private void subscribeControlBestEffort(int currentGeneration) {
+        BleDeviceId target;
+        synchronized (lock) {
+            if (currentGeneration != generation || deviceId == null || released
+                    || controlSubscribeAttempted) {
+                return;
+            }
+            controlSubscribeAttempted = true;
+            target = deviceId;
+        }
+        Result<BleGattDatabaseSnapshot> result = client.getServices(target);
+        if (!result.isSuccess() || result.getValue() == null) {
+            RecordLog.w(TAG, "Control TX: GATT 不可用，跳过订阅");
+            return;
+        }
+        BleGattServiceInfo service = result.getValue().findService(SERVICE_UUID);
+        if (service == null || service.findCharacteristic(CONTROL_TX_UUID) == null) {
+            RecordLog.i(TAG, "Control TX 特征不存在，跳过订阅");
+            return;
+        }
+        BleOperationHandle handle = client.subscribe(
+                target, CONTROL_TX, TX_SETUP,
+                new ControlNotifyWatcher(currentGeneration));
+        synchronized (lock) {
+            if (currentGeneration != generation) {
+                handle.cancel();
+                return;
+            }
+            controlSubscription = handle;
+        }
     }
 
     private void markNotReady(int currentGeneration, @Nullable String error) {
         BleOperationHandle videoHandle;
         BleOperationHandle audioHandle;
+        BleOperationHandle controlHandle;
         boolean wasReady;
         synchronized (lock) {
             if (currentGeneration != generation) {
@@ -452,12 +496,15 @@ public final class YoBleRecordLink {
             ready = false;
             videoHandle = videoSubscription;
             audioHandle = audioSubscription;
+            controlHandle = controlSubscription;
             videoSubscription = null;
             audioSubscription = null;
+            controlSubscription = null;
             videoSubscribed = false;
             audioSubscribed = false;
             videoSubscribeAttempted = false;
             audioSubscribeAttempted = false;
+            controlSubscribeAttempted = false;
             videoSubscribeError = null;
             audioSubscribeError = null;
         }
@@ -466,6 +513,9 @@ public final class YoBleRecordLink {
         }
         if (audioHandle != null) {
             audioHandle.cancel();
+        }
+        if (controlHandle != null) {
+            controlHandle.cancel();
         }
         if (error != null) {
             notifyFailed(error);
@@ -500,11 +550,14 @@ public final class YoBleRecordLink {
         audioSubscribeAttempted = false;
         videoSubscribeError = null;
         audioSubscribeError = null;
-        Retired retired = new Retired(deviceId, connection, videoSubscription, audioSubscription);
+        Retired retired = new Retired(deviceId, connection, videoSubscription, audioSubscription,
+                controlSubscription);
         deviceId = null;
         connection = null;
         videoSubscription = null;
         audioSubscription = null;
+        controlSubscription = null;
+        controlSubscribeAttempted = false;
         return retired;
     }
 
@@ -540,6 +593,42 @@ public final class YoBleRecordLink {
         @Override
         public void onConnectionFailed(@NonNull BleFailure failure) {
             markNotReady(currentGeneration, failure.message());
+        }
+    }
+
+    private final class ControlNotifyWatcher implements BleNotificationObserver {
+        private final int currentGeneration;
+
+        private ControlNotifyWatcher(int currentGeneration) {
+            this.currentGeneration = currentGeneration;
+        }
+
+        @Override
+        public void onNotificationEnabled(@NonNull BleDeviceId deviceId, @NonNull BleGattTarget target) {
+            RecordLog.i(TAG, "Control TX notify enabled");
+        }
+
+        @Override
+        public void onCharacteristicChanged(@NonNull BleDeviceId deviceId,
+                                              @NonNull BleGattTarget target,
+                                              @NonNull byte[] value) {
+            if (!isCurrent(currentGeneration) || value.length == 0) {
+                return;
+            }
+            String text = new String(value, StandardCharsets.US_ASCII).trim();
+            if (text.isEmpty()) {
+                return;
+            }
+            Listener current = listener;
+            if (current != null) {
+                current.onControlText(text);
+            }
+        }
+
+        @Override
+        public void onNotificationFailed(@NonNull BleFailure failure) {
+            RecordLog.w(TAG, "Control TX subscribe failed: "
+                    + failure.errorCode() + ": " + failure.message());
         }
     }
 
@@ -595,15 +684,19 @@ public final class YoBleRecordLink {
         private final BleOperationHandle videoSubscription;
         @Nullable
         private final BleOperationHandle audioSubscription;
+        @Nullable
+        private final BleOperationHandle controlSubscription;
 
         private Retired(@Nullable BleDeviceId deviceId,
                         @Nullable BleOperationHandle connection,
                         @Nullable BleOperationHandle videoSubscription,
-                        @Nullable BleOperationHandle audioSubscription) {
+                        @Nullable BleOperationHandle audioSubscription,
+                        @Nullable BleOperationHandle controlSubscription) {
             this.deviceId = deviceId;
             this.connection = connection;
             this.videoSubscription = videoSubscription;
             this.audioSubscription = audioSubscription;
+            this.controlSubscription = controlSubscription;
         }
 
         private void cancel(@NonNull YoBleClient client) {
@@ -612,6 +705,9 @@ public final class YoBleRecordLink {
             }
             if (audioSubscription != null) {
                 audioSubscription.cancel();
+            }
+            if (controlSubscription != null) {
+                controlSubscription.cancel();
             }
             if (connection != null) {
                 connection.cancel();

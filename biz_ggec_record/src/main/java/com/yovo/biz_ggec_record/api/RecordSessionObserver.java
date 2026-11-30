@@ -3,6 +3,7 @@ package com.yovo.biz_ggec_record.api;
 import androidx.annotation.NonNull;
 
 import com.yovo.biz_ggec_record.model.RecordLinkStats;
+import com.yovo.biz_ggec_record.model.RecordPreviewMode;
 
 /**
  * 音视频会话事件。主线程派发。
@@ -24,5 +25,8 @@ public interface RecordSessionObserver {
     }
 
     default void onRecordingFailed(@NonNull String message) {
+    }
+
+    default void onPreviewModeChanged(@NonNull RecordPreviewMode mode, @NonNull String rtspUrl) {
     }
 }

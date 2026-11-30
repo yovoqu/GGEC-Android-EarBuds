@@ -19,6 +19,8 @@
     <string name="record_state_connecting">正在连接…</string>
     <string name="record_state_connected">已连接，准备收流…</string>
     <string name="record_state_ready">播放中</string>
+    <string name="record_state_rtsp">RTSP 预览中</string>
+    <string name="record_rtsp_unsupported_capture">RTSP 预览模式下暂不支持录制</string>
     <string name="record_state_disconnected">已断开</string>
     <string name="record_codec_h264">H.264</string>
     <string name="record_codec_h265">H.265</string>

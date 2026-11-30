@@ -14,7 +14,10 @@ import com.yovo.biz_ggec_record.api.RecordSessionObserver;
 import com.yovo.biz_ggec_record.api.YoRecordClient;
 import com.yovo.biz_ggec_record.internal.audio.AudioStreamDecoder;
 import com.yovo.biz_ggec_record.internal.mux.AvRecorder;
+import com.yovo.biz_ggec_record.internal.rtsp.RtspControlParser;
+import com.yovo.biz_ggec_record.internal.rtsp.RtspPreview;
 import com.yovo.biz_ggec_record.internal.video.VideoStreamDecoder;
+import com.yovo.biz_ggec_record.model.RecordPreviewMode;
 import com.yovo.biz_ggec_record.model.RecordAudioCodec;
 import com.yovo.biz_ggec_record.model.RecordConnectionState;
 import com.yovo.biz_ggec_record.model.RecordLinkStats;
@@ -38,7 +41,11 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private final VideoStreamDecoder videoDecoder = new VideoStreamDecoder();
     private final AudioStreamDecoder audioDecoder = new AudioStreamDecoder();
     private final AvRecorder avRecorder = new AvRecorder();
+    private final RtspPreview rtspPreview;
     private final Object pipelineLock = new Object();
+    private volatile boolean rtspMode;
+    @NonNull
+    private volatile String rtspUrl = "";
 
     @Nullable
     private volatile RecordConnectionObserver connectionObserver;
@@ -66,7 +73,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private final Runnable statsTicker = new Runnable() {
         @Override
         public void run() {
-            if (state != RecordConnectionState.READY) {
+            if (state != RecordConnectionState.READY || rtspMode) {
                 return;
             }
             long video = link.videoRxBytes();
@@ -97,6 +104,17 @@ public final class YoRecordClientImpl implements YoRecordClient {
         Context app = context.getApplicationContext();
         this.appContext = app != null ? app : context;
         this.link = Objects.requireNonNull(link, "link");
+        this.rtspPreview = new RtspPreview(this.appContext);
+        rtspPreview.setListener(new RtspPreview.Listener() {
+            @Override
+            public void onError(@NonNull String message) {
+                notifySessionError(message);
+            }
+
+            @Override
+            public void onPlaying() {
+            }
+        });
         videoDecoder.setListener(new VideoStreamDecoder.Listener() {
             @Override
             public void onDecoderError(@NonNull String message) {
@@ -164,6 +182,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
             @Override
             public void onDisconnected() {
                 stopRecordingQuietly();
+                stopRtspPreview();
                 stopPipelines();
                 mainHandler.removeCallbacks(statsTicker);
                 setState(RecordConnectionState.DISCONNECTED);
@@ -172,6 +191,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
             @Override
             public void onFailed(@NonNull String message) {
                 stopRecordingQuietly();
+                stopRtspPreview();
                 stopPipelines();
                 mainHandler.removeCallbacks(statsTicker);
                 setState(RecordConnectionState.DISCONNECTED);
@@ -184,6 +204,9 @@ public final class YoRecordClientImpl implements YoRecordClient {
 
             @Override
             public void onVideoBytes(@NonNull byte[] payload) {
+                if (rtspMode) {
+                    return;
+                }
                 videoDecoder.enqueue(payload);
                 if (avRecorder.isRecording()) {
                     avRecorder.feedVideo(payload);
@@ -192,10 +215,22 @@ public final class YoRecordClientImpl implements YoRecordClient {
 
             @Override
             public void onAudioBytes(@NonNull byte[] payload) {
+                if (rtspMode) {
+                    return;
+                }
                 audioDecoder.enqueue(payload);
                 if (avRecorder.isRecording()) {
                     avRecorder.feedAudio(payload);
                 }
+            }
+
+            @Override
+            public void onControlText(@NonNull String text) {
+                String url = RtspControlParser.parseUrl(text);
+                if (url == null) {
+                    return;
+                }
+                enterRtspMode(url);
             }
         });
     }
@@ -212,6 +247,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
     public void disconnect() {
         mainHandler.removeCallbacks(statsTicker);
         stopRecordingQuietly();
+        stopRtspPreview();
         stopPipelines();
         link.disconnect();
         setState(RecordConnectionState.DISCONNECTED);
@@ -221,6 +257,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
     public void close() {
         mainHandler.removeCallbacks(statsTicker);
         stopRecordingQuietly();
+        stopRtspPreview();
         stopPipelines();
         connectionObserver = null;
         sessionObserver = null;
@@ -251,7 +288,11 @@ public final class YoRecordClientImpl implements YoRecordClient {
         synchronized (pipelineLock) {
             videoSurface = surface;
             if (state == RecordConnectionState.READY) {
-                restartVideoLocked();
+                if (rtspMode) {
+                    rtspPreview.setSurface(surface);
+                } else {
+                    restartVideoLocked();
+                }
             }
         }
     }
@@ -314,6 +355,10 @@ public final class YoRecordClientImpl implements YoRecordClient {
             notifyRecordingFailed("设备未就绪，无法开始录制");
             return;
         }
+        if (rtspMode) {
+            notifyRecordingFailed("RTSP 预览模式下暂不支持录制");
+            return;
+        }
         if (avRecorder.isRecording()) {
             notifyRecordingFailed("已在录制中");
             return;
@@ -363,6 +408,33 @@ public final class YoRecordClientImpl implements YoRecordClient {
         synchronized (pipelineLock) {
             videoDecoder.stop();
             audioDecoder.stop();
+        }
+    }
+
+    private void enterRtspMode(@NonNull String url) {
+        Surface surface;
+        synchronized (pipelineLock) {
+            surface = videoSurface;
+        }
+        stopRecordingQuietly();
+        stopPipelines();
+        rtspMode = true;
+        rtspUrl = url;
+        rtspPreview.start(url, surface);
+        notifyPreviewModeChanged(RecordPreviewMode.RTSP, url);
+    }
+
+    private void stopRtspPreview() {
+        rtspPreview.stop();
+        rtspMode = false;
+        rtspUrl = "";
+    }
+
+    private void notifyPreviewModeChanged(
+            @NonNull RecordPreviewMode mode, @NonNull String url) {
+        RecordSessionObserver session = sessionObserver;
+        if (session != null) {
+            mainHandler.post(() -> session.onPreviewModeChanged(mode, url));
         }
     }
 
