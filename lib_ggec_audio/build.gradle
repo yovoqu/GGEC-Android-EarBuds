@@ -35,9 +35,9 @@ android {
 
 dependencies {
     // 唯一允许的模块依赖：帧几何与 Opus 单帧字节数必须和 codec 模块同一套取值。
-    // 本模块的 AudioFrameContract 直接从 lib_ggec_opus 的 api.YoOpusAudioContract 推导，
+    // 本模块的 AudioFrameContract 直接从 lib_ggec_audiocodec 的 api.AudioCodecContract 推导，
     // 因此这是活依赖（不是「声明了但没人用」）。
-    implementation project(':lib_ggec_opus')
+    implementation project(':lib_ggec_audiocodec')
     implementation 'androidx.annotation:annotation:1.9.1'
     testImplementation 'junit:junit:4.13.2'
 }
@@ -47,9 +47,9 @@ def libGgecAudioRoot = project.projectDir
 /**
  * 结构性边界门禁（无类名/文件名白名单）：
  *
- *  - 依赖集合只有 lib_ggec_opus 的公开面：src 里除 com.yovo.lib_ggec_audio 自身外，
- *    只允许 com.yovo.lib_ggec_opus.YoOpusSdk 与 com.yovo.lib_ggec_opus.api.**；
- *    显式禁止 com.yovo.lib_ggec_opus.internal.**（实现细节不得跨模块引用）；
+ *  - 依赖集合只有 lib_ggec_audiocodec 的公开面：src 里除 com.yovo.lib_ggec_audio 自身外，
+ *    只允许 com.yovo.lib_ggec_audiocodec.GgecAudioCodecSdk 与 com.yovo.lib_ggec_audiocodec.api.**；
+ *    显式禁止 com.yovo.lib_ggec_audiocodec.internal.**（实现细节不得跨模块引用）；
  *  - 不知道产品：modelId / projectId / deviceType / HS0 / WY0 关键字零命中；
  *  - 不打散点日志：禁止 android.util.Log 与 printStackTrace，观测只能经 AudioFrameTrace 出模块；
  *  - 不吞异常：禁止 catch (Throwable / Exception ignored)。
@@ -72,10 +72,10 @@ tasks.register('checkLibGgecAudioBoundary') {
                     def target = imported.group(1)
                     if (target.startsWith('com.yovo.')
                             && !target.startsWith('com.yovo.lib_ggec_audio.')) {
-                        def allowedOpus = target.startsWith('com.yovo.lib_ggec_opus.api.')
-                                || target == 'com.yovo.lib_ggec_opus.YoOpusSdk'
-                        if (!allowedOpus) {
-                            offenders << "${location}: 本模块只能用 lib_ggec_opus 的 api/** 与门面"
+                        def allowedCodec = target.startsWith('com.yovo.lib_ggec_audiocodec.api.')
+                                || target == 'com.yovo.lib_ggec_audiocodec.GgecAudioCodecSdk'
+                        if (!allowedCodec) {
+                            offenders << "${location}: 本模块只能用 lib_ggec_audiocodec 的 api/** 与门面"
                                     + " -> ${target}"
                         }
                     }

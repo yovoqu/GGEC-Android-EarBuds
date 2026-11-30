@@ -7,7 +7,7 @@
 
 | 类 | 职责 |
 |----|------|
-| `AudioFrameContract` | 线格式契约：4B 头 / 各类 Notify 包长 / 每包帧数；**帧几何与 Opus 单帧字节数从 `lib_ggec_opus` 的 `api.YoOpusAudioContract` 推导**，本模块不重复字面量 |
+| `AudioFrameContract` | 线格式契约：4B 头 / 各类 Notify 包长 / 每包帧数；**帧几何与 Opus 单帧字节数从 `lib_ggec_audiocodec` 的 `api.AudioCodecContract` 推导**，本模块不重复字面量 |
 | `AudioNotifyFormat` | 下行线格式枚举（176×4 / **168×4 整包头** / 168×2 / 整包 164 / MTU 拆分 / 旧 8B 头 336）；`FrameLayout` 区分「每帧一个头」与「整包一个头」 |
 | `AudioFrameAssembler` | 按首包锁定线格式，切出完整 Opus 帧；三种几何：整数倍步长 / 整包头 N 帧 / MTU 跨包补帧；残段留在缓冲，逐字节滑移重同步 |
 | `AudioWireByteOrder` | **帧头字节序（产品适配参数）**：`LITTLE_ENDIAN`（HS 默认）/ `BIG_ENDIAN`（WY01 现场固件）。共享层不写死字节序 |
@@ -17,7 +17,7 @@
 | `record.LoggingAudioFrameTrace` | 观测点唯一实现：`tag + AudioLog + 字节序`；**分级采样**（见下），产品不再各写一份 trace、也不再写散点 hex 诊断 |
 | `record.StreamRecordConfig` | 随录随传配置契约的唯一实现（字段 + 输出模式 + 产品构造表入口） |
 | `record.StreamRecordListener` | 随录随传监听器契约的唯一实现（产品 api 直接继承） |
-| `record.AudioCodecProviderPort / AudioDecoder / AudioFileWriter` | 编解码与落盘端口：产品只实现工厂（`lib_ggec_opus` 适配） |
+| `record.AudioCodecProviderPort / AudioDecoder / AudioFileWriter` | 编解码与落盘端口：产品只实现工厂（`lib_ggec_audiocodec` 适配） |
 | `record.PcmAmplitude` | 16-bit 单声道 PCM 归一化振幅的唯一实现 |
 | `record.StreamRecordTargets` | 落盘目标解析（自定义文件名 / 目录 / `.pcm` 后缀）的唯一实现 |
 | `record.StreamRecordPipeline` | 随录随传 PCM 管线唯一实现：组包 → 解码 → 振幅 → 分流 / 落盘 → 收尾；产品差异全部收在 `Commands` 命令表 |
@@ -79,13 +79,13 @@
 
 ## 依赖边界
 
-唯一允许的模块依赖是 `lib_ggec_opus`，且只允许它的**公开面**：
-`com.yovo.lib_ggec_opus.YoOpusSdk` 与 `com.yovo.lib_ggec_opus.api.**`；
-`com.yovo.lib_ggec_opus.internal.**` 明令禁止（实现细节不得跨模块引用）。
+唯一允许的模块依赖是 `lib_ggec_audiocodec`，且只允许它的**公开面**：
+`com.yovo.lib_ggec_audiocodec.GgecAudioCodecSdk` 与 `com.yovo.lib_ggec_audiocodec.api.**`；
+`com.yovo.lib_ggec_audiocodec.internal.**` 明令禁止（实现细节不得跨模块引用）。
 
 几何单源性：`AudioFrameContract.SAMPLE_RATE / CHANNEL_COUNT / FRAME_PERIOD_MS /
 PCM_SAMPLES_PER_FRAME / PCM_FRAME_BYTES / OPUS_BYTES_* / BIT_RATE_*` 全部由
-`api.YoOpusAudioContract` 推导，方向固定为 `audio -> opus/api`（opus 不反向依赖本模块），
+`api.AudioCodecContract` 推导，方向固定为 `audio -> audiocodec/api`（audiocodec 不反向依赖本模块），
 `AudioFrameContractTest` 断言两侧取值一致。
 
 `checkLibGgecAudioBoundary` 结构性校验上述依赖集合（无类名/文件名白名单），同时禁止产品
