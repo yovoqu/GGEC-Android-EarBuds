@@ -40,6 +40,9 @@ public interface YoRecordClient {
     /** 传入 TextureView/SurfaceView 的 Surface；传 null 停止视频输出。 */
     void setVideoSurface(@Nullable Surface surface);
 
+    /** 直接启动指定 RTSP URL 预览（用于无 BLE 设备直连测试或手动切流）。 */
+    void startRtspPreview(@NonNull String rtspUrl);
+
     void setVideoCodec(@NonNull RecordVideoCodec codec);
 
     void setAudioConfig(@NonNull RecordAudioCodec codec, int sampleRateHz, int channelCount);

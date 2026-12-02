@@ -287,14 +287,23 @@ public final class YoRecordClientImpl implements YoRecordClient {
     public void setVideoSurface(@Nullable Surface surface) {
         synchronized (pipelineLock) {
             videoSurface = surface;
-            if (state == RecordConnectionState.READY) {
-                if (rtspMode) {
-                    rtspPreview.setSurface(surface);
-                } else {
-                    restartVideoLocked();
-                }
+            if (rtspMode) {
+                rtspPreview.setSurface(surface);
+            } else if (state == RecordConnectionState.READY) {
+                restartVideoLocked();
             }
         }
+    }
+
+    @Override
+    public void startRtspPreview(@NonNull String rtspUrl) {
+        Objects.requireNonNull(rtspUrl, "rtspUrl");
+        String parsed = RtspControlParser.parseUrl(rtspUrl);
+        if (parsed == null) {
+            notifySessionError("无效的 RTSP 地址");
+            return;
+        }
+        enterRtspMode(parsed);
     }
 
     @Override
