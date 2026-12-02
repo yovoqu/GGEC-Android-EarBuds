@@ -1,0 +1,124 @@
+package com.ggec.iot.ui.device.settings;
+
+import androidx.annotation.NonNull;
+
+import com.ggec.iot.R;
+import com.ggec.iot.domain.device.model.ControlValue;
+import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
+import com.ggec.iot.domain.device.model.DualConnectionView;
+import com.ggec.iot.domain.device.model.RecordFileView;
+import com.ggec.iot.ui.device.WriteState;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalInt;
+
+/**
+ * 设置页界面状态（不可变）：一页对应一个 {@link DeviceCapabilityGroup}。
+ *
+ * <p>{@code rows} 由 {@link SettingsSectionFactory} 按描述符生成；{@code writes} 是本页每一次
+ * 控件写入的落地状态，按 {@code capabilityId} 索引——**写入状态的唯一来源**：
+ * 行上「未确认 / 已确认 / 失败回退」的呈现全部从这里派生，视图层不再自己存一份。</p>
+ *
+ * <p>{@code dualConnection} / {@code recordFiles} 是列表类组件的设备事实（来自快照投影）。</p>
+ */
+public record DeviceSettingsUiState(
+        @NonNull DeviceCapabilityGroup group,
+        int titleRes,
+        boolean connected,
+        boolean interactive,
+        @NonNull List<DeviceSettingRow> rows,
+        @NonNull Map<String, WriteSlot> writes,
+        @NonNull Optional<DualConnectionView> dualConnection,
+        @NonNull List<RecordFileView> recordFiles) {
+
+    public DeviceSettingsUiState {
+        Objects.requireNonNull(group, "group");
+        rows = List.copyOf(Objects.requireNonNull(rows, "rows"));
+        writes = Map.copyOf(Objects.requireNonNull(writes, "writes"));
+        dualConnection = Objects.requireNonNull(dualConnection, "dualConnection");
+        recordFiles = List.copyOf(Objects.requireNonNull(recordFiles, "recordFiles"));
+    }
+
+    /** 一个能力 id 的写入槽：状态 + 本次写入的值（未确认值）。 */
+    public record WriteSlot(@NonNull WriteState state, @NonNull Optional<ControlValue> pendingValue) {
+
+        public WriteSlot {
+            Objects.requireNonNull(state, "state");
+            Objects.requireNonNull(pendingValue, "pendingValue");
+        }
+
+        @NonNull
+        public static WriteSlot idle() {
+            return new WriteSlot(WriteState.IDLE, Optional.empty());
+        }
+
+        @NonNull
+        public Optional<Boolean> toggleValue() {
+            return valueOf(ControlValue.Toggle.class).map(ControlValue.Toggle::enabled);
+        }
+
+        @NonNull
+        public Optional<String> choiceValue() {
+            return valueOf(ControlValue.Choice.class).map(ControlValue.Choice::optionId);
+        }
+
+        @NonNull
+        public OptionalInt levelValue() {
+            return valueOf(ControlValue.Level.class)
+                    .map(level -> OptionalInt.of(level.value()))
+                    .orElseGet(OptionalInt::empty);
+        }
+
+        @NonNull
+        public Optional<List<Integer>> curveValue() {
+            return valueOf(ControlValue.Curve.class).map(ControlValue.Curve::points);
+        }
+
+        /** 本次写入携带的自定义音效名称（APP 侧命名，设备不承载）。 */
+        @NonNull
+        public Optional<String> curveName() {
+            return valueOf(ControlValue.Curve.class)
+                    .map(ControlValue.Curve::name)
+                    .filter(name -> !name.isEmpty());
+        }
+
+        @NonNull
+        private <T extends ControlValue> Optional<T> valueOf(@NonNull Class<T> type) {
+            return pendingValue.filter(type::isInstance).map(type::cast);
+        }
+    }
+
+    /** 该能力 id 的写入槽；从未写过就是 {@link WriteState#IDLE} 的空槽。 */
+    @NonNull
+    public WriteSlot writeOf(@NonNull String capabilityId) {
+        return writes.getOrDefault(capabilityId, WriteSlot.idle());
+    }
+
+    /** 未连接：整页空态，没有行也没有写入。 */
+    @NonNull
+    public static DeviceSettingsUiState unconnected(@NonNull DeviceCapabilityGroup group,
+                                                    int titleRes) {
+        return new DeviceSettingsUiState(group, titleRes, false, false, List.of(), Map.of(),
+                Optional.empty(), List.of());
+    }
+
+    /**
+     * 已连接但能力目录里没有这款机型的描述：显式空态（不是「什么都没有」）。
+     *
+     * <p>domain 不变量是「READY 必有 modelId」，但目录里缺这款机型的描述是配置事实，
+     * 页面必须说出来，而不是渲染成一张空页。</p>
+     */
+    @NonNull
+    public static DeviceSettingsUiState descriptorMissing(@NonNull DeviceCapabilityGroup group,
+                                                          int titleRes,
+                                                          boolean interactive,
+                                                          @NonNull Optional<DualConnectionView> dualConnection,
+                                                          @NonNull List<RecordFileView> recordFiles) {
+        return new DeviceSettingsUiState(group, titleRes, true, interactive,
+                List.of(new DeviceSettingRow.Notice(R.string.device_settings_descriptor_missing)),
+                Map.of(), dualConnection, recordFiles);
+    }
+}

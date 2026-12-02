@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.MyApp.Splash" parent="Theme.AppCompat.Light.NoActionBar">
+        <!-- 移除启动动画图标 -->
+        <item name="android:windowSplashScreenAnimatedIcon">@null</item>
+        <!-- 可选：将背景设置为透明或不显眼的颜色 -->
+        <item name="android:windowSplashScreenBackground">@android:color/transparent</item>
+        <!-- 可选：设置动画持续时间为0 -->
+        <item name="android:windowSplashScreenAnimationDuration">0</item>
+        <item name="android:windowIsTranslucent">true</item>
+    </style>
+</resources>

@@ -3,10 +3,10 @@ plugins {
 }
 
 // APK 文件名前缀：应用名（去掉空格与非法字符），与 res/values/strings.xml 的 app_name 一致。
-def appDisplayName = 'GGEC_EarBuds'
+def appDisplayName = 'GGEC_IOT'
 
 android {
-    namespace = 'com.ggec.earbuds'
+    namespace = 'com.ggec.iot'
     compileSdk {
         version = release(37) {
             minorApiLevel = 2
@@ -14,7 +14,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = 'com.ggec.earbuds'
+        applicationId = 'com.ggec.iot'
         minSdk = 29
         targetSdk {
             version = release(37)
@@ -231,8 +231,8 @@ tasks.register('checkAppLayering') {
         // 不得反向 import 上层实现（ui/data/platform）。历史违规：provider/biz_appupdate 曾
         // import ui.update.* 并自己 startActivity；现在端口在 domain/update/port，系统页面动作由
         // platform/update 实现、wiring 注入，provider 只做翻译。
-        def providerForbiddenImports = ['com.ggec.earbuds.ui.', 'com.ggec.earbuds.data.',
-                                        'com.ggec.earbuds.platform.']
+        def providerForbiddenImports = ['com.ggec.iot.ui.', 'com.ggec.iot.data.',
+                                        'com.ggec.iot.platform.']
         javaMainTree('src/main/java').each { File file ->
             def rel = appRelativePath(file)
             boolean untouched = untouchedFeatureRoots.any { rel.contains(it) }
@@ -247,7 +247,7 @@ tasks.register('checkAppLayering') {
                 if (untouched) {
                     return
                 }
-                if (imported.startsWith('com.ggec.earbuds.provider.')
+                if (imported.startsWith('com.ggec.iot.provider.')
                         && !rel.contains('/wiring/') && !rel.contains('/provider/')) {
                     at('provider.** 只允许装配根 wiring/** 引用')
                 }
@@ -261,7 +261,7 @@ tasks.register('checkAppLayering') {
                         at('provider 不得 import domain 用例：适配层只实现端口、只用模型')
                     }
                 }
-                if (rel.contains('/ui/') && imported.startsWith('com.ggec.earbuds.data.')) {
+                if (rel.contains('/ui/') && imported.startsWith('com.ggec.iot.data.')) {
                     at('ui 不得 import data.**')
                 }
                 if (rel.contains('/ui/')) {
@@ -275,19 +275,19 @@ tasks.register('checkAppLayering') {
                             || (imported.startsWith('androidx.') && !imported.startsWith('androidx.annotation.'))) {
                         at('data 不得 import Android 运行时')
                     }
-                    if (imported == 'com.ggec.earbuds.ui' || imported.startsWith('com.ggec.earbuds.ui.')) {
+                    if (imported == 'com.ggec.iot.ui' || imported.startsWith('com.ggec.iot.ui.')) {
                         at('data 不得 import ui.**')
                     }
                 }
                 if (rel.contains('/domain/')) {
-                    if (imported.startsWith('android.') || imported.startsWith('com.ggec.earbuds.data.')
-                            || imported.startsWith('com.ggec.earbuds.ui.')
-                            || imported.startsWith('com.ggec.earbuds.platform.')
-                            || imported.startsWith('com.ggec.earbuds.wiring.')
+                    if (imported.startsWith('android.') || imported.startsWith('com.ggec.iot.data.')
+                            || imported.startsWith('com.ggec.iot.ui.')
+                            || imported.startsWith('com.ggec.iot.platform.')
+                            || imported.startsWith('com.ggec.iot.wiring.')
                             || imported.startsWith('org.json.')) {
                         at('domain 必须是纯 Java，不依赖框架/邻层')
                     }
-                    if (imported.startsWith('com.ggec.earbuds.data.store.')) {
+                    if (imported.startsWith('com.ggec.iot.data.store.')) {
                         at('domain 不得 import IO 原语（data.store）')
                     }
                 }
@@ -295,7 +295,7 @@ tasks.register('checkAppLayering') {
                     if (imported =~ /^android\.(view|widget|content|app|os\.(Handler|Looper))\.?/) {
                         at('ViewModel 不得 import Android UI/Looper')
                     }
-                    if (imported.startsWith('com.yohu.youi.') || imported.startsWith('com.ggec.earbuds.wiring.')) {
+                    if (imported.startsWith('com.yohu.youi.') || imported.startsWith('com.ggec.iot.wiring.')) {
                         at('ViewModel 不得 import 组件库或装配根')
                     }
                     if (imported =~ /^com\.ggec\.earbuds\.domain\.[\w.]*\.port\.\w*Repository$/) {
@@ -329,21 +329,21 @@ tasks.register('checkAiLayerImports') {
                 }
             }
         }
-        scanTree('domain/ai', ['com.yovo.lib_ai', 'org.json', 'com.ggec.earbuds.platform',
-                               'com.ggec.earbuds.wiring', 'com.ggec.earbuds.data', 'com.ggec.earbuds.ui'])
-        scanTree('data/ai', ['com.ggec.earbuds.ui', 'com.ggec.earbuds.platform',
-                             'com.ggec.earbuds.wiring', 'com.yovo.lib_ai.internal',
+        scanTree('domain/ai', ['com.yovo.lib_ai', 'org.json', 'com.ggec.iot.platform',
+                               'com.ggec.iot.wiring', 'com.ggec.iot.data', 'com.ggec.iot.ui'])
+        scanTree('data/ai', ['com.ggec.iot.ui', 'com.ggec.iot.platform',
+                             'com.ggec.iot.wiring', 'com.yovo.lib_ai.internal',
                              'com.yovo.lib_ai.platform.openai', 'com.yovo.lib_ai.platform.qwen',
                              'com.yovo.lib_ai.platform.anthropic', 'com.yovo.lib_ai.platform.deepseek',
-                             'com.yovo.lib_ai.platform.sensenova', 'com.ggec.earbuds.domain.ai.policy'])
-        scanTree('ui/ai', ['com.yovo.lib_ai', 'org.json', 'com.ggec.earbuds.platform',
-                           'com.ggec.earbuds.data'])
-        scanTree('ui/ai', ['com.ggec.earbuds.domain.ai.port.AiSettingsRepository',
-                           'com.ggec.earbuds.domain.ai.port.AiConversationRepository',
-                           'com.ggec.earbuds.domain.ai.port.AiChatGateway',
-                           'com.ggec.earbuds.domain.ai.port.AiModelGateway',
-                           'com.ggec.earbuds.domain.ai.port.AiSpeedTestGateway',
-                           'com.ggec.earbuds.domain.ai.port.AiPlatformCatalog'])
+                             'com.yovo.lib_ai.platform.sensenova', 'com.ggec.iot.domain.ai.policy'])
+        scanTree('ui/ai', ['com.yovo.lib_ai', 'org.json', 'com.ggec.iot.platform',
+                           'com.ggec.iot.data'])
+        scanTree('ui/ai', ['com.ggec.iot.domain.ai.port.AiSettingsRepository',
+                           'com.ggec.iot.domain.ai.port.AiConversationRepository',
+                           'com.ggec.iot.domain.ai.port.AiChatGateway',
+                           'com.ggec.iot.domain.ai.port.AiModelGateway',
+                           'com.ggec.iot.domain.ai.port.AiSpeedTestGateway',
+                           'com.ggec.iot.domain.ai.port.AiPlatformCatalog'])
         if (!offenders.isEmpty()) {
             throw new GradleException('AI 分层越界：\n' + offenders.join('\n'))
         }

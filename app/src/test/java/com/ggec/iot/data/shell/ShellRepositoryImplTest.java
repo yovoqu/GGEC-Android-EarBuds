@@ -1,0 +1,32 @@
+package com.ggec.iot.data.shell;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.fail;
+
+import com.ggec.iot.domain.shell.ShellDestination;
+import com.ggec.iot.domain.shell.ShellTab;
+
+import org.junit.Test;
+
+import java.util.List;
+
+public class ShellRepositoryImplTest {
+
+    @Test
+    public void loadsDeviceOnly() {
+        List<ShellTab> tabs = new ShellRepositoryImpl(new ShellCatalogSource(), new ShellTabMapper()).loadTabs();
+
+        assertEquals(List.of(ShellDestination.DEVICE),
+                tabs.stream().map(ShellTab::destination).toList());
+    }
+
+    @Test
+    public void mapperRejectsUnknownRecord() {
+        try {
+            new ShellTabMapper().toDomain(new ShellTabRecord("sound"));
+            fail("unknown record must be rejected");
+        } catch (IllegalArgumentException expected) {
+            assertEquals("Unknown destination: sound", expected.getMessage());
+        }
+    }
+}

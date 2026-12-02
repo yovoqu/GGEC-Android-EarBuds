@@ -23,16 +23,22 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.GGECEarBuds">
         <activity
-            android:name=".ui.shell.MainActivity"
+            android:name=".ui.splash.SplashActivity"
             android:exported="true"
-            android:launchMode="singleTask"
-            android:taskAffinity="com.ggec.earbuds.main"
-            android:windowSoftInputMode="adjustResize">
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.MyApp.Splash">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".ui.shell.MainActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.ggec.iot.main"
+            android:windowSoftInputMode="adjustResize" />
 
         <!-- 通话页是全屏单页：竖屏、不参与多任务快照的缩略图（里面可能有正在念的内容）。 -->
         <activity
