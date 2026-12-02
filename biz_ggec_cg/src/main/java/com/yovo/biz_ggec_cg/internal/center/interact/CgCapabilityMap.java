@@ -30,7 +30,7 @@ public final class CgCapabilityMap {
             case STANDBY_TIME: return DevCommandCodec.standbyTimeGet();
             case PRIVACY_MODE: return DevCommandCodec.privacyModeGet();
             case STORAGE: return DevCommandCodec.storageGet();
-            case WEAR_DETECT: return DevCommandCodec.wearDetectionGet();
+            case WEAR_DETECT: return DevCommandCodec.hallDetectionGet();
             case BLUETOOTH_NAME: return DevCommandCodec.bluetoothNameGet();
             case INDICATOR_LIGHT: return DevCommandCodec.indicatorLightGet();
             case AUTO_PHOTO: return DevCommandCodec.autoPhotoGet();
@@ -63,7 +63,7 @@ public final class CgCapabilityMap {
             case PRIVACY_MODE:
                 return DevCommandCodec.privacyModeSet(toInt(capability, value));
             case WEAR_DETECT:
-                return DevCommandCodec.wearDetectionSet(toInt(capability, value));
+                return DevCommandCodec.hallDetectionSet(toInt(capability, value));
             case BLUETOOTH_NAME:
                 return (value instanceof Value.Text t) ? DevCommandCodec.bluetoothNameSet(t.text()) : null;
             case INDICATOR_LIGHT:

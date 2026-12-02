@@ -147,4 +147,28 @@ public class CgSessionImplTest {
         assertEquals(CgDevice.Battery.UNKNOWN_LEVEL, session.snapshot().battery().level());
         assertEquals("", session.snapshot().deviceInfo().firmware());
     }
+
+    @Test
+    public void indicationUpdatesSnapshotWithoutCompletingInFlightRequest() {
+        FakeLink link = new FakeLink();
+        CgSessionImpl session = new CgSessionImpl(link, new ImmediatePumpScheduler(), new FakeClassic(),
+                new CgCatalogImpl(), CgCatalogImpl.MODEL_CG01);
+        session.connect("AA:BB:CC:DD:EE:FF", "");
+        link.listener.onReady(true);
+
+        // Version REQ is in-flight; send a Battery IND (biz=1, cmd=4) and a Version IND (biz=0, cmd=0)
+        link.listener.onInbound(BfCodec.encode(BfFrame.build(1, 4)
+                .cmdType(BfFlags.CMD_TYPE_IND)
+                .dataType(BfFlags.DATA_TYPE_U8)
+                .data((byte) 88).build()));
+        assertEquals(88, session.snapshot().battery().level());
+
+        // Version IND must NOT complete the in-flight Version REQ (so Info is not pumped yet)
+        link.listener.onInbound(BfCodec.encode(BfFrame.build(0, 0).cmdType(BfFlags.CMD_TYPE_IND).build()));
+        assertEquals(1, link.written.size());
+
+        // Real Version ACK completes Version REQ and pumps Info
+        link.listener.onInbound(BfCodec.encode(BfFrame.build(0, 0).cmdType(BfFlags.CMD_TYPE_ACK).build()));
+        assertEquals(2, link.written.size());
+    }
 }

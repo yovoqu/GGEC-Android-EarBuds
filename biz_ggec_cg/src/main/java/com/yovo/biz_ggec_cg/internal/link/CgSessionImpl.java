@@ -17,14 +17,20 @@ import com.yovo.biz_ggec_cg.internal.center.port.CgScheduler;
 import com.yovo.biz_ggec_cg.internal.center.protocol.BfBigDataAssembler;
 import com.yovo.biz_ggec_cg.internal.center.protocol.BfCodec;
 import com.yovo.biz_ggec_cg.internal.center.protocol.BfDecoded;
+import com.yovo.biz_ggec_cg.internal.center.protocol.BfFlags;
 import com.yovo.biz_ggec_cg.internal.center.protocol.BfFrame;
 import com.yovo.biz_ggec_cg.internal.center.protocol.BfStreamReassembler;
 import com.yovo.biz_ggec_cg.internal.center.protocol.CgCommandTable;
+import com.yovo.biz_ggec_cg.internal.center.protocol.aicmd.AiCommandParser;
 import com.yovo.biz_ggec_cg.internal.center.protocol.audio.CgAudioParser;
 import com.yovo.biz_ggec_cg.internal.center.protocol.basecmd.BaseCommandCodec;
 import com.yovo.biz_ggec_cg.internal.center.protocol.basecmd.BaseCommandParser;
+import com.yovo.biz_ggec_cg.internal.center.protocol.cameracmd.CameraCommandParser;
+import com.yovo.biz_ggec_cg.internal.center.protocol.customcmd.CustomCommandParser;
+import com.yovo.biz_ggec_cg.internal.center.protocol.debugcmd.DebugCommandParser;
 import com.yovo.biz_ggec_cg.internal.center.protocol.devcmd.DevCommandParser;
 import com.yovo.biz_ggec_cg.internal.center.protocol.model.CgDevModels;
+import com.yovo.biz_ggec_cg.internal.center.protocol.otacmd.OtaCommandParser;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -45,9 +51,6 @@ public final class CgSessionImpl implements CgCommandLink.Listener {
     private final List<CgControl.Listener> listeners = new CopyOnWriteArrayList<>();
     private final List<CgAudio.Listener> audioListeners = new CopyOnWriteArrayList<>();
     private final String modelId;
-
-    private int bigBiz = -1;
-    private int bigCmd = -1;
 
     public CgSessionImpl(CgCommandLink link, CgScheduler scheduler, CgClassicRadio classic,
                          CgCatalogImpl catalog, String modelId) {
@@ -164,18 +167,6 @@ public final class CgSessionImpl implements CgCommandLink.Listener {
 
     @Override
     public void onInbound(byte[] value) {
-        if (bigData.isActive()) {
-            byte[] full = bigData.feed(value);
-            if (full != null) {
-                int biz = bigBiz;
-                int cmd = bigCmd;
-                bigBiz = -1;
-                bigCmd = -1;
-                Object parsed = deliver(biz, cmd, full);
-                queue.onInbound(CgCommandTable.bizCmd(biz, cmd), parsed);
-            }
-            return;
-        }
         for (byte[] frame : reassembler.feed(value)) {
             route(BfCodec.decode(frame));
         }
@@ -214,21 +205,28 @@ public final class CgSessionImpl implements CgCommandLink.Listener {
     }
 
     private void route(BfDecoded decoded) {
-        if (!decoded.headOk || !decoded.csOk) {
+        if (!decoded.headOk || !decoded.csOk || !decoded.complete) {
             return;
         }
-        if (decoded.bigDataHeader) {
-            bigBiz = decoded.biz();
-            bigCmd = decoded.cmd();
-            bigData.prepare(decoded.segSize, decoded.totalSize);
+        if (decoded.bigData == 1) {
+            byte[] full = bigData.feedFrame(decoded);
+            if (full != null) {
+                Object parsed = deliver(decoded.biz(), decoded.cmd(), full);
+                if (decoded.cmdType == BfFlags.CMD_TYPE_ACK) {
+                    queue.onInbound(decoded.bizCmd, decoded.sid, parsed);
+                }
+            }
             return;
         }
         if (decoded.nck) {
-            queue.onNck(decoded.bizCmd, decoded.errorCode);
+            queue.onNck(decoded.bizCmd, decoded.sid, decoded.errorCode);
             return;
         }
         Object parsed = deliver(decoded.biz(), decoded.cmd(), decoded.data);
-        queue.onInbound(decoded.bizCmd, parsed);
+        if (decoded.cmdType == BfFlags.CMD_TYPE_IND) {
+            return;
+        }
+        queue.onInbound(decoded.bizCmd, decoded.sid, parsed);
     }
 
     private Object deliver(int biz, int cmd, byte[] data) {
@@ -245,6 +243,21 @@ public final class CgSessionImpl implements CgCommandLink.Listener {
         }
         if (biz == CgCommandTable.Biz.DEV.index) {
             return DevCommandParser.parse(cmd, data);
+        }
+        if (biz == CgCommandTable.Biz.OTA.index) {
+            return OtaCommandParser.parse(cmd, data);
+        }
+        if (biz == CgCommandTable.Biz.DEBUG.index) {
+            return DebugCommandParser.parse(cmd, data);
+        }
+        if (biz == CgCommandTable.Biz.CUSTOM.index) {
+            return CustomCommandParser.parse(cmd, data);
+        }
+        if (biz == CgCommandTable.Biz.CAMERA.index) {
+            return CameraCommandParser.parse(cmd, data);
+        }
+        if (biz == CgCommandTable.Biz.AI.index) {
+            return AiCommandParser.parse(cmd, data);
         }
         return null;
     }
@@ -265,7 +278,7 @@ public final class CgSessionImpl implements CgCommandLink.Listener {
             assembler.applyCharger(charger.state());
             return true;
         }
-        if (parsed instanceof CgDevModels.IntValue) {
+        if (parsed instanceof CgDevModels.IntValue || parsed instanceof CgDevModels.TextValue) {
             assembler.applyDevRead(cmd, parsed);
             return true;
         }
@@ -282,8 +295,6 @@ public final class CgSessionImpl implements CgCommandLink.Listener {
     private void resetSessionBuffers() {
         reassembler.reset();
         bigData.reset();
-        bigBiz = -1;
-        bigCmd = -1;
     }
 
     private CommandCallback noop() {

@@ -50,17 +50,16 @@ public class BfCodecTest {
     }
 
     @Test
-    public void u64QuirkDecodesSixBytes() {
+    public void u64DecodesEightBytes() {
         byte[] frame = BfCodec.encode(DevCommandCodec.timeSet(0x0102030405060708L));
         // no length field (dataType 4 is not variable)
         assertEquals(16, frame.length);
         assertEquals("4246CE12211221440102030405060708", hex(frame));
         BfDecoded d = BfCodec.decode(frame);
         assertEquals(BfFlags.DATA_TYPE_U64, d.dataType);
-        // legacy decode quirk: len reported and payload taken as 6 bytes even though 8 were written
-        assertEquals(6, d.len);
-        assertEquals(6, d.data.length);
-        assertArrayEquals(bytes(0x01, 0x02, 0x03, 0x04, 0x05, 0x06), d.data);
+        assertEquals(8, d.len);
+        assertEquals(8, d.data.length);
+        assertArrayEquals(bytes(0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08), d.data);
         assertEquals(BfFlags.REQ_TYPE_SETTER, d.reqType);
     }
 

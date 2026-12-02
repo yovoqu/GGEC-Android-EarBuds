@@ -70,7 +70,7 @@ public final class DevCommandCodec {
         return dev(12).build();
     }
 
-    public static BfFrame wearDetectionGet() {
+    public static BfFrame hallDetectionGet() {
         return dev(13).build();
     }
 
@@ -84,6 +84,22 @@ public final class DevCommandCodec {
 
     public static BfFrame autoPhotoGet() {
         return dev(16).build();
+    }
+
+    public static BfFrame occlusionDetectionGet() {
+        return dev(17).build();
+    }
+
+    public static BfFrame temperatureGet() {
+        return dev(18).build();
+    }
+
+    public static BfFrame hallStatusGet() {
+        return dev(19).build();
+    }
+
+    public static BfFrame deviceIdGet() {
+        return dev(20).build();
     }
 
     public static BfFrame factoryReset() {
@@ -130,7 +146,7 @@ public final class DevCommandCodec {
         return u8Setter(11, value);
     }
 
-    public static BfFrame wearDetectionSet(int value) {
+    public static BfFrame hallDetectionSet(int value) {
         return u8Setter(13, value);
     }
 
@@ -145,6 +161,14 @@ public final class DevCommandCodec {
 
     public static BfFrame autoPhotoSet(int value) {
         return u8Setter(16, value);
+    }
+
+    public static BfFrame occlusionDetectionSet(int value) {
+        return u8Setter(17, value);
+    }
+
+    public static BfFrame temperatureSet(int value) {
+        return u8Setter(18, value);
     }
 
     private static BfFrame u8Setter(int cmd, int value) {

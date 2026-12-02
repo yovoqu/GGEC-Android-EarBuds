@@ -75,9 +75,9 @@ public final class CgCommandQueue {
         }
     }
 
-    /** Feed an inbound normal-response frame; returns true if it matched the in-flight command. */
-    public synchronized boolean onInbound(int bizCmd, Object parsed) {
-        if (current == null || !current.matches(bizCmd)) {
+    /** Feed an inbound ACK frame; returns true if it matched the in-flight command by bizCmd and sid. */
+    public synchronized boolean onInbound(int bizCmd, int sid, Object parsed) {
+        if (current == null || !current.matches(bizCmd, sid)) {
             return false;
         }
         CgCommand command = current;
@@ -86,9 +86,9 @@ public final class CgCommandQueue {
         return true;
     }
 
-    /** Feed an inbound NCK; returns true if it matched the in-flight command. */
-    public synchronized boolean onNck(int bizCmd, int errorCode) {
-        if (current == null || !current.matches(bizCmd)) {
+    /** Feed an inbound NCK; returns true if it matched the in-flight command by bizCmd and sid. */
+    public synchronized boolean onNck(int bizCmd, int sid, int errorCode) {
+        if (current == null || !current.matches(bizCmd, sid)) {
             return false;
         }
         CgCommand command = current;

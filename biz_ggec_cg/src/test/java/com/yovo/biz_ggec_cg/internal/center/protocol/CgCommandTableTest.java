@@ -11,13 +11,14 @@ public class CgCommandTableTest {
     @Test
     public void allEightBizGroupsAreRegistered() {
         assertTrue(CgCommandTable.exists(0, 0));  // BASE Version
-        assertTrue(CgCommandTable.exists(1, 16)); // DEV AutoPhoto
+        assertTrue(CgCommandTable.exists(1, 20)); // DEV DeviceId
         assertTrue(CgCommandTable.exists(2, 0));  // OTA CmdStart
-        assertTrue(CgCommandTable.exists(3, 3));  // WIFI HttpStart
-        assertTrue(CgCommandTable.exists(4, 6));  // DEBUG CleanLog
-        assertTrue(CgCommandTable.exists(5, 7));  // CUSTOM KeyGettings
-        assertTrue(CgCommandTable.exists(6, 8));  // CAMERA Photo
-        assertTrue(CgCommandTable.exists(7, 2));  // AI CmdNetwork
+        assertTrue(CgCommandTable.exists(3, 5));  // WIFI TransferStatus
+        assertTrue(CgCommandTable.exists(4, 11)); // DEBUG GetLogList
+        assertTrue(CgCommandTable.exists(5, 12)); // CUSTOM Reconnect
+        assertTrue(CgCommandTable.exists(6, 13)); // CAMERA AVStatus
+        assertFalse(CgCommandTable.exists(6, 14));
+        assertTrue(CgCommandTable.exists(7, 5));  // AI CmdAiSessionEnd
         assertFalse(CgCommandTable.exists(1, 31));
     }
 

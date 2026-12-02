@@ -19,12 +19,12 @@ public final class CgErrorCode {
                 return Category.PROTOCOL;
             case 24: case 25: case 26:
                 return Category.CAMERA;
-            case 27: case 28:
+            case 27: case 28: case 33:
                 return Category.FILE;
             case 29: case 30:
                 return Category.RECORD;
             case 8: case 9: case 10: case 11: case 12: case 14: case 15: case 16:
-            case 17: case 18: case 19: case 21: case 22: case 23:
+            case 17: case 18: case 19: case 21: case 22: case 23: case 31: case 32:
                 return Category.BUSINESS;
             default:
                 return Category.GENERIC;
@@ -64,6 +64,9 @@ public final class CgErrorCode {
             case 28: return "FILE_READ";
             case 29: return "RECORD_START";
             case 30: return "RECORD_STOP";
+            case 31: return "OTA_REFUSE";
+            case 32: return "BOND_UUID";
+            case 33: return "TRANSFER_IN_CALL";
             default: return "UNKNOWN_" + code;
         }
     }

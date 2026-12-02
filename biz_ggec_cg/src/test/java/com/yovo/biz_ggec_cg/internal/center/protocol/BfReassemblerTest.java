@@ -51,27 +51,37 @@ public class BfReassemblerTest {
     }
 
     @Test
-    public void bigDataAssemblesToTotalSize() {
+    public void bigDataAssemblesSegmentsInOrder() {
         BfBigDataAssembler a = new BfBigDataAssembler();
-        a.prepare(4, 8);
-        assertNull(a.feed(new byte[]{1, 2, 3, 4}));
-        byte[] full = a.feed(new byte[]{5, 6, 7, 8});
-        assertArrayEquals(new byte[]{1, 2, 3, 4, 5, 6, 7, 8}, full);
+        byte[] headerPayload = new byte[]{0x00, 0x04, 0x00, 0x00, 0x00, 0x07}; // segSize=4, totalSize=7
+        BfFrame headerFrame = BfFrame.build(6, 7).sid(0xC7).cmdType(BfFlags.CMD_TYPE_ACK)
+                .dataType(BfFlags.DATA_TYPE_BINARY).bigData(1).data(headerPayload).build();
+        assertNull(a.feedFrame(BfCodec.decode(BfCodec.encode(headerFrame))));
+        assertTrue(a.isActive());
+
+        BfFrame seg0 = BfFrame.build(6, 7).sid(0xC7).cmdType(BfFlags.CMD_TYPE_ACK)
+                .dataType(BfFlags.DATA_TYPE_BINARY).bigData(1)
+                .data(new byte[]{0x00, 0x00, 1, 2, 3, 4}).build();
+        assertNull(a.feedFrame(BfCodec.decode(BfCodec.encode(seg0))));
+
+        BfFrame seg1 = BfFrame.build(6, 7).sid(0xC7).cmdType(BfFlags.CMD_TYPE_ACK)
+                .dataType(BfFlags.DATA_TYPE_BINARY).bigData(1)
+                .data(new byte[]{0x00, 0x01, 5, 6, 7}).build();
+        byte[] full = a.feedFrame(BfCodec.decode(BfCodec.encode(seg1)));
+        assertArrayEquals(new byte[]{1, 2, 3, 4, 5, 6, 7}, full);
     }
 
     @Test
-    public void bigDataStripsTwelveByteHeader() {
+    public void bigDataRejectsOutOfOrderSegment() {
         BfBigDataAssembler a = new BfBigDataAssembler();
-        a.prepare(4, 8);
-        byte[] chunk1 = new byte[12 + 4];
-        chunk1[0] = 0x42;
-        chunk1[1] = 0x46;
-        chunk1[12] = 1;
-        chunk1[13] = 2;
-        chunk1[14] = 3;
-        chunk1[15] = 4;
-        assertNull(a.feed(chunk1));
-        byte[] full = a.feed(new byte[]{5, 6, 7, 8});
-        assertArrayEquals(new byte[]{1, 2, 3, 4, 5, 6, 7, 8}, full);
+        BfFrame headerFrame = BfFrame.build(6, 7).sid(0xC7).cmdType(BfFlags.CMD_TYPE_ACK)
+                .dataType(BfFlags.DATA_TYPE_BINARY).bigData(1)
+                .data(new byte[]{0x00, 0x04, 0x00, 0x00, 0x00, 0x07}).build();
+        a.feedFrame(BfCodec.decode(BfCodec.encode(headerFrame)));
+
+        BfFrame wrongSeg = BfFrame.build(6, 7).sid(0xC7).cmdType(BfFlags.CMD_TYPE_ACK)
+                .dataType(BfFlags.DATA_TYPE_BINARY).bigData(1)
+                .data(new byte[]{0x00, 0x01, 5, 6, 7}).build();
+        assertNull(a.feedFrame(BfCodec.decode(BfCodec.encode(wrongSeg))));
     }
 }

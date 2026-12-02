@@ -59,7 +59,11 @@ public final class CgCommand {
         return frame.bizCmd();
     }
 
-    public boolean matches(int inboundBizCmd) {
-        return frame.bizCmd() == inboundBizCmd;
+    public int sid() {
+        return frame.sid();
+    }
+
+    public boolean matches(int inboundBizCmd, int inboundSid) {
+        return frame.bizCmd() == inboundBizCmd && frame.sid() == inboundSid;
     }
 }

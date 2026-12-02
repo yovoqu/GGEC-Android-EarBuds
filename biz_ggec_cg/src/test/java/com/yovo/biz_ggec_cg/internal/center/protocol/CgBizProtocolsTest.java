@@ -1,0 +1,147 @@
+package com.yovo.biz_ggec_cg.internal.center.protocol;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import com.yovo.biz_ggec_cg.internal.center.protocol.aicmd.AiCommandCodec;
+import com.yovo.biz_ggec_cg.internal.center.protocol.aicmd.AiCommandParser;
+import com.yovo.biz_ggec_cg.internal.center.protocol.cameracmd.CameraCommandCodec;
+import com.yovo.biz_ggec_cg.internal.center.protocol.cameracmd.CameraCommandParser;
+import com.yovo.biz_ggec_cg.internal.center.protocol.customcmd.CustomCommandCodec;
+import com.yovo.biz_ggec_cg.internal.center.protocol.customcmd.CustomCommandParser;
+import com.yovo.biz_ggec_cg.internal.center.protocol.debugcmd.DebugCommandCodec;
+import com.yovo.biz_ggec_cg.internal.center.protocol.debugcmd.DebugCommandParser;
+import com.yovo.biz_ggec_cg.internal.center.protocol.model.CgAiModels;
+import com.yovo.biz_ggec_cg.internal.center.protocol.model.CgCameraModels;
+import com.yovo.biz_ggec_cg.internal.center.protocol.model.CgCustomModels;
+import com.yovo.biz_ggec_cg.internal.center.protocol.model.CgDebugModels;
+import com.yovo.biz_ggec_cg.internal.center.protocol.model.CgOtaModels;
+import com.yovo.biz_ggec_cg.internal.center.protocol.otacmd.OtaCommandCodec;
+import com.yovo.biz_ggec_cg.internal.center.protocol.otacmd.OtaCommandParser;
+
+import org.junit.Test;
+
+import java.nio.charset.StandardCharsets;
+
+public class CgBizProtocolsTest {
+
+    private static byte[] utf8(String s) {
+        return s.getBytes(StandardCharsets.UTF_8);
+    }
+
+    @Test
+    public void customCodecAndParserRoundTrip() {
+        BfDecoded start = BfCodec.decode(BfCodec.encode(CustomCommandCodec.recordStart()));
+        assertEquals(5, start.biz());
+        assertEquals(0, start.cmd());
+
+        BfDecoded getAudio = BfCodec.decode(BfCodec.encode(CustomCommandCodec.getAudio("rec_1.opus")));
+        assertEquals(4, getAudio.cmd());
+        assertEquals("rec_1.opus", new String(getAudio.data, StandardCharsets.UTF_8));
+
+        CgCustomModels.AudioFile stopped = (CgCustomModels.AudioFile) CustomCommandParser.parse(1,
+                utf8("{\"filename\":\"a.wav\",\"size\":\"123\",\"duration\":12.5,\"url\":\"/audio/a.wav\"}"));
+        assertEquals("a.wav", stopped.filename());
+        assertEquals(12.5, stopped.duration(), 0.001);
+
+        CgCustomModels.RecordStatus status = (CgCustomModels.RecordStatus) CustomCommandParser.parse(2,
+                utf8("{\"status\":1,\"duration\":45.0,\"filename\":\"record_1.wav\"}"));
+        assertEquals(1, status.status());
+        assertEquals("record_1.wav", status.filename());
+
+        CgCustomModels.Count count = (CgCustomModels.Count) CustomCommandParser.parse(11,
+                new byte[]{0x00, 0x00, 0x00, 0x07});
+        assertEquals(7L, count.count());
+    }
+
+    @Test
+    public void aiCodecAndParserRoundTrip() {
+        BfDecoded net = BfCodec.decode(BfCodec.encode(AiCommandCodec.network(true)));
+        assertEquals(7, net.biz());
+        assertEquals(2, net.cmd());
+        assertEquals(BfFlags.CMD_TYPE_IND, net.cmdType);
+        assertEquals(0x31, net.flag); // spec §3.8.4: flag = 0x31
+
+        CgAiModels.NetworkState netState = (CgAiModels.NetworkState) AiCommandParser.parse(2, new byte[]{1});
+        assertTrue(netState.online());
+
+        BfDecoded enableSet = BfCodec.decode(BfCodec.encode(AiCommandCodec.aiEnableSet(false)));
+        assertEquals(BfFlags.REQ_TYPE_SETTER, enableSet.reqType);
+        CgAiModels.AiEnabled aiEnabled = (CgAiModels.AiEnabled) AiCommandParser.parse(4, new byte[]{0});
+        assertFalse(aiEnabled.enabled());
+
+        CgAiModels.TextEvent reqText = (CgAiModels.TextEvent) AiCommandParser.parse(0, utf8("hello"));
+        assertEquals("hello", reqText.text());
+    }
+
+    @Test
+    public void cameraCodecAndParserRoundTrip() {
+        BfDecoded videoParams = BfCodec.decode(BfCodec.encode(CameraCommandCodec.videoParamsSet(1200)));
+        assertEquals(6, videoParams.biz());
+        assertEquals(1, videoParams.cmd());
+        assertEquals("{\"duration\":1200}", new String(videoParams.data, StandardCharsets.UTF_8));
+
+        CgCameraModels.VideoParams parsedVp = (CgCameraModels.VideoParams) CameraCommandParser.parse(1,
+                utf8("{\"duration\":300}"));
+        assertEquals(300, parsedVp.duration());
+
+        CgCameraModels.SnapParams sp = (CgCameraModels.SnapParams) CameraCommandParser.parse(0,
+                utf8("{\"width\":1920,\"height\":1080,\"live_photo\":1,\"hdr\":0}"));
+        assertEquals(1920, sp.width());
+        assertEquals(1, sp.livePhoto());
+
+        BfDecoded avSet = BfCodec.decode(BfCodec.encode(CameraCommandCodec.avParamsSet(32, 0.5)));
+        assertEquals(11, avSet.cmd());
+        assertEquals("{\"audio_rate\":32,\"video_fps\":0.5}", new String(avSet.data, StandardCharsets.UTF_8));
+
+        CgCameraModels.AvParams avParams = (CgCameraModels.AvParams) CameraCommandParser.parse(11,
+                utf8("{\"audio_rate\":64,\"video_fps\":1.0}"));
+        assertEquals(64, avParams.audioRate());
+        assertEquals(1.0, avParams.videoFps(), 0.001);
+
+        BfDecoded avStart = BfCodec.decode(BfCodec.encode(CameraCommandCodec.avStart()));
+        assertEquals(12, avStart.cmd());
+
+        CgCameraModels.AvStatus avStatus = (CgCameraModels.AvStatus) CameraCommandParser.parse(13,
+                utf8("{\"status\":2,\"av_type\":0,\"duration\":18}"));
+        assertEquals(2, avStatus.status());
+        assertEquals(0, avStatus.avType());
+        assertEquals(18, avStatus.duration());
+    }
+
+    @Test
+    public void debugCodecAndParserRoundTrip() {
+        BfDecoded dumpStart = BfCodec.decode(BfCodec.encode(DebugCommandCodec.micDumpStart("/dump/1.dat", 9)));
+        assertEquals(4, dumpStart.biz());
+        assertEquals(0, dumpStart.cmd());
+        assertEquals("{\"filename\":\"/dump/1.dat\",\"mode\":9}",
+                new String(dumpStart.data, StandardCharsets.UTF_8));
+
+        CgDebugModels.EmmcLogState logState = (CgDebugModels.EmmcLogState) DebugCommandParser.parse(5, new byte[]{1});
+        assertTrue(logState.enabled());
+
+        CgDebugModels.BinaryPayload logBytes = (CgDebugModels.BinaryPayload) DebugCommandParser.parse(7,
+                new byte[]{0x01, 0x02});
+        assertArrayEquals(new byte[]{0x01, 0x02}, logBytes.data());
+    }
+
+    @Test
+    public void otaCodecAndParserRoundTrip() {
+        BfDecoded fileStop = BfCodec.decode(BfCodec.encode(OtaCommandCodec.fileStop(0x12345678L)));
+        assertEquals(2, fileStop.biz());
+        assertEquals(5, fileStop.cmd());
+        assertEquals(BfFlags.DATA_TYPE_U32, fileStop.dataType);
+        assertArrayEquals(new byte[]{0x12, 0x34, 0x56, 0x78}, fileStop.data);
+
+        CgOtaModels.IspStatus isp = (CgOtaModels.IspStatus) OtaCommandParser.parse(6,
+                utf8("{\"file\":\"bsp.bin\",\"progress\":55}"));
+        assertEquals("bsp.bin", isp.file());
+        assertEquals(55, isp.progress());
+
+        CgOtaModels.BesStatus besErr = (CgOtaModels.BesStatus) OtaCommandParser.parse(7,
+                new byte[]{(byte) 0xFF});
+        assertEquals(-1, besErr.status());
+    }
+}

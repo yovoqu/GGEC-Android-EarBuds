@@ -3,12 +3,11 @@ package com.yovo.biz_ggec_cg.internal.center.protocol;
 import java.io.ByteArrayOutputStream;
 
 /**
- * BF frame encoder + decoder. Strict 1:1 with the legacy
- * G01ProtocolPackUtils.packData / G01ProtocolDetailHelper detail parsing, including quirks:
+ * BF frame encoder + decoder per CG01 protocol spec v1.51 §2.1:
  * <ul>
- *   <li>data type U64 (4) is decoded as a 6-byte payload (legacy dataLength = 6);</li>
- *   <li>checksum is the signed-byte sum of bytes[3..] compared against byte[2];</li>
- *   <li>the length field exists only when dataType &gt; 4 and payload is non-empty.</li>
+ *   <li>fixed types (0..4): NONE(0B), U8(1B), U16(2B), U32(4B), U64(8B), no length field;</li>
+ *   <li>variable types (5..7): BINARY, PLAIN_TEXT, JSON always carry a 2-byte big-endian length;</li>
+ *   <li>checksum is the low 8 bits of the sum of bytes[3..] (signed/unsigned mod 256).</li>
  * </ul>
  */
 public final class BfCodec {
@@ -27,7 +26,7 @@ public final class BfCodec {
         out.write(f.bizCmd() & 0xFF);
         out.write(f.flag() & 0xFF);
         byte[] data = f.data();
-        if (data.length > 0 && BfFlags.isVariableLength(f.dataType())) {
+        if (BfFlags.isVariableLength(f.dataType())) {
             out.write((data.length >>> 8) & 0xFF);
             out.write(data.length & 0xFF);
         }
@@ -37,7 +36,7 @@ public final class BfCodec {
         return out.toByteArray();
     }
 
-    /** Legacy calCs: ver, sid, bizVer, bizCmd, flag, [len], data. */
+    /** Checksum over ver, sid, bizVer, bizCmd, flag, [len], data. */
     public static int checksum(BfFrame f) {
         byte[] data = f.data();
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
@@ -46,7 +45,7 @@ public final class BfCodec {
         buf.write(f.bizVer() & 0xFF);
         buf.write(f.bizCmd() & 0xFF);
         buf.write(f.flag() & 0xFF);
-        if (data.length > 0 && BfFlags.isVariableLength(f.dataType())) {
+        if (BfFlags.isVariableLength(f.dataType())) {
             buf.write((data.length >>> 8) & 0xFF);
             buf.write(data.length & 0xFF);
         }
@@ -72,7 +71,7 @@ public final class BfCodec {
         return 10 + len;
     }
 
-    /** Legacy mapping (quirk preserved: U64 -> 6). */
+    /** Fixed payload byte length per spec §2.1 (U64 = 8 bytes). */
     public static int fixedDataLength(int dataType) {
         switch (dataType) {
             case BfFlags.DATA_TYPE_NONE:
@@ -84,7 +83,7 @@ public final class BfCodec {
             case BfFlags.DATA_TYPE_U32:
                 return 4;
             case BfFlags.DATA_TYPE_U64:
-                return 6;
+                return 8;
             default:
                 return 0;
         }
@@ -128,24 +127,19 @@ public final class BfCodec {
             return BfDecoded.of(headOk, csOk, complete, ver, sid, bizVer, bizCmd, flag, dataLength,
                     variable, true, false, errorCode, 0, 0, null, bytes.length);
         }
-        if (bigData) {
-            if (bytes.length < dataStart + 6) {
-                return BfDecoded.of(headOk, csOk, complete, ver, sid, bizVer, bizCmd, flag, dataLength,
-                        variable, false, true, 0, 0, 0, null, bytes.length);
-            }
-            int segSize = ((bytes[dataStart] & 0xFF) << 8) | (bytes[dataStart + 1] & 0xFF);
-            int totalSize = ((bytes[dataStart + 2] & 0xFF) << 24) | ((bytes[dataStart + 3] & 0xFF) << 16)
-                    | ((bytes[dataStart + 4] & 0xFF) << 8) | (bytes[dataStart + 5] & 0xFF);
-            return BfDecoded.of(headOk, csOk, complete, ver, sid, bizVer, bizCmd, flag, dataLength,
-                    variable, false, true, 0, segSize, totalSize, null, bytes.length);
-        }
-
         byte[] data = null;
         if (dataLength > 0 && complete) {
             data = new byte[dataLength];
             System.arraycopy(bytes, dataStart, data, 0, dataLength);
         }
+        int segSize = 0;
+        int totalSize = 0;
+        if (bigData && data != null && data.length >= 6) {
+            segSize = ((data[0] & 0xFF) << 8) | (data[1] & 0xFF);
+            totalSize = ((data[2] & 0xFF) << 24) | ((data[3] & 0xFF) << 16)
+                    | ((data[4] & 0xFF) << 8) | (data[5] & 0xFF);
+        }
         return BfDecoded.of(headOk, csOk, complete, ver, sid, bizVer, bizCmd, flag, dataLength,
-                variable, false, false, 0, 0, 0, data, bytes.length);
+                variable, false, bigData, 0, segSize, totalSize, data, bytes.length);
     }
 }

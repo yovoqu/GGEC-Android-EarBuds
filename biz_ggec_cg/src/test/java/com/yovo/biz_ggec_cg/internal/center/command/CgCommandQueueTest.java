@@ -91,7 +91,8 @@ public class CgCommandQueueTest {
         queue.enqueue(new CgCommand(DevCommandCodec.info(), h));
         assertEquals(1, transport.sent.size());
         assertEquals(1, queue.pendingCount());
-        assertTrue(queue.onInbound(0x20, "PARSED"));
+        assertFalse(queue.onInbound(0x20, 0x21, "WRONG_SID"));
+        assertTrue(queue.onInbound(0x20, 0x20, "PARSED"));
         assertEquals(1, h.calls);
         assertEquals(ResultCode.SUCCESS, h.code);
         assertEquals("PARSED", h.data);
@@ -130,7 +131,7 @@ public class CgCommandQueueTest {
         queue.setReady(true);
         Holder h = new Holder();
         queue.enqueue(new CgCommand(DevCommandCodec.info(), h));
-        assertFalse(queue.onInbound(0x21, "OTHER"));
+        assertFalse(queue.onInbound(0x21, 0x21, "OTHER"));
         assertEquals(0, h.calls);
         assertEquals(1, queue.pendingCount());
     }
@@ -157,7 +158,7 @@ public class CgCommandQueueTest {
         queue.setReady(true);
         Holder h = new Holder();
         queue.enqueue(new CgCommand(DevCommandCodec.info(), h));
-        assertTrue(queue.onNck(0x20, 11));
+        assertTrue(queue.onNck(0x20, 0x20, 11));
         assertEquals(1, h.calls);
         assertEquals(ResultCode.FAILED, h.code);
     }

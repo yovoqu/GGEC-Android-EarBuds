@@ -61,10 +61,14 @@ public final class CgCommandTable {
         put(m, Biz.DEV, 10, "StandbyTime");
         put(m, Biz.DEV, 11, "PrivacyMode");
         put(m, Biz.DEV, 12, "Storage");
-        put(m, Biz.DEV, 13, "WearDetection");
+        put(m, Biz.DEV, 13, "HallDetection");
         put(m, Biz.DEV, 14, "BluetoothName");
         put(m, Biz.DEV, 15, "IndicatorLight");
         put(m, Biz.DEV, 16, "AutoPhoto");
+        put(m, Biz.DEV, 17, "OcclusionDetection");
+        put(m, Biz.DEV, 18, "Temperature");
+        put(m, Biz.DEV, 19, "HallStatus");
+        put(m, Biz.DEV, 20, "DeviceId");
         // OTA (2)
         put(m, Biz.OTA, 0, "CmdStart");
         put(m, Biz.OTA, 1, "Stop");
@@ -81,6 +85,7 @@ public final class CgCommandTable {
         put(m, Biz.WIFI, 2, "Stop");
         put(m, Biz.WIFI, 3, "HttpStart");
         put(m, Biz.WIFI, 4, "HttpStop");
+        put(m, Biz.WIFI, 5, "TransferStatus");
         // DEBUG (4)
         put(m, Biz.DEBUG, 0, "MicDumpStart");
         put(m, Biz.DEBUG, 1, "MicDumpStop");
@@ -89,6 +94,11 @@ public final class CgCommandTable {
         put(m, Biz.DEBUG, 4, "FormatEmmc");
         put(m, Biz.DEBUG, 5, "EmmcLog");
         put(m, Biz.DEBUG, 6, "CleanLog");
+        put(m, Biz.DEBUG, 7, "TransferLog");
+        put(m, Biz.DEBUG, 8, "UplinkAlgo");
+        put(m, Biz.DEBUG, 9, "DownlinkAlgo");
+        put(m, Biz.DEBUG, 10, "ProductionTest");
+        put(m, Biz.DEBUG, 11, "GetLogList");
         // CUSTOM (5)
         put(m, Biz.CUSTOM, 0, "RecordStart");
         put(m, Biz.CUSTOM, 1, "RecordStop");
@@ -98,6 +108,11 @@ public final class CgCommandTable {
         put(m, Biz.CUSTOM, 5, "AudioFileDelete");
         put(m, Biz.CUSTOM, 6, "KeySettings");
         put(m, Biz.CUSTOM, 7, "KeyGettings");
+        put(m, Biz.CUSTOM, 8, "TranslationState");
+        put(m, Biz.CUSTOM, 9, "MusicControl");
+        put(m, Biz.CUSTOM, 10, "CancelTrans");
+        put(m, Biz.CUSTOM, 11, "GetAudioCount");
+        put(m, Biz.CUSTOM, 12, "Reconnect");
         // CAMERA (6)
         put(m, Biz.CAMERA, 0, "SnapParams");
         put(m, Biz.CAMERA, 1, "VideoParams");
@@ -110,10 +125,16 @@ public final class CgCommandTable {
         put(m, Biz.CAMERA, 8, "Photo");
         put(m, Biz.CAMERA, 9, "FileDelete");
         put(m, Biz.CAMERA, 10, "Empty");
+        put(m, Biz.CAMERA, 11, "AVParams");
+        put(m, Biz.CAMERA, 12, "AVStart");
+        put(m, Biz.CAMERA, 13, "AVStatus");
         // AI (7)
         put(m, Biz.AI, 0, "CmdRequest");
         put(m, Biz.AI, 1, "CmdResponse");
         put(m, Biz.AI, 2, "CmdNetwork");
+        put(m, Biz.AI, 3, "CmdTimeoutSeconds");
+        put(m, Biz.AI, 4, "CmdAiEnable");
+        put(m, Biz.AI, 5, "CmdAiSessionEnd");
         return Collections.unmodifiableMap(m);
     }
 

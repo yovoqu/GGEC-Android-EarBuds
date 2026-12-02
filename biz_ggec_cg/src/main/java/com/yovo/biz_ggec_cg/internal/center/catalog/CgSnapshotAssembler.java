@@ -62,13 +62,24 @@ public final class CgSnapshotAssembler {
         if (parsed instanceof CgDevModels.IntValue intVal && intVal.value() >= 0) {
             int raw = intVal.value();
             switch (cmd) {
+                case 2 -> values.put(Capability.BACKLIGHT, new Value.Level(raw));
+                case 3 -> values.put(Capability.LANGUAGE,
+                        new Value.Choice(CgCapabilityMap.optionIdOf(Capability.LANGUAGE, raw)));
+                case 7 -> values.put(Capability.PROMPT_VOLUME, new Value.Level(raw));
+                case 8 -> values.put(Capability.EQ_MODE,
+                        new Value.Choice(CgCapabilityMap.optionIdOf(Capability.EQ_MODE, raw)));
                 case 9 -> values.put(Capability.GAME_MODE, new Value.Toggle(raw != 0));
+                case 10 -> values.put(Capability.STANDBY_TIME, new Value.Level(raw));
                 case 11 -> values.put(Capability.PRIVACY_MODE,
                         new Value.Choice(CgCapabilityMap.optionIdOf(Capability.PRIVACY_MODE, raw)));
                 case 13 -> values.put(Capability.WEAR_DETECT, new Value.Toggle(raw != 0));
+                case 15 -> values.put(Capability.INDICATOR_LIGHT,
+                        new Value.Choice(CgCapabilityMap.optionIdOf(Capability.INDICATOR_LIGHT, raw)));
                 case 16 -> values.put(Capability.AUTO_PHOTO, new Value.Toggle(raw != 0));
                 default -> { }
             }
+        } else if (parsed instanceof CgDevModels.TextValue textVal && cmd == 14) {
+            values.put(Capability.BLUETOOTH_NAME, new Value.Text(textVal.value()));
         }
     }
 
