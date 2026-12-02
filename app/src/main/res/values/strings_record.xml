@@ -21,6 +21,11 @@
     <string name="record_state_ready">播放中</string>
     <string name="record_state_rtsp">RTSP 预览中</string>
     <string name="record_rtsp_unsupported_capture">RTSP 预览模式下暂不支持录制</string>
+    <string name="record_rtsp_test">RTSP 测试</string>
+    <string name="record_rtsp_dialog_title">输入 RTSP 码流地址</string>
+    <string name="record_rtsp_dialog_hint">rtsp://192.168.1.100:554/stream</string>
+    <string name="record_rtsp_play">播放</string>
+    <string name="record_rtsp_cancel">取消</string>
     <string name="record_state_disconnected">已断开</string>
     <string name="record_codec_h264">H.264</string>
     <string name="record_codec_h265">H.265</string>

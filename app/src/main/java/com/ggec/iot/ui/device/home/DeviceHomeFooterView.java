@@ -30,7 +30,8 @@ final class DeviceHomeFooterView {
     static View create(@NonNull Context context,
                        @NonNull DeviceTheme theme,
                        @NonNull YoComponents components,
-                       @NonNull Runnable onCheckUpdate) {
+                       @NonNull Runnable onCheckUpdate,
+                       @NonNull Runnable onOpenRtspTest) {
         LinearLayout container = new LinearLayout(context);
         container.setOrientation(LinearLayout.VERTICAL);
         container.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -45,6 +46,10 @@ final class DeviceHomeFooterView {
         versionText.setText(context.getString(R.string.device_home_app_version, resolveVersionName(context)));
         container.addView(versionText, DeviceLayouts.matchWrap());
 
+        LinearLayout actionRow = new LinearLayout(context);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        actionRow.setGravity(Gravity.CENTER);
+
         YoButton checkUpdateButton = YoButton.create(context)
                 .setText(context.getString(R.string.device_home_check_update))
                 .setStyle(YoButton.Style.TEXT)
@@ -52,11 +57,25 @@ final class DeviceHomeFooterView {
                 .setOnClickListener(v -> onCheckUpdate.run())
                 .build();
         components.own(checkUpdateButton::destroy);
+        actionRow.addView(checkUpdateButton.getView(), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(
+        YoButton rtspTestButton = YoButton.create(context)
+                .setText(context.getString(R.string.device_home_rtsp_test))
+                .setStyle(YoButton.Style.TEXT)
+                .setSize(YoButton.Size.SMALL)
+                .setOnClickListener(v -> onOpenRtspTest.run())
+                .build();
+        components.own(rtspTestButton::destroy);
+        LinearLayout.LayoutParams rtspParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        buttonParams.topMargin = theme.dp(DeviceTheme.SPACE_XS);
-        container.addView(checkUpdateButton.getView(), buttonParams);
+        rtspParams.setMarginStart(theme.dp(DeviceTheme.SPACE_M));
+        actionRow.addView(rtspTestButton.getView(), rtspParams);
+
+        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowParams.topMargin = theme.dp(DeviceTheme.SPACE_XS);
+        container.addView(actionRow, rowParams);
 
         return container;
     }

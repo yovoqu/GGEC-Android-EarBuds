@@ -45,7 +45,6 @@ import com.ggec.iot.wiring.device.DeviceEndpoint;
 import com.ggec.iot.wiring.device.DeviceEndpoints;
 import com.ggec.iot.wiring.device.DeviceGateway;
 import com.ggec.iot.wiring.device.HsDeviceEndpoint;
-import com.ggec.iot.wiring.device.CgDeviceEndpoint;
 import com.ggec.iot.wiring.device.RecordDeviceEndpoint;
 import com.ggec.iot.wiring.device.WyDeviceEndpoint;
 
@@ -97,7 +96,6 @@ public final class DeviceGraph {
         this.appContext = app;
         this.endpoints = new DeviceEndpoints(List.<DeviceEndpoint>of(
                 new HsDeviceEndpoint(app),
-                new CgDeviceEndpoint(app),
                 new WyDeviceEndpoint(app),
                 new RecordDeviceEndpoint(app)));
         this.gateway = new DeviceGateway(endpoints);

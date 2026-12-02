@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModelProvider;
 import com.ggec.iot.R;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
 import com.ggec.iot.domain.shell.ShellDestination;
+import com.ggec.iot.record.ui.RecordMainActivity;
 import com.ggec.iot.ui.ai.chat.AiChatActivity;
 import com.ggec.iot.ui.ai.chat.AiChatPage;
 import com.ggec.iot.ui.ai.chat.AiChatViewModel;
@@ -213,6 +214,11 @@ final class ShellScreen {
         public void onCheckAppUpdate() {
             // 设备首页底部的「检查更新」入口：交回外壳监听，由宿主驱动更新会话。
             listener.onCheckAppUpdate();
+        }
+
+        @Override
+        public void onOpenRtspTest() {
+            activity.startActivity(RecordMainActivity.intent(activity));
         }
 
     }

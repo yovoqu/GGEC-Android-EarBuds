@@ -70,7 +70,6 @@ dependencies {
     implementation project(':lib_ai')
     implementation project(':biz_appupdate')
     implementation project(':biz_ggec_hs')
-    implementation project(':biz_ggec_cg')
     implementation project(':biz_ggec_wy')
     implementation project(':biz_ggec_record')
 

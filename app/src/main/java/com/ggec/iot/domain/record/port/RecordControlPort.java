@@ -24,6 +24,8 @@ public interface RecordControlPort {
     /** @param surface 不透明 Android Surface 句柄，传 null 表示停止视频输出。 */
     void setVideoSurface(Object surface);
 
+    void startRtspPreview(String rtspUrl);
+
     void startRecording();
 
     void stopRecording();

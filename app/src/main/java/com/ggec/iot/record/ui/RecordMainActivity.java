@@ -10,10 +10,12 @@ import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
+import android.widget.EditText;
 import android.widget.ListView;
 import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -77,6 +79,8 @@ public final class RecordMainActivity extends AppCompatActivity {
     private Surface videoSurface;
     @NonNull
     private RecordPreviewMode previewMode = RecordPreviewMode.BLE_AV;
+    @NonNull
+    private String lastRtspUrl = "rtsp://";
 
     @NonNull
     public static Intent intent(@NonNull Context context) {
@@ -142,8 +146,11 @@ public final class RecordMainActivity extends AppCompatActivity {
         findViewById(R.id.record_disconnect).setOnClickListener(v -> {
             stopScan();
             control.disconnect();
+            previewMode = RecordPreviewMode.BLE_AV;
+            applyPreviewModeUi();
             videoPlaceholder.setVisibility(View.VISIBLE);
         });
+        findViewById(R.id.record_rtsp_test).setOnClickListener(v -> showRtspInputDialog());
         codecH264.setOnClickListener(v -> selectCodec(RecordVideoCodec.H264));
         codecH265.setOnClickListener(v -> selectCodec(RecordVideoCodec.H265));
         muteButton.setOnClickListener(v -> {
@@ -264,6 +271,7 @@ public final class RecordMainActivity extends AppCompatActivity {
                 previewMode = mode;
                 if (mode == RecordPreviewMode.RTSP) {
                     statusView.setText(R.string.record_state_rtsp);
+                    videoPlaceholder.setVisibility(View.GONE);
                 }
                 applyPreviewModeUi();
             }
@@ -305,6 +313,35 @@ public final class RecordMainActivity extends AppCompatActivity {
         captureButton.setVisibility(captureVisibility);
         codecH264.setVisibility(captureVisibility);
         codecH265.setVisibility(captureVisibility);
+    }
+
+    private void showRtspInputDialog() {
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setHint(R.string.record_rtsp_dialog_hint);
+        input.setText(lastRtspUrl);
+        input.setSelection(input.getText().length());
+        int padH = Math.round(20f * getResources().getDisplayMetrics().density);
+        int padV = Math.round(12f * getResources().getDisplayMetrics().density);
+        android.widget.FrameLayout box = new android.widget.FrameLayout(this);
+        box.setPadding(padH, padV, padH, 0);
+        box.addView(input, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.record_rtsp_dialog_title)
+                .setView(box)
+                .setPositiveButton(R.string.record_rtsp_play, (dialog, which) -> {
+                    String url = input.getText().toString().trim();
+                    if (url.isEmpty()) {
+                        return;
+                    }
+                    lastRtspUrl = url;
+                    stopScan();
+                    control.startRtspPreview(url);
+                })
+                .setNegativeButton(R.string.record_rtsp_cancel, null)
+                .show();
     }
 
     @NonNull

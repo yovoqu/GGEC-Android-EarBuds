@@ -145,6 +145,11 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
     }
 
     @Override
+    public void startRtspPreview(String rtspUrl) {
+        client.startRtspPreview(rtspUrl);
+    }
+
+    @Override
     public void startRecording() {
         client.startRecording();
     }

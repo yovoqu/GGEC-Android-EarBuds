@@ -44,6 +44,8 @@ public final class DeviceHomePage {
         void onQuickToggle(@NonNull String capabilityId, boolean enabled);
 
         void onCheckAppUpdate();
+
+        void onOpenRtspTest();
     }
 
     private final AppCompatActivity activity;
@@ -93,7 +95,7 @@ public final class DeviceHomePage {
 
         sections = new DeviceHomeSectionsView(activity, theme, listener);
         contentFooter = DeviceHomeFooterView.create(activity, theme, components,
-                listener::onCheckAppUpdate);
+                listener::onCheckAppUpdate, listener::onOpenRtspTest);
 
         emptyBox = new LinearLayout(activity);
         emptyBox.setOrientation(LinearLayout.VERTICAL);
@@ -111,7 +113,7 @@ public final class DeviceHomePage {
         emptyBox.addView(new Space(activity), new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         emptyBox.addView(DeviceHomeFooterView.create(activity, theme, components,
-                listener::onCheckAppUpdate), DeviceLayouts.matchWrap());
+                listener::onCheckAppUpdate, listener::onOpenRtspTest), DeviceLayouts.matchWrap());
         emptyBox.setVisibility(View.GONE);
         host.addView(emptyBox, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
