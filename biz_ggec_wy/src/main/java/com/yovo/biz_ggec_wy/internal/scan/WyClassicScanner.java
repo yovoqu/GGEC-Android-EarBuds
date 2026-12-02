@@ -8,6 +8,7 @@ import androidx.annotation.Nullable;
 
 import com.yovo.biz_ggec_wy.api.WyControl;
 import com.yovo.biz_ggec_wy.api.WyScan;
+import com.yovo.biz_ggec_wy.internal.center.port.WyBleScanPort;
 import com.yovo.biz_ggec_wy.internal.center.port.WyClassicRadioPort;
 import com.yovo.biz_ggec_wy.provider.lib_common.log.WyLog;
 
@@ -16,18 +17,21 @@ import java.util.Locale;
 import java.util.Objects;
 
 /**
- * 经典蓝牙扫描器：按 {@code WY01} 前缀过滤设备，维护附近设备表并派发视图与事件。
+ * WY 设备扫描器：通过 BLE 广播名称 {@code GGEC CES} 发现设备（型号归属 {@code WY01}），
+ * 维护附近设备表并派发视图与事件。
  */
 public final class WyClassicScanner {
 
     private static final String TAG = "WyClassicScanner";
-    public static final String DEVICE_PREFIX = "WY01";
+    public static final String MODEL_WY01 = "WY01";
+    public static final String BLE_NAME_PREFIX = "GGEC CES";
 
     public interface MainDispatcher {
         void post(@NonNull Runnable r);
     }
 
     private final WyClassicRadioPort radio;
+    private final WyBleScanPort bleScan;
     private final MainDispatcher mainDispatcher;
     private final WyScanSession scanSession = new WyScanSession();
     private final WyNearbyRegistry registry = new WyNearbyRegistry();
@@ -37,13 +41,16 @@ public final class WyClassicScanner {
     private volatile WyScan.Rule currentRule = WyScan.Rule.none();
     private volatile long lastFrameAtMillis;
 
-    public WyClassicScanner(@NonNull WyClassicRadioPort radio) {
-        this(radio, createDefaultDispatcher());
+    public WyClassicScanner(@NonNull WyClassicRadioPort radio,
+                            @NonNull WyBleScanPort bleScan) {
+        this(radio, bleScan, createDefaultDispatcher());
     }
 
     public WyClassicScanner(@NonNull WyClassicRadioPort radio,
+                            @NonNull WyBleScanPort bleScan,
                             @NonNull MainDispatcher mainDispatcher) {
         this.radio = Objects.requireNonNull(radio, "radio");
+        this.bleScan = Objects.requireNonNull(bleScan, "bleScan");
         this.mainDispatcher = Objects.requireNonNull(mainDispatcher, "mainDispatcher");
     }
 
@@ -65,24 +72,22 @@ public final class WyClassicScanner {
         this.currentListener = listener;
         registry.clear();
         long generation = scanSession.begin();
-        WyLog.i(TAG, "启动经典蓝牙扫描，generation=" + generation);
+        WyLog.i(TAG, "启动 WY BLE 扫描 (GGEC CES)，generation=" + generation);
 
-        // 仅在当前规则接受 WY01 机型时，才上报系统已配对设备（属于 SPP 协议）
         reportBondedDevices(generation);
 
-        radio.startDiscovery(new WyClassicRadioPort.DiscoveryListener() {
+        bleScan.start(new WyBleScanPort.Listener() {
             @Override
-            public void onDeviceDiscovered(@NonNull String name, @NonNull String address,
-                                           int rssi, long timestampMillis) {
+            public void onDeviceFound(@NonNull String name, @NonNull String address,
+                                      int rssi, long timestampMillis) {
                 if (!scanSession.isCurrent(generation)) {
                     return;
                 }
-                // 过滤设备：前缀为 WY01（忽略大小写），不以 WY01 开头的设备被忽略
-                if (name == null || !name.trim().toUpperCase(Locale.US).startsWith(DEVICE_PREFIX)) {
+                if (!matchesBleName(name)) {
                     return;
                 }
                 lastFrameAtMillis = timestampMillis;
-                registry.update(DEVICE_PREFIX, address, name.trim(), rssi, timestampMillis);
+                registry.update(MODEL_WY01, address, name.trim(), rssi, timestampMillis);
                 List<WyScan.Found> foundList = view().devices();
                 mainDispatcher.post(() -> {
                     WyScan.Listener l = currentListener;
@@ -93,7 +98,7 @@ public final class WyClassicScanner {
             }
 
             @Override
-            public void onDiscoveryFinished() {
+            public void onScanStopped() {
                 if (scanSession.end(generation)) {
                     WyLog.i(TAG, "扫描完成，generation=" + generation);
                     mainDispatcher.post(() -> {
@@ -106,7 +111,7 @@ public final class WyClassicScanner {
             }
 
             @Override
-            public void onDiscoveryFailed(@NonNull WyControl.Failure failure) {
+            public void onScanFailed(@NonNull WyControl.Failure failure) {
                 if (scanSession.end(generation)) {
                     WyLog.e(TAG, "扫描失败，generation=" + generation + ", failure=" + failure);
                     mainDispatcher.post(() -> {
@@ -122,10 +127,14 @@ public final class WyClassicScanner {
 
     public void stop() {
         if (scanSession.isScanning()) {
-            WyLog.i(TAG, "停止经典蓝牙扫描");
+            WyLog.i(TAG, "停止 WY BLE 扫描");
         }
         scanSession.stop();
-        radio.stopDiscovery();
+        bleScan.stop();
+    }
+
+    private static boolean matchesBleName(@Nullable String name) {
+        return name != null && name.trim().toUpperCase(Locale.US).startsWith(BLE_NAME_PREFIX);
     }
 
     private boolean isModelAccepted(@NonNull String modelId) {
@@ -137,7 +146,7 @@ public final class WyClassicScanner {
     }
 
     private void reportBondedDevices(long generation) {
-        if (!isModelAccepted(DEVICE_PREFIX)) {
+        if (!isModelAccepted(MODEL_WY01)) {
             return;
         }
         List<WyClassicRadioPort.BondedDevice> bondedList = radio.getBondedDevices();
@@ -149,11 +158,10 @@ public final class WyClassicScanner {
         for (WyClassicRadioPort.BondedDevice dev : bondedList) {
             String name = dev.name();
             String address = dev.address();
-            if (name == null || !name.trim().toUpperCase(Locale.US).startsWith(DEVICE_PREFIX)) {
+            if (!matchesBleName(name)) {
                 continue;
             }
-            // 已配对设备（不论已连接或未连接）均上报，便于发起 SPP 连接
-            registry.update(DEVICE_PREFIX, address, name.trim(), 0, now);
+            registry.update(MODEL_WY01, address, name.trim(), 0, now);
             hasUpdate = true;
         }
         if (hasUpdate) {
