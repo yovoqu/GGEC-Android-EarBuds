@@ -1,20 +1,23 @@
 package com.yovo.biz_ggec_record.internal.rtsp;
 
 import android.content.Context;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Surface;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.media3.common.MediaItem;
-import androidx.media3.common.PlaybackException;
-import androidx.media3.common.Player;
-import androidx.media3.exoplayer.ExoPlayer;
-import androidx.media3.exoplayer.rtsp.RtspMediaSource;
+
+import org.videolan.libvlc.LibVLC;
+import org.videolan.libvlc.Media;
+import org.videolan.libvlc.MediaPlayer;
+import org.videolan.libvlc.interfaces.IVLCVout;
+
+import java.util.ArrayList;
 
 /**
- * Media3 RTSP 预览：主线程 ExoPlayer，输出到外部 {@link Surface}。
+ * LibVLC RTSP 预览：支持无 fmtp SDP 的 RTSP 码流，输出到外部 {@link Surface}。
  */
 public final class RtspPreview {
 
@@ -30,7 +33,9 @@ public final class RtspPreview {
     @Nullable
     private volatile Listener listener;
     @Nullable
-    private ExoPlayer player;
+    private LibVLC libVLC;
+    @Nullable
+    private MediaPlayer mediaPlayer;
 
     public RtspPreview(@NonNull Context context) {
         Context app = context.getApplicationContext();
@@ -46,11 +51,7 @@ public final class RtspPreview {
     }
 
     public void setSurface(@Nullable Surface surface) {
-        mainHandler.post(() -> {
-            if (player != null) {
-                player.setVideoSurface(surface);
-            }
-        });
+        mainHandler.post(() -> attachSurfaceOnMain(surface));
     }
 
     public void stop() {
@@ -59,44 +60,64 @@ public final class RtspPreview {
 
     private void startOnMain(@NonNull String url, @Nullable Surface surface) {
         stopOnMain();
-        ExoPlayer exo = new ExoPlayer.Builder(appContext).build();
-        exo.addListener(new Player.Listener() {
-            @Override
-            public void onPlaybackStateChanged(int playbackState) {
-                if (playbackState == Player.STATE_READY) {
-                    Listener l = listener;
-                    if (l != null) {
-                        l.onPlaying();
-                    }
-                }
+        ArrayList<String> options = new ArrayList<>();
+        options.add("--rtsp-tcp");
+        options.add("--network-caching=300");
+        options.add("-vv");
+        LibVLC vlc = new LibVLC(appContext, options);
+        MediaPlayer player = new MediaPlayer(vlc);
+        player.setEventListener(event -> {
+            Listener l = listener;
+            if (l == null) {
+                return;
             }
-
-            @Override
-            public void onPlayerError(@NonNull PlaybackException error) {
-                Listener l = listener;
-                if (l != null) {
-                    String message = error.getMessage();
-                    l.onError(message != null && !message.isEmpty()
-                            ? message
-                            : "RTSP 播放失败");
-                }
+            if (event.type == MediaPlayer.Event.Playing) {
+                l.onPlaying();
+            } else if (event.type == MediaPlayer.Event.EncounteredError) {
+                l.onError("RTSP 播放失败");
             }
         });
-        MediaItem item = MediaItem.fromUri(url);
-        RtspMediaSource source = new RtspMediaSource.Factory().createMediaSource(item);
-        exo.setMediaSource(source);
-        if (surface != null && surface.isValid()) {
-            exo.setVideoSurface(surface);
+        libVLC = vlc;
+        mediaPlayer = player;
+        attachSurfaceOnMain(surface);
+
+        Media media = new Media(vlc, Uri.parse(url));
+        media.setHWDecoderEnabled(true, false);
+        media.addOption(":rtsp-tcp");
+        media.addOption(":network-caching=300");
+        player.setMedia(media);
+        media.release();
+        player.play();
+    }
+
+    private void attachSurfaceOnMain(@Nullable Surface surface) {
+        if (mediaPlayer == null) {
+            return;
         }
-        exo.prepare();
-        exo.setPlayWhenReady(true);
-        player = exo;
+        IVLCVout vlcVout = mediaPlayer.getVLCVout();
+        if (vlcVout.areViewsAttached()) {
+            vlcVout.detachViews();
+        }
+        if (surface != null && surface.isValid()) {
+            vlcVout.setVideoSurface(surface, null);
+            vlcVout.attachViews();
+        }
     }
 
     private void stopOnMain() {
-        if (player != null) {
-            player.release();
-            player = null;
+        if (mediaPlayer != null) {
+            mediaPlayer.setEventListener(null);
+            mediaPlayer.stop();
+            IVLCVout vlcVout = mediaPlayer.getVLCVout();
+            if (vlcVout.areViewsAttached()) {
+                vlcVout.detachViews();
+            }
+            mediaPlayer.release();
+            mediaPlayer = null;
+        }
+        if (libVLC != null) {
+            libVLC.release();
+            libVLC = null;
         }
     }
 }
