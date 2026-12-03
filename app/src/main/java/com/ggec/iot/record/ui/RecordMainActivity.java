@@ -54,6 +54,8 @@ public final class RecordMainActivity extends AppCompatActivity {
 
     public static final String EXTRA_MAC = "extra_mac";
     public static final String EXTRA_NAME = "extra_name";
+    /** 调试：跳过 BLE，直接测 ExoPlayer RTSP 预览。 */
+    public static final String EXTRA_RTSP = "extra_rtsp";
 
     private RecordGraph graph;
     private RecordControlPort control;
@@ -81,6 +83,8 @@ public final class RecordMainActivity extends AppCompatActivity {
     private RecordPreviewMode previewMode = RecordPreviewMode.BLE_AV;
     @NonNull
     private String lastRtspUrl = "rtsp://";
+    @Nullable
+    private String pendingRtspUrl;
 
     @NonNull
     public static Intent intent(@NonNull Context context) {
@@ -96,6 +100,14 @@ public final class RecordMainActivity extends AppCompatActivity {
         if (name != null && !name.isEmpty()) {
             intent.putExtra(EXTRA_NAME, name);
         }
+        return intent;
+    }
+
+    /** 仅测 ExoPlayer：带 RTSP URL 启动，不连 BLE。 */
+    @NonNull
+    public static Intent rtspDebugIntent(@NonNull Context context, @NonNull String rtspUrl) {
+        Intent intent = intent(context);
+        intent.putExtra(EXTRA_RTSP, rtspUrl);
         return intent;
     }
 
@@ -275,15 +287,33 @@ public final class RecordMainActivity extends AppCompatActivity {
                 }
                 applyPreviewModeUi();
             }
+
+            @Override
+            public void onRtspPlaying() {
+                videoPlaceholder.setVisibility(View.GONE);
+                statusView.setText(R.string.record_state_rtsp);
+                statsView.setText(R.string.record_state_rtsp);
+            }
         });
 
-        maybeConnectFromIntent();
+        maybeStartFromIntent();
     }
 
-    /** 主壳扫描分流：带 MAC 进入时直接连设备，跳过本页附近列表。 */
-    private void maybeConnectFromIntent() {
+    /** Intent：优先 EXTRA_RTSP（只测 ExoPlayer）；否则 EXTRA_MAC 走 BLE 连接。 */
+    private void maybeStartFromIntent() {
         Intent intent = getIntent();
         if (intent == null) {
+            return;
+        }
+        String rtsp = intent.getStringExtra(EXTRA_RTSP);
+        if (rtsp != null && !rtsp.isBlank()) {
+            pendingRtspUrl = rtsp.trim();
+            statusView.setText(R.string.record_state_rtsp);
+            statsView.setText(R.string.record_stats_idle);
+            deviceList.setVisibility(View.GONE);
+            deviceSectionTitle.setVisibility(View.GONE);
+            captureButton.setVisibility(View.GONE);
+            tryStartPendingRtsp();
             return;
         }
         String mac = intent.getStringExtra(EXTRA_MAC);
@@ -299,6 +329,18 @@ public final class RecordMainActivity extends AppCompatActivity {
         deviceList.setVisibility(View.GONE);
         deviceSectionTitle.setVisibility(View.GONE);
         control.connect(mac.trim(), name);
+    }
+
+    private void tryStartPendingRtsp() {
+        if (pendingRtspUrl == null || control == null) {
+            return;
+        }
+        if (videoSurface == null || !videoSurface.isValid()) {
+            return;
+        }
+        String url = pendingRtspUrl;
+        pendingRtspUrl = null;
+        control.previewRtsp(url);
     }
 
     private void resetCaptureButton() {
@@ -407,6 +449,7 @@ public final class RecordMainActivity extends AppCompatActivity {
         if (control != null) {
             control.setVideoSurface(surface);
         }
+        tryStartPendingRtsp();
     }
 
     private void startScanFlow() {

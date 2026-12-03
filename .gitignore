@@ -87,3 +87,9 @@ replay_pid*.log
 *.rej
 *.copy
 
+# 真机 RTSP 联调截图/日志、本机 mediamtx/ffmpeg 工具目录（不入库）
+/rtsp_*.png
+/rtsp_*.txt
+/rtsp_*.xml
+/.tools/
+

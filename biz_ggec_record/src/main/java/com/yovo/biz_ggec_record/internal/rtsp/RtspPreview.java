@@ -61,9 +61,9 @@ public final class RtspPreview {
     private void startOnMain(@NonNull String url, @Nullable Surface surface) {
         stopOnMain();
         ArrayList<String> options = new ArrayList<>();
+        // 公网/跨网 RTSP 常拦 UDP：强制 RTP-over-RTSP（TCP 交织）提高连通率。
         options.add("--rtsp-tcp");
         options.add("--network-caching=300");
-        options.add("-vv");
         LibVLC vlc = new LibVLC(appContext, options);
         MediaPlayer player = new MediaPlayer(vlc);
         player.setEventListener(event -> {

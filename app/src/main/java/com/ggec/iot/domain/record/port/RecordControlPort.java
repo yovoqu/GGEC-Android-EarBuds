@@ -24,7 +24,11 @@ public interface RecordControlPort {
     /** @param surface 不透明 Android Surface 句柄，传 null 表示停止视频输出。 */
     void setVideoSurface(Object surface);
 
+    /** 设备链路预览：由设备下发的 RTSP 地址开预览。 */
     void startRtspPreview(String rtspUrl);
+
+    /** 调试直连：跳过 BLE，直接用 RTSP URL 开预览。 */
+    void previewRtsp(String url);
 
     void startRecording();
 

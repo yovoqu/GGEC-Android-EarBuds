@@ -32,4 +32,8 @@ public interface RecordObserver {
 
     default void onPreviewModeChanged(RecordPreviewMode mode, String rtspUrl) {
     }
+
+    /** RTSP 已出首帧 / 进入可播放状态。 */
+    default void onRtspPlaying() {
+    }
 }
