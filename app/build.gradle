@@ -52,6 +52,12 @@ android {
     buildFeatures {
         viewBinding = true
     }
+
+    packaging {
+        jniLibs {
+            pickFirsts += ['**/libc++_shared.so']
+        }
+    }
 }
 
 // APK 产物命名：应用名_版本名_构建类型.apk，例如 GGEC_EarBuds_1.0.1_Release.apk / ..._Debug.apk。
