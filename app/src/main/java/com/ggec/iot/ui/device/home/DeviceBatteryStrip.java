@@ -11,16 +11,18 @@ import android.widget.TextView;
 import androidx.annotation.ColorInt;
 import androidx.annotation.NonNull;
 import androidx.annotation.StringRes;
+import androidx.core.graphics.ColorUtils;
 
 import com.ggec.iot.R;
-import com.ggec.iot.domain.device.model.BatterySnapshot;
 import com.ggec.iot.ui.device.DeviceFormats;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.component.BatteryGlyphView;
 
+import java.util.List;
+
 /**
- * 定制组件：概览区三段电量（左耳 / 右耳 / 充电盒）。复用公共 {@link BatteryGlyphView} 画电池，
- * 本类只负责三段布局与配色语义。
+ * 定制组件：概览区电量条。根据传入的 {@link DeviceHomeUiState.BatterySlot} 列表自适应单槽（如整机电量）
+ * 或多槽（如左耳 / 右耳 / 充电盒），复用公共 {@link BatteryGlyphView} 画电池。
  */
 final class DeviceBatteryStrip {
 
@@ -29,16 +31,25 @@ final class DeviceBatteryStrip {
 
     @NonNull
     static View create(@NonNull Context context, @NonNull DeviceTheme theme,
-                       @NonNull BatterySnapshot battery) {
+                       @NonNull List<DeviceHomeUiState.BatterySlot> slots) {
         LinearLayout strip = new LinearLayout(context);
         strip.setOrientation(LinearLayout.HORIZONTAL);
-        strip.setGravity(Gravity.CENTER_VERTICAL);
-        strip.addView(cell(context, theme, R.string.device_battery_left,
-                battery.left(), false), weight());
-        strip.addView(cell(context, theme, R.string.device_battery_right,
-                battery.right(), false), weight());
-        strip.addView(cell(context, theme, R.string.device_battery_case,
-                battery.caseLevel(), battery.caseCharging()), weight());
+        strip.setGravity(Gravity.CENTER);
+        if (slots.size() == 1) {
+            DeviceHomeUiState.BatterySlot slot = slots.get(0);
+            LinearLayout cell = cell(context, theme, slot.labelRes(),
+                    slot.level(), slot.charging());
+            cell.setBackground(theme.rounded(
+                    ColorUtils.setAlphaComponent(theme.text1, 0x08), 14f));
+            cell.setPadding(theme.dp(24f), theme.dp(10f), theme.dp(24f), theme.dp(10f));
+            strip.addView(cell, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            return strip;
+        }
+        for (DeviceHomeUiState.BatterySlot slot : slots) {
+            strip.addView(cell(context, theme, slot.labelRes(),
+                    slot.level(), slot.charging()), weight());
+        }
         return strip;
     }
 

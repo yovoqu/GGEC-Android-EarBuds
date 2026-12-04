@@ -1,0 +1,44 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="120dp"
+    android:height="100dp"
+    android:viewportWidth="120"
+    android:viewportHeight="100">
+    <!-- 挂绳环 -->
+    <path
+        android:pathData="M54,18 A6,6 0 1,1 66,18"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M60,18 L60,24"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <!-- AI 吊坠机身 -->
+    <path
+        android:pathData="M45,24 L75,24 A13,13 0 0,1 88,37 L88,73 A13,13 0 0,1 75,86 L45,86 A13,13 0 0,1 32,73 L32,37 A13,13 0 0,1 45,24 Z"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+    <!-- 拾音孔圆环 -->
+    <path
+        android:pathData="M60,47 m-9,0 a9,9 0 1,0 18,0 a9,9 0 1,0 -18,0"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="2.2"
+        android:fillColor="#00000000" />
+    <!-- 中心指示点 -->
+    <path
+        android:pathData="M60,47 m-2.2,0 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0"
+        android:fillColor="#FF000000" />
+    <!-- 底部声波/状态纹 -->
+    <path
+        android:pathData="M50,69 L70,69"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+</vector>

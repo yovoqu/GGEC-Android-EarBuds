@@ -29,6 +29,7 @@ public final class DeviceCapabilityIds {
     /** 首页内联的常用开关（通用 TOGGLE 能力）：游戏模式、佩戴检测。 */
     public static final String GAME_MODE = "GAME_MODE";
     public static final String WEAR_DETECT = "WEAR_DETECT";
+    public static final String HALL_DETECTION = "HALL_DETECTION";
     public static final String AI_CHAT = "AI_CHAT";
 
     public static final String FIND_EAR = "FIND_EAR";
@@ -41,6 +42,8 @@ public final class DeviceCapabilityIds {
     public static final String RECORD_STREAM = "RECORD_STREAM";
     public static final String RECORD_LIST = "RECORD_LIST";
     public static final String RECORD_TRANSFER = "RECORD_TRANSFER";
+    /** 设备支持 RTSP 预览能力门控。 */
+    public static final String RTSP_PREVIEW = "RTSP_PREVIEW";
     /** 主动上下行（录音时仍允许通过该耳机设备播放音频）。 */
     public static final String ACTIVE_DUPLEX = "ACTIVE_DUPLEX";
 

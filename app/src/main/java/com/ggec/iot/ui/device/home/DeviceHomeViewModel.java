@@ -13,6 +13,7 @@ import com.ggec.iot.domain.device.model.DeviceRoster;
 import com.ggec.iot.domain.device.model.DeviceTarget;
 import com.ggec.iot.domain.device.model.DeviceWriteResult;
 import com.ggec.iot.domain.device.port.Subscription;
+import com.ggec.iot.domain.device.usecase.ForgetDevice;
 import com.ggec.iot.domain.device.usecase.ListDeviceEntries;
 import com.ggec.iot.domain.device.usecase.ObserveDeviceRoster;
 import com.ggec.iot.domain.device.usecase.OpenDevice;
@@ -42,6 +43,8 @@ public final class DeviceHomeViewModel extends ViewModel {
     private final WriteDeviceControl writeControl;
     private final DeviceHomeUiMapper mapper;
     private final SyncDeviceState syncDeviceState;
+    @androidx.annotation.Nullable
+    private final ForgetDevice forgetDevice;
 
     private final MutableLiveData<DeviceHomeUiState> uiState = new MutableLiveData<>();
     private final OneShotLiveData<DeviceRosterEvent> events = new OneShotLiveData<>();
@@ -72,12 +75,23 @@ public final class DeviceHomeViewModel extends ViewModel {
                                @NonNull WriteDeviceControl writeControl,
                                @NonNull DeviceHomeUiMapper mapper,
                                @androidx.annotation.Nullable SyncDeviceState syncDeviceState) {
+        this(observeRoster, listEntries, openDevice, writeControl, mapper, syncDeviceState, null);
+    }
+
+    public DeviceHomeViewModel(@NonNull ObserveDeviceRoster observeRoster,
+                               @NonNull ListDeviceEntries listEntries,
+                               @NonNull OpenDevice openDevice,
+                               @NonNull WriteDeviceControl writeControl,
+                               @NonNull DeviceHomeUiMapper mapper,
+                               @androidx.annotation.Nullable SyncDeviceState syncDeviceState,
+                               @androidx.annotation.Nullable ForgetDevice forgetDevice) {
         this.observeRoster = Objects.requireNonNull(observeRoster, "observeRoster");
         this.listEntries = Objects.requireNonNull(listEntries, "listEntries");
         this.openDevice = Objects.requireNonNull(openDevice, "openDevice");
         this.writeControl = Objects.requireNonNull(writeControl, "writeControl");
         this.mapper = Objects.requireNonNull(mapper, "mapper");
         this.syncDeviceState = syncDeviceState;
+        this.forgetDevice = forgetDevice;
     }
 
     @NonNull
@@ -117,6 +131,14 @@ public final class DeviceHomeViewModel extends ViewModel {
                 events.postValue(new DeviceRosterEvent.OpenFailed(failed.failure()));
             }
         });
+    }
+
+    /** 删除设备连接记录：从台账移除指定设备；不存在时发出 DeviceMissing 事件。 */
+    public void forget(@NonNull String key) {
+        DeviceRecord record = find(key);
+        if (record == null || forgetDevice == null || !forgetDevice.execute(record.id())) {
+            events.postValue(new DeviceRosterEvent.DeviceMissing());
+        }
     }
 
     /**

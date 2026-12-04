@@ -13,11 +13,11 @@ import androidx.annotation.NonNull;
 import androidx.core.graphics.ColorUtils;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.device.model.DeviceExtras;
 import com.ggec.iot.ui.device.DeviceTheme;
 
 /**
- * 定制组件：设备首页概览区（状态胶囊 + 产品主图 + 三段电量）。
- * 产品图直贴柔光渐变；替换真实渲染图只改 {@link #product} 一处。
+ * 定制组件：设备首页概览区（状态与形态胶囊 + 解耦的设备主图 + 自适应电量条）。
  */
 final class DeviceHeroSectionView {
 
@@ -34,14 +34,67 @@ final class DeviceHeroSectionView {
         card.setBackground(theme.roundedGradient(theme.heroTop, theme.card,
                 DeviceTheme.HERO_RADIUS));
 
-        card.addView(statusPill(context, theme, state), wrapWrap());
-        card.addView(product(context, theme), productParams(theme));
-        View battery = DeviceBatteryStrip.create(context, theme, state.battery());
+        card.addView(topRow(context, theme, state), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        card.addView(product(context, theme, state.heroVisual()), productParams(theme));
+        View battery = DeviceBatteryStrip.create(context, theme, state.batterySlots());
         LinearLayout.LayoutParams batteryParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        batteryParams.topMargin = theme.dp(DeviceTheme.SPACE_XS);
+        batteryParams.topMargin = theme.dp(DeviceTheme.SPACE_S);
         card.addView(battery, batteryParams);
         return card;
+    }
+
+    private static View topRow(@NonNull Context context, @NonNull DeviceTheme theme,
+                               @NonNull DeviceHomeUiState state) {
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(statusPill(context, theme, state), wrapWrap());
+
+        View spacer = new View(context);
+        row.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        if (state.temperatureStatus() >= 0) {
+            LinearLayout.LayoutParams tempParams = wrapWrap();
+            tempParams.rightMargin = theme.dp(DeviceTheme.SPACE_S);
+            row.addView(temperaturePill(context, theme, state.temperatureStatus()), tempParams);
+        }
+
+        TextView typeChip = theme.text(DeviceTheme.TEXT_CAPTION, theme.text3,
+                DeviceTheme.Weight.MEDIUM);
+        typeChip.setText(state.heroVisual().formLabelRes());
+        typeChip.setBackground(theme.rounded(
+                ColorUtils.setAlphaComponent(theme.text1, 0x0A), 14f));
+        typeChip.setPadding(theme.dp(10f), theme.dp(4f), theme.dp(10f), theme.dp(4f));
+        row.addView(typeChip, wrapWrap());
+        return row;
+    }
+
+    private static View temperaturePill(@NonNull Context context, @NonNull DeviceTheme theme,
+                                        int temperatureStatus) {
+        boolean overheat = temperatureStatus == DeviceExtras.TEMP_OVERHEAT;
+        int accent = overheat ? theme.alert : theme.confirm;
+        int bg = ColorUtils.setAlphaComponent(accent, overheat ? 0x1A : 0x14);
+
+        LinearLayout pill = new LinearLayout(context);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setBackground(theme.rounded(bg, 14f));
+        pill.setPadding(theme.dp(9f), theme.dp(4f), theme.dp(10f), theme.dp(4f));
+
+        View dot = new View(context);
+        dot.setBackground(theme.circle(accent));
+        pill.addView(dot, new LinearLayout.LayoutParams(
+                theme.dp(6f), theme.dp(6f)));
+
+        TextView label = theme.text(DeviceTheme.TEXT_CAPTION,
+                overheat ? theme.alert : theme.text2, DeviceTheme.Weight.MEDIUM);
+        label.setText(overheat ? R.string.device_temp_overheat : R.string.device_temp_normal);
+        LinearLayout.LayoutParams labelParams = wrapWrap();
+        labelParams.leftMargin = theme.dp(5f);
+        pill.addView(label, labelParams);
+        return pill;
     }
 
     private static View statusPill(@NonNull Context context, @NonNull DeviceTheme theme,
@@ -66,20 +119,21 @@ final class DeviceHeroSectionView {
         return pill;
     }
 
-    private static View product(@NonNull Context context, @NonNull DeviceTheme theme) {
+    private static View product(@NonNull Context context, @NonNull DeviceTheme theme,
+                                @NonNull DeviceHomeUiState.HeroVisual visual) {
         FrameLayout area = new FrameLayout(context);
         View glow = new View(context);
         glow.setBackground(theme.radialGlow(
-                ColorUtils.setAlphaComponent(theme.brand, 0x33), 200f));
+                ColorUtils.setAlphaComponent(theme.brand, 0x33), 180f));
         FrameLayout.LayoutParams glowParams = new FrameLayout.LayoutParams(
-                theme.dp(200f), theme.dp(200f));
+                theme.dp(180f), theme.dp(180f));
         glowParams.gravity = Gravity.CENTER;
         area.addView(glow, glowParams);
 
-        ImageView art = theme.icon(R.drawable.ic_device_earbuds_placeholder, theme.text3);
-        art.setContentDescription(context.getString(R.string.device_hero_image_desc));
+        ImageView art = theme.icon(visual.imageRes(), theme.text3);
+        art.setContentDescription(context.getString(visual.descRes()));
         FrameLayout.LayoutParams artParams = new FrameLayout.LayoutParams(
-                theme.dp(156f), theme.dp(130f));
+                theme.dp(140f), theme.dp(116f));
         artParams.gravity = Gravity.CENTER;
         area.addView(art, artParams);
         return area;
@@ -87,8 +141,8 @@ final class DeviceHeroSectionView {
 
     private static LinearLayout.LayoutParams productParams(@NonNull DeviceTheme theme) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, theme.dp(DeviceTheme.HERO_IMAGE_HEIGHT));
-        params.topMargin = theme.dp(6f);
+                ViewGroup.LayoutParams.MATCH_PARENT, theme.dp(148f));
+        params.topMargin = theme.dp(8f);
         return params;
     }
 

@@ -12,7 +12,9 @@ import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
 import com.ggec.iot.domain.device.model.DeviceCapabilityKind;
 import com.ggec.iot.domain.device.model.DeviceCapabilityView;
 import com.ggec.iot.domain.device.model.DeviceEntry;
+import com.ggec.iot.domain.device.model.DeviceExtras;
 import com.ggec.iot.domain.device.model.DeviceFacts;
+import com.ggec.iot.domain.device.model.DeviceFormFactor;
 import com.ggec.iot.domain.device.model.DeviceId;
 import com.ggec.iot.domain.device.model.DeviceIdentity;
 import com.ggec.iot.domain.device.model.DeviceProfileView;
@@ -182,6 +184,57 @@ public final class DeviceHomeUiMapperTest {
         assertEquals(1, countPageCard(state.sections().get(4))); // 有 AI 对话
         assertEquals(0, countPageCard(state.sections().get(5))); // 无查找设备
         assertEquals(2, entryCards(state.sections().get(5)).size());
+    }
+
+    @Test
+    public void earbudsUsesEarbudsHeroAndThreeBatterySlots() {
+        DeviceHomeUiState state = MAPPER.map(
+                new DeviceRoster(List.of(live()), Optional.of(ID)), entries(), Map.of());
+
+        assertEquals(R.drawable.ic_device_earbuds_placeholder, state.heroVisual().imageRes());
+        assertEquals(R.string.device_type_earbuds, state.heroVisual().formLabelRes());
+        assertEquals(3, state.batterySlots().size());
+        assertEquals(R.string.device_battery_left, state.batterySlots().get(0).labelRes());
+        assertEquals(80, state.batterySlots().get(0).level());
+        assertEquals(R.string.device_battery_right, state.batterySlots().get(1).labelRes());
+        assertEquals(70, state.batterySlots().get(1).level());
+        assertEquals(R.string.device_battery_case, state.batterySlots().get(2).labelRes());
+        assertEquals(60, state.batterySlots().get(2).level());
+        assertTrue(state.batterySlots().get(2).charging());
+    }
+
+    @Test
+    public void pendantUsesPendantHeroAndWholeDeviceBatterySlot() {
+        DeviceId recId = new DeviceId("REC01", "11:22:33:44:55:99");
+        DeviceHomeUiMapper recMapper = new DeviceHomeUiMapper(new DeviceCapabilityCatalog() {
+            @Override
+            public List<DeviceProfileView> models() {
+                return List.of(new DeviceProfileView("REC01", "AI 吊坠",
+                        DeviceFormFactor.PENDANT, List.of()));
+            }
+
+            @Override
+            public Optional<DeviceProfileView> model(String modelId) {
+                return models().stream().filter(p -> p.modelId().equals(modelId)).findFirst();
+            }
+        });
+        DeviceRecord recRecord = new DeviceRecord(recId, "",
+                new DeviceIdentity("AI-Pendant", "11:22:33:44:55:99", ""),
+                new DeviceStatus(RecordOrigin.LIVE, ConnectionState.READY, NOW),
+                new DeviceFacts(BatterySnapshot.wholeDevice(85, true), "1.0.0",
+                        WearState.UNKNOWN, 0, DeviceExtras.TEMP_NORMAL),
+                new DeviceState(Map.of()));
+
+        DeviceHomeUiState state = recMapper.map(
+                new DeviceRoster(List.of(recRecord), Optional.of(recId)), List.of(), Map.of());
+
+        assertEquals(R.drawable.ic_device_pendant_placeholder, state.heroVisual().imageRes());
+        assertEquals(R.string.device_type_pendant, state.heroVisual().formLabelRes());
+        assertEquals(1, state.batterySlots().size());
+        assertEquals(R.string.device_battery_device, state.batterySlots().get(0).labelRes());
+        assertEquals(85, state.batterySlots().get(0).level());
+        assertTrue(state.batterySlots().get(0).charging());
+        assertEquals(DeviceExtras.TEMP_NORMAL, state.temperatureStatus());
     }
 
     private static int countPageCard(DeviceHomeUiState.Section section) {

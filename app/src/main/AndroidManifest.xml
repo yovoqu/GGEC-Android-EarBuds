@@ -37,7 +37,6 @@
             android:name=".ui.shell.MainActivity"
             android:exported="false"
             android:launchMode="singleTask"
-            android:taskAffinity="com.ggec.iot.main"
             android:windowSoftInputMode="adjustResize" />
 
         <!-- 通话页是全屏单页：竖屏、不参与多任务快照的缩略图（里面可能有正在念的内容）。 -->
@@ -91,6 +90,12 @@
         <!-- Record：仅由主壳「添加设备」分流启动，不再单独出现桌面图标。 -->
         <activity
             android:name=".record.ui.RecordMainActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.GGECRecord" />
+
+        <activity
+            android:name=".record.ui.RtspPreviewActivity"
             android:exported="false"
             android:screenOrientation="portrait"
             android:theme="@style/Theme.GGECRecord" />

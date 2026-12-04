@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/record_bg">
+
+    <!-- RTSP 视频主舞台 -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_marginBottom="132dp"
+        android:background="@color/record_video_placeholder">
+
+        <TextureView
+            android:id="@+id/rtsp_video"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <TextView
+            android:id="@+id/rtsp_video_placeholder"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:text="@string/record_rtsp_placeholder"
+            android:textColor="@color/record_text_secondary"
+            android:textSize="14sp" />
+
+        <!-- 顶部信息条 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@color/record_overlay"
+            android:orientation="vertical"
+            android:paddingHorizontal="16dp"
+            android:paddingTop="16dp"
+            android:paddingBottom="12dp">
+
+            <TextView
+                android:id="@+id/rtsp_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/record_rtsp_test"
+                android:textColor="@color/record_text_primary"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/rtsp_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/record_status_idle"
+                android:textColor="@color/record_text_secondary"
+                android:textSize="13sp" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <!-- 底部 RTSP 控制面板 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="@drawable/record_panel_bg"
+        android:orientation="horizontal"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="16dp"
+        android:paddingBottom="20dp">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/rtsp_open_input"
+            style="@style/Widget.Record.Primary"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:text="@string/record_rtsp_dialog_title" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/rtsp_stop"
+            style="@style/Widget.Record.Secondary"
+            android:layout_width="0dp"
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:text="@string/record_rtsp_stop" />
+    </LinearLayout>
+</FrameLayout>

@@ -11,6 +11,8 @@ import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
 import com.ggec.iot.domain.device.model.DeviceCapabilityKind;
 import com.ggec.iot.domain.device.model.DeviceCapabilityView;
 import com.ggec.iot.domain.device.model.DeviceEntry;
+import com.ggec.iot.domain.device.model.DeviceExtras;
+import com.ggec.iot.domain.device.model.DeviceFormFactor;
 import com.ggec.iot.domain.device.model.DeviceId;
 import com.ggec.iot.domain.device.model.DeviceProfileView;
 import com.ggec.iot.domain.device.model.DeviceRecord;
@@ -67,6 +69,7 @@ public final class DeviceHomeUiMapper {
     public static final String PAGE_FIND_DEVICE = "find_device";
     public static final String PAGE_WEAR_SETTINGS = "wear_settings";
     public static final String PAGE_AI_CHAT = "ai_chat";
+    public static final String PAGE_RTSP_PREVIEW = "rtsp_preview";
 
     /** 首页不再内联任何快捷开关（游戏模式/佩戴检测均已下沉到二级页）。 */
     private static final List<String> QUICK_TOGGLE_IDS = List.of();
@@ -90,7 +93,10 @@ public final class DeviceHomeUiMapper {
         if (active == null) {
             boolean known = !choices.isEmpty();
             return new DeviceHomeUiState("", "", choices, List.of(),
-                    BatterySnapshot.unknown(), R.string.device_state_idle, false,
+                    BatterySnapshot.unknown(), List.of(),
+                    DeviceHeroVisuals.resolve(DeviceFormFactor.EARBUDS, null),
+                    DeviceExtras.UNKNOWN_INT,
+                    R.string.device_state_idle, false,
                     R.string.device_home_empty_title,
                     known ? R.string.device_home_disconnected_body
                             : R.string.device_home_empty_body);
@@ -107,6 +113,8 @@ public final class DeviceHomeUiMapper {
                 .orElse(false);
         boolean aiSupported = profile.map(p -> p.supports(DeviceCapabilityIds.AI_CHAT))
                 .orElse(false);
+        boolean rtspSupported = profile.map(p -> p.supports(DeviceCapabilityIds.RTSP_PREVIEW))
+                .orElse(false);
         Map<String, DeviceHomeUiState.ToggleCard> toggleById = new LinkedHashMap<>();
         for (DeviceHomeUiState.ToggleCard toggle : profile
                 .map(view -> quickToggles(view, active.state(), writes, active.status().ready()))
@@ -121,6 +129,11 @@ public final class DeviceHomeUiMapper {
                 // 「更多」下的「查找设备」页面卡：仅当机型目录声明 FIND_EAR 时展示。
                 cards.add(new DeviceHomeUiState.PageCard(PAGE_FIND_DEVICE,
                         R.string.find_device_title, R.drawable.ic_hw_find,
+                        DeviceHomeUiState.CardSize.HALF));
+            } else if (spec.titleRes() == R.string.device_section_more && rtspSupported) {
+                // 「更多」下的「RTSP 测试」页面卡：仅当机型目录声明 RTSP_PREVIEW 时展示。
+                cards.add(new DeviceHomeUiState.PageCard(PAGE_RTSP_PREVIEW,
+                        R.string.record_rtsp_test, R.drawable.ic_dev_record,
                         DeviceHomeUiState.CardSize.HALF));
             } else if (spec.titleRes() == R.string.device_section_wear && wearSupported) {
                 // 「佩戴」改为独立「佩戴设置」入口（不再在首页内联开关）。
@@ -153,10 +166,50 @@ public final class DeviceHomeUiMapper {
         BatterySnapshot battery = active.status().ready()
                 ? active.facts().battery()
                 : BatterySnapshot.unknown();
+        DeviceFormFactor formFactor = profile.map(DeviceProfileView::formFactor)
+                .orElse(DeviceFormFactor.EARBUDS);
+        List<DeviceHomeUiState.BatterySlot> batterySlots = batterySlots(formFactor, battery);
+        DeviceHomeUiState.HeroVisual heroVisual = DeviceHeroVisuals.resolve(
+                formFactor, active.id().modelId());
+
+        int temperatureStatus = active.status().ready()
+                ? active.facts().temperatureStatus()
+                : DeviceExtras.UNKNOWN_INT;
 
         return new DeviceHomeUiState(nameOf(active), subtitle(active), choices, sections,
-                battery, statusText(active), active.status().ready(),
+                battery, batterySlots, heroVisual, temperatureStatus,
+                statusText(active), active.status().ready(),
                 R.string.device_home_empty_title, R.string.device_home_empty_body);
+    }
+
+    @NonNull
+    private static List<DeviceHomeUiState.BatterySlot> batterySlots(
+            @NonNull DeviceFormFactor formFactor, @NonNull BatterySnapshot battery) {
+        return switch (formFactor) {
+            case PENDANT -> {
+                int level = battery.hasDevice() ? battery.deviceLevel() : battery.caseLevel();
+                boolean charging = battery.hasDevice()
+                        ? battery.deviceCharging() : battery.caseCharging();
+                yield List.of(new DeviceHomeUiState.BatterySlot(
+                        R.string.device_battery_device, level, charging));
+            }
+            case EARBUDS -> {
+                if (battery.hasDevice() && !battery.hasLeft()
+                        && !battery.hasRight() && !battery.hasCase()) {
+                    yield List.of(new DeviceHomeUiState.BatterySlot(
+                            R.string.device_battery_device,
+                            battery.deviceLevel(), battery.deviceCharging()));
+                }
+                yield List.of(
+                        new DeviceHomeUiState.BatterySlot(
+                                R.string.device_battery_left, battery.left(), false),
+                        new DeviceHomeUiState.BatterySlot(
+                                R.string.device_battery_right, battery.right(), false),
+                        new DeviceHomeUiState.BatterySlot(
+                                R.string.device_battery_case,
+                                battery.caseLevel(), battery.caseCharging()));
+            }
+        };
     }
 
     /**

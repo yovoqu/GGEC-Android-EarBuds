@@ -10,6 +10,7 @@ import com.ggec.iot.domain.device.model.ControlValue;
 import com.ggec.iot.domain.device.model.DeviceFailure;
 import com.ggec.iot.domain.device.model.DeviceSnapshot;
 import com.ggec.iot.domain.device.model.DeviceWriteResult;
+import com.ggec.iot.domain.device.port.DeviceCapabilityCatalog;
 import com.ggec.iot.domain.device.port.Subscription;
 import com.ggec.iot.domain.device.usecase.ObserveDevice;
 import com.ggec.iot.domain.device.usecase.WriteDeviceControl;
@@ -27,6 +28,7 @@ public final class WearSettingsViewModel extends ViewModel {
 
     private final ObserveDevice observeDevice;
     private final WriteDeviceControl writeControl;
+    private final DeviceCapabilityCatalog catalog;
 
     private final MutableLiveData<WearSettingsUiState> state =
             new MutableLiveData<>(WearSettingsUiState.idle());
@@ -44,9 +46,11 @@ public final class WearSettingsViewModel extends ViewModel {
     private Optional<Boolean> pendingTarget = Optional.empty();
 
     public WearSettingsViewModel(@NonNull ObserveDevice observeDevice,
-                                 @NonNull WriteDeviceControl writeControl) {
+                                 @NonNull WriteDeviceControl writeControl,
+                                 @NonNull DeviceCapabilityCatalog catalog) {
         this.observeDevice = Objects.requireNonNull(observeDevice, "observeDevice");
         this.writeControl = Objects.requireNonNull(writeControl, "writeControl");
+        this.catalog = Objects.requireNonNull(catalog, "catalog");
     }
 
     @NonNull
@@ -118,7 +122,11 @@ public final class WearSettingsViewModel extends ViewModel {
                     .orElse(false);
             // 写入中/成功后以用户目标值为准；否则以设备上报值为准。
             boolean checked = pendingTarget.orElse(reported);
-            next = new WearSettingsUiState(ready, checked, ready && !inFlight);
+            boolean hallDetection = snapshot.modelId() != null
+                    && catalog.model(snapshot.modelId())
+                            .map(p -> p.supports(DeviceCapabilityIds.HALL_DETECTION))
+                            .orElse(false);
+            next = new WearSettingsUiState(ready, checked, ready && !inFlight, hallDetection);
         }
         state.postValue(next);
     }

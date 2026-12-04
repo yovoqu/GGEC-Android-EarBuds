@@ -26,6 +26,8 @@
     <string name="record_rtsp_dialog_hint">rtsp://192.168.1.100:554/stream</string>
     <string name="record_rtsp_play">播放</string>
     <string name="record_rtsp_cancel">取消</string>
+    <string name="record_rtsp_stop">停止预览</string>
+    <string name="record_rtsp_placeholder">输入 RTSP 地址后在此播放画面</string>
     <string name="record_state_disconnected">已断开</string>
     <string name="record_codec_h264">H.264</string>
     <string name="record_codec_h265">H.265</string>

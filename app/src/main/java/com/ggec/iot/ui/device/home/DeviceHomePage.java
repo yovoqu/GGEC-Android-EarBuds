@@ -37,6 +37,8 @@ public final class DeviceHomePage {
 
         void onSelectDevice(@NonNull String key);
 
+        void onDeleteDevice(@NonNull String key);
+
         void onOpenEntry(@NonNull DeviceCapabilityGroup group);
 
         void onOpenPage(@NonNull String pageId);
@@ -44,8 +46,6 @@ public final class DeviceHomePage {
         void onQuickToggle(@NonNull String capabilityId, boolean enabled);
 
         void onCheckAppUpdate();
-
-        void onOpenRtspTest();
     }
 
     private final AppCompatActivity activity;
@@ -95,7 +95,7 @@ public final class DeviceHomePage {
 
         sections = new DeviceHomeSectionsView(activity, theme, listener);
         contentFooter = DeviceHomeFooterView.create(activity, theme, components,
-                listener::onCheckAppUpdate, listener::onOpenRtspTest);
+                listener::onCheckAppUpdate);
 
         emptyBox = new LinearLayout(activity);
         emptyBox.setOrientation(LinearLayout.VERTICAL);
@@ -113,7 +113,7 @@ public final class DeviceHomePage {
         emptyBox.addView(new Space(activity), new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         emptyBox.addView(DeviceHomeFooterView.create(activity, theme, components,
-                listener::onCheckAppUpdate, listener::onOpenRtspTest), DeviceLayouts.matchWrap());
+                listener::onCheckAppUpdate), DeviceLayouts.matchWrap());
         emptyBox.setVisibility(View.GONE);
         host.addView(emptyBox, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -169,6 +169,10 @@ public final class DeviceHomePage {
                     .subtitle(choice.address() + DeviceFormats.META_SEPARATOR + choice.modelName());
             if (choice.connected()) {
                 item.endIcon(R.drawable.ic_device_status_connected).endIconTinted(false);
+            } else {
+                String key = choice.key();
+                item.endIcon(R.drawable.ic_ai_delete)
+                        .onEndIconClick(() -> listener.onDeleteDevice(key));
             }
             builder.addItem(item);
         }

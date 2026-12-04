@@ -6,6 +6,7 @@ import androidx.annotation.StringRes;
 
 import com.ggec.iot.domain.device.model.BatterySnapshot;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
+import com.ggec.iot.domain.device.model.DeviceExtras;
 import com.ggec.iot.ui.device.WriteState;
 
 import java.util.List;
@@ -24,10 +25,43 @@ public record DeviceHomeUiState(@NonNull String title,
                                 @NonNull List<Choice> devices,
                                 @NonNull List<Section> sections,
                                 @NonNull BatterySnapshot battery,
+                                @NonNull List<BatterySlot> batterySlots,
+                                @NonNull HeroVisual heroVisual,
+                                int temperatureStatus,
                                 @StringRes int statusTextRes,
                                 boolean statusOnline,
                                 @StringRes int emptyTitleRes,
                                 @StringRes int emptyBodyRes) {
+
+    public DeviceHomeUiState(@NonNull String title,
+                             @NonNull String subtitle,
+                             @NonNull List<Choice> devices,
+                             @NonNull List<Section> sections,
+                             @NonNull BatterySnapshot battery,
+                             @StringRes int statusTextRes,
+                             boolean statusOnline,
+                             @StringRes int emptyTitleRes,
+                             @StringRes int emptyBodyRes) {
+        this(title, subtitle, devices, sections, battery, List.of(),
+                DeviceHeroVisuals.resolve(null, null), DeviceExtras.UNKNOWN_INT,
+                statusTextRes, statusOnline, emptyTitleRes, emptyBodyRes);
+    }
+
+    public DeviceHomeUiState(@NonNull String title,
+                             @NonNull String subtitle,
+                             @NonNull List<Choice> devices,
+                             @NonNull List<Section> sections,
+                             @NonNull BatterySnapshot battery,
+                             @NonNull List<BatterySlot> batterySlots,
+                             @NonNull HeroVisual heroVisual,
+                             @StringRes int statusTextRes,
+                             boolean statusOnline,
+                             @StringRes int emptyTitleRes,
+                             @StringRes int emptyBodyRes) {
+        this(title, subtitle, devices, sections, battery, batterySlots,
+                heroVisual, DeviceExtras.UNKNOWN_INT,
+                statusTextRes, statusOnline, emptyTitleRes, emptyBodyRes);
+    }
 
     public DeviceHomeUiState {
         title = title == null ? "" : title;
@@ -35,6 +69,18 @@ public record DeviceHomeUiState(@NonNull String title,
         devices = devices == null ? List.of() : List.copyOf(devices);
         sections = sections == null ? List.of() : List.copyOf(sections);
         battery = battery == null ? BatterySnapshot.unknown() : battery;
+        batterySlots = batterySlots == null ? List.of() : List.copyOf(batterySlots);
+        heroVisual = heroVisual == null ? DeviceHeroVisuals.resolve(null, null) : heroVisual;
+    }
+
+    /** 概览区单个电量槽位（如左耳 / 右耳 / 充电盒 / 整机电量）。 */
+    public record BatterySlot(@StringRes int labelRes, int level, boolean charging) {
+    }
+
+    /** 概览区设备卡片主视觉（与具体视图解耦）。 */
+    public record HeroVisual(@DrawableRes int imageRes,
+                             @StringRes int descRes,
+                             @StringRes int formLabelRes) {
     }
 
     public boolean hasContent() {

@@ -104,9 +104,15 @@ public final class WearSettingsScreen {
         if (state.enabled()) {
             suffix = ListSuffixSpec.switch_(state.checked(), next -> listener.onToggle(next));
         }
+        int titleRes = state.hallDetection()
+                ? R.string.hall_detect_title
+                : R.string.wear_detect_title;
+        int subtitleRes = state.hallDetection()
+                ? R.string.hall_detect_subtitle
+                : R.string.wear_detect_subtitle;
         list.addItem(ListPrefixSpec.none(),
-                ListTextSpec.of(activity.getString(R.string.wear_detect_title),
-                        activity.getString(R.string.wear_detect_subtitle)),
+                ListTextSpec.of(activity.getString(titleRes),
+                        activity.getString(subtitleRes)),
                 suffix);
         listHost.addView(list.getView(), new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));

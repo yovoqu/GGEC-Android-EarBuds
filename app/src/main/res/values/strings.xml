@@ -132,6 +132,7 @@
     <string name="device_battery_left">左耳</string>
     <string name="device_battery_right">右耳</string>
     <string name="device_battery_case">充电盒</string>
+    <string name="device_battery_device">整机电量</string>
     <string name="device_charging_on">充电中</string>
     <string name="device_wear_unknown">未知</string>
     <string name="device_wear_none">未佩戴</string>
@@ -159,6 +160,11 @@
     <string name="device_section_more">更多</string>
     <string name="device_hero_image">设备图片</string>
     <string name="device_hero_image_desc">设备主图占位</string>
+    <string name="device_hero_pendant_desc">AI 吊坠主图占位</string>
+    <string name="device_type_earbuds">耳机</string>
+    <string name="device_type_pendant">AI 吊坠</string>
+    <string name="device_temp_normal">温度正常</string>
+    <string name="device_temp_overheat">温度过高</string>
     <string name="device_empty_title">还没有连接耳机</string>
     <string name="device_empty_body">打开设备并靠近手机，点右上角 + 添加设备。</string>
     <string name="device_home_app_version">APP 版本 v%1$s</string>
@@ -207,6 +213,12 @@
     <string name="device_row_classic_name">经典蓝牙名称</string>
     <string name="device_row_classic_address">经典蓝牙地址</string>
     <string name="device_row_color">颜色</string>
+    <string name="device_row_sn">设备序列号</string>
+    <string name="device_row_storage">存储空间</string>
+    <string name="device_row_build_no">版本号</string>
+    <string name="device_row_isp_version">ISP 版本</string>
+    <string name="device_row_isp_build_no">ISP 构建号</string>
+    <string name="device_row_emmc_fw">eMMC 固件版本</string>
     <string name="device_row_clear_pairing">清除配对</string>
 
 
@@ -235,6 +247,8 @@
 <string name="wear_settings_section">佩戴</string>
 <string name="wear_detect_title">佩戴检测</string>
 <string name="wear_detect_subtitle">摘下耳机自动暂停，戴上继续播放</string>
+<string name="hall_detect_title">Hall 检测</string>
+<string name="hall_detect_subtitle">开启后通过 Hall 传感器检测设备佩戴状态</string>
     <string name="device_value_unknown">未上报</string>
     <string name="device_value_on">开</string>
     <string name="device_value_off">关</string>

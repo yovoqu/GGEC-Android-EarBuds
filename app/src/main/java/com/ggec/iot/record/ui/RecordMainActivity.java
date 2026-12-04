@@ -10,12 +10,10 @@ import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
-import android.widget.EditText;
 import android.widget.ListView;
 import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -27,7 +25,6 @@ import com.ggec.iot.domain.device.port.ScanPermissionRequest;
 import com.ggec.iot.domain.device.port.ScanPermissionResult;
 import com.ggec.iot.domain.record.model.RecordConnectionState;
 import com.ggec.iot.domain.record.model.RecordLinkStats;
-import com.ggec.iot.domain.record.model.RecordPreviewMode;
 import com.ggec.iot.domain.record.model.RecordNearbyDevice;
 import com.ggec.iot.domain.record.model.RecordScanFailure;
 import com.ggec.iot.domain.record.model.RecordVideoCodec;
@@ -36,6 +33,7 @@ import com.ggec.iot.domain.record.port.RecordObserver;
 import com.ggec.iot.domain.record.port.RecordScanObserver;
 import com.ggec.iot.domain.record.port.RecordScanPort;
 import com.ggec.iot.record.wiring.RecordGraph;
+import com.ggec.iot.wiring.AppContainer;
 import com.google.android.material.button.MaterialButton;
 import com.yohu.youi.api.feedback.YoToast;
 
@@ -54,8 +52,6 @@ public final class RecordMainActivity extends AppCompatActivity {
 
     public static final String EXTRA_MAC = "extra_mac";
     public static final String EXTRA_NAME = "extra_name";
-    /** 调试：跳过 BLE，直接测 ExoPlayer RTSP 预览。 */
-    public static final String EXTRA_RTSP = "extra_rtsp";
 
     private RecordGraph graph;
     private RecordControlPort control;
@@ -79,12 +75,6 @@ public final class RecordMainActivity extends AppCompatActivity {
     private RecordVideoCodec videoCodec = RecordVideoCodec.H265;
     @Nullable
     private Surface videoSurface;
-    @NonNull
-    private RecordPreviewMode previewMode = RecordPreviewMode.BLE_AV;
-    @NonNull
-    private String lastRtspUrl = "rtsp://";
-    @Nullable
-    private String pendingRtspUrl;
 
     @NonNull
     public static Intent intent(@NonNull Context context) {
@@ -103,23 +93,22 @@ public final class RecordMainActivity extends AppCompatActivity {
         return intent;
     }
 
-    /** 仅测 ExoPlayer：带 RTSP URL 启动，不连 BLE。 */
-    @NonNull
-    public static Intent rtspDebugIntent(@NonNull Context context, @NonNull String rtspUrl) {
-        Intent intent = intent(context);
-        intent.putExtra(EXTRA_RTSP, rtspUrl);
-        return intent;
-    }
-
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         setContentView(R.layout.activity_record_main);
-        graph = new RecordGraph(getApplicationContext());
-        control = graph.control();
-        scan = graph.scan();
-        permissionRequest = graph.scanPermissionRequest(this);
+        AppContainer container = AppContainer.from(this);
+        if (container != null) {
+            control = container.device().recordControlPort();
+            scan = container.device().recordScanPort();
+            permissionRequest = container.device().scanPermissionRequest(this);
+        } else {
+            graph = new RecordGraph(getApplicationContext());
+            control = graph.control();
+            scan = graph.scan();
+            permissionRequest = graph.scanPermissionRequest(this);
+        }
 
         View root = findViewById(android.R.id.content);
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
@@ -158,11 +147,8 @@ public final class RecordMainActivity extends AppCompatActivity {
         findViewById(R.id.record_disconnect).setOnClickListener(v -> {
             stopScan();
             control.disconnect();
-            previewMode = RecordPreviewMode.BLE_AV;
-            applyPreviewModeUi();
             videoPlaceholder.setVisibility(View.VISIBLE);
         });
-        findViewById(R.id.record_rtsp_test).setOnClickListener(v -> showRtspInputDialog());
         codecH264.setOnClickListener(v -> selectCodec(RecordVideoCodec.H264));
         codecH265.setOnClickListener(v -> selectCodec(RecordVideoCodec.H265));
         muteButton.setOnClickListener(v -> {
@@ -211,16 +197,12 @@ public final class RecordMainActivity extends AppCompatActivity {
         control.setObserver(new RecordObserver() {
             @Override
             public void onConnectionStateChanged(@NonNull RecordConnectionState state) {
-                if (state != RecordConnectionState.READY) {
-                    previewMode = RecordPreviewMode.BLE_AV;
-                }
-                statusView.setText(statusLabelFor(state));
+                statusView.setText(labelFor(state));
                 boolean playing = state == RecordConnectionState.READY;
                 videoPlaceholder.setVisibility(playing ? View.GONE : View.VISIBLE);
                 if (!playing) {
                     statsView.setText(R.string.record_stats_idle);
                     resetCaptureButton();
-                    applyPreviewModeUi();
                 }
                 if (state == RecordConnectionState.READY
                         || state == RecordConnectionState.CONNECTING
@@ -277,43 +259,21 @@ public final class RecordMainActivity extends AppCompatActivity {
                 resetCaptureButton();
                 statusView.setText(getString(R.string.record_capture_failed, message));
             }
-
-            @Override
-            public void onPreviewModeChanged(@NonNull RecordPreviewMode mode, @NonNull String rtspUrl) {
-                previewMode = mode;
-                if (mode == RecordPreviewMode.RTSP) {
-                    statusView.setText(R.string.record_state_rtsp);
-                    videoPlaceholder.setVisibility(View.GONE);
-                }
-                applyPreviewModeUi();
-            }
-
-            @Override
-            public void onRtspPlaying() {
-                videoPlaceholder.setVisibility(View.GONE);
-                statusView.setText(R.string.record_state_rtsp);
-                statsView.setText(R.string.record_state_rtsp);
-            }
         });
 
         maybeStartFromIntent();
+        if (control.isReady()) {
+            statusView.setText(R.string.record_state_ready);
+            videoPlaceholder.setVisibility(View.GONE);
+            deviceList.setVisibility(View.GONE);
+            deviceSectionTitle.setVisibility(View.GONE);
+        }
     }
 
-    /** Intent：优先 EXTRA_RTSP（只测 ExoPlayer）；否则 EXTRA_MAC 走 BLE 连接。 */
+    /** Intent：携带 EXTRA_MAC 时直接走 BLE 连接。 */
     private void maybeStartFromIntent() {
         Intent intent = getIntent();
         if (intent == null) {
-            return;
-        }
-        String rtsp = intent.getStringExtra(EXTRA_RTSP);
-        if (rtsp != null && !rtsp.isBlank()) {
-            pendingRtspUrl = rtsp.trim();
-            statusView.setText(R.string.record_state_rtsp);
-            statsView.setText(R.string.record_stats_idle);
-            deviceList.setVisibility(View.GONE);
-            deviceSectionTitle.setVisibility(View.GONE);
-            captureButton.setVisibility(View.GONE);
-            tryStartPendingRtsp();
             return;
         }
         String mac = intent.getStringExtra(EXTRA_MAC);
@@ -331,75 +291,20 @@ public final class RecordMainActivity extends AppCompatActivity {
         control.connect(mac.trim(), name);
     }
 
-    private void tryStartPendingRtsp() {
-        if (pendingRtspUrl == null || control == null) {
-            return;
-        }
-        if (videoSurface == null || !videoSurface.isValid()) {
-            return;
-        }
-        String url = pendingRtspUrl;
-        pendingRtspUrl = null;
-        control.previewRtsp(url);
-    }
-
     private void resetCaptureButton() {
         captureButton.setText(R.string.record_capture_start);
         captureButton.setBackgroundTintList(
                 android.content.res.ColorStateList.valueOf(getColor(R.color.record_accent)));
     }
 
-    private void applyPreviewModeUi() {
-        boolean rtsp = previewMode == RecordPreviewMode.RTSP;
-        int captureVisibility = rtsp ? View.GONE : View.VISIBLE;
-        captureButton.setVisibility(captureVisibility);
-        codecH264.setVisibility(captureVisibility);
-        codecH265.setVisibility(captureVisibility);
-    }
-
-    private void showRtspInputDialog() {
-        EditText input = new EditText(this);
-        input.setSingleLine(true);
-        input.setHint(R.string.record_rtsp_dialog_hint);
-        input.setText(lastRtspUrl);
-        input.setSelection(input.getText().length());
-        int padH = Math.round(20f * getResources().getDisplayMetrics().density);
-        int padV = Math.round(12f * getResources().getDisplayMetrics().density);
-        android.widget.FrameLayout box = new android.widget.FrameLayout(this);
-        box.setPadding(padH, padV, padH, 0);
-        box.addView(input, new android.widget.FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.record_rtsp_dialog_title)
-                .setView(box)
-                .setPositiveButton(R.string.record_rtsp_play, (dialog, which) -> {
-                    String url = input.getText().toString().trim();
-                    if (url.isEmpty()) {
-                        return;
-                    }
-                    lastRtspUrl = url;
-                    stopScan();
-                    control.startRtspPreview(url);
-                })
-                .setNegativeButton(R.string.record_rtsp_cancel, null)
-                .show();
-    }
-
-    @NonNull
-    private String statusLabelFor(@NonNull RecordConnectionState state) {
-        if (state == RecordConnectionState.READY && previewMode == RecordPreviewMode.RTSP) {
-            return getString(R.string.record_state_rtsp);
-        }
-        return labelFor(state);
-    }
-
     @Override
     protected void onDestroy() {
         stopScan();
         bindSurface(null);
-        if (graph != null) {
+        if (control != null) {
             control.setObserver(null);
+        }
+        if (graph != null) {
             graph.close();
             graph = null;
         }
@@ -449,7 +354,6 @@ public final class RecordMainActivity extends AppCompatActivity {
         if (control != null) {
             control.setVideoSurface(surface);
         }
-        tryStartPendingRtsp();
     }
 
     private void startScanFlow() {
