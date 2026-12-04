@@ -10,7 +10,12 @@ import java.util.Objects;
  * 不用 0 或界面文案冒充。</p>
  */
 public record DeviceFacts(BatterySnapshot battery, String firmware,
-                          WearState wearState, int earColor) {
+                          WearState wearState, int earColor, int temperatureStatus) {
+
+    public DeviceFacts(BatterySnapshot battery, String firmware,
+                       WearState wearState, int earColor) {
+        this(battery, firmware, wearState, earColor, DeviceExtras.UNKNOWN_INT);
+    }
 
     public DeviceFacts {
         Objects.requireNonNull(battery, "battery");
@@ -20,12 +25,12 @@ public record DeviceFacts(BatterySnapshot battery, String firmware,
 
     public static DeviceFacts unknown() {
         return new DeviceFacts(BatterySnapshot.unknown(), "",
-                WearState.UNKNOWN, DeviceSnapshot.UNKNOWN_EAR_COLOR);
+                WearState.UNKNOWN, DeviceSnapshot.UNKNOWN_EAR_COLOR, DeviceExtras.UNKNOWN_INT);
     }
 
     /** 有没有任何设备事实。这是"快照够不够渲染信息"的唯一回答（取代已删除的 DeviceIntake）。 */
     public boolean known() {
         return battery.hasLeft() || battery.hasRight() || battery.hasCase()
-                || !firmware.isEmpty();
+                || battery.hasDevice() || !firmware.isEmpty();
     }
 }

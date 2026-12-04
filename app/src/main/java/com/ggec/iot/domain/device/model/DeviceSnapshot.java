@@ -42,7 +42,8 @@ public record DeviceSnapshot(
         int earColor,
         DeviceState state,
         Optional<DualConnectionView> dualConnection,
-        List<RecordFileView> recordFiles
+        List<RecordFileView> recordFiles,
+        DeviceExtras extras
 ) {
 
     /**
@@ -51,6 +52,26 @@ public record DeviceSnapshot(
      * {@code HsDeviceInfoContractTest} 锁死。
      */
     public static final int UNKNOWN_EAR_COLOR = -1;
+
+    public DeviceSnapshot(
+            ConnectionState connection,
+            String modelId,
+            BatterySnapshot battery,
+            WearState wearState,
+            String firmware,
+            String bleAddress,
+            String bleName,
+            String classicAddress,
+            String classicName,
+            int earColor,
+            DeviceState state,
+            Optional<DualConnectionView> dualConnection,
+            List<RecordFileView> recordFiles
+    ) {
+        this(connection, modelId, battery, wearState, firmware, bleAddress, bleName,
+                classicAddress, classicName, earColor, state, dualConnection, recordFiles,
+                DeviceExtras.empty());
+    }
 
     public DeviceSnapshot {
         Objects.requireNonNull(connection, "connection");
@@ -64,13 +85,14 @@ public record DeviceSnapshot(
         Objects.requireNonNull(state, "state");
         Objects.requireNonNull(dualConnection, "dualConnection");
         recordFiles = List.copyOf(Objects.requireNonNull(recordFiles, "recordFiles"));
+        Objects.requireNonNull(extras, "extras");
     }
 
     /** 无设备快照：未知值全部在此显式写出，调用方不需要也不允许用 null 表达缺失。 */
     public static DeviceSnapshot idle() {
         return new DeviceSnapshot(ConnectionState.IDLE, null,
                 BatterySnapshot.unknown(), WearState.UNKNOWN, "", "", "", "", "", UNKNOWN_EAR_COLOR,
-                new DeviceState(Map.of()), Optional.empty(), List.of());
+                new DeviceState(Map.of()), Optional.empty(), List.of(), DeviceExtras.empty());
     }
 
     public boolean isConnected() {

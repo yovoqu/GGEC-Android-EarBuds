@@ -113,7 +113,8 @@ public final class DeviceRosterJson {
     private static DecodedDevice decodeDevice(DeviceDto dto) {
         FactsDto stored = dto.facts();
         BatterySnapshot battery = new BatterySnapshot(stored.batteryLeft(), stored.batteryRight(),
-                stored.batteryCase(), stored.batteryCharging());
+                stored.batteryCase(), stored.batteryCharging(),
+                stored.batteryDevice(), stored.batteryDeviceCharging());
         Map<String, ControlValue> values = new LinkedHashMap<>();
         for (Map.Entry<String, ValueDto> entry : dto.state().values().entrySet()) {
             values.put(entry.getKey(), toDomain(entry.getValue()));
@@ -145,6 +146,7 @@ public final class DeviceRosterJson {
                 record.status().lastSeenMillis(),
                 new FactsDto(record.facts().battery().left(), record.facts().battery().right(),
                         record.facts().battery().caseLevel(), record.facts().battery().caseCharging(),
+                        record.facts().battery().deviceLevel(), record.facts().battery().deviceCharging(),
                         record.facts().firmware(), record.facts().wearState().name(),
                         record.facts().earColor()),
                 new StateDto(values));

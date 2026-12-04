@@ -4,6 +4,7 @@ import androidx.annotation.NonNull;
 
 import com.ggec.iot.data.json.JsonValues;
 import com.ggec.iot.data.store.DocumentFormatException;
+import com.ggec.iot.domain.device.model.BatterySnapshot;
 
 import org.json.JSONObject;
 
@@ -19,6 +20,8 @@ record FactsDto(
         int batteryRight,
         int batteryCase,
         boolean batteryCharging,
+        int batteryDevice,
+        boolean batteryDeviceCharging,
         String firmware,
         String wearState,
         int earColor) {
@@ -30,6 +33,8 @@ record FactsDto(
         JsonValues.put(battery, "right", batteryRight);
         JsonValues.put(battery, "case", batteryCase);
         JsonValues.put(battery, "charging", batteryCharging);
+        JsonValues.put(battery, "device", batteryDevice);
+        JsonValues.put(battery, "deviceCharging", batteryDeviceCharging);
 
         JSONObject json = new JSONObject();
         JsonValues.put(json, "battery", battery);
@@ -51,6 +56,9 @@ record FactsDto(
                 JsonValues.requiredInt(battery, "right"),
                 JsonValues.requiredInt(battery, "case"),
                 JsonValues.requiredBoolean(battery, "charging"),
+                battery.has("device") ? JsonValues.requiredInt(battery, "device")
+                        : BatterySnapshot.UNKNOWN,
+                battery.optBoolean("deviceCharging", false),
                 JsonValues.requiredString(json, "firmware"),
                 JsonValues.requiredString(json, "wear"),
                 JsonValues.requiredInt(json, "earColor"));

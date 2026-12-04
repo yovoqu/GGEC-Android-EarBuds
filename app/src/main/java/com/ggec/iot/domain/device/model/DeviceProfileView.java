@@ -9,11 +9,18 @@ import java.util.Objects;
  * <p>数据全部来自 biz 设备目录；APP 不新增、不合并、不裁剪能力。</p>
  */
 public record DeviceProfileView(String modelId, String displayName,
+                                DeviceFormFactor formFactor,
                                 List<DeviceCapabilityView> capabilities) {
+
+    public DeviceProfileView(String modelId, String displayName,
+                             List<DeviceCapabilityView> capabilities) {
+        this(modelId, displayName, DeviceFormFactor.EARBUDS, capabilities);
+    }
 
     public DeviceProfileView {
         Objects.requireNonNull(modelId, "modelId");
         Objects.requireNonNull(displayName, "displayName");
+        formFactor = formFactor == null ? DeviceFormFactor.EARBUDS : formFactor;
         capabilities = List.copyOf(Objects.requireNonNull(capabilities, "capabilities"));
     }
 

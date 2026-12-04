@@ -68,7 +68,8 @@ final class LiveRecord {
         // 必须且只能是 unknown() 与空能力表，彻底杜绝连接中闪烁旧电量或断开后残留旧开关。
         DeviceFacts facts = ready
                 ? new DeviceFacts(snapshot.battery(), snapshot.firmware(),
-                        snapshot.wearState(), snapshot.earColor())
+                        snapshot.wearState(), snapshot.earColor(),
+                        snapshot.extras().temperatureStatus())
                 : DeviceFacts.unknown();
         DeviceState state = ready
                 ? snapshot.state()
