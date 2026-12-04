@@ -6,6 +6,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.biz_ggec_record.model.RecordAudioCodec;
+import com.yovo.biz_ggec_record.model.RecordDeviceInfo;
 import com.yovo.biz_ggec_record.model.RecordVideoCodec;
 
 /**
@@ -35,7 +36,21 @@ public interface YoRecordClient {
 
     void setConnectionObserver(@Nullable RecordConnectionObserver observer);
 
+    default void addConnectionObserver(@NonNull RecordConnectionObserver observer) {
+        setConnectionObserver(observer);
+    }
+
+    default void removeConnectionObserver(@NonNull RecordConnectionObserver observer) {
+    }
+
     void setSessionObserver(@Nullable RecordSessionObserver observer);
+
+    default void addSessionObserver(@NonNull RecordSessionObserver observer) {
+        setSessionObserver(observer);
+    }
+
+    default void removeSessionObserver(@NonNull RecordSessionObserver observer) {
+    }
 
     /** 传入 TextureView/SurfaceView 的 Surface；传 null 停止视频输出。 */
     void setVideoSurface(@Nullable Surface surface);
@@ -76,4 +91,21 @@ public interface YoRecordClient {
     void stopRecording();
 
     boolean isRecording();
+
+    @NonNull
+    default RecordDeviceInfo deviceInfo() {
+        return RecordDeviceInfo.empty();
+    }
+
+    default void refreshDeviceInfo() {
+    }
+
+    default void setHallDetection(boolean enabled) {
+    }
+
+    default void setBluetoothName(@NonNull String name) {
+    }
+
+    default void factoryReset() {
+    }
 }

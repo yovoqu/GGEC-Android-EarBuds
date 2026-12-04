@@ -26,16 +26,14 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.UUID;
 
 /**
- * 用 {@link YoBleClient#subscribeScan} 扫描附近 Ambiq Record 设备。
- * 仅接受广播含 Ambiq 服务 UUID，或名称含 dabaicai 的设备。
+ * 用 {@link YoBleClient#subscribeScan} 扫描附近 Record 设备。
+ * 仅接受 BLE 广播名称包含 {@code bes_ble} 的设备。
  */
 public final class RecordNearbyScanner implements YoRecordNearby {
 
-    private static final String PREFERRED_NAME_HINT = "dabaicai";
-    private static final UUID AMBIQ_SERVICE_UUID = YoBleRecordLink.SERVICE_UUID;
+    public static final String ADVERTISING_NAME_HINT = "bes_ble";
 
     private final YoBleClient client;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -117,7 +115,7 @@ public final class RecordNearbyScanner implements YoRecordNearby {
     }
 
     private void upsert(@NonNull BleScanResult result) {
-        if (!matchesAmbiq(result)) {
+        if (!matchesAdvertisingName(result.identity().advertisingName())) {
             return;
         }
         String mac = result.identity().deviceId().value();
@@ -157,12 +155,8 @@ public final class RecordNearbyScanner implements YoRecordNearby {
         return modelFilter.isEmpty() || modelFilter.contains(modelId);
     }
 
-    private static boolean matchesAmbiq(@NonNull BleScanResult result) {
-        if (result.scanRecord().serviceUuids().contains(AMBIQ_SERVICE_UUID)) {
-            return true;
-        }
-        String name = result.identity().advertisingName();
-        return name != null && name.toLowerCase(Locale.US).contains(PREFERRED_NAME_HINT);
+    static boolean matchesAdvertisingName(@Nullable String name) {
+        return name != null && name.toLowerCase(Locale.US).contains(ADVERTISING_NAME_HINT);
     }
 
     private void publishSnapshot() {
@@ -179,10 +173,7 @@ public final class RecordNearbyScanner implements YoRecordNearby {
     @NonNull
     private List<RecordNearbyDevice> sortedCopyLocked() {
         List<RecordNearbyDevice> list = new ArrayList<>(devices.values());
-        list.sort(Comparator
-                .comparing((RecordNearbyDevice d) -> !d.name().toLowerCase(Locale.US)
-                        .contains(PREFERRED_NAME_HINT))
-                .thenComparingInt(RecordNearbyDevice::rssi).reversed());
+        list.sort(Comparator.comparingInt(RecordNearbyDevice::rssi).reversed());
         return list;
     }
 

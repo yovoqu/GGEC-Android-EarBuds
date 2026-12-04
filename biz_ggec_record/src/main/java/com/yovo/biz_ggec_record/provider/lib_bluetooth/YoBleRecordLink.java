@@ -1,6 +1,8 @@
 package com.yovo.biz_ggec_record.provider.lib_bluetooth;
 
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 import com.yovo.biz_ggec_record.provider.lib_common.log.RecordLog;
 
 import androidx.annotation.NonNull;
@@ -8,6 +10,8 @@ import androidx.annotation.Nullable;
 
 import com.yovo.lib_bluetooth.YoBluetoothSDK;
 import com.yovo.lib_bluetooth.api.YoBleClient;
+import com.yovo.lib_bluetooth.model.ble.BleBondObserver;
+import com.yovo.lib_bluetooth.model.ble.BleBondState;
 import com.yovo.lib_bluetooth.model.ble.BleConfig;
 import com.yovo.lib_bluetooth.model.ble.BleConnectionConfig;
 import com.yovo.lib_bluetooth.model.ble.BleConnectionObserver;
@@ -15,6 +19,7 @@ import com.yovo.lib_bluetooth.model.ble.BleConnectionPriority;
 import com.yovo.lib_bluetooth.model.ble.BleConnectionSnapshot;
 import com.yovo.lib_bluetooth.model.ble.BleConnectionState;
 import com.yovo.lib_bluetooth.model.ble.BleDeviceId;
+import com.yovo.lib_bluetooth.model.ble.BleDeviceSnapshot;
 import com.yovo.lib_bluetooth.model.ble.BleFailure;
 import com.yovo.lib_bluetooth.model.ble.BleGattCharacteristicInfo;
 import com.yovo.lib_bluetooth.model.ble.BleGattDatabaseSnapshot;
@@ -33,6 +38,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -48,6 +54,10 @@ public final class YoBleRecordLink {
 
     public static final UUID SERVICE_UUID =
             UUID.fromString("00002760-08c2-11e1-9073-0e8ac72e5450");
+    public static final UUID CG01_SERVICE_UUID =
+            UUID.fromString("04000400-0000-1000-8000-009078563412");
+    public static final UUID BES_SERVICE_UUID =
+            UUID.fromString("01000100-0000-1000-8000-009078563412");
     public static final UUID RX_UUID =
             UUID.fromString("00002760-08c2-11e1-9073-0e8ac72e5401");
     public static final UUID VIDEO_TX_UUID =
@@ -75,9 +85,9 @@ public final class YoBleRecordLink {
             .preferredPhy(BlePhyConfig.le2m())
             .preferredConnectionPriority(BleConnectionPriority.HIGH)
             .autoDiscoverServices(true)
-            .maxRetryCount(3)
+            .maxRetryCount(1)
             .retryInitialDelayMillis(1_000L)
-            .retryMaxDelayMillis(15_000L)
+            .retryMaxDelayMillis(5_000L)
             .build();
 
     public interface Listener {
@@ -94,6 +104,9 @@ public final class YoBleRecordLink {
         void onAudioBytes(@NonNull byte[] payload);
 
         void onControlText(@NonNull String text);
+
+        default void onProtocolBytes(@NonNull byte[] payload) {
+        }
     }
 
     private final YoBleClient client;
@@ -112,6 +125,11 @@ public final class YoBleRecordLink {
     private BleOperationHandle audioSubscription;
     @Nullable
     private BleOperationHandle controlSubscription;
+    @Nullable
+    private BleOperationHandle protocolSubscription;
+    @Nullable
+    private BleGattTarget protocolWriteTarget;
+    private BleWriteType protocolWriteType = BleWriteType.WITH_RESPONSE;
     private boolean controlSubscribeAttempted;
     private boolean ready;
     private boolean released;
@@ -134,7 +152,10 @@ public final class YoBleRecordLink {
     public static YoBleRecordLink open(@NonNull Context context) {
         Context application = context.getApplicationContext();
         Context target = application == null ? context : application;
-        BleConfig config = BleConfig.builder().callbackOnMainThread(false).build();
+        BleConfig config = BleConfig.builder()
+                .callbackOnMainThread(false)
+                .allowHiddenApiBondRemoval(true)
+                .build();
         return new YoBleRecordLink(YoBluetoothSDK.ble(target, config));
     }
 
@@ -175,6 +196,23 @@ public final class YoBleRecordLink {
             audioRxBytes.set(0L);
         }
         retired.cancel(client);
+        if (isBonded(target)) {
+            RecordLog.i(TAG, "Removing stale BLE bond before connect: " + target.value());
+            Result<Void> removed = client.removeBond(target);
+            if (removed.isSuccess()) {
+                waitUnbondThenConnect(currentGeneration, target);
+                return;
+            }
+            RecordLog.w(TAG, "removeBond failed: "
+                    + (removed.getFailure() != null ? removed.getFailure().message() : "unknown"));
+        }
+        startGattConnect(currentGeneration, target);
+    }
+
+    private void startGattConnect(int currentGeneration, @NonNull BleDeviceId target) {
+        if (!isCurrent(currentGeneration)) {
+            return;
+        }
         BleOperationHandle handle = client.connect(
                 target, CONNECTION, new ConnectionWatcher(currentGeneration));
         synchronized (lock) {
@@ -184,6 +222,41 @@ public final class YoBleRecordLink {
             }
             connection = handle;
         }
+    }
+
+    private boolean isBonded(@NonNull BleDeviceId target) {
+        Result<List<BleDeviceSnapshot>> bonded = client.getBondedDevices();
+        if (!bonded.isSuccess() || bonded.getValue() == null) {
+            return false;
+        }
+        for (BleDeviceSnapshot snapshot : bonded.getValue()) {
+            if (snapshot.deviceId().equals(target)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void waitUnbondThenConnect(int currentGeneration, @NonNull BleDeviceId target) {
+        AtomicBoolean started = new AtomicBoolean(false);
+        Handler handler = new Handler(Looper.getMainLooper());
+        final BleOperationHandle[] bondHandle = new BleOperationHandle[1];
+        Runnable proceed = () -> {
+            if (!started.compareAndSet(false, true)) {
+                return;
+            }
+            if (bondHandle[0] != null) {
+                bondHandle[0].cancel();
+            }
+            startGattConnect(currentGeneration, target);
+        };
+        bondHandle[0] = client.observeBondState((deviceId1, previousState, currentState, rawReason) -> {
+            if (deviceId1.equals(target) && currentState == BleBondState.NONE) {
+                handler.removeCallbacks(proceed);
+                proceed.run();
+            }
+        });
+        handler.postDelayed(proceed, 600L);
     }
 
     public void disconnect() {
@@ -204,21 +277,40 @@ public final class YoBleRecordLink {
         }
     }
 
+    public boolean isProtocolLink() {
+        synchronized (lock) {
+            return protocolSubscription != null;
+        }
+    }
+
     public void writeRxText(@NonNull String text) {
+        byte[] payload = text.getBytes(StandardCharsets.US_ASCII);
+        if (payload.length == 0) {
+            return;
+        }
+        writeBytes(payload);
+    }
+
+    public void writeBytes(@NonNull byte[] payload) {
+        if (payload.length == 0) {
+            return;
+        }
         BleDeviceId target;
         int currentGeneration;
+        BleGattTarget writeTarget;
+        BleWriteType writeType;
         synchronized (lock) {
             if (!ready || deviceId == null || released) {
                 return;
             }
             target = deviceId;
             currentGeneration = generation;
+            writeTarget = protocolWriteTarget != null ? protocolWriteTarget : RX;
+            writeType = protocolWriteTarget != null ? protocolWriteType : BleWriteType.WITH_RESPONSE;
         }
-        byte[] payload = text.getBytes(StandardCharsets.US_ASCII);
-        if (payload.length == 0) {
-            return;
-        }
-        client.write(target, RX, payload, BleWriteType.WITH_RESPONSE, new BleGattObserver() {
+        RecordLog.i(TAG, "BLE TX [" + shortUuid(writeTarget.characteristicUuid())
+                + "] len=" + payload.length + " hex=" + toHex(payload));
+        client.write(target, writeTarget, payload, writeType, new BleGattObserver() {
             @Override
             public void onFailed(@NonNull BleFailure failure) {
                 if (isCurrent(currentGeneration)) {
@@ -245,43 +337,56 @@ public final class YoBleRecordLink {
             if (currentGeneration != generation || deviceId == null || released) {
                 return;
             }
-            if (videoSubscribeAttempted || audioSubscribeAttempted) {
+            if (videoSubscribeAttempted || audioSubscribeAttempted || protocolSubscription != null) {
                 return;
             }
             target = deviceId;
-            videoSubscribeAttempted = true;
             videoSubscribeError = null;
             audioSubscribeError = null;
         }
-        String precheck = precheckAmbiqGatt(target);
-        if (precheck != null) {
-            markNotReady(currentGeneration, precheck);
-            return;
-        }
-        subscribeVideo(currentGeneration, target);
-    }
-
-    /**
-     * 就绪后先核对 Ambiq 服务/TX 是否在已发现 GATT 里，避免笼统的“订阅失败”。
-     *
-     * @return 失败原因；通过返回 null
-     */
-    @Nullable
-    private String precheckAmbiqGatt(@NonNull BleDeviceId target) {
         Result<BleGattDatabaseSnapshot> result = client.getServices(target);
         if (!result.isSuccess() || result.getValue() == null) {
             String detail = result.getFailure() == null ? "无 GATT 快照" : result.getFailure().message();
             RecordLog.w(TAG, "getServices failed: " + detail);
-            return "GATT 服务未就绪: " + detail;
+            markNotReady(currentGeneration, "GATT 服务未就绪: " + detail);
+            return;
         }
         BleGattDatabaseSnapshot database = result.getValue();
         RecordLog.i(TAG, summarizeGatt(database));
-        BleGattServiceInfo service = database.findService(SERVICE_UUID);
-        if (service == null) {
-            return "设备 GATT 中未找到 Ambiq 服务 " + shortUuid(SERVICE_UUID)
-                    + "。已发现: " + listServiceUuids(database)
-                    + "。请确认连接的是眼镜/录像设备（广播名常含 dabaicai）";
+
+        BleGattServiceInfo ambiqService = database.findService(SERVICE_UUID);
+        if (ambiqService != null) {
+            synchronized (lock) {
+                if (currentGeneration != generation || released) {
+                    return;
+                }
+                videoSubscribeAttempted = true;
+            }
+            String precheck = checkAmbiqCharacteristics(ambiqService);
+            if (precheck != null) {
+                markNotReady(currentGeneration, precheck);
+                return;
+            }
+            subscribeVideo(currentGeneration, target);
+            return;
         }
+
+        BleGattServiceInfo protocolService = database.findService(CG01_SERVICE_UUID);
+        if (protocolService == null) {
+            protocolService = database.findService(BES_SERVICE_UUID);
+        }
+        if (protocolService != null) {
+            subscribeProtocolService(currentGeneration, target, protocolService);
+            return;
+        }
+
+        markNotReady(currentGeneration, "设备 GATT 中未找到可用服务"
+                + "。已发现: " + listServiceUuids(database)
+                + "。请确认连接的是 AI Record 设备（广播名常含 bes_ble）");
+    }
+
+    @Nullable
+    private String checkAmbiqCharacteristics(@NonNull BleGattServiceInfo service) {
         boolean hasVideo = service.findCharacteristic(VIDEO_TX_UUID) != null;
         boolean hasAudio = service.findCharacteristic(AUDIO_TX_UUID) != null;
         if (!hasVideo && !hasAudio) {
@@ -289,6 +394,56 @@ public final class YoBleRecordLink {
                     + listCharacteristicUuids(service);
         }
         return null;
+    }
+
+    private void subscribeProtocolService(int currentGeneration,
+                                          @NonNull BleDeviceId target,
+                                          @NonNull BleGattServiceInfo service) {
+        BleGattCharacteristicInfo notifyChar = null;
+        BleGattCharacteristicInfo writeChar = null;
+        for (BleGattCharacteristicInfo ch : service.characteristics()) {
+            RecordLog.i(TAG, "  char " + shortUuid(ch.uuid())
+                    + " props=0x" + Integer.toHexString(ch.properties())
+                    + " notify=" + ch.isNotifiable()
+                    + " indicate=" + ch.isIndicatable()
+                    + " write=" + ch.isWritableWithResponse()
+                    + " writeNoResp=" + ch.isWritableWithoutResponse());
+            if (notifyChar == null && (ch.isNotifiable() || ch.isIndicatable())) {
+                notifyChar = ch;
+            }
+            if (writeChar == null && (ch.isWritableWithResponse() || ch.isWritableWithoutResponse())) {
+                writeChar = ch;
+            }
+        }
+        if (notifyChar == null) {
+            markNotReady(currentGeneration, "协议服务 " + shortUuid(service.uuid())
+                    + " 缺少 Notify 特征。chars=" + listCharacteristicUuids(service));
+            return;
+        }
+        BleGattTarget notifyTarget = BleGattTarget.characteristic(service.uuid(), notifyChar.uuid());
+        BleGattTarget writeTarget = writeChar != null
+                ? BleGattTarget.characteristic(service.uuid(), writeChar.uuid())
+                : null;
+        BleWriteType writeType = writeChar != null && writeChar.isWritableWithResponse()
+                ? BleWriteType.WITH_RESPONSE
+                : BleWriteType.WITHOUT_RESPONSE;
+        synchronized (lock) {
+            if (currentGeneration != generation || released) {
+                return;
+            }
+            protocolWriteTarget = writeTarget;
+            protocolWriteType = writeType;
+        }
+        BleOperationHandle handle = client.subscribe(
+                target, notifyTarget, TX_SETUP,
+                new ProtocolNotifyWatcher(currentGeneration));
+        synchronized (lock) {
+            if (currentGeneration != generation) {
+                handle.cancel();
+                return;
+            }
+            protocolSubscription = handle;
+        }
     }
 
     private void subscribeVideo(int currentGeneration, @NonNull BleDeviceId target) {
@@ -487,6 +642,7 @@ public final class YoBleRecordLink {
         BleOperationHandle videoHandle;
         BleOperationHandle audioHandle;
         BleOperationHandle controlHandle;
+        BleOperationHandle protocolHandle;
         boolean wasReady;
         synchronized (lock) {
             if (currentGeneration != generation) {
@@ -497,9 +653,12 @@ public final class YoBleRecordLink {
             videoHandle = videoSubscription;
             audioHandle = audioSubscription;
             controlHandle = controlSubscription;
+            protocolHandle = protocolSubscription;
             videoSubscription = null;
             audioSubscription = null;
             controlSubscription = null;
+            protocolSubscription = null;
+            protocolWriteTarget = null;
             videoSubscribed = false;
             audioSubscribed = false;
             videoSubscribeAttempted = false;
@@ -516,6 +675,9 @@ public final class YoBleRecordLink {
         }
         if (controlHandle != null) {
             controlHandle.cancel();
+        }
+        if (protocolHandle != null) {
+            protocolHandle.cancel();
         }
         if (error != null) {
             notifyFailed(error);
@@ -551,12 +713,14 @@ public final class YoBleRecordLink {
         videoSubscribeError = null;
         audioSubscribeError = null;
         Retired retired = new Retired(deviceId, connection, videoSubscription, audioSubscription,
-                controlSubscription);
+                controlSubscription, protocolSubscription);
         deviceId = null;
         connection = null;
         videoSubscription = null;
         audioSubscription = null;
         controlSubscription = null;
+        protocolSubscription = null;
+        protocolWriteTarget = null;
         controlSubscribeAttempted = false;
         return retired;
     }
@@ -574,11 +738,22 @@ public final class YoBleRecordLink {
                 return;
             }
             if (snapshot.isReady()) {
-                Listener current = listener;
-                if (current != null) {
-                    current.onConnected();
+                boolean shouldBegin;
+                synchronized (lock) {
+                    if (currentGeneration != generation || deviceId == null || released || ready) {
+                        return;
+                    }
+                    shouldBegin = !videoSubscribeAttempted
+                            && !audioSubscribeAttempted
+                            && protocolSubscription == null;
                 }
-                beginSubscriptions(currentGeneration);
+                if (shouldBegin) {
+                    Listener current = listener;
+                    if (current != null) {
+                        current.onConnected();
+                    }
+                    beginSubscriptions(currentGeneration);
+                }
                 return;
             }
             BleConnectionState state = snapshot.state();
@@ -615,10 +790,14 @@ public final class YoBleRecordLink {
             if (!isCurrent(currentGeneration) || value.length == 0) {
                 return;
             }
+            RecordLog.i(TAG, "BLE RX [" + shortUuid(target.characteristicUuid())
+                    + "] len=" + value.length + " hex=" + toHex(value));
             String text = new String(value, StandardCharsets.US_ASCII).trim();
             if (text.isEmpty()) {
                 return;
             }
+            RecordLog.i(TAG, "BLE RX CTRL [" + shortUuid(target.characteristicUuid())
+                    + "] len=" + value.length + " text=" + text);
             Listener current = listener;
             if (current != null) {
                 current.onControlText(text);
@@ -653,6 +832,8 @@ public final class YoBleRecordLink {
             if (!isCurrent(currentGeneration) || value.length == 0) {
                 return;
             }
+            RecordLog.i(TAG, "BLE RX [" + shortUuid(target.characteristicUuid())
+                    + "] len=" + value.length + " hex=" + toHex(value));
             Listener current = listener;
             if (current == null) {
                 return;
@@ -675,6 +856,42 @@ public final class YoBleRecordLink {
         }
     }
 
+    private final class ProtocolNotifyWatcher implements BleNotificationObserver {
+        private final int currentGeneration;
+
+        private ProtocolNotifyWatcher(int currentGeneration) {
+            this.currentGeneration = currentGeneration;
+        }
+
+        @Override
+        public void onNotificationEnabled(@NonNull BleDeviceId deviceId, @NonNull BleGattTarget target) {
+            RecordLog.i(TAG, "Protocol TX notify enabled: " + shortUuid(target.characteristicUuid()));
+            markReady(currentGeneration);
+        }
+
+        @Override
+        public void onCharacteristicChanged(@NonNull BleDeviceId deviceId,
+                                            @NonNull BleGattTarget target,
+                                            @NonNull byte[] value) {
+            if (!isCurrent(currentGeneration) || value.length == 0) {
+                return;
+            }
+            RecordLog.i(TAG, "BLE RX [" + shortUuid(target.characteristicUuid())
+                    + "] len=" + value.length + " hex=" + toHex(value));
+            Listener current = listener;
+            if (current != null) {
+                current.onProtocolBytes(value);
+            }
+        }
+
+        @Override
+        public void onNotificationFailed(@NonNull BleFailure failure) {
+            String detail = failure.errorCode() + ": " + failure.message();
+            RecordLog.w(TAG, "Protocol notify subscribe failed: " + detail);
+            markNotReady(currentGeneration, "协议通道订阅失败: " + detail);
+        }
+    }
+
     private static final class Retired {
         @Nullable
         private final BleDeviceId deviceId;
@@ -686,17 +903,21 @@ public final class YoBleRecordLink {
         private final BleOperationHandle audioSubscription;
         @Nullable
         private final BleOperationHandle controlSubscription;
+        @Nullable
+        private final BleOperationHandle protocolSubscription;
 
         private Retired(@Nullable BleDeviceId deviceId,
                         @Nullable BleOperationHandle connection,
                         @Nullable BleOperationHandle videoSubscription,
                         @Nullable BleOperationHandle audioSubscription,
-                        @Nullable BleOperationHandle controlSubscription) {
+                        @Nullable BleOperationHandle controlSubscription,
+                        @Nullable BleOperationHandle protocolSubscription) {
             this.deviceId = deviceId;
             this.connection = connection;
             this.videoSubscription = videoSubscription;
             this.audioSubscription = audioSubscription;
             this.controlSubscription = controlSubscription;
+            this.protocolSubscription = protocolSubscription;
         }
 
         private void cancel(@NonNull YoBleClient client) {
@@ -709,6 +930,9 @@ public final class YoBleRecordLink {
             if (controlSubscription != null) {
                 controlSubscription.cancel();
             }
+            if (protocolSubscription != null) {
+                protocolSubscription.cancel();
+            }
             if (connection != null) {
                 connection.cancel();
             }
@@ -716,5 +940,21 @@ public final class YoBleRecordLink {
                 client.disconnect(deviceId);
             }
         }
+    }
+
+    @NonNull
+    private static String toHex(@NonNull byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 3);
+        for (int i = 0; i < bytes.length; i++) {
+            if (i > 0) {
+                sb.append(' ');
+            }
+            int v = bytes[i] & 0xFF;
+            if (v < 0x10) {
+                sb.append('0');
+            }
+            sb.append(Integer.toHexString(v).toUpperCase());
+        }
+        return sb.toString();
     }
 }

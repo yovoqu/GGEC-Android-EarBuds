@@ -2,8 +2,10 @@ package com.yovo.biz_ggec_record.internal.session;
 
 import android.content.Context;
 import android.media.MediaFormat;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.view.Surface;
 
 import androidx.annotation.NonNull;
@@ -14,26 +16,46 @@ import com.yovo.biz_ggec_record.api.RecordSessionObserver;
 import com.yovo.biz_ggec_record.api.YoRecordClient;
 import com.yovo.biz_ggec_record.internal.audio.AudioStreamDecoder;
 import com.yovo.biz_ggec_record.internal.mux.AvRecorder;
+import com.yovo.biz_ggec_record.internal.protocol.BfCodec;
+import com.yovo.biz_ggec_record.internal.protocol.BfDecoded;
+import com.yovo.biz_ggec_record.internal.protocol.BfFlags;
+import com.yovo.biz_ggec_record.internal.protocol.BfFrame;
+import com.yovo.biz_ggec_record.internal.protocol.BfStreamReassembler;
+import com.yovo.biz_ggec_record.internal.protocol.RecordCommandTable.Biz;
+import com.yovo.biz_ggec_record.internal.protocol.basecmd.BaseCommandCodec;
+import com.yovo.biz_ggec_record.internal.protocol.basecmd.BaseCommandParser;
+import com.yovo.biz_ggec_record.internal.protocol.devcmd.DevCommandCodec;
+import com.yovo.biz_ggec_record.internal.protocol.devcmd.DevCommandParser;
+import com.yovo.biz_ggec_record.internal.protocol.model.RecordDevModels;
 import com.yovo.biz_ggec_record.internal.rtsp.RtspControlParser;
 import com.yovo.biz_ggec_record.internal.rtsp.RtspPreview;
 import com.yovo.biz_ggec_record.internal.video.VideoStreamDecoder;
-import com.yovo.biz_ggec_record.model.RecordPreviewMode;
 import com.yovo.biz_ggec_record.model.RecordAudioCodec;
 import com.yovo.biz_ggec_record.model.RecordConnectionState;
+import com.yovo.biz_ggec_record.model.RecordDeviceInfo;
 import com.yovo.biz_ggec_record.model.RecordLinkStats;
+import com.yovo.biz_ggec_record.model.RecordPreviewMode;
 import com.yovo.biz_ggec_record.model.RecordVideoCodec;
 import com.yovo.biz_ggec_record.provider.lib_bluetooth.YoBleRecordLink;
+import com.yovo.biz_ggec_record.provider.lib_common.log.RecordLog;
 import com.yovo.lib_ggec_audio.record.RecordFileName;
 
 import java.io.File;
+import java.util.ArrayDeque;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Record 会话实现：连接后硬解播放 + 旁路 MP4 录制。
  */
 public final class YoRecordClientImpl implements YoRecordClient {
 
+    private static final String TAG = "YoRecordClientImpl";
     private static final long STATS_INTERVAL_MS = 1_000L;
+    private static final long PROTOCOL_CMD_TIMEOUT_MS = 2_000L;
 
     private final Context appContext;
     private final YoBleRecordLink link;
@@ -49,8 +71,29 @@ public final class YoRecordClientImpl implements YoRecordClient {
 
     @Nullable
     private volatile RecordConnectionObserver connectionObserver;
+    private final CopyOnWriteArrayList<RecordConnectionObserver> connectionObservers =
+            new CopyOnWriteArrayList<>();
     @Nullable
     private volatile RecordSessionObserver sessionObserver;
+    private final CopyOnWriteArrayList<RecordSessionObserver> sessionObservers =
+            new CopyOnWriteArrayList<>();
+    private final BfStreamReassembler protocolReassembler = new BfStreamReassembler();
+    private final Object protocolLock = new Object();
+    private final ArrayDeque<BfFrame> protocolQueue = new ArrayDeque<>();
+    private boolean protocolInFlight;
+    private int protocolSid = 1;
+    @NonNull
+    private volatile RecordDeviceInfo deviceInfo = RecordDeviceInfo.empty();
+    private final Runnable protocolTimeoutTask = () -> {
+        synchronized (protocolLock) {
+            if (!protocolInFlight) {
+                return;
+            }
+            RecordLog.w(TAG, "Protocol command timeout, advancing queue");
+            protocolInFlight = false;
+        }
+        drainProtocolQueue();
+    };
     @Nullable
     private Surface videoSurface;
     @NonNull
@@ -169,12 +212,18 @@ public final class YoRecordClientImpl implements YoRecordClient {
         this.link.setListener(new YoBleRecordLink.Listener() {
             @Override
             public void onConnected() {
-                setState(RecordConnectionState.CONNECTED);
+                if (state != RecordConnectionState.READY) {
+                    setState(RecordConnectionState.CONNECTED);
+                }
             }
 
             @Override
             public void onReady() {
                 setState(RecordConnectionState.READY);
+                if (link.isProtocolLink()) {
+                    startProtocolHandshake();
+                    return;
+                }
                 startPipelinesLocked();
                 lastVideoBytes = link.videoRxBytes();
                 lastAudioBytes = link.audioRxBytes();
@@ -185,6 +234,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
 
             @Override
             public void onDisconnected() {
+                resetProtocolSession();
                 stopRecordingQuietly();
                 stopRtspPreview();
                 stopPipelines();
@@ -194,13 +244,13 @@ public final class YoRecordClientImpl implements YoRecordClient {
 
             @Override
             public void onFailed(@NonNull String message) {
+                resetProtocolSession();
                 stopRecordingQuietly();
                 stopRtspPreview();
                 stopPipelines();
                 mainHandler.removeCallbacks(statsTicker);
                 setState(RecordConnectionState.DISCONNECTED);
-                RecordConnectionObserver observer = connectionObserver;
-                if (observer != null) {
+                for (RecordConnectionObserver observer : connectionObservers) {
                     mainHandler.post(() -> observer.onConnectionFailed(message));
                 }
                 notifySessionError(message);
@@ -236,6 +286,11 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 }
                 enterRtspMode(url);
             }
+
+            @Override
+            public void onProtocolBytes(@NonNull byte[] payload) {
+                handleProtocolBytes(payload);
+            }
         });
     }
 
@@ -264,7 +319,10 @@ public final class YoRecordClientImpl implements YoRecordClient {
         stopRtspPreview();
         stopPipelines();
         connectionObserver = null;
+        connectionObservers.clear();
         sessionObserver = null;
+        sessionObservers.clear();
+        resetProtocolSession();
         synchronized (pipelineLock) {
             videoSurface = null;
         }
@@ -279,12 +337,97 @@ public final class YoRecordClientImpl implements YoRecordClient {
 
     @Override
     public void setConnectionObserver(@Nullable RecordConnectionObserver observer) {
+        RecordConnectionObserver previous = this.connectionObserver;
+        if (previous != null) {
+            connectionObservers.remove(previous);
+        }
         this.connectionObserver = observer;
+        if (observer != null) {
+            connectionObservers.addIfAbsent(observer);
+        }
+    }
+
+    @Override
+    public void addConnectionObserver(@NonNull RecordConnectionObserver observer) {
+        connectionObservers.addIfAbsent(Objects.requireNonNull(observer, "observer"));
+    }
+
+    @Override
+    public void removeConnectionObserver(@NonNull RecordConnectionObserver observer) {
+        Objects.requireNonNull(observer, "observer");
+        if (observer == connectionObserver) {
+            connectionObserver = null;
+        }
+        connectionObservers.remove(observer);
     }
 
     @Override
     public void setSessionObserver(@Nullable RecordSessionObserver observer) {
+        RecordSessionObserver previous = this.sessionObserver;
+        if (previous != null) {
+            sessionObservers.remove(previous);
+        }
         this.sessionObserver = observer;
+        if (observer != null) {
+            sessionObservers.addIfAbsent(observer);
+        }
+    }
+
+    public void addSessionObserver(@NonNull RecordSessionObserver observer) {
+        sessionObservers.addIfAbsent(Objects.requireNonNull(observer, "observer"));
+    }
+
+    public void removeSessionObserver(@NonNull RecordSessionObserver observer) {
+        Objects.requireNonNull(observer, "observer");
+        if (observer == sessionObserver) {
+            sessionObserver = null;
+        }
+        sessionObservers.remove(observer);
+    }
+
+    @NonNull
+    @Override
+    public RecordDeviceInfo deviceInfo() {
+        return deviceInfo;
+    }
+
+    @Override
+    public void refreshDeviceInfo() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        enqueueProtocol(DevCommandCodec.info());
+        enqueueProtocol(DevCommandCodec.battery());
+        enqueueProtocol(DevCommandCodec.chargerGet());
+        enqueueProtocol(DevCommandCodec.hallDetectionGet());
+        enqueueProtocol(DevCommandCodec.storageGet());
+        enqueueProtocol(DevCommandCodec.deviceIdGet());
+        enqueueProtocol(DevCommandCodec.temperatureGet());
+    }
+
+    @Override
+    public void setHallDetection(boolean enabled) {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        enqueueProtocol(DevCommandCodec.hallDetectionSet(enabled ? 1 : 0));
+    }
+
+    @Override
+    public void setBluetoothName(@NonNull String name) {
+        Objects.requireNonNull(name, "name");
+        if (!isReady() || !link.isProtocolLink() || name.trim().isEmpty()) {
+            return;
+        }
+        enqueueProtocol(DevCommandCodec.bluetoothNameSet(name.trim()));
+    }
+
+    @Override
+    public void factoryReset() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        enqueueProtocol(DevCommandCodec.factoryReset());
     }
 
     @Override
@@ -485,16 +628,172 @@ public final class YoRecordClientImpl implements YoRecordClient {
 
     private void setState(@NonNull RecordConnectionState next) {
         state = next;
-        RecordConnectionObserver observer = connectionObserver;
-        if (observer != null) {
+        for (RecordConnectionObserver observer : connectionObservers) {
             mainHandler.post(() -> observer.onConnectionStateChanged(next));
         }
     }
 
     private void notifySessionError(@NonNull String message) {
-        RecordSessionObserver session = sessionObserver;
-        if (session != null) {
+        for (RecordSessionObserver session : sessionObservers) {
             mainHandler.post(() -> session.onSessionError(message));
+        }
+    }
+
+    private void startProtocolHandshake() {
+        resetProtocolSession();
+        String androidId = Settings.Secure.getString(
+                appContext.getContentResolver(), Settings.Secure.ANDROID_ID);
+        String bondUuid = (androidId != null && !androidId.isEmpty())
+                ? androidId
+                : UUID.randomUUID().toString();
+        String phoneModel = Build.MODEL != null ? Build.MODEL : "Android";
+        RecordLog.i(TAG, "Starting CG01 handshake & device info sync");
+        enqueueProtocol(BaseCommandCodec.version());
+        enqueueProtocol(BaseCommandCodec.bond(bondUuid, phoneModel, System.currentTimeMillis()));
+        enqueueProtocol(DevCommandCodec.info());
+        enqueueProtocol(DevCommandCodec.battery());
+        enqueueProtocol(DevCommandCodec.chargerGet());
+        enqueueProtocol(DevCommandCodec.hallDetectionGet());
+        enqueueProtocol(DevCommandCodec.storageGet());
+        enqueueProtocol(DevCommandCodec.deviceIdGet());
+        enqueueProtocol(DevCommandCodec.temperatureGet());
+    }
+
+    private void resetProtocolSession() {
+        mainHandler.removeCallbacks(protocolTimeoutTask);
+        synchronized (protocolLock) {
+            protocolQueue.clear();
+            protocolInFlight = false;
+            protocolReassembler.reset();
+        }
+        deviceInfo = RecordDeviceInfo.empty();
+    }
+
+    private void enqueueProtocol(@NonNull BfFrame frame) {
+        synchronized (protocolLock) {
+            int nextSid = protocolSid;
+            protocolSid = (protocolSid % 255) + 1;
+            BfFrame stamped = BfFrame.build(frame.biz(), frame.cmd())
+                    .ver(frame.ver())
+                    .bizVer(frame.bizVer())
+                    .sid(nextSid)
+                    .dataType(frame.dataType())
+                    .cmdType(frame.cmdType())
+                    .reqType(frame.reqType())
+                    .bigData(frame.bigData())
+                    .data(frame.data())
+                    .build();
+            protocolQueue.addLast(stamped);
+        }
+        drainProtocolQueue();
+    }
+
+    private void drainProtocolQueue() {
+        BfFrame next;
+        synchronized (protocolLock) {
+            if (protocolInFlight || protocolQueue.isEmpty() || !isReady()) {
+                return;
+            }
+            next = protocolQueue.pollFirst();
+            protocolInFlight = true;
+        }
+        byte[] encoded = BfCodec.encode(next);
+        RecordLog.i(TAG, "TX BF biz=" + next.biz() + " cmd=" + next.cmd()
+                + " sid=" + next.sid() + " len=" + encoded.length);
+        mainHandler.removeCallbacks(protocolTimeoutTask);
+        mainHandler.postDelayed(protocolTimeoutTask, PROTOCOL_CMD_TIMEOUT_MS);
+        link.writeBytes(encoded);
+    }
+
+    private void handleProtocolBytes(@NonNull byte[] payload) {
+        List<byte[]> frames;
+        synchronized (protocolLock) {
+            frames = protocolReassembler.feed(payload);
+        }
+        for (byte[] raw : frames) {
+            BfDecoded decoded = BfCodec.decode(raw);
+            if (!decoded.headOk || !decoded.csOk || !decoded.complete) {
+                RecordLog.w(TAG, "RX invalid BF frame len=" + raw.length
+                        + " headOk=" + decoded.headOk + " csOk=" + decoded.csOk);
+                continue;
+            }
+            RecordLog.i(TAG, "RX BF biz=" + decoded.biz() + " cmd=" + decoded.cmd()
+                    + " cmdType=" + decoded.cmdType + " sid=" + decoded.sid
+                    + " nck=" + decoded.nck + " err=" + decoded.errorCode);
+            if (!decoded.nck && (decoded.cmdType == BfFlags.CMD_TYPE_ACK
+                    || decoded.cmdType == BfFlags.CMD_TYPE_IND)) {
+                applyParsedProtocol(decoded);
+            }
+            if (decoded.cmdType == BfFlags.CMD_TYPE_ACK
+                    || decoded.cmdType == BfFlags.CMD_TYPE_NCK) {
+                mainHandler.removeCallbacks(protocolTimeoutTask);
+                synchronized (protocolLock) {
+                    protocolInFlight = false;
+                }
+                drainProtocolQueue();
+            }
+        }
+    }
+
+    private void applyParsedProtocol(@NonNull BfDecoded decoded) {
+        int biz = decoded.biz();
+        int cmd = decoded.cmd();
+        if (biz == Biz.BASE.index) {
+            BaseCommandParser.parse(cmd, decoded.data);
+            return;
+        }
+        if (biz != Biz.DEV.index) {
+            return;
+        }
+        Object parsed = DevCommandParser.parse(cmd, decoded.data);
+        if (parsed == null) {
+            return;
+        }
+        if (cmd == 0 || cmd == 12 || cmd == 20) {
+            RecordLog.i(TAG, "RX DEV cmd=" + cmd + " raw="
+                    + new String(decoded.data, StandardCharsets.UTF_8));
+        }
+        RecordDeviceInfo next = deviceInfo;
+        if (parsed instanceof RecordDevModels.Info info) {
+            RecordLog.i(TAG, "Parsed Info: model=" + info.model() + " fw=" + info.firmware()
+                    + " buildNo=" + info.buildNo() + " isp=" + info.ispVersion()
+                    + " ispBuildNo=" + info.ispBuildNo() + " emmc=" + info.emmcFirmware()
+                    + " sn=" + info.sn() + " btAddr=" + info.btAddr() + " btName=" + info.btName()
+                    + " bat=" + info.battery() + " charger=" + info.charger()
+                    + " storage=" + info.total() + "/" + info.used() + "/" + info.free());
+            next = next.withInfo(info.model(), info.firmware(), info.sn(),
+                    info.btAddr(), info.btName(), info.battery(), info.charger(),
+                    info.total(), info.used(), info.free(),
+                    info.buildNo(), info.ispVersion(), info.ispBuildNo(), info.emmcFirmware());
+        } else if (parsed instanceof RecordDevModels.Battery bat) {
+            RecordLog.i(TAG, "Parsed Battery: " + bat.level());
+            next = next.withBattery(bat.level());
+        } else if (parsed instanceof RecordDevModels.Charger charger) {
+            RecordLog.i(TAG, "Parsed Charger: " + charger.state());
+            next = next.withCharger(charger.state());
+        } else if (parsed instanceof RecordDevModels.Storage storage) {
+            RecordLog.i(TAG, "Parsed Storage: total=" + storage.total()
+                    + " used=" + storage.used() + " free=" + storage.free());
+            next = next.withStorage(storage.total(), storage.used(), storage.free());
+        } else if (parsed instanceof RecordDevModels.DeviceId id) {
+            RecordLog.i(TAG, "Parsed DeviceId: sn=" + id.sn() + " mac=" + id.mac());
+            next = next.withDeviceId(id.sn(), id.mac());
+        } else if (parsed instanceof RecordDevModels.IntValue iv) {
+            if (cmd == 13) {
+                next = next.withHallDetection(iv.value());
+            } else if (cmd == 18) {
+                RecordLog.i(TAG, "Parsed Temperature: " + iv.value());
+                next = next.withTemperature(iv.value());
+            } else if (cmd == 19) {
+                next = next.withHallStatus(iv.value());
+            }
+        } else if (parsed instanceof RecordDevModels.TextValue tv && cmd == 14) {
+            next = next.withBluetoothName(tv.value());
+        }
+        deviceInfo = next;
+        final RecordDeviceInfo snapshot = next;
+        for (RecordSessionObserver session : sessionObservers) {
+            mainHandler.post(() -> session.onDeviceInfoUpdated(snapshot));
         }
     }
 }

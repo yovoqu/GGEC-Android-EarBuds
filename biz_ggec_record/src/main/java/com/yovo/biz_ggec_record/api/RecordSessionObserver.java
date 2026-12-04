@@ -2,6 +2,7 @@ package com.yovo.biz_ggec_record.api;
 
 import androidx.annotation.NonNull;
 
+import com.yovo.biz_ggec_record.model.RecordDeviceInfo;
 import com.yovo.biz_ggec_record.model.RecordLinkStats;
 import com.yovo.biz_ggec_record.model.RecordPreviewMode;
 
@@ -32,5 +33,8 @@ public interface RecordSessionObserver {
 
     /** RTSP 已出首帧 / 进入可播放状态。 */
     default void onRtspPlaying() {
+    }
+
+    default void onDeviceInfoUpdated(@NonNull RecordDeviceInfo info) {
     }
 }
