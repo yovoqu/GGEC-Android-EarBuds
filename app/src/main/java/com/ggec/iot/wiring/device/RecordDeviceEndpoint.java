@@ -8,6 +8,8 @@ import com.ggec.iot.domain.device.model.DeviceTransport;
 import com.ggec.iot.domain.device.port.DeviceCapabilityCatalog;
 import com.ggec.iot.domain.device.port.DeviceLinkPort;
 import com.ggec.iot.domain.device.port.RecordPort;
+import com.ggec.iot.domain.record.port.RecordControlPort;
+import com.ggec.iot.domain.record.port.RecordScanPort;
 import com.ggec.iot.provider.biz_ggec_record.device.RecordDeviceProviders;
 
 import java.util.Objects;
@@ -45,6 +47,16 @@ public final class RecordDeviceEndpoint implements DeviceEndpoint {
     @Override
     public RecordPort record() {
         return providers.recordPort();
+    }
+
+    @NonNull
+    public RecordControlPort recordControlPort() {
+        return providers.recordControlPort();
+    }
+
+    @NonNull
+    public RecordScanPort recordScanPort() {
+        return providers.recordScanPort();
     }
 
     @Override

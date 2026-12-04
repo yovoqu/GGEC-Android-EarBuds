@@ -181,11 +181,11 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
     public void setObserver(RecordObserver observer) {
         this.observer = observer;
         if (observer == null) {
-            client.setConnectionObserver(null);
-            client.setSessionObserver(null);
+            client.removeConnectionObserver(connectionBridge);
+            client.removeSessionObserver(sessionBridge);
         } else {
-            client.setConnectionObserver(connectionBridge);
-            client.setSessionObserver(sessionBridge);
+            client.addConnectionObserver(connectionBridge);
+            client.addSessionObserver(sessionBridge);
         }
     }
 

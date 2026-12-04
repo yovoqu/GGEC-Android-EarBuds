@@ -2,6 +2,10 @@ package com.ggec.iot.provider.biz_ggec_record.device;
 
 import androidx.annotation.NonNull;
 
+import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
+import com.ggec.iot.domain.device.model.DeviceCapabilityKind;
+import com.ggec.iot.domain.device.model.DeviceCapabilityView;
+import com.ggec.iot.domain.device.model.DeviceFormFactor;
 import com.ggec.iot.domain.device.model.DeviceProfileView;
 import com.ggec.iot.domain.device.port.DeviceCapabilityCatalog;
 import com.yovo.biz_ggec_record.YoRecordSdk;
@@ -22,10 +26,40 @@ public final class RecordCapabilityCatalogAdapter implements DeviceCapabilityCat
     private final Map<String, DeviceProfileView> byModelId;
 
     public RecordCapabilityCatalogAdapter() {
+        List<DeviceCapabilityView> avCapabilities = List.of(
+                new DeviceCapabilityView(
+                        "RTSP_PREVIEW",
+                        "RTSP 测试",
+                        DeviceCapabilityGroup.RECORD,
+                        DeviceCapabilityKind.GATE,
+                        List.of(),
+                        Optional.empty()),
+                new DeviceCapabilityView(
+                        "WEAR_DETECT",
+                        "Hall 检测",
+                        DeviceCapabilityGroup.CONTROL,
+                        DeviceCapabilityKind.GATE,
+                        List.of(),
+                        Optional.empty()),
+                new DeviceCapabilityView(
+                        "HALL_DETECTION",
+                        "Hall 检测",
+                        DeviceCapabilityGroup.CONTROL,
+                        DeviceCapabilityKind.GATE,
+                        List.of(),
+                        Optional.empty()),
+                new DeviceCapabilityView(
+                        "REBOOT",
+                        "恢复出厂设置",
+                        DeviceCapabilityGroup.ABOUT,
+                        DeviceCapabilityKind.ACTION,
+                        List.of(),
+                        Optional.empty()));
         List<DeviceProfileView> projected = new ArrayList<>();
         for (RecordProduct product : YoRecordSdk.products()) {
             projected.add(new DeviceProfileView(
-                    product.modelId(), product.displayName(), List.of()));
+                    product.modelId(), product.displayName(),
+                    DeviceFormFactor.PENDANT, avCapabilities));
         }
         this.profiles = List.copyOf(projected);
         Map<String, DeviceProfileView> index = new LinkedHashMap<>();
