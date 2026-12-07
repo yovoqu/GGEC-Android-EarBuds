@@ -769,6 +769,17 @@ public final class YoBleRecordLink {
         }
 
         @Override
+        public void onMtuChanged(@NonNull BleDeviceId deviceId, int mtu) {
+            if (!isCurrent(currentGeneration)) {
+                return;
+            }
+            Integer requested = CONNECTION.requestMtu();
+            RecordLog.i(TAG, "MTU negotiated: requested="
+                    + (requested != null ? requested : "default")
+                    + " actual=" + mtu);
+        }
+
+        @Override
         public void onConnectionFailed(@NonNull BleFailure failure) {
             markNotReady(currentGeneration, failure.message());
         }

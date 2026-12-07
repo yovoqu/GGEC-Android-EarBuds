@@ -11,6 +11,7 @@ import com.yovo.biz_ggec_record.api.RecordProductCatalog;
 import com.yovo.biz_ggec_record.api.YoRecordNearby;
 import com.yovo.biz_ggec_record.model.RecordNearbyDevice;
 import com.yovo.biz_ggec_record.model.RecordScanFailure;
+import com.yovo.biz_ggec_record.provider.lib_common.log.RecordLog;
 import com.yovo.lib_bluetooth.api.YoBleClient;
 import com.yovo.lib_bluetooth.model.ble.BleErrorCode;
 import com.yovo.lib_bluetooth.model.ble.BleFailure;
@@ -33,6 +34,7 @@ import java.util.Set;
  */
 public final class RecordNearbyScanner implements YoRecordNearby {
 
+    private static final String TAG = "RecordNearbyScanner";
     public static final String ADVERTISING_NAME_HINT = "bes_ble";
 
     private final YoBleClient client;
@@ -68,13 +70,16 @@ public final class RecordNearbyScanner implements YoRecordNearby {
             devices.clear();
         }
         if (!client.isBleSupported()) {
+            RecordLog.w(TAG, "Scan start failed: BLE unsupported");
             dispatchFailure(RecordScanFailure.BLE_UNSUPPORTED);
             return;
         }
         if (!client.isAdapterEnabled()) {
+            RecordLog.w(TAG, "Scan start failed: Bluetooth disabled");
             dispatchFailure(RecordScanFailure.BLUETOOTH_DISABLED);
             return;
         }
+        RecordLog.i(TAG, "Scan started (filter name contains \"" + ADVERTISING_NAME_HINT + "\")");
         scanHandle = client.subscribeScan(new BleScanObserver() {
             @Override
             public void onDeviceFound(@NonNull BleScanResult result) {
@@ -88,6 +93,7 @@ public final class RecordNearbyScanner implements YoRecordNearby {
 
             @Override
             public void onScanFailed(@NonNull BleFailure failure) {
+                RecordLog.w(TAG, "Scan failed: " + failure.errorCode());
                 dispatchFailure(mapFailure(failure.errorCode()));
             }
         });
@@ -103,6 +109,7 @@ public final class RecordNearbyScanner implements YoRecordNearby {
         }
         if (handle != null) {
             handle.cancel();
+            RecordLog.i(TAG, "Scan stopped");
         }
         observer = null;
     }
@@ -115,24 +122,37 @@ public final class RecordNearbyScanner implements YoRecordNearby {
     }
 
     private void upsert(@NonNull BleScanResult result) {
-        if (!matchesAdvertisingName(result.identity().advertisingName())) {
-            return;
-        }
+        String rawName = result.identity().advertisingName();
         String mac = result.identity().deviceId().value();
-        if (mac == null || mac.isEmpty()) {
+        if (!matchesAdvertisingName(rawName)) {
+            RecordLog.d(TAG, "Scan skip name: name=" + rawName
+                    + " mac=" + mac + " rssi=" + result.rssi());
             return;
         }
-        String name = result.identity().advertisingName();
-        if (name == null) {
-            name = "";
+        if (mac == null || mac.isEmpty()) {
+            RecordLog.d(TAG, "Scan skip empty mac: name=" + rawName);
+            return;
         }
+        String name = rawName == null ? "" : rawName;
         RecordNearbyDevice device = new RecordNearbyDevice(
                 RecordProductCatalog.MODEL_AMBIQ, mac, name, result.rssi());
+        boolean isNew;
         synchronized (lock) {
             if (!acceptsModelLocked(device.modelId())) {
+                RecordLog.d(TAG, "Scan skip model filter: name=" + name
+                        + " mac=" + mac + " model=" + device.modelId());
                 return;
             }
-            devices.put(mac.toUpperCase(Locale.US), device);
+            String key = mac.toUpperCase(Locale.US);
+            isNew = !devices.containsKey(key);
+            devices.put(key, device);
+        }
+        if (isNew) {
+            RecordLog.i(TAG, "Scan found: name=" + name + " mac=" + mac
+                    + " rssi=" + result.rssi() + " model=" + device.modelId());
+        } else {
+            RecordLog.d(TAG, "Scan update: name=" + name + " mac=" + mac
+                    + " rssi=" + result.rssi());
         }
         publishSnapshot();
     }
@@ -147,6 +167,7 @@ public final class RecordNearbyScanner implements YoRecordNearby {
             removed = devices.remove(mac.toUpperCase(Locale.US)) != null;
         }
         if (removed) {
+            RecordLog.i(TAG, "Scan lost: mac=" + mac);
             publishSnapshot();
         }
     }

@@ -43,4 +43,16 @@
     <string name="record_scan_fail_ble_unsupported">设备不支持 BLE</string>
     <string name="record_scan_fail_throttled">扫描过于频繁</string>
     <string name="record_scan_fail_failed">扫描失败</string>
+    <string name="record_av_debug_title">AV 协议调试</string>
+    <string name="record_av_debug_get_params">查询参数</string>
+    <string name="record_av_debug_set_params">设置参数</string>
+    <string name="record_av_debug_start">启动流</string>
+    <string name="record_av_debug_stop">停止流</string>
+    <string name="record_av_debug_get_status">查询状态</string>
+    <string name="record_av_debug_apply">下发</string>
+    <string name="record_av_debug_audio_rate_hint">audio_rate (kbps)</string>
+    <string name="record_av_debug_video_fps_hint">video_fps</string>
+    <string name="record_av_debug_need_connect">请先连接吊坠设备后再调试</string>
+    <string name="record_av_debug_invalid_params">参数格式无效</string>
+    <string name="record_av_debug_send_raw">发500字节</string>
 </resources>

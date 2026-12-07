@@ -1,5 +1,7 @@
 package com.ggec.iot.provider.biz_ggec_record;
 
+import com.ggec.iot.domain.record.model.RecordAvParams;
+import com.ggec.iot.domain.record.model.RecordAvStatus;
 import com.ggec.iot.domain.record.model.RecordConnectionState;
 import com.ggec.iot.domain.record.model.RecordLinkStats;
 import com.ggec.iot.domain.record.model.RecordNearbyDevice;
@@ -59,5 +61,15 @@ public final class RecordMappers {
             case BLE_AV -> RecordPreviewMode.BLE_AV;
             case RTSP -> RecordPreviewMode.RTSP;
         };
+    }
+
+    public static RecordAvParams avParams(
+            com.yovo.biz_ggec_record.model.RecordAvParams params) {
+        return new RecordAvParams(params.audioRate(), params.videoFps());
+    }
+
+    public static RecordAvStatus avStatus(
+            com.yovo.biz_ggec_record.model.RecordAvStatus status) {
+        return new RecordAvStatus(status.status(), status.avType(), status.duration());
     }
 }

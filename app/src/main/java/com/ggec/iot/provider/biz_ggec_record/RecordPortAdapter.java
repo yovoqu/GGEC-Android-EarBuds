@@ -112,6 +112,24 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
                 target.onRtspPlaying();
             }
         }
+
+        @Override
+        public void onAvParamsUpdated(
+                @NonNull com.yovo.biz_ggec_record.model.RecordAvParams params) {
+            RecordObserver target = observer;
+            if (target != null) {
+                target.onAvParamsUpdated(RecordMappers.avParams(params));
+            }
+        }
+
+        @Override
+        public void onAvStatusUpdated(
+                @NonNull com.yovo.biz_ggec_record.model.RecordAvStatus status) {
+            RecordObserver target = observer;
+            if (target != null) {
+                target.onAvStatusUpdated(RecordMappers.avStatus(status));
+            }
+        }
     };
 
     public RecordPortAdapter(@NonNull RecordRuntime runtime) {
@@ -175,6 +193,39 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
     @Override
     public boolean isRecording() {
         return client.isRecording();
+    }
+
+    @Override
+    public void refreshAvParams() {
+        client.refreshAvParams();
+    }
+
+    @Override
+    public void setAvParams(int audioRateKbps, double videoFps) {
+        client.setAvParams(audioRateKbps, videoFps);
+    }
+
+    @Override
+    public void startAvStream() {
+        client.startAvStream();
+    }
+
+    @Override
+    public void stopAvStream() {
+        client.stopAvStream();
+    }
+
+    @Override
+    public void refreshAvStatus() {
+        client.refreshAvStatus();
+    }
+
+    @Override
+    public void sendRawBytes(byte[] payload) {
+        if (payload == null || payload.length == 0) {
+            return;
+        }
+        client.sendRawBytes(payload);
     }
 
     @Override

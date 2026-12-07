@@ -1,5 +1,7 @@
 package com.ggec.iot.domain.record.port;
 
+import com.ggec.iot.domain.record.model.RecordAvParams;
+import com.ggec.iot.domain.record.model.RecordAvStatus;
 import com.ggec.iot.domain.record.model.RecordConnectionState;
 import com.ggec.iot.domain.record.model.RecordLinkStats;
 import com.ggec.iot.domain.record.model.RecordPreviewMode;
@@ -35,5 +37,11 @@ public interface RecordObserver {
 
     /** RTSP 已出首帧 / 进入可播放状态。 */
     default void onRtspPlaying() {
+    }
+
+    default void onAvParamsUpdated(RecordAvParams params) {
+    }
+
+    default void onAvStatusUpdated(RecordAvStatus status) {
     }
 }

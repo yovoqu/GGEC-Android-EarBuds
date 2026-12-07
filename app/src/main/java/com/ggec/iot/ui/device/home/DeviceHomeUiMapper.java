@@ -70,6 +70,7 @@ public final class DeviceHomeUiMapper {
     public static final String PAGE_WEAR_SETTINGS = "wear_settings";
     public static final String PAGE_AI_CHAT = "ai_chat";
     public static final String PAGE_RTSP_PREVIEW = "rtsp_preview";
+    public static final String PAGE_AV_PROTOCOL_DEBUG = "av_protocol_debug";
 
     /** 首页不再内联任何快捷开关（游戏模式/佩戴检测均已下沉到二级页）。 */
     private static final List<String> QUICK_TOGGLE_IDS = List.of();
@@ -115,6 +116,8 @@ public final class DeviceHomeUiMapper {
                 .orElse(false);
         boolean rtspSupported = profile.map(p -> p.supports(DeviceCapabilityIds.RTSP_PREVIEW))
                 .orElse(false);
+        boolean avDebugSupported = profile.map(p -> p.supports(DeviceCapabilityIds.AV_PROTOCOL_DEBUG))
+                .orElse(false);
         Map<String, DeviceHomeUiState.ToggleCard> toggleById = new LinkedHashMap<>();
         for (DeviceHomeUiState.ToggleCard toggle : profile
                 .map(view -> quickToggles(view, active.state(), writes, active.status().ready()))
@@ -125,16 +128,25 @@ public final class DeviceHomeUiMapper {
         List<DeviceHomeUiState.Section> sections = new ArrayList<>(SPECS.size());
         for (Spec spec : SPECS) {
             List<DeviceHomeUiState.Card> cards = new ArrayList<>();
-            if (spec.titleRes() == R.string.device_section_more && findEarSupported) {
-                // 「更多」下的「查找设备」页面卡：仅当机型目录声明 FIND_EAR 时展示。
-                cards.add(new DeviceHomeUiState.PageCard(PAGE_FIND_DEVICE,
-                        R.string.find_device_title, R.drawable.ic_hw_find,
-                        DeviceHomeUiState.CardSize.HALF));
-            } else if (spec.titleRes() == R.string.device_section_more && rtspSupported) {
-                // 「更多」下的「RTSP 测试」页面卡：仅当机型目录声明 RTSP_PREVIEW 时展示。
-                cards.add(new DeviceHomeUiState.PageCard(PAGE_RTSP_PREVIEW,
-                        R.string.record_rtsp_test, R.drawable.ic_dev_record,
-                        DeviceHomeUiState.CardSize.HALF));
+            if (spec.titleRes() == R.string.device_section_more) {
+                if (findEarSupported) {
+                    // 「更多」下的「查找设备」页面卡：仅当机型目录声明 FIND_EAR 时展示。
+                    cards.add(new DeviceHomeUiState.PageCard(PAGE_FIND_DEVICE,
+                            R.string.find_device_title, R.drawable.ic_hw_find,
+                            DeviceHomeUiState.CardSize.HALF));
+                }
+                if (rtspSupported) {
+                    // 「更多」下的「RTSP 测试」页面卡：仅当机型目录声明 RTSP_PREVIEW 时展示。
+                    cards.add(new DeviceHomeUiState.PageCard(PAGE_RTSP_PREVIEW,
+                            R.string.record_rtsp_test, R.drawable.ic_dev_record,
+                            DeviceHomeUiState.CardSize.HALF));
+                }
+                if (avDebugSupported) {
+                    // 「更多」下的「AV 协议调试」页面卡。
+                    cards.add(new DeviceHomeUiState.PageCard(PAGE_AV_PROTOCOL_DEBUG,
+                            R.string.record_av_debug_title, R.drawable.ic_dev_feature,
+                            DeviceHomeUiState.CardSize.HALF));
+                }
             } else if (spec.titleRes() == R.string.device_section_wear && wearSupported) {
                 // 「佩戴」改为独立「佩戴设置」入口（不再在首页内联开关）。
                 cards.add(new DeviceHomeUiState.PageCard(PAGE_WEAR_SETTINGS,

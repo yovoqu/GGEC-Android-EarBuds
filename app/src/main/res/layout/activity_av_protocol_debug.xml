@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/record_bg"
+    android:orientation="vertical"
+    android:paddingHorizontal="16dp"
+    android:paddingTop="16dp"
+    android:paddingBottom="20dp">
+
+    <TextView
+        android:id="@+id/av_debug_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/record_av_debug_title"
+        android:textColor="@color/record_text_primary"
+        android:textSize="18sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/av_debug_status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="@string/record_status_idle"
+        android:textColor="@color/record_text_secondary"
+        android:textSize="13sp" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="12dp"
+        android:layout_weight="1"
+        android:background="@color/record_overlay"
+        android:fillViewport="true"
+        android:padding="12dp">
+
+        <TextView
+            android:id="@+id/av_debug_log"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:lineSpacingExtra="2dp"
+            android:textColor="@color/record_text_primary"
+            android:textIsSelectable="true"
+            android:textSize="12sp"
+            android:typeface="monospace" />
+    </ScrollView>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/av_debug_get_params"
+            style="@style/Widget.Record.Secondary"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:text="@string/record_av_debug_get_params" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/av_debug_set_params"
+            style="@style/Widget.Record.Secondary"
+            android:layout_width="0dp"
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:text="@string/record_av_debug_set_params" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/av_debug_start"
+            style="@style/Widget.Record.Primary"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:text="@string/record_av_debug_start" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/av_debug_stop"
+            style="@style/Widget.Record.Secondary"
+            android:layout_width="0dp"
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:text="@string/record_av_debug_stop" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/av_debug_get_status"
+            style="@style/Widget.Record.Secondary"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:text="@string/record_av_debug_get_status" />
+    </LinearLayout>
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/av_debug_send_raw"
+        style="@style/Widget.Record.Secondary"
+        android:layout_width="match_parent"
+        android:layout_marginTop="10dp"
+        android:text="@string/record_av_debug_send_raw" />
+</LinearLayout>

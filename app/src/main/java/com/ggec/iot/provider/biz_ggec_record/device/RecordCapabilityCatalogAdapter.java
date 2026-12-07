@@ -35,6 +35,13 @@ public final class RecordCapabilityCatalogAdapter implements DeviceCapabilityCat
                         List.of(),
                         Optional.empty()),
                 new DeviceCapabilityView(
+                        "AV_PROTOCOL_DEBUG",
+                        "AV 协议调试",
+                        DeviceCapabilityGroup.RECORD,
+                        DeviceCapabilityKind.GATE,
+                        List.of(),
+                        Optional.empty()),
+                new DeviceCapabilityView(
                         "WEAR_DETECT",
                         "Hall 检测",
                         DeviceCapabilityGroup.CONTROL,

@@ -147,6 +147,9 @@ biz_cg01                    ← ★协议层 + 业务命令层 + 设备外观
 | | 8 | Photo 获取图片(fileName) | 大数据 | `GlassPhoto` |
 | | 9 | FileDelete 删缩略图/图片/视频 | | |
 | | 10 | Empty 清空所有媒体 | | |
+| | 11 | AVParams AI音视频流参数 | get/set | JSON `{audio_rate,video_fps}` |
+| | 12 | AVStart AI音视频流启动 | | |
+| | 13 | AVStatus AI音视频流状态 | get | JSON `{status,av_type,duration}` |
 | **AI(7)** | 0 | CmdRequest AI语音文本 | | text/json |
 | | 1 | CmdResponse AI语音结果 | | |
 | | 2 | CmdNetwork AI命令网络 | | |

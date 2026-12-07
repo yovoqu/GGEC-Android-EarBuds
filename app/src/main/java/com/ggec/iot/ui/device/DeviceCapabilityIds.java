@@ -44,6 +44,8 @@ public final class DeviceCapabilityIds {
     public static final String RECORD_TRANSFER = "RECORD_TRANSFER";
     /** 设备支持 RTSP 预览能力门控。 */
     public static final String RTSP_PREVIEW = "RTSP_PREVIEW";
+    /** 设备支持 CAMERA AV 协议调试页入口。 */
+    public static final String AV_PROTOCOL_DEBUG = "AV_PROTOCOL_DEBUG";
     /** 主动上下行（录音时仍允许通过该耳机设备播放音频）。 */
     public static final String ACTIVE_DUPLEX = "ACTIVE_DUPLEX";
 

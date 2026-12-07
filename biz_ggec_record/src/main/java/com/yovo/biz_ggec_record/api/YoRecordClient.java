@@ -6,6 +6,8 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.biz_ggec_record.model.RecordAudioCodec;
+import com.yovo.biz_ggec_record.model.RecordAvParams;
+import com.yovo.biz_ggec_record.model.RecordAvStatus;
 import com.yovo.biz_ggec_record.model.RecordDeviceInfo;
 import com.yovo.biz_ggec_record.model.RecordVideoCodec;
 
@@ -67,6 +69,10 @@ public interface YoRecordClient {
     /** 向设备 RX 特征写入 US-ASCII 文本。未就绪时忽略。 */
     void sendText(@NonNull String text);
 
+    /** 向设备 RX/协议写特征直接写入原始字节（不封装 BF 帧）。未就绪时忽略。 */
+    default void sendRawBytes(@NonNull byte[] payload) {
+    }
+
     /**
      * 调试/直连：不经 BLE Control TX，直接用 RTSP URL 开预览。
      * 非法 URL 时通过 {@link RecordSessionObserver#onSessionError} 回报。
@@ -107,5 +113,42 @@ public interface YoRecordClient {
     }
 
     default void factoryReset() {
+    }
+
+    /** 最近一次 CAMERA CmdAVParams（11）快照。 */
+    @NonNull
+    default RecordAvParams avParams() {
+        return RecordAvParams.empty();
+    }
+
+    /** 最近一次 CAMERA CmdAVStatus（13）快照。 */
+    @NonNull
+    default RecordAvStatus avStatus() {
+        return RecordAvStatus.empty();
+    }
+
+    /** 查询 AI 音视频流参数（§3.7.12 CmdAVParams get）。 */
+    default void refreshAvParams() {
+    }
+
+    /**
+     * 设置 AI 音视频流参数（§3.7.12 CmdAVParams set）。
+     *
+     * @param audioRateKbps 音频码率 kbps
+     * @param videoFps      视频帧率
+     */
+    default void setAvParams(int audioRateKbps, double videoFps) {
+    }
+
+    /** 启动 AI 音视频流（§3.7.13 CmdAVStart）。 */
+    default void startAvStream() {
+    }
+
+    /** 停止直播/录像/音视频流（§3.7.7 CmdStop）。 */
+    default void stopAvStream() {
+    }
+
+    /** 查询 AI 音视频流状态（§3.7.14 CmdAVStatus）。 */
+    default void refreshAvStatus() {
     }
 }

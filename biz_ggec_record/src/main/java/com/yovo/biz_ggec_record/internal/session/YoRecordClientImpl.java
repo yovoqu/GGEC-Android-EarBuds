@@ -24,13 +24,18 @@ import com.yovo.biz_ggec_record.internal.protocol.BfStreamReassembler;
 import com.yovo.biz_ggec_record.internal.protocol.RecordCommandTable.Biz;
 import com.yovo.biz_ggec_record.internal.protocol.basecmd.BaseCommandCodec;
 import com.yovo.biz_ggec_record.internal.protocol.basecmd.BaseCommandParser;
+import com.yovo.biz_ggec_record.internal.protocol.cameracmd.CameraCommandCodec;
+import com.yovo.biz_ggec_record.internal.protocol.cameracmd.CameraCommandParser;
 import com.yovo.biz_ggec_record.internal.protocol.devcmd.DevCommandCodec;
 import com.yovo.biz_ggec_record.internal.protocol.devcmd.DevCommandParser;
+import com.yovo.biz_ggec_record.internal.protocol.model.RecordCameraModels;
 import com.yovo.biz_ggec_record.internal.protocol.model.RecordDevModels;
 import com.yovo.biz_ggec_record.internal.rtsp.RtspControlParser;
 import com.yovo.biz_ggec_record.internal.rtsp.RtspPreview;
 import com.yovo.biz_ggec_record.internal.video.VideoStreamDecoder;
 import com.yovo.biz_ggec_record.model.RecordAudioCodec;
+import com.yovo.biz_ggec_record.model.RecordAvParams;
+import com.yovo.biz_ggec_record.model.RecordAvStatus;
 import com.yovo.biz_ggec_record.model.RecordConnectionState;
 import com.yovo.biz_ggec_record.model.RecordDeviceInfo;
 import com.yovo.biz_ggec_record.model.RecordLinkStats;
@@ -81,9 +86,15 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private final Object protocolLock = new Object();
     private final ArrayDeque<BfFrame> protocolQueue = new ArrayDeque<>();
     private boolean protocolInFlight;
+    @Nullable
+    private BfFrame protocolInFlightFrame;
     private int protocolSid = 1;
     @NonNull
     private volatile RecordDeviceInfo deviceInfo = RecordDeviceInfo.empty();
+    @NonNull
+    private volatile RecordAvParams avParams = RecordAvParams.empty();
+    @NonNull
+    private volatile RecordAvStatus avStatus = RecordAvStatus.empty();
     private final Runnable protocolTimeoutTask = () -> {
         synchronized (protocolLock) {
             if (!protocolInFlight) {
@@ -91,6 +102,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
             }
             RecordLog.w(TAG, "Protocol command timeout, advancing queue");
             protocolInFlight = false;
+            protocolInFlightFrame = null;
         }
         drainProtocolQueue();
     };
@@ -430,6 +442,58 @@ public final class YoRecordClientImpl implements YoRecordClient {
         enqueueProtocol(DevCommandCodec.factoryReset());
     }
 
+    @NonNull
+    @Override
+    public RecordAvParams avParams() {
+        return avParams;
+    }
+
+    @NonNull
+    @Override
+    public RecordAvStatus avStatus() {
+        return avStatus;
+    }
+
+    @Override
+    public void refreshAvParams() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        enqueueProtocol(CameraCommandCodec.avParamsGet());
+    }
+
+    @Override
+    public void setAvParams(int audioRateKbps, double videoFps) {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        enqueueProtocol(CameraCommandCodec.avParamsSet(audioRateKbps, videoFps));
+    }
+
+    @Override
+    public void startAvStream() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        enqueueProtocol(CameraCommandCodec.avStart());
+    }
+
+    @Override
+    public void stopAvStream() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        enqueueProtocol(CameraCommandCodec.stop());
+    }
+
+    @Override
+    public void refreshAvStatus() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        enqueueProtocol(CameraCommandCodec.avStatus());
+    }
+
     @Override
     public void setVideoSurface(@Nullable Surface surface) {
         synchronized (pipelineLock) {
@@ -486,6 +550,15 @@ public final class YoRecordClientImpl implements YoRecordClient {
     @Override
     public void sendText(@NonNull String text) {
         link.writeRxText(Objects.requireNonNull(text, "text"));
+    }
+
+    @Override
+    public void sendRawBytes(@NonNull byte[] payload) {
+        Objects.requireNonNull(payload, "payload");
+        if (payload.length == 0 || !isReady()) {
+            return;
+        }
+        link.writeBytes(payload);
     }
 
     @Override
@@ -664,9 +737,12 @@ public final class YoRecordClientImpl implements YoRecordClient {
         synchronized (protocolLock) {
             protocolQueue.clear();
             protocolInFlight = false;
+            protocolInFlightFrame = null;
             protocolReassembler.reset();
         }
         deviceInfo = RecordDeviceInfo.empty();
+        avParams = RecordAvParams.empty();
+        avStatus = RecordAvStatus.empty();
     }
 
     private void enqueueProtocol(@NonNull BfFrame frame) {
@@ -696,6 +772,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
             }
             next = protocolQueue.pollFirst();
             protocolInFlight = true;
+            protocolInFlightFrame = next;
         }
         byte[] encoded = BfCodec.encode(next);
         RecordLog.i(TAG, "TX BF biz=" + next.biz() + " cmd=" + next.cmd()
@@ -724,14 +801,35 @@ public final class YoRecordClientImpl implements YoRecordClient {
                     || decoded.cmdType == BfFlags.CMD_TYPE_IND)) {
                 applyParsedProtocol(decoded);
             }
-            if (decoded.cmdType == BfFlags.CMD_TYPE_ACK
-                    || decoded.cmdType == BfFlags.CMD_TYPE_NCK) {
+            if (shouldSettleProtocol(decoded)) {
                 mainHandler.removeCallbacks(protocolTimeoutTask);
                 synchronized (protocolLock) {
                     protocolInFlight = false;
+                    protocolInFlightFrame = null;
                 }
                 drainProtocolQueue();
             }
+        }
+    }
+
+    /**
+     * ACK/NCK 一律结算当前飞行命令；IND 仅在 biz/cmd 与飞行命令一致时结算
+     * （固件对 AVStatus 等 getter 会回 IND 而非 ACK）。
+     */
+    private boolean shouldSettleProtocol(@NonNull BfDecoded decoded) {
+        if (decoded.cmdType == BfFlags.CMD_TYPE_ACK
+                || decoded.cmdType == BfFlags.CMD_TYPE_NCK) {
+            return true;
+        }
+        if (decoded.cmdType != BfFlags.CMD_TYPE_IND) {
+            return false;
+        }
+        synchronized (protocolLock) {
+            BfFrame inflight = protocolInFlightFrame;
+            return protocolInFlight
+                    && inflight != null
+                    && inflight.biz() == decoded.biz()
+                    && inflight.cmd() == decoded.cmd();
         }
     }
 
@@ -740,6 +838,10 @@ public final class YoRecordClientImpl implements YoRecordClient {
         int cmd = decoded.cmd();
         if (biz == Biz.BASE.index) {
             BaseCommandParser.parse(cmd, decoded.data);
+            return;
+        }
+        if (biz == Biz.CAMERA.index) {
+            applyParsedCamera(cmd, decoded.data);
             return;
         }
         if (biz != Biz.DEV.index) {
@@ -794,6 +896,37 @@ public final class YoRecordClientImpl implements YoRecordClient {
         final RecordDeviceInfo snapshot = next;
         for (RecordSessionObserver session : sessionObservers) {
             mainHandler.post(() -> session.onDeviceInfoUpdated(snapshot));
+        }
+    }
+
+    private void applyParsedCamera(int cmd, @Nullable byte[] data) {
+        if (cmd == 12) {
+            RecordLog.i(TAG, "Parsed AVStart ACK");
+            return;
+        }
+        if (cmd == 6) {
+            RecordLog.i(TAG, "Parsed AVStop ACK");
+            return;
+        }
+        Object parsed = CameraCommandParser.parse(cmd, data);
+        if (parsed instanceof RecordCameraModels.AvParams params) {
+            RecordAvParams next = new RecordAvParams(params.audioRate(), params.videoFps());
+            RecordLog.i(TAG, "Parsed AVParams: audioRate=" + next.audioRate()
+                    + " videoFps=" + next.videoFps());
+            avParams = next;
+            for (RecordSessionObserver session : sessionObservers) {
+                mainHandler.post(() -> session.onAvParamsUpdated(next));
+            }
+            return;
+        }
+        if (parsed instanceof RecordCameraModels.AvStatus status) {
+            RecordAvStatus next = new RecordAvStatus(status.status(), status.avType(), status.duration());
+            RecordLog.i(TAG, "Parsed AVStatus: status=" + next.status()
+                    + " avType=" + next.avType() + " duration=" + next.duration());
+            avStatus = next;
+            for (RecordSessionObserver session : sessionObservers) {
+                mainHandler.post(() -> session.onAvStatusUpdated(next));
+            }
         }
     }
 }

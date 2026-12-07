@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModelProvider;
 import com.ggec.iot.R;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
 import com.ggec.iot.domain.shell.ShellDestination;
+import com.ggec.iot.record.ui.AvProtocolDebugActivity;
 import com.ggec.iot.record.ui.RtspPreviewActivity;
 import com.ggec.iot.ui.ai.chat.AiChatActivity;
 import com.ggec.iot.ui.ai.chat.AiChatPage;
@@ -209,6 +210,10 @@ final class ShellScreen {
             }
             if (DeviceHomeUiMapper.PAGE_RTSP_PREVIEW.equals(pageId)) {
                 activity.startActivity(RtspPreviewActivity.intent(activity));
+                return;
+            }
+            if (DeviceHomeUiMapper.PAGE_AV_PROTOCOL_DEBUG.equals(pageId)) {
+                activity.startActivity(AvProtocolDebugActivity.intent(activity));
                 return;
             }
             activity.startActivity(FindDeviceActivity.intent(activity));

@@ -100,6 +100,12 @@
             android:screenOrientation="portrait"
             android:theme="@style/Theme.GGECRecord" />
 
+        <activity
+            android:name=".record.ui.AvProtocolDebugActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.GGECRecord" />
+
         <!-- APP 更新：安装器只能读到 FileProvider 授出的 Uri，不暴露应用私有外部目录之外的路径。
              authority 与 AppUpdateProviders 的推导值（packageName + ".fileprovider"）一一对应。 -->
         <provider

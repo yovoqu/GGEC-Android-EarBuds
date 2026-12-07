@@ -36,6 +36,33 @@ public interface RecordControlPort {
 
     boolean isRecording();
 
+    /** 查询 AI 音视频流参数（CAMERA CmdAVParams get）。 */
+    default void refreshAvParams() {
+    }
+
+    /** 设置 AI 音视频流参数（CAMERA CmdAVParams set）。 */
+    default void setAvParams(int audioRateKbps, double videoFps) {
+    }
+
+    /** 启动 AI 音视频流（CAMERA CmdAVStart）。 */
+    default void startAvStream() {
+    }
+
+    /** 停止直播/录像/音视频流（CAMERA CmdStop）。 */
+    default void stopAvStream() {
+    }
+
+    /** 查询 AI 音视频流状态（CAMERA CmdAVStatus）。 */
+    default void refreshAvStatus() {
+    }
+
+    /**
+     * 调试：向设备 RX/协议写特征直接写入原始字节（不封装 BF 帧）。
+     * 未就绪时忽略。
+     */
+    default void sendRawBytes(byte[] payload) {
+    }
+
     void setObserver(RecordObserver observer);
 
     void close();

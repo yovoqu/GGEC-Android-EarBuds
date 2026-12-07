@@ -2,6 +2,8 @@ package com.yovo.biz_ggec_record.api;
 
 import androidx.annotation.NonNull;
 
+import com.yovo.biz_ggec_record.model.RecordAvParams;
+import com.yovo.biz_ggec_record.model.RecordAvStatus;
 import com.yovo.biz_ggec_record.model.RecordDeviceInfo;
 import com.yovo.biz_ggec_record.model.RecordLinkStats;
 import com.yovo.biz_ggec_record.model.RecordPreviewMode;
@@ -36,5 +38,13 @@ public interface RecordSessionObserver {
     }
 
     default void onDeviceInfoUpdated(@NonNull RecordDeviceInfo info) {
+    }
+
+    /** CAMERA CmdAVParams（11）应答/上报。 */
+    default void onAvParamsUpdated(@NonNull RecordAvParams params) {
+    }
+
+    /** CAMERA CmdAVStatus（13）应答/上报。 */
+    default void onAvStatusUpdated(@NonNull RecordAvStatus status) {
     }
 }
