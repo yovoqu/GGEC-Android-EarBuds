@@ -50,7 +50,7 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class YoBleRecordLink {
 
-    private static final String TAG = "YoBleRecordLink";
+    private static final String TAG = "YoRecordBleLink";
 
     public static final UUID SERVICE_UUID =
             UUID.fromString("00002760-08c2-11e1-9073-0e8ac72e5450");
@@ -308,7 +308,7 @@ public final class YoBleRecordLink {
             writeTarget = protocolWriteTarget != null ? protocolWriteTarget : RX;
             writeType = protocolWriteTarget != null ? protocolWriteType : BleWriteType.WITH_RESPONSE;
         }
-        RecordLog.i(TAG, "BLE TX [" + shortUuid(writeTarget.characteristicUuid())
+        RecordLog.i(TAG, "BLE TX [" + writeTarget.characteristicUuid()
                 + "] len=" + payload.length + " hex=" + toHex(payload));
         client.write(target, writeTarget, payload, writeType, new BleGattObserver() {
             @Override
@@ -401,8 +401,9 @@ public final class YoBleRecordLink {
                                           @NonNull BleGattServiceInfo service) {
         BleGattCharacteristicInfo notifyChar = null;
         BleGattCharacteristicInfo writeChar = null;
+        RecordLog.i(TAG, "Protocol service=" + service.uuid());
         for (BleGattCharacteristicInfo ch : service.characteristics()) {
-            RecordLog.i(TAG, "  char " + shortUuid(ch.uuid())
+            RecordLog.i(TAG, "  char " + ch.uuid()
                     + " props=0x" + Integer.toHexString(ch.properties())
                     + " notify=" + ch.isNotifiable()
                     + " indicate=" + ch.isIndicatable()
@@ -416,7 +417,7 @@ public final class YoBleRecordLink {
             }
         }
         if (notifyChar == null) {
-            markNotReady(currentGeneration, "协议服务 " + shortUuid(service.uuid())
+            markNotReady(currentGeneration, "协议服务 " + service.uuid()
                     + " 缺少 Notify 特征。chars=" + listCharacteristicUuids(service));
             return;
         }
@@ -424,6 +425,8 @@ public final class YoBleRecordLink {
         BleGattTarget writeTarget = writeChar != null
                 ? BleGattTarget.characteristic(service.uuid(), writeChar.uuid())
                 : null;
+        RecordLog.i(TAG, "Protocol selected notify=" + notifyChar.uuid()
+                + " write=" + (writeChar != null ? writeChar.uuid() : "null"));
         BleWriteType writeType = writeChar != null && writeChar.isWritableWithResponse()
                 ? BleWriteType.WITH_RESPONSE
                 : BleWriteType.WITHOUT_RESPONSE;
@@ -790,13 +793,13 @@ public final class YoBleRecordLink {
             if (!isCurrent(currentGeneration) || value.length == 0) {
                 return;
             }
-            RecordLog.i(TAG, "BLE RX [" + shortUuid(target.characteristicUuid())
+            RecordLog.i(TAG, "BLE RX [" + target.characteristicUuid()
                     + "] len=" + value.length + " hex=" + toHex(value));
             String text = new String(value, StandardCharsets.US_ASCII).trim();
             if (text.isEmpty()) {
                 return;
             }
-            RecordLog.i(TAG, "BLE RX CTRL [" + shortUuid(target.characteristicUuid())
+            RecordLog.i(TAG, "BLE RX CTRL [" + target.characteristicUuid()
                     + "] len=" + value.length + " text=" + text);
             Listener current = listener;
             if (current != null) {
@@ -865,7 +868,8 @@ public final class YoBleRecordLink {
 
         @Override
         public void onNotificationEnabled(@NonNull BleDeviceId deviceId, @NonNull BleGattTarget target) {
-            RecordLog.i(TAG, "Protocol TX notify enabled: " + shortUuid(target.characteristicUuid()));
+            RecordLog.i(TAG, "Protocol TX notify enabled: service="
+                    + target.serviceUuid() + " char=" + target.characteristicUuid());
             markReady(currentGeneration);
         }
 
@@ -876,7 +880,7 @@ public final class YoBleRecordLink {
             if (!isCurrent(currentGeneration) || value.length == 0) {
                 return;
             }
-            RecordLog.i(TAG, "BLE RX [" + shortUuid(target.characteristicUuid())
+            RecordLog.i(TAG, "BLE RX PROTOCOL [" + target.characteristicUuid()
                     + "] len=" + value.length + " hex=" + toHex(value));
             Listener current = listener;
             if (current != null) {
