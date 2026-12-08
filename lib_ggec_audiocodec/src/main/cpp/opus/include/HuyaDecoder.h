@@ -55,14 +55,25 @@ void updateDecoderBitRate(int bitRate);
 class HuyaDecoder {
 public:
     HuyaDecoder() = default;
+    /** HS/WY 默认：16 kHz / 单声道，输出缓冲取进程内全局配置。 */
     void init();
+    /** 按实例配置采样率、声道和 PCM 输出字节上限，不改写其它解码器。 */
+    void init(int sampleRate, int channels, int pcmOutputBytes);
     void setBitRate(int bitRate);
+    /**
+     * @param frame_size 每声道最大采样数
+     * @return 每声道实际采样数；失败返回负值
+     */
     int decode(const unsigned char * in, opus_int32 in_len, opus_int16 *out, int frame_size);
+    int channelCount() const;
+    int pcmBytesCapacity() const;
     void destory();
 
 private:
-    OpusDecoder *opusDecoder;
-    int m_channels;
+    OpusDecoder *opusDecoder = nullptr;
+    int m_channels = 1;
+    int m_sampleRate = VOICE_OPUS_SAMPLE_RATE;
+    int m_pcmBytes = 0;
 };
 
 #ifdef __cplusplus

@@ -5,6 +5,7 @@ import android.view.Surface;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.ggec.iot.domain.record.model.PendantPcmFile;
 import com.ggec.iot.domain.record.model.RecordNearbyDevice;
 import com.ggec.iot.domain.record.model.RecordVideoCodec;
 import com.ggec.iot.domain.record.port.RecordControlPort;
@@ -18,6 +19,7 @@ import com.yovo.biz_ggec_record.api.RecordSessionObserver;
 import com.yovo.biz_ggec_record.api.YoRecordClient;
 import com.yovo.biz_ggec_record.api.YoRecordNearby;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -130,6 +132,15 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
                 target.onAvStatusUpdated(RecordMappers.avStatus(status));
             }
         }
+
+        @Override
+        public void onPendantOpusStats(long opusBytes, int frames, int dropped, int seqMissing,
+                                       boolean finished) {
+            RecordObserver target = observer;
+            if (target != null) {
+                target.onPendantOpusStats(opusBytes, frames, dropped, seqMissing, finished);
+            }
+        }
     };
 
     public RecordPortAdapter(@NonNull RecordRuntime runtime) {
@@ -226,6 +237,31 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
             return;
         }
         client.sendRawBytes(payload);
+    }
+
+    @Override
+    public String pendantStorageDirectory() {
+        File dir = client.pendantStorageDirectory();
+        return dir == null ? "" : dir.getAbsolutePath();
+    }
+
+    @Override
+    public List<PendantPcmFile> listPendantPcmFiles() {
+        List<File> files = client.listPendantPcmFiles();
+        if (files == null || files.isEmpty()) {
+            return List.of();
+        }
+        List<PendantPcmFile> items = new ArrayList<>(files.size());
+        for (File file : files) {
+            if (file == null) {
+                continue;
+            }
+            items.add(new PendantPcmFile(
+                    file.getAbsolutePath(),
+                    file.getName(),
+                    file.length()));
+        }
+        return items;
     }
 
     @Override

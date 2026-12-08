@@ -63,6 +63,20 @@ public final class GgecAudioCodecSdk {
     }
 
     /**
+     * 打开指定采样率、声道的 Opus 解码器。输出为 16-bit 交错 PCM。
+     * 目前仅 Opus 支持该重载。
+     */
+    @NonNull
+    public static AudioDecoder openDecoder(@NonNull AudioCodecFormat format,
+                                           int sampleRateHz,
+                                           int channelCount) {
+        if (Objects.requireNonNull(format, "format") != AudioCodecFormat.OPUS) {
+            throw new UnsupportedOperationException("configured decoder not supported: " + format);
+        }
+        return OpusCodecs.openDecoder(sampleRateHz, channelCount);
+    }
+
+    /**
      * 打开一个编码器。
      *
      * @throws UnsupportedOperationException 该格式不支持编码

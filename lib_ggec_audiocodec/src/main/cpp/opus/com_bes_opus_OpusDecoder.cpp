@@ -55,6 +55,16 @@ JNIEXPORT jlong JNICALL Java_com_bes_opus_OpusDecoder_init_1native
     return (jlong) huyaDecoder;
 }
 
+JNIEXPORT jlong JNICALL Java_com_bes_opus_OpusDecoder_initConfigured_1native
+        (JNIEnv *env, jobject thiz, jint sampleRate, jint channels, jint pcmOutputBytes) {
+    HuyaDecoder *huyaDecoder = new HuyaDecoder();
+    huyaDecoder->init(sampleRate, channels, pcmOutputBytes);
+    __android_log_print(ANDROID_LOG_INFO, "GGEC-Opus",
+        "实例解码器 采样率=%d 声道=%d PCM=%d",
+        sampleRate, channels, pcmOutputBytes);
+    return (jlong) huyaDecoder;
+}
+
 /**
  * 获取单帧解码器输入数据长度
  *
@@ -97,21 +107,30 @@ JNIEXPORT jshortArray JNICALL Java_com_bes_opus_OpusDecoder_decode_1native
     int in_data_size = env->GetArrayLength(in);
     (void) encodedLength;
 
-    // 获取输出数据缓冲区大小（字节数，不是短整型数）
-    int out_data_byte_size = getSingleFrameOutputSize();
+    HuyaDecoder *huya = (HuyaDecoder *) decoder;
+    int channels = huya->channelCount();
+    int out_data_byte_size = huya->pcmBytesCapacity();
+    if (out_data_byte_size <= 0) {
+        out_data_byte_size = getSingleFrameOutputSize();
+    }
+    int max_per_channel = out_data_byte_size / (2 * channels);
+    if (max_per_channel <= 0) {
+        env->ReleaseByteArrayElements(in, in_data, JNI_ABORT);
+        return nullptr;
+    }
     opus_int16 *out_data = (short *) malloc(out_data_byte_size);
 
-    // 执行解码操作，输出长度为字节大小除以2（因为输出是短整型）
-    int out_len = ((HuyaDecoder *) decoder)->decode((unsigned char *) in_data, in_data_size, out_data,
-                                                    out_data_byte_size / 2);
+    // frame_size 是每声道采样数；返回值同样是每声道采样数。
+    int samples = huya->decode((unsigned char *) in_data, in_data_size, out_data, max_per_channel);
+    int out_len = samples * channels;
 
-    if (out_len <= 0 || out_len > out_data_byte_size / 2) {
+    if (samples <= 0 || samples > max_per_channel) {
         env->ReleaseByteArrayElements(in, in_data, JNI_ABORT);
         free(out_data);
         return nullptr;
     }
 
-    // 创建Java短整型数组
+    // 创建Java短整型数组（交错存放，长度 = 每声道采样数 × 声道数）
     jshortArray out = env->NewShortArray(out_len);
 
     // 释放输入数据内存（JNI_ABORT表示不回写修改）

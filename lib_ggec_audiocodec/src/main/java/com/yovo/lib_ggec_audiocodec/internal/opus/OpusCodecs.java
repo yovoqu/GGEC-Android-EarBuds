@@ -22,6 +22,11 @@ public final class OpusCodecs {
     }
 
     @NonNull
+    public static AudioDecoder openDecoder(int sampleRate, int channelCount) {
+        return new OpusDecoderCore(sampleRate, channelCount);
+    }
+
+    @NonNull
     public static AudioEncoder openEncoder() {
         return new OpusEncoderCore();
     }

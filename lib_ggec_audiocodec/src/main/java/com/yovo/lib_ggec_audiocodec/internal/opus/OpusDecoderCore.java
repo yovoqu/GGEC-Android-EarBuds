@@ -22,6 +22,10 @@ final class OpusDecoderCore implements AudioDecoder {
         this.decoder = new OpusDecoder();
     }
 
+    OpusDecoderCore(int sampleRate, int channelCount) {
+        this.decoder = new OpusDecoder(sampleRate, channelCount);
+    }
+
     @NonNull
     @Override
     public AudioCodecFormat format() {

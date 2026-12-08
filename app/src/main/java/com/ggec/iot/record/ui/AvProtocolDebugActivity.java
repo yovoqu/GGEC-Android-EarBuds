@@ -2,7 +2,12 @@ package com.ggec.iot.record.ui;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.View;
 import android.widget.EditText;
@@ -13,22 +18,29 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.record.model.PendantPcmFile;
 import com.ggec.iot.domain.record.model.RecordAvParams;
 import com.ggec.iot.domain.record.model.RecordAvStatus;
 import com.ggec.iot.domain.record.model.RecordConnectionState;
 import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordObserver;
+import com.ggec.iot.platform.device.AndroidPcmPlayback;
 import com.ggec.iot.record.wiring.RecordGraph;
 import com.ggec.iot.wiring.AppContainer;
+import com.google.android.material.button.MaterialButton;
 import com.yohu.youi.api.feedback.YoToast;
 
 import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
 
 /**
  * CAMERA AI 音视频流协议调试页（§3.7.12–14）。
@@ -43,13 +55,19 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
     private static final double DEFAULT_VIDEO_FPS = 0.5;
     private static final int RAW_PAYLOAD_BYTES = 500;
     private static final byte RAW_PAYLOAD_FILL = (byte) '1';
+    private static final int REQ_WRITE_STORAGE = 4101;
 
     @Nullable
     private RecordGraph graph;
     private RecordControlPort control;
     private TextView statusView;
     private TextView logView;
+    private TextView pcmDirView;
+    private LinearLayout pcmListView;
     private final StringBuilder logBuffer = new StringBuilder();
+    private AndroidPcmPlayback pcmPlayback;
+    @Nullable
+    private String playingPath;
 
     @NonNull
     public static Intent intent(@NonNull Context context) {
@@ -81,6 +99,7 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
             graph = new RecordGraph(getApplicationContext());
             control = graph.control();
         }
+        pcmPlayback = new AndroidPcmPlayback(this);
 
         View root = findViewById(android.R.id.content);
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
@@ -91,7 +110,10 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
 
         statusView = findViewById(R.id.av_debug_status);
         logView = findViewById(R.id.av_debug_log);
+        pcmDirView = findViewById(R.id.av_debug_pcm_dir);
+        pcmListView = findViewById(R.id.av_debug_pcm_list);
 
+        findViewById(R.id.av_debug_pcm_refresh).setOnClickListener(v -> refreshPcmList());
         findViewById(R.id.av_debug_get_params).setOnClickListener(v -> {
             if (!ensureReady()) {
                 return;
@@ -109,8 +131,12 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
             if (!ensureReady()) {
                 return;
             }
+            if (!ensureStorageAccess()) {
+                return;
+            }
             appendLog("TX startAvStream");
             control.startAvStream();
+            appendLog("PCM dir " + control.pendantStorageDirectory());
         });
         findViewById(R.id.av_debug_stop).setOnClickListener(v -> {
             if (!ensureReady()) {
@@ -118,6 +144,7 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
             }
             appendLog("TX stopAvStream");
             control.stopAvStream();
+            pcmListView.postDelayed(this::refreshPcmList, 400);
         });
         findViewById(R.id.av_debug_get_status).setOnClickListener(v -> {
             if (!ensureReady()) {
@@ -168,6 +195,18 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
                         + " av_type=" + status.avType()
                         + " duration=" + status.duration());
             }
+
+            @Override
+            public void onPendantOpusStats(long opusBytes, int frames, int dropped, int seqMissing,
+                                          boolean finished) {
+                appendLog((finished ? "Opus 统计结束" : "Opus 统计")
+                        + " packets=" + frames
+                        + " bytes=" + opusBytes
+                        + " frames=" + frames
+                        + " dropped=" + dropped
+                        + " mediaSeqMissing=" + seqMissing
+                        + " (packets/bytes=会话收包总量，对齐设备 CAP)");
+            }
         });
 
         if (control.isReady()) {
@@ -177,10 +216,21 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
             statusView.setText(R.string.record_av_debug_need_connect);
             maybeConnectFromIntent();
         }
+        ensureStorageAccess();
+        refreshPcmList();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshPcmList();
     }
 
     @Override
     protected void onDestroy() {
+        if (pcmPlayback != null) {
+            pcmPlayback.stop();
+        }
         if (control != null) {
             control.setObserver(null);
         }
@@ -189,6 +239,21 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
             graph = null;
         }
         super.onDestroy();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode,
+                                           @NonNull String[] permissions,
+                                           @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_WRITE_STORAGE) {
+            return;
+        }
+        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            refreshPcmList();
+        } else {
+            YoToast.show(this, getString(R.string.record_av_debug_storage_permission));
+        }
     }
 
     private void maybeConnectFromIntent() {
@@ -213,6 +278,103 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
         YoToast.show(this, getString(R.string.record_av_debug_need_connect));
         appendLog("ignored: not ready");
         return false;
+    }
+
+    private boolean ensureStorageAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (Environment.isExternalStorageManager()) {
+                return true;
+            }
+            YoToast.show(this, getString(R.string.record_av_debug_storage_permission));
+            Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+            intent.setData(Uri.parse("package:" + getPackageName()));
+            try {
+                startActivity(intent);
+            } catch (Exception e) {
+                Intent fallback = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                startActivity(fallback);
+            }
+            return false;
+        }
+        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED) {
+            return true;
+        }
+        ActivityCompat.requestPermissions(this,
+                new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE},
+                REQ_WRITE_STORAGE);
+        return false;
+    }
+
+    private void refreshPcmList() {
+        String dir = control.pendantStorageDirectory();
+        pcmDirView.setText(getString(R.string.record_av_debug_pcm_dir, dir));
+        pcmListView.removeAllViews();
+        List<PendantPcmFile> files = control.listPendantPcmFiles();
+        if (files.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText(R.string.record_av_debug_pcm_empty);
+            empty.setTextColor(ContextCompat.getColor(this, R.color.record_text_secondary));
+            empty.setTextSize(12f);
+            pcmListView.addView(empty);
+            return;
+        }
+        for (PendantPcmFile file : files) {
+            pcmListView.addView(buildPcmRow(file));
+        }
+    }
+
+    @NonNull
+    private View buildPcmRow(@NonNull PendantPcmFile file) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        int pad = (int) (6 * getResources().getDisplayMetrics().density);
+        row.setPadding(0, pad, 0, pad);
+
+        TextView info = new TextView(this);
+        info.setLayoutParams(new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        info.setTextColor(ContextCompat.getColor(this, R.color.record_text_primary));
+        info.setTextSize(12f);
+        info.setText(getString(R.string.record_av_debug_pcm_item,
+                file.fileName(), formatSize(file.sizeBytes())));
+
+        MaterialButton play = new MaterialButton(this, null,
+                com.google.android.material.R.attr.materialButtonOutlinedStyle);
+        boolean playing = file.absolutePath().equals(playingPath);
+        play.setText(playing
+                ? R.string.record_av_debug_pcm_stop_play
+                : R.string.record_av_debug_pcm_play);
+        play.setOnClickListener(v -> togglePlay(file));
+
+        row.addView(info);
+        row.addView(play);
+        return row;
+    }
+
+    private void togglePlay(@NonNull PendantPcmFile file) {
+        String path = file.absolutePath();
+        if (path.equals(playingPath)) {
+            pcmPlayback.stop();
+            playingPath = null;
+            refreshPcmList();
+            return;
+        }
+        if (path.isEmpty() || file.sizeBytes() <= 0L) {
+            YoToast.show(this, getString(R.string.record_av_debug_pcm_empty));
+            return;
+        }
+        playingPath = path;
+        appendLog("play " + file.fileName());
+        YoToast.show(this, getString(R.string.record_av_debug_pcm_playing, file.fileName()));
+        refreshPcmList();
+        pcmPlayback.play(path, 16_000, 2, () -> runOnUiThread(() -> {
+            if (path.equals(playingPath)) {
+                playingPath = null;
+                refreshPcmList();
+            }
+        }));
     }
 
     private void showSetParamsDialog() {
@@ -259,6 +421,17 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
         }
         logBuffer.append(line);
         logView.setText(logBuffer.toString());
+    }
+
+    @NonNull
+    private static String formatSize(long bytes) {
+        if (bytes < 1024) {
+            return bytes + " B";
+        }
+        if (bytes < 1024 * 1024) {
+            return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
+        }
+        return String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0));
     }
 
     @NonNull

@@ -39,6 +39,9 @@ public final class AndroidPcmPlayback implements PcmPlaybackPort {
     private static final int AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT;
     private static final int BYTES_PER_FRAME = 2; // 16-bit mono
 
+    private int playbackSampleRate = SAMPLE_RATE;
+    private int playbackBytesPerFrame = BYTES_PER_FRAME;
+
     private final Context context;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -59,7 +62,24 @@ public final class AndroidPcmPlayback implements PcmPlaybackPort {
 
     @Override
     public synchronized void play(@NonNull String filePath, @NonNull Runnable onCompletion) {
+        play(filePath, SAMPLE_RATE, 1, onCompletion);
+    }
+
+    /**
+     * 按指定采样率和声道播放 16-bit 小端 PCM。{@code channelCount} 为 2 时按交错立体声播放。
+     */
+    public synchronized void play(@NonNull String filePath,
+                                  int sampleRateHz,
+                                  int channelCount,
+                                  @NonNull Runnable onCompletion) {
         stop();
+
+        int channels = channelCount >= 2 ? 2 : 1;
+        int rate = sampleRateHz > 0 ? sampleRateHz : SAMPLE_RATE;
+        int channelMask = channels == 2 ? AudioFormat.CHANNEL_OUT_STEREO : CHANNEL_CONFIG;
+        int bytesPerFrame = 2 * channels;
+        playbackSampleRate = rate;
+        playbackBytesPerFrame = bytesPerFrame;
 
         File file = new File(filePath);
         if (!file.exists() || !file.canRead() || file.length() == 0) {
@@ -67,7 +87,7 @@ public final class AndroidPcmPlayback implements PcmPlaybackPort {
             return;
         }
 
-        int minBufferSize = AudioTrack.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT);
+        int minBufferSize = AudioTrack.getMinBufferSize(rate, channelMask, AUDIO_FORMAT);
         int bufferSize = Math.max(minBufferSize, 4096);
 
         AudioAttributes attributes = new AudioAttributes.Builder()
@@ -76,8 +96,8 @@ public final class AndroidPcmPlayback implements PcmPlaybackPort {
                 .build();
 
         AudioFormat format = new AudioFormat.Builder()
-                .setSampleRate(SAMPLE_RATE)
-                .setChannelMask(CHANNEL_CONFIG)
+                .setSampleRate(rate)
+                .setChannelMask(channelMask)
                 .setEncoding(AUDIO_FORMAT)
                 .build();
 
@@ -102,7 +122,7 @@ public final class AndroidPcmPlayback implements PcmPlaybackPort {
         }
 
         audioTrack = track;
-        currentDurationMs = file.length() / BYTES_PER_FRAME * 1000L / SAMPLE_RATE;
+        currentDurationMs = file.length() / bytesPerFrame * 1000L / rate;
         isPlaying = true;
         currentPlayingPath = filePath;
         audioTrack.play();
@@ -115,7 +135,7 @@ public final class AndroidPcmPlayback implements PcmPlaybackPort {
                 while (isPlaying && (bytesRead = fis.read(buffer)) != -1) {
                     int written = audioTrack.write(buffer, 0, bytesRead);
                     if (written > 0) {
-                        framesWritten += written / BYTES_PER_FRAME;
+                        framesWritten += written / playbackBytesPerFrame;
                     }
                 }
                 // 等待 AudioTrack 实际把缓冲区的 PCM 帧播放完，避免末尾音频被提前释放丢弃。
@@ -205,7 +225,7 @@ public final class AndroidPcmPlayback implements PcmPlaybackPort {
         if (frames <= 0L) {
             return 0L;
         }
-        return frames * 1000L / SAMPLE_RATE;
+        return frames * 1000L / playbackSampleRate;
     }
 
     @Override

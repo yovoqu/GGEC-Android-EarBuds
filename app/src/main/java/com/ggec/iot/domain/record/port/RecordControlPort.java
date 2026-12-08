@@ -1,6 +1,9 @@
 package com.ggec.iot.domain.record.port;
 
+import com.ggec.iot.domain.record.model.PendantPcmFile;
 import com.ggec.iot.domain.record.model.RecordVideoCodec;
+
+import java.util.List;
 
 /**
  * Record 音视频会话控制端口（领域侧）。由 provider/biz_ggec_record 实现，装配根注入。
@@ -61,6 +64,16 @@ public interface RecordControlPort {
      * 未就绪时忽略。
      */
     default void sendRawBytes(byte[] payload) {
+    }
+
+    /** 挂件 PCM 落盘目录绝对路径。 */
+    default String pendantStorageDirectory() {
+        return "";
+    }
+
+    /** 落盘目录下 PCM 列表（新→旧）。 */
+    default List<PendantPcmFile> listPendantPcmFiles() {
+        return List.of();
     }
 
     void setObserver(RecordObserver observer);

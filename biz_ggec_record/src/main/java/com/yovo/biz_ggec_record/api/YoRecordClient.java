@@ -11,6 +11,10 @@ import com.yovo.biz_ggec_record.model.RecordAvStatus;
 import com.yovo.biz_ggec_record.model.RecordDeviceInfo;
 import com.yovo.biz_ggec_record.model.RecordVideoCodec;
 
+import java.io.File;
+import java.util.Collections;
+import java.util.List;
+
 /**
  * Ambiq BLE 音视频会话。
  * 调用方只提交业务动作和接收观察者事件，不接触 GATT、特征 UUID 或 lib_bluetooth。
@@ -150,5 +154,17 @@ public interface YoRecordClient {
 
     /** 查询 AI 音视频流状态（§3.7.14 CmdAVStatus）。 */
     default void refreshAvStatus() {
+    }
+
+    /** 挂件 PCM 落盘目录（优先 SD 卡 {@code /GGECRecord}）。 */
+    @NonNull
+    default File pendantStorageDirectory() {
+        return new File("");
+    }
+
+    /** 当前落盘目录下的 PCM 文件，按修改时间新→旧。 */
+    @NonNull
+    default List<File> listPendantPcmFiles() {
+        return Collections.emptyList();
     }
 }

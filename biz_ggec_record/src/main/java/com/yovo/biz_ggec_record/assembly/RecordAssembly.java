@@ -8,6 +8,7 @@ import com.yovo.biz_ggec_record.api.RecordRuntime;
 import com.yovo.biz_ggec_record.internal.session.YoRecordClientImpl;
 import com.yovo.biz_ggec_record.provider.lib_bluetooth.RecordNearbyScanner;
 import com.yovo.biz_ggec_record.provider.lib_bluetooth.YoBleRecordLink;
+import com.yovo.biz_ggec_record.provider.lib_ggec_audiocodec.RecordAudioCodecProvider;
 
 /**
  * Record 运行时组合根：把同一条 BLE 链路装配成附近扫描与会话共用的 {@link RecordRuntime}。
@@ -21,6 +22,6 @@ public final class RecordAssembly {
         YoBleRecordLink link = YoBleRecordLink.open(context);
         return new RecordRuntime(
                 new RecordNearbyScanner(link.bleClient()),
-                new YoRecordClientImpl(context, link));
+                new YoRecordClientImpl(context, link, new RecordAudioCodecProvider()));
     }
 }

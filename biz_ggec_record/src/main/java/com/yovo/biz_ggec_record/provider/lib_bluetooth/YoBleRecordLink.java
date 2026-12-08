@@ -891,8 +891,18 @@ public final class YoBleRecordLink {
             if (!isCurrent(currentGeneration) || value.length == 0) {
                 return;
             }
-            RecordLog.i(TAG, "BLE RX PROTOCOL [" + target.characteristicUuid()
-                    + "] len=" + value.length + " hex=" + toHex(value));
+            boolean looksMedia = value.length >= 2
+                    && (value[0] & 0xFF) == 0xFF
+                    && (value[1] & 0xFF) == 0xFF;
+            if (looksMedia) {
+                audioRxBytes.addAndGet(value.length);
+                RecordLog.i(TAG, "BLE RX SHARED MEDIA [" + target.characteristicUuid()
+                        + "] len=" + value.length
+                        + " head=" + toHex(value, Math.min(8, value.length)));
+            } else {
+                RecordLog.i(TAG, "BLE RX PROTOCOL [" + target.characteristicUuid()
+                        + "] len=" + value.length + " hex=" + toHex(value));
+            }
             Listener current = listener;
             if (current != null) {
                 current.onProtocolBytes(value);
@@ -959,8 +969,14 @@ public final class YoBleRecordLink {
 
     @NonNull
     private static String toHex(@NonNull byte[] bytes) {
-        StringBuilder sb = new StringBuilder(bytes.length * 3);
-        for (int i = 0; i < bytes.length; i++) {
+        return toHex(bytes, bytes.length);
+    }
+
+    @NonNull
+    private static String toHex(@NonNull byte[] bytes, int count) {
+        int n = Math.min(count, bytes.length);
+        StringBuilder sb = new StringBuilder(n * 3);
+        for (int i = 0; i < n; i++) {
             if (i > 0) {
                 sb.append(' ');
             }

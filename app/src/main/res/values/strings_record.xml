@@ -55,4 +55,13 @@
     <string name="record_av_debug_need_connect">请先连接吊坠设备后再调试</string>
     <string name="record_av_debug_invalid_params">参数格式无效</string>
     <string name="record_av_debug_send_raw">发500字节</string>
+    <string name="record_av_debug_pcm_title">PCM 文件</string>
+    <string name="record_av_debug_pcm_refresh">刷新列表</string>
+    <string name="record_av_debug_pcm_empty">暂无 PCM 文件</string>
+    <string name="record_av_debug_pcm_dir">目录：%1$s</string>
+    <string name="record_av_debug_pcm_item">%1$s  ·  %2$s</string>
+    <string name="record_av_debug_pcm_play">播放</string>
+    <string name="record_av_debug_pcm_stop_play">停止</string>
+    <string name="record_av_debug_pcm_playing">正在播放 %1$s</string>
+    <string name="record_av_debug_storage_permission">需要「所有文件访问」权限才能写到 SD 卡 GGECRecord</string>
 </resources>

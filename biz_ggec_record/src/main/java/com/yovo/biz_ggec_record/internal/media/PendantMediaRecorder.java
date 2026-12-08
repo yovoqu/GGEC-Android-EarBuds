@@ -1,0 +1,743 @@
+package com.yovo.biz_ggec_record.internal.media;
+
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import com.yovo.biz_ggec_record.provider.lib_common.log.RecordLog;
+import com.yovo.lib_ggec_audio.record.AudioCodecProviderPort;
+import com.yovo.lib_ggec_audio.record.AudioDecoder;
+import com.yovo.lib_ggec_audio.record.AudioFileWriter;
+
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * 持续媒体流：FF FF 拆帧后，Opus 逐包解码成 PCM 落盘，JPEG 校验通过后另存文件。
+ * 解码器在一次开流期间只创建一次。
+ * <p>
+ * 媒体帧协议见 {@link PendantMediaProtocol}：.opus 只写纯 Opus(240)，不含 ts_ms。
+ */
+public final class PendantMediaRecorder {
+
+    private static final String TAG = "YoRecordPendantMedia";
+    private static final int OPUS_TS_BYTES = PendantMediaProtocol.OPUS_TS_BYTES;
+    private static final int OPUS_PACKET_BYTES = PendantMediaProtocol.OPUS_PACKET_BYTES;
+    /** 与设备侧对比时，每累计这么多帧打一次中间统计。 */
+    private static final int STATS_LOG_EVERY_FRAMES = 20;
+    /** HS CBR 常见单帧长度，挂件 240B 也可能是这些长度的拼接。 */
+    private static final int[] OPUS_SLICE_CANDIDATES = {40, 80, 160};
+    private static final long STOP_POLL_MS = 100L;
+    /** 混流 seq 缺帧明细最多保留条数，避免日志过长。 */
+    private static final int MAX_MISSING_SEQ_SAMPLES = 64;
+    /** 超过该缺口视为乱序/回绕异常，不记入缺帧列表。 */
+    private static final int MAX_SEQ_GAP_TO_COUNT = 64;
+
+    /** Opus 累计字节统计，方便和设备侧 bytes=/packets= 对比。 */
+    public interface OpusStatsListener {
+        void onOpusStats(long opusBytes, int frames, int dropped, int seqMissing, boolean finished);
+    }
+
+    private final AudioCodecProviderPort codecs;
+    private final MediaFrameReassembler frames = new MediaFrameReassembler();
+    private final JpegAssembler jpeg = new JpegAssembler();
+    private final Handler stopHandler = new Handler(Looper.getMainLooper());
+    private final Runnable stopPollTask = this::onGracefulStopPoll;
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "pendant-media");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    @Nullable
+    private AudioDecoder decoder;
+    @Nullable
+    private AudioFileWriter writer;
+    @Nullable
+    private File pcmFile;
+    @Nullable
+    private BufferedOutputStream opusOut;
+    private long opusBytes;
+    private int imageIndex;
+    /** 本次会话是否已开流（含收尾）；用于避免二次 close 打出 packets=0。 */
+    private volatile boolean sessionActive;
+    /** 会话内收到的 Opus 帧总数（含未开盘/丢弃），对齐设备 packets=。 */
+    private volatile int rxPackets;
+    /** 最近一次会话内 Opus 收包时间；停流静默只看音频，不等待 JPEG。 */
+    private volatile long lastOpusRxElapsedMs;
+    /** 会话内按 240B/包估算的收包字节，对齐设备 bytes=。 */
+    private volatile long rxBytes;
+    private volatile boolean gracefulStopping;
+    private long stopQuietMs;
+    private long stopRequestedElapsedMs;
+    private long stopMinElapsedMs;
+    private long stopMaxElapsedMs;
+    private boolean quietArmed;
+    private long quietArmedElapsedMs;
+    /** 成功抽出 240B 并落 .opus 的帧数。 */
+    private int opusFrames;
+    private int opusDropped;
+    private int opusBeforeOpen;
+    private int decodeOk;
+    private int decodeFail;
+    private long pcmBytes;
+    /** 会话内收到的 JPEG 媒体帧数（含 start/data/end）。 */
+    private int jpegRxFrames;
+    /** 会话内成功拼完并落盘的图片张数。 */
+    private int jpegSavedImages;
+    private int jpegDataLogCount;
+    /** 混流公共 seq 上一次收到的值；-1 表示尚未收到。 */
+    private int lastMediaSeq = -1;
+    /** 按混流 seq 推算的缺帧总数。 */
+    private int mediaSeqMissing;
+    /** 缺帧序号样本（u8），供最终汇总打印。 */
+    private final ArrayList<Integer> missingSeqSamples = new ArrayList<>();
+    private int mediaSeqReorder;
+    @Nullable
+    private OpusStatsListener statsListener;
+
+    public PendantMediaRecorder(@NonNull AudioCodecProviderPort codecs) {
+        this.codecs = codecs;
+    }
+
+    public void setOpusStatsListener(@Nullable OpusStatsListener listener) {
+        this.statsListener = listener;
+    }
+
+    public boolean isSessionActive() {
+        return sessionActive;
+    }
+
+    public int rxPacketCount() {
+        return rxPackets;
+    }
+
+    /** @return elapsedRealtime ms；0 表示本会话尚未收到 Opus。 */
+    public long lastOpusRxElapsedRealtime() {
+        return lastOpusRxElapsedMs;
+    }
+
+    public void start(@NonNull File pcmFile) {
+        worker.execute(() -> openLocked(pcmFile));
+    }
+
+    public void feed(@NonNull byte[] chunk) {
+        byte[] copy = chunk.clone();
+        worker.execute(() -> ingest(copy));
+    }
+
+    /** 共享 Notify 通道已拆出的媒体帧，直接投递解码。 */
+    public void feedFrames(@NonNull List<MediaFrame> parsed) {
+        if (parsed.isEmpty()) {
+            return;
+        }
+        List<MediaFrame> copy = List.copyOf(parsed);
+        worker.execute(() -> ingestFrames(copy));
+    }
+
+    /**
+     * AVStop 后静默收尾：关盘与收包走同一 worker 队列，避免末包与 close 竞态。
+     * 须满足最短等待 + 两轮静默确认，或达到最长等待。
+     */
+    public void stopGracefully(long quietMs, long minMs, long maxMs) {
+        worker.execute(() -> beginGracefulStopLocked(quietMs, minMs, maxMs));
+    }
+
+    /** 断开/立即结束：取消静默收尾并马上关盘。 */
+    public void stop() {
+        stopHandler.removeCallbacks(stopPollTask);
+        worker.execute(() -> {
+            gracefulStopping = false;
+            closeLocked();
+        });
+    }
+
+    private void beginGracefulStopLocked(long quietMs, long minMs, long maxMs) {
+        if (!sessionActive) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        stopQuietMs = Math.max(quietMs, STOP_POLL_MS);
+        stopRequestedElapsedMs = now;
+        stopMinElapsedMs = now + Math.max(0L, minMs);
+        stopMaxElapsedMs = now + Math.max(minMs, maxMs);
+        quietArmed = false;
+        quietArmedElapsedMs = 0L;
+        gracefulStopping = true;
+        RecordLog.i(TAG, "开始静默收尾 quietMs=" + stopQuietMs
+                + " minMs=" + minMs
+                + " maxMs=" + maxMs
+                + " rxPackets=" + rxPackets);
+        stopHandler.removeCallbacks(stopPollTask);
+        stopHandler.postDelayed(stopPollTask, STOP_POLL_MS);
+    }
+
+    private void onGracefulStopPoll() {
+        worker.execute(this::pollGracefulStopLocked);
+    }
+
+    private void pollGracefulStopLocked() {
+        if (!sessionActive || !gracefulStopping) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        // 静默只盯 Opus：JPEG 未完成图关盘时直接丢弃，不能拖住收尾。
+        long lastRx = lastOpusRxElapsedMs;
+        long quietBase = Math.max(stopRequestedElapsedMs, lastRx);
+        long quietFor = now - quietBase;
+        boolean minDone = now >= stopMinElapsedMs;
+        boolean quiet = quietFor >= stopQuietMs;
+        boolean timedOut = now >= stopMaxElapsedMs;
+        if (timedOut) {
+            RecordLog.i(TAG, "静默收尾超时关盘 quietForMs=" + quietFor
+                    + " rxPackets=" + rxPackets);
+            gracefulStopping = false;
+            closeLocked();
+            return;
+        }
+        if (minDone && quiet) {
+            if (!quietArmed) {
+                quietArmed = true;
+                quietArmedElapsedMs = now;
+                RecordLog.i(TAG, "音频静默达标，再确认 " + stopQuietMs + "ms"
+                        + " rxPackets=" + rxPackets);
+            } else if (lastRx > quietArmedElapsedMs) {
+                quietArmed = false;
+                RecordLog.i(TAG, "确认期又收到音频，重新静默 rxPackets=" + rxPackets);
+            } else if ((now - quietArmedElapsedMs) >= stopQuietMs) {
+                RecordLog.i(TAG, "音频静默确认完成，关盘（未完成 JPEG 将丢弃）"
+                        + " rxPackets=" + rxPackets);
+                gracefulStopping = false;
+                closeLocked();
+                return;
+            }
+        } else {
+            quietArmed = false;
+        }
+        stopHandler.postDelayed(stopPollTask, STOP_POLL_MS);
+    }
+
+    private void openLocked(@NonNull File file) {
+        // 仅结束上一会话；空闲 close 不再打「结束 packets=0」。
+        closeLocked();
+        File parent = file.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+            RecordLog.w(TAG, "无法创建目录 " + parent.getAbsolutePath());
+            return;
+        }
+        // 先标记会话开始并清零，再开解码器，保证开盘前后的收包都计入 rxPackets。
+        resetSessionCounters();
+        sessionActive = true;
+        try {
+            decoder = codecs.createDecoder();
+            writer = codecs.createPcmFileWriter(file);
+        } catch (RuntimeException e) {
+            RecordLog.w(TAG, "打开解码/落盘失败: " + e.getMessage());
+            decoder = null;
+            writer = null;
+            // 会话仍保持 active，后续帧计入 beforeOpen/rx，直到 stop 打出总量。
+            RecordLog.i(TAG, "Opus 统计开始(仅收包) packetBytes=" + OPUS_PACKET_BYTES);
+            return;
+        }
+        pcmFile = file;
+        openOpusFile(file);
+        frames.reset();
+        jpeg.reset();
+        imageIndex = 0;
+        RecordLog.i(TAG, "PCM 文件 " + file.getAbsolutePath());
+        RecordLog.i(TAG, "Opus 统计开始 packetBytes=" + OPUS_PACKET_BYTES);
+    }
+
+    private void ingest(@NonNull byte[] chunk) {
+        if (decoder == null || writer == null) {
+            return;
+        }
+        ingestFrames(frames.feed(chunk));
+    }
+
+    private void ingestFrames(@NonNull List<MediaFrame> parsed) {
+        if (parsed.isEmpty()) {
+            return;
+        }
+        if (decoder == null || writer == null) {
+            int audio = 0;
+            int jpeg = 0;
+            for (MediaFrame frame : parsed) {
+                noteMediaSeq(frame.seq);
+                if (frame.type == MediaFrame.TYPE_OPUS) {
+                    audio++;
+                    noteRxPacket();
+                } else if (frame.type == MediaFrame.TYPE_JPEG) {
+                    jpeg++;
+                    noteJpegFrame();
+                }
+            }
+            if (audio > 0 || jpeg > 0) {
+                opusBeforeOpen += audio;
+                RecordLog.w(TAG, "收到媒体帧但未开流，丢弃 count=" + parsed.size()
+                        + " opus=" + audio
+                        + " jpeg=" + jpeg
+                        + " beforeOpen=" + opusBeforeOpen
+                        + " rxPackets=" + rxPackets
+                        + " jpegRxFrames=" + jpegRxFrames
+                        + " sessionActive=" + sessionActive);
+            }
+            return;
+        }
+        for (MediaFrame frame : parsed) {
+            // seq 为 Opus/JPEG 混流公共帧序，在此统一做缺帧统计。
+            noteMediaSeq(frame.seq);
+            if (frame.type == MediaFrame.TYPE_OPUS) {
+                writeOpus(frame);
+            } else if (frame.type == MediaFrame.TYPE_JPEG) {
+                // payload 长度 = 帧头 [6-7] len；flags 区分 start/data/end。
+                noteJpegFrame();
+                logJpegFrame(frame);
+                JpegAssembler.JpegImage image = jpeg.feed(frame);
+                if (image != null) {
+                    saveJpeg(image);
+                }
+            } else {
+                RecordLog.w(TAG, "未知媒体类型 type=" + frame.type
+                        + " seq=" + frame.seq + " payload=" + frame.payload.length);
+            }
+        }
+    }
+
+    /**
+     * 按混流公共 seq（u8 回绕）统计缺帧。
+     * 缺口内的序号记入 {@link #missingSeqSamples}，关流时一次性打印。
+     */
+    private void noteMediaSeq(int seq) {
+        if (!sessionActive) {
+            return;
+        }
+        seq &= 0xFF;
+        if (lastMediaSeq < 0) {
+            lastMediaSeq = seq;
+            return;
+        }
+        if (seq == lastMediaSeq) {
+            return;
+        }
+        int expect = (lastMediaSeq + 1) & 0xFF;
+        if (seq == expect) {
+            lastMediaSeq = seq;
+            return;
+        }
+        int miss = (seq - expect) & 0xFF;
+        if (miss == 0 || miss > MAX_SEQ_GAP_TO_COUNT) {
+            mediaSeqReorder++;
+            RecordLog.w(TAG, "媒体 seq 异常/乱序 seq=" + seq
+                    + " last=" + lastMediaSeq
+                    + " expect=" + expect
+                    + " gap=" + miss
+                    + " reorder=" + mediaSeqReorder);
+            lastMediaSeq = seq;
+            return;
+        }
+        mediaSeqMissing += miss;
+        for (int i = 0; i < miss; i++) {
+            int lost = (expect + i) & 0xFF;
+            if (missingSeqSamples.size() < MAX_MISSING_SEQ_SAMPLES) {
+                missingSeqSamples.add(lost);
+            }
+        }
+        RecordLog.w(TAG, "媒体缺帧 expect=" + expect
+                + " got=" + seq
+                + " miss=" + miss
+                + " missingTotal=" + mediaSeqMissing
+                + " lostSeq=[" + formatSeqRange(expect, miss) + "]");
+        lastMediaSeq = seq;
+    }
+
+    @NonNull
+    private static String formatSeqRange(int start, int miss) {
+        if (miss <= 1) {
+            return String.valueOf(start & 0xFF);
+        }
+        int end = (start + miss - 1) & 0xFF;
+        return (start & 0xFF) + ".." + end;
+    }
+
+    private void noteRxPacket() {
+        if (!sessionActive) {
+            return;
+        }
+        rxPackets++;
+        rxBytes += OPUS_PACKET_BYTES;
+        lastOpusRxElapsedMs = SystemClock.elapsedRealtime();
+    }
+
+    private void noteJpegFrame() {
+        if (!sessionActive) {
+            return;
+        }
+        jpegRxFrames++;
+    }
+
+    private void writeOpus(@NonNull MediaFrame frame) {
+        noteRxPacket();
+        byte[] opus = extractOpus(frame.payload);
+        if (opus == null) {
+            opusDropped++;
+            RecordLog.w(TAG, "音频帧无法取出 240 字节 Opus payload=" + frame.payload.length
+                    + " dropped=" + opusDropped
+                    + " rxPackets=" + rxPackets);
+            return;
+        }
+        opusFrames++;
+        logFrameCheck(frame, opus.length);
+        writeOpusFile(opus);
+        if (opusFrames == 1 || (opusFrames % STATS_LOG_EVERY_FRAMES) == 0) {
+            emitOpusStats(false);
+        }
+        AudioDecoder current = decoder;
+        AudioFileWriter sink = writer;
+        if (current == null || sink == null) {
+            return;
+        }
+        byte[] pcm = decodeOpus(current, opus);
+        if (pcm == null || pcm.length == 0) {
+            decodeFail++;
+            if (decodeFail <= 5 || (decodeFail % 50) == 0) {
+                RecordLog.w(TAG, "Opus 解码失败 count=" + decodeFail
+                        + " opusLen=" + opus.length
+                        + " payloadLen=" + frame.payload.length
+                        + " seq=" + frame.seq);
+            }
+            return;
+        }
+        decodeOk++;
+        sink.writePcm(pcm);
+        pcmBytes += pcm.length;
+        if (decodeOk == 1 || (decodeOk % 50) == 0) {
+            RecordLog.i(TAG, "PCM 写入 ok=" + decodeOk
+                    + " fail=" + decodeFail
+                    + " pcmBytes=" + pcmBytes
+                    + " lastPcm=" + pcm.length);
+        }
+    }
+
+    /**
+     * 协议：payload = ts_ms(8) + Opus(240)，落盘/解码只用后 240 字节，不能带时间戳。
+     */
+    @Nullable
+    private static byte[] extractOpus(@NonNull byte[] payload) {
+        if (payload.length >= OPUS_TS_BYTES + OPUS_PACKET_BYTES) {
+            return Arrays.copyOfRange(payload, OPUS_TS_BYTES,
+                    OPUS_TS_BYTES + OPUS_PACKET_BYTES);
+        }
+        // 兼容无时间戳的纯 Opus 测试数据。
+        if (payload.length == OPUS_PACKET_BYTES) {
+            return payload;
+        }
+        return null;
+    }
+
+    private void logFrameCheck(@NonNull MediaFrame frame, int opusLen) {
+        boolean knownLayout = frame.payload.length == OPUS_TS_BYTES + OPUS_PACKET_BYTES;
+        boolean badOpus = opusLen != OPUS_PACKET_BYTES;
+        boolean badId = frame.id != 0;
+        boolean badFlags = frame.flags != MediaFrame.FLAG_DATA
+                && frame.flags != MediaFrame.FLAG_START
+                && frame.flags != MediaFrame.FLAG_END;
+        if (opusFrames > 3 && knownLayout && !badOpus && !badId && !badFlags) {
+            return;
+        }
+        StringBuilder reason = new StringBuilder();
+        if (!knownLayout) {
+            reason.append(" payload应为240或248");
+        }
+        if (badOpus) {
+            reason.append(" opus应为240");
+        }
+        if (badId) {
+            reason.append(" id应为0");
+        }
+        if (badFlags) {
+            reason.append(" flags非法");
+        }
+        String level = reason.length() == 0 ? "ok" : "异常" + reason;
+        RecordLog.w(TAG, "音频帧检查 " + level
+                + " seq=" + frame.seq
+                + " id=" + frame.id
+                + " flags=0x" + Integer.toHexString(frame.flags)
+                + " payload=" + frame.payload.length
+                + " opus=" + opusLen
+                + " head=" + hex(frame.payload, 16));
+    }
+
+    @NonNull
+    private static String hex(@NonNull byte[] bytes, int count) {
+        int n = Math.min(count, bytes.length);
+        StringBuilder sb = new StringBuilder(n * 3);
+        for (int i = 0; i < n; i++) {
+            if (i > 0) {
+                sb.append(' ');
+            }
+            int v = bytes[i] & 0xFF;
+            if (v < 0x10) {
+                sb.append('0');
+            }
+            sb.append(Integer.toHexString(v).toUpperCase());
+        }
+        return sb.toString();
+    }
+
+    @Nullable
+    private static byte[] decodeOpus(@NonNull AudioDecoder decoder, @NonNull byte[] opus) {
+        if (opus.length == 0) {
+            return null;
+        }
+        byte[] pcm = decoder.decode(opus);
+        if (pcm != null && pcm.length > 0) {
+            return pcm;
+        }
+        for (int slice : OPUS_SLICE_CANDIDATES) {
+            if (opus.length < slice || opus.length % slice != 0) {
+                continue;
+            }
+            ByteArrayOutputStream merged = new ByteArrayOutputStream(opus.length / slice * 640);
+            boolean ok = true;
+            for (int offset = 0; offset < opus.length; offset += slice) {
+                byte[] part = decoder.decode(Arrays.copyOfRange(opus, offset, offset + slice));
+                if (part == null || part.length == 0) {
+                    ok = false;
+                    break;
+                }
+                merged.write(part, 0, part.length);
+            }
+            if (ok && merged.size() > 0) {
+                RecordLog.i(TAG, "Opus 按 " + slice + "B 切片解码成功 packets="
+                        + (opus.length / slice));
+                return merged.toByteArray();
+            }
+        }
+        return null;
+    }
+
+    private void openOpusFile(@NonNull File pcm) {
+        File opusFile = sibling(pcm, ".opus");
+        try {
+            opusOut = new BufferedOutputStream(new FileOutputStream(opusFile));
+            opusBytes = 0L;
+            RecordLog.i(TAG, "Opus 文件 " + opusFile.getAbsolutePath());
+        } catch (IOException e) {
+            opusOut = null;
+            RecordLog.w(TAG, "Opus 打开失败 " + opusFile.getAbsolutePath());
+        }
+    }
+
+    private void writeOpusFile(@NonNull byte[] opus) {
+        BufferedOutputStream out = opusOut;
+        if (out == null || opus.length == 0) {
+            return;
+        }
+        try {
+            out.write(opus);
+            opusBytes += opus.length;
+        } catch (IOException e) {
+            RecordLog.w(TAG, "Opus 写入失败");
+            opusOut = null;
+        }
+    }
+
+    private void closeOpusFile() {
+        BufferedOutputStream out = opusOut;
+        opusOut = null;
+        if (out == null) {
+            return;
+        }
+        try {
+            out.flush();
+            out.close();
+        } catch (IOException e) {
+            RecordLog.w(TAG, "Opus 关闭失败");
+        }
+        RecordLog.i(TAG, "Opus 文件关闭 packets=" + rxPackets
+                + " bytes=" + rxBytes
+                + " written=" + opusFrames
+                + " writtenBytes=" + opusBytes);
+    }
+
+    @NonNull
+    private static File sibling(@NonNull File pcm, @NonNull String extension) {
+        File parent = pcm.getParentFile();
+        String name = pcm.getName();
+        int dot = name.lastIndexOf('.');
+        String stem = dot > 0 ? name.substring(0, dot) : name;
+        return new File(parent, stem + extension);
+    }
+
+    private void logJpegFrame(@NonNull MediaFrame frame) {
+        boolean important = frame.flags == MediaFrame.FLAG_START
+                || frame.flags == MediaFrame.FLAG_END;
+        if (frame.flags == MediaFrame.FLAG_START) {
+            jpegDataLogCount = 0;
+        } else if (frame.flags == MediaFrame.FLAG_DATA) {
+            jpegDataLogCount++;
+        }
+        if (!important && jpegDataLogCount > 2 && (jpegDataLogCount % 20) != 0) {
+            return;
+        }
+        RecordLog.i(TAG, "RX JPEG flags=" + PendantMediaProtocol.flagsName(frame.flags)
+                + " seq=" + frame.seq
+                + " id=" + frame.id
+                + " len=" + frame.payload.length
+                + " (len=帧头[6-7])");
+    }
+
+    private void saveJpeg(@NonNull JpegAssembler.JpegImage image) {
+        File audio = pcmFile;
+        if (audio == null) {
+            return;
+        }
+        String suffix = image.crcOk()
+                ? "_img_" + imageIndex + ".jpg"
+                : "_img_" + imageIndex + "_crcfail.jpg";
+        File out = sibling(audio, suffix);
+        imageIndex++;
+        try (FileOutputStream stream = new FileOutputStream(out)) {
+            stream.write(image.jpeg());
+        } catch (IOException e) {
+            RecordLog.w(TAG, "JPEG 写入失败 " + out.getAbsolutePath());
+            return;
+        }
+        jpegSavedImages++;
+        RecordLog.i(TAG, "JPEG 已保存 ts=" + image.timestampMs()
+                + " bytes=" + image.jpeg().length
+                + " crcOk=" + image.crcOk()
+                + " saved=" + jpegSavedImages
+                + " file=" + out.getAbsolutePath());
+    }
+
+    private void closeLocked() {
+        stopHandler.removeCallbacks(stopPollTask);
+        gracefulStopping = false;
+        AudioFileWriter sink = writer;
+        AudioDecoder current = decoder;
+        boolean hadSession = sessionActive;
+        writer = null;
+        decoder = null;
+        closeOpusFile();
+        if (sink != null) {
+            sink.close();
+            long stereoDurationMs = pcmBytes * 1000L / (16_000L * 2 * 2);
+            RecordLog.i(TAG, "PCM 结束 packets=" + rxPackets
+                    + " bytes=" + sink.getFileSizeBytes()
+                    + " durationMs=" + stereoDurationMs
+                    + " format=16kHz/2ch/16bit"
+                    + " written=" + opusFrames
+                    + " decodeOk=" + decodeOk
+                    + " decodeFail=" + decodeFail
+                    + " pcmBytes=" + pcmBytes);
+        }
+        if (current != null) {
+            current.release();
+        }
+        frames.reset();
+        // 停流时未完成 JPEG 直接丢弃，不等待 END。
+        jpeg.discardIncompleteAndKeepStats();
+        // 只在真正结束过一次会话时打总量；重复 stop / start 前的空 close 不再刷 packets=0。
+        if (hadSession) {
+            emitOpusStats(true);
+            emitSessionMediaSummary();
+            sessionActive = false;
+            resetSessionCounters();
+        }
+        jpeg.reset();
+    }
+
+    private void resetSessionCounters() {
+        rxPackets = 0;
+        rxBytes = 0L;
+        lastOpusRxElapsedMs = 0L;
+        opusFrames = 0;
+        opusDropped = 0;
+        opusBeforeOpen = 0;
+        decodeOk = 0;
+        decodeFail = 0;
+        pcmBytes = 0L;
+        opusBytes = 0L;
+        jpegRxFrames = 0;
+        jpegSavedImages = 0;
+        jpegDataLogCount = 0;
+        lastMediaSeq = -1;
+        mediaSeqMissing = 0;
+        mediaSeqReorder = 0;
+        missingSeqSamples.clear();
+    }
+
+    private void emitOpusStats(boolean finished) {
+        // packets/bytes = 会话收包总量（对齐设备 CAP）；written = 实际落盘帧。
+        int packets = rxPackets;
+        long bytes = rxBytes;
+        int written = opusFrames;
+        int dropped = opusDropped;
+        int beforeOpen = opusBeforeOpen;
+        int missing = mediaSeqMissing;
+        String stage = finished ? "结束" : "进行中";
+        RecordLog.i(TAG, "Opus 统计 " + stage
+                + " packets=" + packets
+                + " bytes=" + bytes
+                + " frames=" + packets
+                + " written=" + written
+                + " writtenBytes=" + opusBytes
+                + " packetBytes=" + OPUS_PACKET_BYTES
+                + " dropped=" + dropped
+                + " beforeOpen=" + beforeOpen
+                + " mediaSeqMissing=" + missing
+                + " decodeOk=" + decodeOk
+                + " decodeFail=" + decodeFail);
+        OpusStatsListener listener = statsListener;
+        if (listener != null) {
+            listener.onOpusStats(bytes, packets, dropped, missing, finished);
+        }
+    }
+
+    /** 关流最终汇总：音频帧 / 图片帧 / 落盘图片张数 / 混流缺帧。 */
+    private void emitSessionMediaSummary() {
+        RecordLog.i(TAG, "媒体统计 结束"
+                + " audioFrames=" + rxPackets
+                + " jpegFrames=" + jpegRxFrames
+                + " jpegImages=" + jpegSavedImages
+                + " opusWritten=" + opusFrames
+                + " opusBytes=" + rxBytes
+                + " mediaSeqMissing=" + mediaSeqMissing
+                + " mediaSeqReorder=" + mediaSeqReorder
+                + " missingSeq=" + formatMissingSeqSamples()
+                + " | " + jpeg.summary());
+    }
+
+    @NonNull
+    private String formatMissingSeqSamples() {
+        if (missingSeqSamples.isEmpty()) {
+            return "[]";
+        }
+        StringBuilder sb = new StringBuilder(missingSeqSamples.size() * 4 + 8);
+        sb.append('[');
+        for (int i = 0; i < missingSeqSamples.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append(missingSeqSamples.get(i));
+        }
+        if (mediaSeqMissing > missingSeqSamples.size()) {
+            sb.append(",...(+").append(mediaSeqMissing - missingSeqSamples.size()).append(')');
+        }
+        sb.append(']');
+        return sb.toString();
+    }
+}

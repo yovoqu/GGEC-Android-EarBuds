@@ -26,8 +26,22 @@ public class OpusDecoder {
      */
     public OpusDecoder() {
         // bitRate 传 WIRE_OPUS_BIT_RATE(=16000)，使"生效码率"与 40B/20ms 帧长一致（原默认 32000 是错的）。
+        // 输出缓冲用 120ms 上限，兼容挂件等超 20ms 的单包；实际拷贝长度仍按 decode 返回的采样数。
         decoder = init_native(-1, 0, 0,
-                AudioCodecContract.PCM_FRAME_BYTES, AudioCodecContract.WIRE_OPUS_BIT_RATE);
+                AudioCodecContract.PCM_DECODE_BUFFER_BYTES, AudioCodecContract.WIRE_OPUS_BIT_RATE);
+        if (decoder == 0L) {
+            throw new IllegalStateException("Opus decoder init failed: native handle is 0");
+        }
+    }
+
+    /**
+     * 按采样率和声道创建解码器。PCM 为 16-bit 交错，输出缓冲覆盖单包最长 120 ms。
+     */
+    public OpusDecoder(int sampleRate, int channelCount) {
+        int rate = sampleRate > 0 ? sampleRate : AudioCodecContract.SAMPLE_RATE;
+        int channels = channelCount > 0 ? channelCount : AudioCodecContract.CHANNEL_COUNT;
+        int pcmBytes = rate * 120 / 1000 * channels * 2;
+        decoder = initConfigured_native(rate, channels, pcmBytes);
         if (decoder == 0L) {
             throw new IllegalStateException("Opus decoder init failed: native handle is 0");
         }
@@ -35,6 +49,8 @@ public class OpusDecoder {
 
     private static native long init_native(int framePeriod, int singleFrameInputSize,
                                            int totalFrameInputSize, int pcmOutputSize, int bitRate);
+
+    private static native long initConfigured_native(int sampleRate, int channels, int pcmOutputBytes);
 
     private native short[] decode_native(long decoder, byte[] decodeDataIn, int encodedLength);
 

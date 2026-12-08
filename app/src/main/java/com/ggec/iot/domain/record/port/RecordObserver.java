@@ -44,4 +44,14 @@ public interface RecordObserver {
 
     default void onAvStatusUpdated(RecordAvStatus status) {
     }
+
+    /**
+     * 挂件 Opus 累计统计，字段与设备侧 bytes=/packets= 对齐。
+     * seqMissing 为混流公共 seq 缺帧总数。
+     *
+     * @param finished true 表示本次开流结束
+     */
+    default void onPendantOpusStats(long opusBytes, int frames, int dropped, int seqMissing,
+                                    boolean finished) {
+    }
 }

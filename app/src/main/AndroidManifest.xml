@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 语音通话：采集与扬声器路由。相机权限不申请：通话中插入照片这轮只有入口，没有实现。 -->
@@ -7,6 +8,11 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Android 13+ 发送通知（下载/更新完成提示由 lib_common 的 DownloadNotificationController 触发）。 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 挂件 PCM 写到 /sdcard/GGECRecord：API 29 用 WRITE，API 30+ 用所有文件访问。 -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
     <!-- APP 更新：安装/检查所需权限（REQUEST_INSTALL_PACKAGES、ACCESS_NETWORK_STATE）由
          biz_appupdate 自己的 manifest 合并进来，本文件不重复声明；存储权限不需要，因为更新包
          落在应用私有外部目录（biz_appupdate 的 APP_PRIVATE 下载目录）。 -->

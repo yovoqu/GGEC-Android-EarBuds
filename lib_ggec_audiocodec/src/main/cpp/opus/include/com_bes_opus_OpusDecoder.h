@@ -11,6 +11,9 @@ extern "C" {
 JNIEXPORT jlong JNICALL Java_com_bes_opus_OpusDecoder_init_1native
   (JNIEnv *env , jobject thiz , jint framePeriod , jint singleFrameInputSize , jint totalFrameInputSize , jint pcmOutputSize, jint bitRate);
 
+JNIEXPORT jlong JNICALL Java_com_bes_opus_OpusDecoder_initConfigured_1native
+  (JNIEnv *env, jobject thiz, jint sampleRate, jint channels, jint pcmOutputBytes);
+
 
 JNIEXPORT jint JNICALL Java_com_bes_opus_OpusDecoder_getOpusSingleFrameDecoderIntLen_1native
         (JNIEnv *env, jobject thiz) ;

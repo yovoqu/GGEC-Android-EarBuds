@@ -94,30 +94,40 @@ void updateDecoderBitRate(int bitRate) {
 }
 
 void HuyaDecoder::init() {
-    int error;
-    m_channels = VOICE_OPUS_CHANNEL_COUNT;
-    opusDecoder = opus_decoder_create(VOICE_OPUS_SAMPLE_RATE, VOICE_OPUS_CHANNEL_COUNT, &error);
+    init(VOICE_OPUS_SAMPLE_RATE, VOICE_OPUS_CHANNEL_COUNT, getSingleFrameOutputSize());
+}
 
-    if (error != OPUS_OK) {
+void HuyaDecoder::init(int sampleRate, int channels, int pcmOutputBytes) {
+    m_sampleRate = sampleRate > 0 ? sampleRate : VOICE_OPUS_SAMPLE_RATE;
+    m_channels = channels > 0 ? channels : VOICE_OPUS_CHANNEL_COUNT;
+    m_pcmBytes = pcmOutputBytes > 0
+            ? pcmOutputBytes
+            : m_sampleRate * 120 / 1000 * VOICE_SIZE_PER_SAMPLE * m_channels;
+
+    int error = OPUS_OK;
+    opusDecoder = opus_decoder_create(m_sampleRate, m_channels, &error);
+    if (error != OPUS_OK || opusDecoder == nullptr) {
         __android_log_print(ANDROID_LOG_ERROR, "GGEC-Opus",
-            "初始化失败 error=%d", error);
+            "初始化失败 error=%d rate=%d ch=%d", error, m_sampleRate, m_channels);
+        return;
     }
 
-    // 仅保留对 decoder 有意义/可观测的控制项：
-    //   - OPUS_SET_FORCE_CHANNELS：强制解出单声道，与设备 1ch 一致；
-    //   - OPUS_GET_LOOKAHEAD：读取解码前瞻样本数（仅观测，用于诊断）。
-    // 说明：BITRATE / VBR / VBR_CONSTRAINT / COMPLEXITY / INBAND_FEC / DTX /
-    //       PACKET_LOSS_PERC / SIGNAL / BANDWIDTH / EXPERT_FRAME_DURATION 都是
-    //       encoder-only 参数，对 decoder 返回 OPUS_UNIMPLEMENTED 或空操作；
-    //       此前"配了一堆其实没生效"，现移除以免误导。decode 行为不受影响。
-    opus_decoder_ctl(opusDecoder, OPUS_SET_FORCE_CHANNELS(VOICE_OPUS_CHANNEL_COUNT));
+    // FORCE_CHANNELS 决定输出声道。BITRATE 等是编码器参数，解码器不设置。
+    opus_decoder_ctl(opusDecoder, OPUS_SET_FORCE_CHANNELS(m_channels));
     opus_int32 skip = 0;
     opus_decoder_ctl(opusDecoder, OPUS_GET_LOOKAHEAD(&skip));
 
-    // 明确区分"帧周期(毫秒)"与"Opus 帧时长枚举档位"，消除 5004 被误读成 5.004 秒/毫秒的误导。
     __android_log_print(ANDROID_LOG_INFO, "GGEC-Opus",
-        "解码器帧周期=%d ms（OPUS_FRAMESIZE_20_MS=%d 仅为 Opus 帧时长档位枚举值，非毫秒）",
-        VOICE_FRAME_PERIOD_IN_MS, OPUS_FRAMESIZE_20_MS);
+        "解码器 采样率=%d 声道=%d 位深=16 PCM缓冲=%d",
+        m_sampleRate, m_channels, m_pcmBytes);
+}
+
+int HuyaDecoder::channelCount() const {
+    return m_channels < 1 ? 1 : m_channels;
+}
+
+int HuyaDecoder::pcmBytesCapacity() const {
+    return m_pcmBytes;
 }
 
 void HuyaDecoder::setBitRate(int bitRate) {
@@ -135,11 +145,10 @@ HuyaDecoder::decode(const unsigned char *in, opus_int32 in_len, opus_int16 *out,
     int size = opus_decode(opusDecoder, in, in_len, out, frame_size, 0);
     if (size < 0) {
         __android_log_print(ANDROID_LOG_ERROR, "GGEC-Opus",
-            "解码失败 入长=%d 帧采样上限=%d PCM缓冲=%d opus=%s",
-            in_len, frame_size, frame_size * VOICE_SIZE_PER_SAMPLE * m_channels,
-            opus_strerror(size));
+            "解码失败 入长=%d 每声道上限=%d 声道=%d opus=%s",
+            in_len, frame_size, m_channels, opus_strerror(size));
     }
-    return size * m_channels; // 返回采样size ，需要 * 声道数
+    return size;
 }
 
 void HuyaDecoder::destory() {

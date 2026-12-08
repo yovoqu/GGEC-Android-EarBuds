@@ -38,6 +38,7 @@ dependencies {
     implementation project(':lib_common')
     // 录音文件命名复用 lib_ggec_audio.record.RecordFileName（型号+类型+时间的唯一格式化实现）。
     implementation project(':lib_ggec_audio')
+    implementation project(':lib_ggec_audiocodec')
     implementation 'androidx.annotation:annotation:1.9.1'
     implementation 'org.videolan.android:libvlc-all:3.7.8'
     testImplementation 'junit:junit:4.13.2'

@@ -26,6 +26,12 @@ public final class AudioCodecContract {
     /** 单帧 16-bit PCM 字节数：320 * 2 = 640 字节 */
     public static final int PCM_FRAME_BYTES = PCM_SAMPLES_PER_FRAME * 2;
 
+    /**
+     * 解码器输出缓冲上限：覆盖 Opus 单包最长 120 ms（16000 × 0.12 × 2 = 3840 字节）。
+     * 挂件 240B 包可能不是 20 ms，缓冲过小会让 native {@code opus_decode} 失败并返回空。
+     */
+    public static final int PCM_DECODE_BUFFER_BYTES = SAMPLE_RATE * 120 / 1000 * 2;
+
     /** 每毫秒 PCM 字节数：640 / 20 = 32（时长换算只走这个常量） */
     public static final int PCM_BYTES_PER_MILLISECOND = PCM_FRAME_BYTES / FRAME_PERIOD_MS;
 

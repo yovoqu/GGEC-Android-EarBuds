@@ -15,12 +15,16 @@ import com.yovo.biz_ggec_record.api.RecordConnectionObserver;
 import com.yovo.biz_ggec_record.api.RecordSessionObserver;
 import com.yovo.biz_ggec_record.api.YoRecordClient;
 import com.yovo.biz_ggec_record.internal.audio.AudioStreamDecoder;
+import com.yovo.biz_ggec_record.internal.media.MediaFrame;
+import com.yovo.biz_ggec_record.internal.media.PendantMediaProtocol;
+import com.yovo.biz_ggec_record.internal.media.PendantMediaRecorder;
+import com.yovo.biz_ggec_record.internal.media.PendantRecordStorage;
 import com.yovo.biz_ggec_record.internal.mux.AvRecorder;
 import com.yovo.biz_ggec_record.internal.protocol.BfCodec;
 import com.yovo.biz_ggec_record.internal.protocol.BfDecoded;
 import com.yovo.biz_ggec_record.internal.protocol.BfFlags;
 import com.yovo.biz_ggec_record.internal.protocol.BfFrame;
-import com.yovo.biz_ggec_record.internal.protocol.BfStreamReassembler;
+import com.yovo.biz_ggec_record.internal.protocol.BfMediaDemuxer;
 import com.yovo.biz_ggec_record.internal.protocol.RecordCommandTable.Biz;
 import com.yovo.biz_ggec_record.internal.protocol.basecmd.BaseCommandCodec;
 import com.yovo.biz_ggec_record.internal.protocol.basecmd.BaseCommandParser;
@@ -43,6 +47,7 @@ import com.yovo.biz_ggec_record.model.RecordPreviewMode;
 import com.yovo.biz_ggec_record.model.RecordVideoCodec;
 import com.yovo.biz_ggec_record.provider.lib_bluetooth.YoBleRecordLink;
 import com.yovo.biz_ggec_record.provider.lib_common.log.RecordLog;
+import com.yovo.lib_ggec_audio.record.AudioCodecProviderPort;
 import com.yovo.lib_ggec_audio.record.RecordFileName;
 
 import java.io.File;
@@ -61,6 +66,12 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private static final String TAG = "YoRecordClientImpl";
     private static final long STATS_INTERVAL_MS = 1_000L;
     private static final long PROTOCOL_CMD_TIMEOUT_MS = 2_000L;
+    /** 停流后连续静默这么久才进入确认轮。 */
+    private static final long AV_STOP_QUIET_MS = 1_500L;
+    /** 停流后至少等待这么久才允许关盘（覆盖设备处理 Stop + BLE 末包）。 */
+    private static final long AV_STOP_MIN_MS = 2_500L;
+    /** 停流后最长等待。 */
+    private static final long AV_STOP_DRAIN_MAX_MS = 8_000L;
 
     private final Context appContext;
     private final YoBleRecordLink link;
@@ -68,6 +79,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private final VideoStreamDecoder videoDecoder = new VideoStreamDecoder();
     private final AudioStreamDecoder audioDecoder = new AudioStreamDecoder();
     private final AvRecorder avRecorder = new AvRecorder();
+    private final PendantMediaRecorder pendantMedia;
     private final RtspPreview rtspPreview;
     private final Object pipelineLock = new Object();
     private volatile boolean rtspMode;
@@ -82,13 +94,14 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private volatile RecordSessionObserver sessionObserver;
     private final CopyOnWriteArrayList<RecordSessionObserver> sessionObservers =
             new CopyOnWriteArrayList<>();
-    private final BfStreamReassembler protocolReassembler = new BfStreamReassembler();
+    private final BfMediaDemuxer sharedNotifyDemuxer = new BfMediaDemuxer();
     private final Object protocolLock = new Object();
     private final ArrayDeque<BfFrame> protocolQueue = new ArrayDeque<>();
     private boolean protocolInFlight;
     @Nullable
     private BfFrame protocolInFlightFrame;
     private int protocolSid = 1;
+    private int mediaFrameLogCount;
     @NonNull
     private volatile RecordDeviceInfo deviceInfo = RecordDeviceInfo.empty();
     @NonNull
@@ -155,10 +168,19 @@ public final class YoRecordClientImpl implements YoRecordClient {
         }
     };
 
-    public YoRecordClientImpl(@NonNull Context context, @NonNull YoBleRecordLink link) {
+    public YoRecordClientImpl(@NonNull Context context,
+                               @NonNull YoBleRecordLink link,
+                               @NonNull AudioCodecProviderPort codecs) {
         Context app = context.getApplicationContext();
         this.appContext = app != null ? app : context;
         this.link = Objects.requireNonNull(link, "link");
+        this.pendantMedia = new PendantMediaRecorder(Objects.requireNonNull(codecs, "codecs"));
+        this.pendantMedia.setOpusStatsListener((opusBytes, frames, dropped, seqMissing, finished) ->
+                mainHandler.post(() -> {
+                    for (RecordSessionObserver session : sessionObservers) {
+                        session.onPendantOpusStats(opusBytes, frames, dropped, seqMissing, finished);
+                    }
+                }));
         this.rtspPreview = new RtspPreview(this.appContext);
         rtspPreview.setListener(new RtspPreview.Listener() {
             @Override
@@ -250,6 +272,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 stopRecordingQuietly();
                 stopRtspPreview();
                 stopPipelines();
+                stopPendantCaptureNow();
                 mainHandler.removeCallbacks(statsTicker);
                 setState(RecordConnectionState.DISCONNECTED);
             }
@@ -260,6 +283,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 stopRecordingQuietly();
                 stopRtspPreview();
                 stopPipelines();
+                stopPendantCaptureNow();
                 mainHandler.removeCallbacks(statsTicker);
                 setState(RecordConnectionState.DISCONNECTED);
                 for (RecordConnectionObserver observer : connectionObservers) {
@@ -320,6 +344,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
         stopRecordingQuietly();
         stopRtspPreview();
         stopPipelines();
+        stopPendantCaptureNow();
         link.disconnect();
         setState(RecordConnectionState.DISCONNECTED);
     }
@@ -330,6 +355,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
         stopRecordingQuietly();
         stopRtspPreview();
         stopPipelines();
+        stopPendantCaptureNow();
         connectionObserver = null;
         connectionObservers.clear();
         sessionObserver = null;
@@ -475,6 +501,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
         if (!isReady() || !link.isProtocolLink()) {
             return;
         }
+        // 先开落盘再发 AVStart，避免设备首包早于 App 开盘被丢弃。
+        startPendantCapture();
         enqueueProtocol(CameraCommandCodec.avStart());
     }
 
@@ -484,6 +512,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
             return;
         }
         enqueueProtocol(CameraCommandCodec.stop());
+        // 设备处理 CmdStop 前后仍可能再推几帧；收尾在 recorder 同队列，避免少 1 包。
+        scheduleAvStopDrain("AVStop");
     }
 
     @Override
@@ -643,6 +673,50 @@ public final class YoRecordClientImpl implements YoRecordClient {
         }
     }
 
+    private void startPendantCapture() {
+        synchronized (protocolLock) {
+            sharedNotifyDemuxer.reset();
+            mediaFrameLogCount = 0;
+        }
+        File out = PendantRecordStorage.newPcmFile(appContext, deviceCode);
+        pendantMedia.start(out);
+    }
+
+    private void scheduleAvStopDrain(@NonNull String reason) {
+        RecordLog.i(TAG, "已安排 AVStop 静默收尾 reason=" + reason
+                + " quietMs=" + AV_STOP_QUIET_MS
+                + " minMs=" + AV_STOP_MIN_MS
+                + " maxMs=" + AV_STOP_DRAIN_MAX_MS);
+        pendantMedia.stopGracefully(AV_STOP_QUIET_MS, AV_STOP_MIN_MS, AV_STOP_DRAIN_MAX_MS);
+    }
+
+    private void stopPendantCaptureNow() {
+        pendantMedia.stop();
+    }
+
+    @NonNull
+    private static String mediaTypeName(int type) {
+        if (type == MediaFrame.TYPE_OPUS) {
+            return "opus";
+        }
+        if (type == MediaFrame.TYPE_JPEG) {
+            return "jpeg";
+        }
+        return "type=" + type;
+    }
+
+    @NonNull
+    @Override
+    public File pendantStorageDirectory() {
+        return PendantRecordStorage.resolveDir(appContext);
+    }
+
+    @NonNull
+    @Override
+    public List<File> listPendantPcmFiles() {
+        return PendantRecordStorage.listPcmFiles(appContext);
+    }
+
     private void stopPipelines() {
         synchronized (pipelineLock) {
             videoDecoder.stop();
@@ -738,7 +812,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
             protocolQueue.clear();
             protocolInFlight = false;
             protocolInFlightFrame = null;
-            protocolReassembler.reset();
+            sharedNotifyDemuxer.reset();
+            mediaFrameLogCount = 0;
         }
         deviceInfo = RecordDeviceInfo.empty();
         avParams = RecordAvParams.empty();
@@ -783,11 +858,35 @@ public final class YoRecordClientImpl implements YoRecordClient {
     }
 
     private void handleProtocolBytes(@NonNull byte[] payload) {
-        List<byte[]> frames;
+        BfMediaDemuxer.Slice slice;
         synchronized (protocolLock) {
-            frames = protocolReassembler.feed(payload);
+            slice = sharedNotifyDemuxer.feed(payload);
         }
-        for (byte[] raw : frames) {
+        if (!slice.mediaFrames.isEmpty()) {
+            mediaFrameLogCount += slice.mediaFrames.size();
+            if (mediaFrameLogCount <= 3 || (mediaFrameLogCount % 100) < slice.mediaFrames.size()) {
+                int opus = 0;
+                int jpeg = 0;
+                for (MediaFrame frame : slice.mediaFrames) {
+                    if (frame.type == MediaFrame.TYPE_OPUS) {
+                        opus++;
+                    } else if (frame.type == MediaFrame.TYPE_JPEG) {
+                        jpeg++;
+                    }
+                }
+                MediaFrame first = slice.mediaFrames.get(0);
+                RecordLog.i(TAG, "RX MEDIA frames=" + slice.mediaFrames.size()
+                        + " total=" + mediaFrameLogCount
+                        + " opus=" + opus
+                        + " jpeg=" + jpeg
+                        + " firstType=" + mediaTypeName(first.type)
+                        + " firstFlags=" + PendantMediaProtocol.flagsName(first.flags)
+                        + " firstSeq=" + first.seq
+                        + " firstLen=" + first.payload.length);
+            }
+            pendantMedia.feedFrames(slice.mediaFrames);
+        }
+        for (byte[] raw : slice.bfFrames) {
             BfDecoded decoded = BfCodec.decode(raw);
             if (!decoded.headOk || !decoded.csOk || !decoded.complete) {
                 RecordLog.w(TAG, "RX invalid BF frame len=" + raw.length
@@ -906,6 +1005,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
         }
         if (cmd == 6) {
             RecordLog.i(TAG, "Parsed AVStop ACK");
+            // ACK 后再拉长最长等待，继续按静默关盘，不提前固定砍断。
+            scheduleAvStopDrain("AVStopACK");
             return;
         }
         Object parsed = CameraCommandParser.parse(cmd, data);
