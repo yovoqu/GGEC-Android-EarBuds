@@ -1,0 +1,155 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/record_bg"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="16dp"
+        android:paddingBottom="20dp">
+
+        <TextView
+            android:id="@+id/wifi_provision_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/record_wifi_provision_title"
+            android:textColor="@color/record_text_primary"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/wifi_provision_link_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/record_status_idle"
+            android:textColor="@color/record_text_secondary"
+            android:textSize="13sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/record_wifi_provision_nearby"
+                android:textColor="@color/record_text_primary"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/wifi_provision_scan"
+                style="@style/Widget.Record.Secondary"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:minWidth="0dp"
+                android:text="@string/record_wifi_provision_scan"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="@string/record_wifi_provision_spinner_label"
+            android:textColor="@color/record_text_secondary"
+            android:textSize="13sp" />
+
+        <Spinner
+            android:id="@+id/wifi_provision_ssid_spinner"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginTop="6dp"
+            android:background="@color/record_overlay"
+            android:paddingHorizontal="8dp"
+            android:spinnerMode="dropdown" />
+
+        <TextView
+            android:id="@+id/wifi_provision_selected"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/record_wifi_provision_selected_none"
+            android:textColor="@color/record_text_secondary"
+            android:textSize="13sp" />
+
+        <EditText
+            android:id="@+id/wifi_provision_ssid_input"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:hint="@string/record_wifi_provision_ssid_hint"
+            android:inputType="text"
+            android:maxLines="1"
+            android:textColor="@color/record_text_primary"
+            android:textColorHint="@color/record_text_secondary"
+            android:textSize="14sp" />
+
+        <EditText
+            android:id="@+id/wifi_provision_password"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:hint="@string/record_wifi_provision_password_hint"
+            android:inputType="textPassword"
+            android:maxLines="1"
+            android:textColor="@color/record_text_primary"
+            android:textColorHint="@color/record_text_secondary"
+            android:textSize="14sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/wifi_provision_confirm"
+                style="@style/Widget.Record.Primary"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:layout_weight="1"
+                android:text="@string/record_wifi_provision_confirm" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/wifi_provision_refresh_status"
+                style="@style/Widget.Record.Secondary"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/record_wifi_provision_refresh_status" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="@string/record_wifi_provision_device_status"
+            android:textColor="@color/record_text_primary"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/wifi_provision_device_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:background="@color/record_overlay"
+            android:minLines="4"
+            android:padding="10dp"
+            android:text="@string/record_wifi_provision_status_idle"
+            android:textColor="@color/record_text_secondary"
+            android:textSize="12sp" />
+    </LinearLayout>
+</ScrollView>

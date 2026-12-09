@@ -8,6 +8,7 @@ import com.ggec.iot.domain.record.model.RecordNearbyDevice;
 import com.ggec.iot.domain.record.model.RecordPreviewMode;
 import com.ggec.iot.domain.record.model.RecordScanFailure;
 import com.ggec.iot.domain.record.model.RecordVideoCodec;
+import com.ggec.iot.domain.record.model.RecordWifiStatus;
 
 /**
  * biz_ggec_record 类型 ↔ app 领域类型的唯一翻译点。映射穷尽、无 default 兜底。
@@ -71,5 +72,17 @@ public final class RecordMappers {
     public static RecordAvStatus avStatus(
             com.yovo.biz_ggec_record.model.RecordAvStatus status) {
         return new RecordAvStatus(status.status(), status.avType(), status.duration());
+    }
+
+    public static RecordWifiStatus wifiStatus(
+            com.yovo.biz_ggec_record.model.RecordWifiStatus status) {
+        return new RecordWifiStatus(
+                status.mode(),
+                status.status(),
+                status.cause(),
+                status.httpd(),
+                status.ssid(),
+                status.passwd(),
+                status.ip());
     }
 }

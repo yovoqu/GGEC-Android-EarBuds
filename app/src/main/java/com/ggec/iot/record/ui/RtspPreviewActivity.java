@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.SurfaceTexture;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
@@ -33,6 +34,11 @@ public final class RtspPreviewActivity extends AppCompatActivity {
 
     public static final String EXTRA_RTSP = "extra_rtsp";
 
+    private static final String TAG = "RtspPreviewUI";
+
+    /** 本地联调用的写死测试地址。 */
+    private static final String TEST_RTSP_URL = "rtsp://192.168.1.170/microbt265";
+
     private RecordGraph graph;
     private RecordControlPort control;
     private TextView statusView;
@@ -40,8 +46,10 @@ public final class RtspPreviewActivity extends AppCompatActivity {
     private TextureView videoView;
     @Nullable
     private Surface videoSurface;
+    private int surfaceWidth;
+    private int surfaceHeight;
     @NonNull
-    private String lastRtspUrl = "rtsp://";
+    private String lastRtspUrl = TEST_RTSP_URL;
     @Nullable
     private String pendingRtspUrl;
 
@@ -89,18 +97,21 @@ public final class RtspPreviewActivity extends AppCompatActivity {
             public void onSurfaceTextureAvailable(@NonNull SurfaceTexture surface,
                                                   int width,
                                                   int height) {
-                bindSurface(new Surface(surface));
+                bindSurface(new Surface(surface), width, height);
             }
 
             @Override
             public void onSurfaceTextureSizeChanged(@NonNull SurfaceTexture surface,
                                                     int width,
                                                     int height) {
+                if (videoSurface != null) {
+                    bindSurface(videoSurface, width, height);
+                }
             }
 
             @Override
             public boolean onSurfaceTextureDestroyed(@NonNull SurfaceTexture surface) {
-                bindSurface(null);
+                bindSurface(null, 0, 0);
                 return true;
             }
 
@@ -112,12 +123,14 @@ public final class RtspPreviewActivity extends AppCompatActivity {
         control.setObserver(new RecordObserver() {
             @Override
             public void onRtspPlaying() {
+                Log.i(TAG, "onRtspPlaying: hide placeholder");
                 videoPlaceholder.setVisibility(View.GONE);
                 statusView.setText(R.string.record_state_rtsp);
             }
 
             @Override
             public void onSessionError(@NonNull String message) {
+                Log.e(TAG, "onSessionError: " + message);
                 videoPlaceholder.setVisibility(View.VISIBLE);
                 statusView.setText(getString(R.string.record_status_failed, message));
             }
@@ -127,21 +140,27 @@ public final class RtspPreviewActivity extends AppCompatActivity {
         String rtsp = intent != null ? intent.getStringExtra(EXTRA_RTSP) : null;
         if (rtsp != null && !rtsp.isBlank()) {
             lastRtspUrl = rtsp.trim();
-            pendingRtspUrl = lastRtspUrl;
-            statusView.setText(R.string.record_state_rtsp);
-            tryStartPendingRtsp();
+        } else {
+            lastRtspUrl = TEST_RTSP_URL;
         }
+        // 进入页自动拉起写死/传入的测试地址，等 Surface 就绪后播放。
+        pendingRtspUrl = lastRtspUrl;
+        statusView.setText(R.string.record_state_rtsp);
+        tryStartPendingRtsp();
     }
 
     private void tryStartPendingRtsp() {
         if (pendingRtspUrl == null || control == null) {
             return;
         }
-        if (videoSurface == null || !videoSurface.isValid()) {
+        if (videoSurface == null || !videoSurface.isValid()
+                || surfaceWidth <= 0 || surfaceHeight <= 0) {
             return;
         }
         String url = pendingRtspUrl;
         pendingRtspUrl = null;
+        Log.i(TAG, "tryStartPendingRtsp url=" + url
+                + " surface=" + surfaceWidth + "x" + surfaceHeight);
         control.previewRtsp(url);
     }
 
@@ -168,26 +187,32 @@ public final class RtspPreviewActivity extends AppCompatActivity {
                     }
                     lastRtspUrl = url;
                     statusView.setText(R.string.record_state_rtsp);
+                    if (videoSurface == null || !videoSurface.isValid()) {
+                        pendingRtspUrl = url;
+                        return;
+                    }
                     control.previewRtsp(url);
                 })
                 .setNegativeButton(R.string.record_rtsp_cancel, null)
                 .show();
     }
 
-    private void bindSurface(@Nullable Surface surface) {
+    private void bindSurface(@Nullable Surface surface, int width, int height) {
         if (videoSurface != null && videoSurface != surface) {
             videoSurface.release();
         }
         videoSurface = surface;
+        surfaceWidth = Math.max(0, width);
+        surfaceHeight = Math.max(0, height);
         if (control != null) {
-            control.setVideoSurface(surface);
+            control.setVideoSurface(surface, surfaceWidth, surfaceHeight);
         }
         tryStartPendingRtsp();
     }
 
     @Override
     protected void onDestroy() {
-        bindSurface(null);
+        bindSurface(null, 0, 0);
         if (graph != null) {
             control.setObserver(null);
             graph.close();

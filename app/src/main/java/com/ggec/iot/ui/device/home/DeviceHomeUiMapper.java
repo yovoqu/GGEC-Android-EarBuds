@@ -71,6 +71,7 @@ public final class DeviceHomeUiMapper {
     public static final String PAGE_AI_CHAT = "ai_chat";
     public static final String PAGE_RTSP_PREVIEW = "rtsp_preview";
     public static final String PAGE_AV_PROTOCOL_DEBUG = "av_protocol_debug";
+    public static final String PAGE_WIFI_PROVISION = "wifi_provision";
 
     /** 首页不再内联任何快捷开关（游戏模式/佩戴检测均已下沉到二级页）。 */
     private static final List<String> QUICK_TOGGLE_IDS = List.of();
@@ -118,6 +119,8 @@ public final class DeviceHomeUiMapper {
                 .orElse(false);
         boolean avDebugSupported = profile.map(p -> p.supports(DeviceCapabilityIds.AV_PROTOCOL_DEBUG))
                 .orElse(false);
+        boolean wifiProvisionSupported = profile.map(p -> p.supports(DeviceCapabilityIds.WIFI_PROVISION))
+                .orElse(false);
         Map<String, DeviceHomeUiState.ToggleCard> toggleById = new LinkedHashMap<>();
         for (DeviceHomeUiState.ToggleCard toggle : profile
                 .map(view -> quickToggles(view, active.state(), writes, active.status().ready()))
@@ -145,6 +148,12 @@ public final class DeviceHomeUiMapper {
                     // 「更多」下的「AV 协议调试」页面卡。
                     cards.add(new DeviceHomeUiState.PageCard(PAGE_AV_PROTOCOL_DEBUG,
                             R.string.record_av_debug_title, R.drawable.ic_dev_feature,
+                            DeviceHomeUiState.CardSize.HALF));
+                }
+                if (wifiProvisionSupported) {
+                    // 「更多」下的「WiFi 配网」页面卡。
+                    cards.add(new DeviceHomeUiState.PageCard(PAGE_WIFI_PROVISION,
+                            R.string.record_wifi_provision_title, R.drawable.ic_dev_feature,
                             DeviceHomeUiState.CardSize.HALF));
                 }
             } else if (spec.titleRes() == R.string.device_section_wear && wearSupported) {

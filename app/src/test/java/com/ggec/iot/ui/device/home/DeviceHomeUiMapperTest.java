@@ -237,6 +237,46 @@ public final class DeviceHomeUiMapperTest {
         assertEquals(DeviceExtras.TEMP_NORMAL, state.temperatureStatus());
     }
 
+    @Test
+    public void wifiProvisionCapabilityShowsPageCardInMoreSection() {
+        DeviceId recId = new DeviceId("REC01", "11:22:33:44:55:99");
+        DeviceHomeUiMapper recMapper = new DeviceHomeUiMapper(new DeviceCapabilityCatalog() {
+            @Override
+            public List<DeviceProfileView> models() {
+                return List.of(new DeviceProfileView("REC01", "AI 吊坠",
+                        DeviceFormFactor.PENDANT, List.of(
+                        new DeviceCapabilityView("WIFI_PROVISION", "WiFi 配网",
+                                DeviceCapabilityGroup.RECORD, DeviceCapabilityKind.GATE,
+                                List.of(), Optional.empty()))));
+            }
+
+            @Override
+            public Optional<DeviceProfileView> model(String modelId) {
+                return models().stream().filter(p -> p.modelId().equals(modelId)).findFirst();
+            }
+        });
+        DeviceRecord recRecord = new DeviceRecord(recId, "",
+                new DeviceIdentity("AI-Pendant", "11:22:33:44:55:99", ""),
+                new DeviceStatus(RecordOrigin.LIVE, ConnectionState.READY, NOW),
+                new DeviceFacts(BatterySnapshot.wholeDevice(85, false), "1.0.0",
+                        WearState.UNKNOWN, 0),
+                new DeviceState(Map.of()));
+
+        DeviceHomeUiState state = recMapper.map(
+                new DeviceRoster(List.of(recRecord), Optional.of(recId)),
+                List.of(new DeviceEntry(DeviceCapabilityGroup.RECORD, 1)),
+                Map.of());
+
+        DeviceHomeUiState.Section more = state.sections().get(5);
+        assertEquals(R.string.device_section_more, more.titleRes());
+        assertEquals(1, countPageCard(more));
+        boolean found = more.cards().stream()
+                .filter(c -> c instanceof DeviceHomeUiState.PageCard)
+                .map(c -> (DeviceHomeUiState.PageCard) c)
+                .anyMatch(c -> DeviceHomeUiMapper.PAGE_WIFI_PROVISION.equals(c.pageId()));
+        assertTrue(found);
+    }
+
     private static int countPageCard(DeviceHomeUiState.Section section) {
         return (int) section.cards().stream()
                 .filter(c -> c instanceof DeviceHomeUiState.PageCard).count();

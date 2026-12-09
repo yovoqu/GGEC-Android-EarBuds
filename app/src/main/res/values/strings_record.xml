@@ -23,7 +23,7 @@
     <string name="record_rtsp_unsupported_capture">RTSP 预览模式下暂不支持录制</string>
     <string name="record_rtsp_test">RTSP 测试</string>
     <string name="record_rtsp_dialog_title">输入 RTSP 码流地址</string>
-    <string name="record_rtsp_dialog_hint">rtsp://192.168.1.100:554/stream</string>
+    <string name="record_rtsp_dialog_hint">rtsp://192.168.1.170/microbt265</string>
     <string name="record_rtsp_play">播放</string>
     <string name="record_rtsp_cancel">取消</string>
     <string name="record_rtsp_stop">停止预览</string>
@@ -64,4 +64,26 @@
     <string name="record_av_debug_pcm_stop_play">停止</string>
     <string name="record_av_debug_pcm_playing">正在播放 %1$s</string>
     <string name="record_av_debug_storage_permission">需要「所有文件访问」权限才能写到 SD 卡 GGECRecord</string>
+    <string name="record_wifi_provision_title">WiFi 配网</string>
+    <string name="record_wifi_provision_nearby">附近热点</string>
+    <string name="record_wifi_provision_scan">扫描</string>
+    <string name="record_wifi_provision_spinner_label">选择 WiFi</string>
+    <string name="record_wifi_provision_spinner_placeholder">请选择 WiFi 热点</string>
+    <string name="record_wifi_provision_selected_none">未选择热点</string>
+    <string name="record_wifi_provision_selected">已选：%1$s</string>
+    <string name="record_wifi_provision_ssid_hint">SSID（下拉未列出时可手动输入）</string>
+    <string name="record_wifi_provision_password_hint">密码</string>
+    <string name="record_wifi_provision_confirm">确认配网</string>
+    <string name="record_wifi_provision_refresh_status">刷新状态</string>
+    <string name="record_wifi_provision_device_status">设备 WiFi 状态</string>
+    <string name="record_wifi_provision_status_idle">等待设备状态…</string>
+    <string name="record_wifi_provision_need_connect">请先连接吊坠设备后再配网</string>
+    <string name="record_wifi_provision_ssid_required">请选择或输入 SSID</string>
+    <string name="record_wifi_provision_sent">已下发配网命令</string>
+    <string name="record_wifi_provision_querying">正在查询设备 WiFi 状态…</string>
+    <string name="record_wifi_provision_permission">扫描热点需要本应用「位置」权限（精确位置），请在弹窗中允许</string>
+    <string name="record_wifi_provision_wifi_off">请先打开手机 WiFi</string>
+    <string name="record_wifi_provision_scan_failed">无法启动 WiFi 扫描</string>
+    <string name="record_wifi_provision_scan_empty">未发现附近热点，可手动输入 SSID</string>
+    <string name="record_wifi_provision_location_off">请打开手机「定位服务」开关后再扫描热点</string>
 </resources>

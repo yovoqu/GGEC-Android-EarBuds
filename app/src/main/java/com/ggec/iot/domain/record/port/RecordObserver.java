@@ -5,6 +5,7 @@ import com.ggec.iot.domain.record.model.RecordAvStatus;
 import com.ggec.iot.domain.record.model.RecordConnectionState;
 import com.ggec.iot.domain.record.model.RecordLinkStats;
 import com.ggec.iot.domain.record.model.RecordPreviewMode;
+import com.ggec.iot.domain.record.model.RecordWifiStatus;
 
 /**
  * Record 会话事件（领域侧观察者）。与 biz 两组 observer 由 provider 归并为单一回调面。
@@ -43,6 +44,10 @@ public interface RecordObserver {
     }
 
     default void onAvStatusUpdated(RecordAvStatus status) {
+    }
+
+    /** WIFI CmdStatus 应答/上报。 */
+    default void onWifiStatusUpdated(RecordWifiStatus status) {
     }
 
     /**

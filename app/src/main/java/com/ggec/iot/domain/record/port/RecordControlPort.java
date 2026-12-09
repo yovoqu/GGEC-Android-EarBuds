@@ -27,6 +27,14 @@ public interface RecordControlPort {
     /** @param surface 不透明 Android Surface 句柄，传 null 表示停止视频输出。 */
     void setVideoSurface(Object surface);
 
+    /**
+     * 带窗口尺寸的 Surface 绑定（RTSP LibVLC 需要）。
+     * 默认忽略尺寸并回落到 {@link #setVideoSurface(Object)}。
+     */
+    default void setVideoSurface(Object surface, int width, int height) {
+        setVideoSurface(surface);
+    }
+
     /** 设备链路预览：由设备下发的 RTSP 地址开预览。 */
     void startRtspPreview(String rtspUrl);
 
@@ -57,6 +65,19 @@ public interface RecordControlPort {
 
     /** 查询 AI 音视频流状态（CAMERA CmdAVStatus）。 */
     default void refreshAvStatus() {
+    }
+
+    /**
+     * 启动设备 WiFi STA 配网（WIFI CmdStart）。
+     *
+     * @param ssid     目标热点 SSID
+     * @param password 热点密码（可为空）
+     */
+    default void wifiStaStart(String ssid, String password) {
+    }
+
+    /** 查询设备 WiFi 状态（WIFI CmdStatus）。 */
+    default void refreshWifiStatus() {
     }
 
     /**

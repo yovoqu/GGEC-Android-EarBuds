@@ -42,6 +42,13 @@ public final class RecordCapabilityCatalogAdapter implements DeviceCapabilityCat
                         List.of(),
                         Optional.empty()),
                 new DeviceCapabilityView(
+                        "WIFI_PROVISION",
+                        "WiFi 配网",
+                        DeviceCapabilityGroup.RECORD,
+                        DeviceCapabilityKind.GATE,
+                        List.of(),
+                        Optional.empty()),
+                new DeviceCapabilityView(
                         "WEAR_DETECT",
                         "Hall 检测",
                         DeviceCapabilityGroup.CONTROL,

@@ -7,6 +7,7 @@ import com.yovo.biz_ggec_record.model.RecordAvStatus;
 import com.yovo.biz_ggec_record.model.RecordDeviceInfo;
 import com.yovo.biz_ggec_record.model.RecordLinkStats;
 import com.yovo.biz_ggec_record.model.RecordPreviewMode;
+import com.yovo.biz_ggec_record.model.RecordWifiStatus;
 
 /**
  * 音视频会话事件。主线程派发。
@@ -46,6 +47,10 @@ public interface RecordSessionObserver {
 
     /** CAMERA CmdAVStatus（13）应答/上报。 */
     default void onAvStatusUpdated(@NonNull RecordAvStatus status) {
+    }
+
+    /** WIFI CmdStatus（0）应答/上报。 */
+    default void onWifiStatusUpdated(@NonNull RecordWifiStatus status) {
     }
 
     /**

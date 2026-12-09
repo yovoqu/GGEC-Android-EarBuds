@@ -18,8 +18,11 @@ import com.yovo.biz_ggec_record.internal.protocol.model.RecordCameraModels;
 import com.yovo.biz_ggec_record.internal.protocol.model.RecordCustomModels;
 import com.yovo.biz_ggec_record.internal.protocol.model.RecordDebugModels;
 import com.yovo.biz_ggec_record.internal.protocol.model.RecordOtaModels;
+import com.yovo.biz_ggec_record.internal.protocol.model.RecordWifiModels;
 import com.yovo.biz_ggec_record.internal.protocol.otacmd.OtaCommandCodec;
 import com.yovo.biz_ggec_record.internal.protocol.otacmd.OtaCommandParser;
+import com.yovo.biz_ggec_record.internal.protocol.wificmd.WifiCommandCodec;
+import com.yovo.biz_ggec_record.internal.protocol.wificmd.WifiCommandParser;
 
 import org.junit.Test;
 
@@ -109,6 +112,34 @@ public class RecordBizProtocolsTest {
         assertEquals(2, avStatus.status());
         assertEquals(0, avStatus.avType());
         assertEquals(18, avStatus.duration());
+    }
+
+    @Test
+    public void wifiCodecAndParserRoundTrip() {
+        BfDecoded statusReq = BfCodec.decode(BfCodec.encode(WifiCommandCodec.status()));
+        assertEquals(3, statusReq.biz());
+        assertEquals(0, statusReq.cmd());
+
+        BfDecoded startSta = BfCodec.decode(BfCodec.encode(
+                WifiCommandCodec.startSta("Home\"Net", "p\\ass")));
+        assertEquals(3, startSta.biz());
+        assertEquals(1, startSta.cmd());
+        assertEquals(BfFlags.DATA_TYPE_JSON, startSta.dataType);
+        assertEquals("{\"ssid\":\"Home\\\"Net\",\"passwd\":\"p\\\\ass\"}",
+                new String(startSta.data, StandardCharsets.UTF_8));
+
+        RecordWifiModels.WifiStatus status = (RecordWifiModels.WifiStatus) WifiCommandParser.parse(0,
+                utf8("{\"mode\":\"sta\",\"status\":\"connected\",\"cause\":\"\",\"httpd\":\"off\","
+                        + "\"ssid\":\"Office\",\"passwd\":\"secret\",\"ip\":\"192.168.1.8\"}"));
+        assertEquals("sta", status.mode());
+        assertEquals("connected", status.status());
+        assertEquals("Office", status.ssid());
+        assertEquals("192.168.1.8", status.ip());
+
+        RecordWifiModels.WifiStartAck ack = (RecordWifiModels.WifiStartAck) WifiCommandParser.parse(1,
+                utf8("{\"mac\":\"AA:BB:CC:DD:EE:FF\",\"ssid\":\"Office\",\"passwd\":\"secret\"}"));
+        assertEquals("AA:BB:CC:DD:EE:FF", ack.mac());
+        assertEquals("Office", ack.ssid());
     }
 
     @Test

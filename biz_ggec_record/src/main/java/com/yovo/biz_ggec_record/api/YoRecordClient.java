@@ -10,6 +10,7 @@ import com.yovo.biz_ggec_record.model.RecordAvParams;
 import com.yovo.biz_ggec_record.model.RecordAvStatus;
 import com.yovo.biz_ggec_record.model.RecordDeviceInfo;
 import com.yovo.biz_ggec_record.model.RecordVideoCodec;
+import com.yovo.biz_ggec_record.model.RecordWifiStatus;
 
 import java.io.File;
 import java.util.Collections;
@@ -60,6 +61,14 @@ public interface YoRecordClient {
 
     /** 传入 TextureView/SurfaceView 的 Surface；传 null 停止视频输出。 */
     void setVideoSurface(@Nullable Surface surface);
+
+    /**
+     * 传入 Surface 及窗口像素尺寸（RTSP/LibVLC 需要 setWindowSize）。
+     * 默认忽略尺寸并回落到 {@link #setVideoSurface(Surface)}。
+     */
+    default void setVideoSurface(@Nullable Surface surface, int width, int height) {
+        setVideoSurface(surface);
+    }
 
     /** 直接启动指定 RTSP URL 预览（用于无 BLE 设备直连测试或手动切流）。 */
     void startRtspPreview(@NonNull String rtspUrl);
@@ -154,6 +163,25 @@ public interface YoRecordClient {
 
     /** 查询 AI 音视频流状态（§3.7.14 CmdAVStatus）。 */
     default void refreshAvStatus() {
+    }
+
+    /** 最近一次 WIFI CmdStatus（0）快照。 */
+    @NonNull
+    default RecordWifiStatus wifiStatus() {
+        return RecordWifiStatus.empty();
+    }
+
+    /**
+     * 启动设备 WiFi STA 配网（§3.4 CmdStart）。
+     *
+     * @param ssid     目标热点 SSID
+     * @param password 热点密码（可为空）
+     */
+    default void wifiStaStart(@NonNull String ssid, @Nullable String password) {
+    }
+
+    /** 查询设备 WiFi 状态（§3.4 CmdStatus）。 */
+    default void refreshWifiStatus() {
     }
 
     /** 挂件 PCM 落盘目录（优先 SD 卡 {@code /GGECRecord}）。 */

@@ -134,6 +134,15 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
         }
 
         @Override
+        public void onWifiStatusUpdated(
+                @NonNull com.yovo.biz_ggec_record.model.RecordWifiStatus status) {
+            RecordObserver target = observer;
+            if (target != null) {
+                target.onWifiStatusUpdated(RecordMappers.wifiStatus(status));
+            }
+        }
+
+        @Override
         public void onPendantOpusStats(long opusBytes, int frames, int dropped, int seqMissing,
                                        boolean finished) {
             RecordObserver target = observer;
@@ -179,6 +188,11 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
     @Override
     public void setVideoSurface(Object surface) {
         client.setVideoSurface(surface == null ? null : (Surface) surface);
+    }
+
+    @Override
+    public void setVideoSurface(Object surface, int width, int height) {
+        client.setVideoSurface(surface == null ? null : (Surface) surface, width, height);
     }
 
     @Override
@@ -229,6 +243,16 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
     @Override
     public void refreshAvStatus() {
         client.refreshAvStatus();
+    }
+
+    @Override
+    public void wifiStaStart(String ssid, String password) {
+        client.wifiStaStart(ssid != null ? ssid : "", password);
+    }
+
+    @Override
+    public void refreshWifiStatus() {
+        client.refreshWifiStatus();
     }
 
     @Override

@@ -92,4 +92,5 @@ replay_pid*.log
 /rtsp_*.txt
 /rtsp_*.xml
 /.tools/
+/biz_cg01/
 

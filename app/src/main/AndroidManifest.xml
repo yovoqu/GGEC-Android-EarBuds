@@ -3,6 +3,9 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- RTSP 预览：双网卡时把进程绑到局域网 Wi‑Fi，避免 LibVLC 选错默认路由。 -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <!-- 语音通话：采集与扬声器路由。相机权限不申请：通话中插入照片这轮只有入口，没有实现。 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
@@ -13,6 +16,18 @@
         android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
+    <!-- WiFi STA 配网：列举附近 SSID 必须走 WifiManager.startScan/getScanResults。
+         官方文档：即便 target 33+，这两类 API 仍要 ACCESS_FINE_LOCATION；
+         仅有 NEARBY_WIFI_DEVICES 不够。故不能给 FINE 设 maxSdkVersion=32，
+         并用 tools:node=replace 覆盖 lib_bluetooth 的 maxSdkVersion=30。 -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"
+        tools:node="replace" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"
+        tools:node="replace" />
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES"
+        tools:targetApi="tiramisu" />
     <!-- APP 更新：安装/检查所需权限（REQUEST_INSTALL_PACKAGES、ACCESS_NETWORK_STATE）由
          biz_appupdate 自己的 manifest 合并进来，本文件不重复声明；存储权限不需要，因为更新包
          落在应用私有外部目录（biz_appupdate 的 APP_PRIVATE 下载目录）。 -->
@@ -111,6 +126,13 @@
             android:exported="false"
             android:screenOrientation="portrait"
             android:theme="@style/Theme.GGECRecord" />
+
+        <activity
+            android:name=".record.ui.WifiProvisionActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.GGECRecord"
+            android:windowSoftInputMode="adjustResize" />
 
         <!-- APP 更新：安装器只能读到 FileProvider 授出的 Uri，不暴露应用私有外部目录之外的路径。
              authority 与 AppUpdateProviders 的推导值（packageName + ".fileprovider"）一一对应。 -->

@@ -34,6 +34,9 @@ import com.yovo.biz_ggec_record.internal.protocol.devcmd.DevCommandCodec;
 import com.yovo.biz_ggec_record.internal.protocol.devcmd.DevCommandParser;
 import com.yovo.biz_ggec_record.internal.protocol.model.RecordCameraModels;
 import com.yovo.biz_ggec_record.internal.protocol.model.RecordDevModels;
+import com.yovo.biz_ggec_record.internal.protocol.model.RecordWifiModels;
+import com.yovo.biz_ggec_record.internal.protocol.wificmd.WifiCommandCodec;
+import com.yovo.biz_ggec_record.internal.protocol.wificmd.WifiCommandParser;
 import com.yovo.biz_ggec_record.internal.rtsp.RtspControlParser;
 import com.yovo.biz_ggec_record.internal.rtsp.RtspPreview;
 import com.yovo.biz_ggec_record.internal.video.VideoStreamDecoder;
@@ -45,6 +48,7 @@ import com.yovo.biz_ggec_record.model.RecordDeviceInfo;
 import com.yovo.biz_ggec_record.model.RecordLinkStats;
 import com.yovo.biz_ggec_record.model.RecordPreviewMode;
 import com.yovo.biz_ggec_record.model.RecordVideoCodec;
+import com.yovo.biz_ggec_record.model.RecordWifiStatus;
 import com.yovo.biz_ggec_record.provider.lib_bluetooth.YoBleRecordLink;
 import com.yovo.biz_ggec_record.provider.lib_common.log.RecordLog;
 import com.yovo.lib_ggec_audio.record.AudioCodecProviderPort;
@@ -108,6 +112,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private volatile RecordAvParams avParams = RecordAvParams.empty();
     @NonNull
     private volatile RecordAvStatus avStatus = RecordAvStatus.empty();
+    private volatile RecordWifiStatus wifiStatus = RecordWifiStatus.empty();
     private final Runnable protocolTimeoutTask = () -> {
         synchronized (protocolLock) {
             if (!protocolInFlight) {
@@ -121,6 +126,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
     };
     @Nullable
     private Surface videoSurface;
+    private int videoSurfaceWidth;
+    private int videoSurfaceHeight;
     @NonNull
     private RecordVideoCodec videoCodec = RecordVideoCodec.H265;
     @NonNull
@@ -190,8 +197,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
 
             @Override
             public void onPlaying() {
-                RecordSessionObserver session = sessionObserver;
-                if (session != null) {
+                for (RecordSessionObserver session : sessionObservers) {
                     mainHandler.post(session::onRtspPlaying);
                 }
             }
@@ -524,12 +530,42 @@ public final class YoRecordClientImpl implements YoRecordClient {
         enqueueProtocol(CameraCommandCodec.avStatus());
     }
 
+    @NonNull
+    @Override
+    public RecordWifiStatus wifiStatus() {
+        return wifiStatus;
+    }
+
+    @Override
+    public void wifiStaStart(@NonNull String ssid, @Nullable String password) {
+        Objects.requireNonNull(ssid, "ssid");
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        enqueueProtocol(WifiCommandCodec.startSta(ssid, password));
+    }
+
+    @Override
+    public void refreshWifiStatus() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        enqueueProtocol(WifiCommandCodec.status());
+    }
+
     @Override
     public void setVideoSurface(@Nullable Surface surface) {
+        setVideoSurface(surface, videoSurfaceWidth, videoSurfaceHeight);
+    }
+
+    @Override
+    public void setVideoSurface(@Nullable Surface surface, int width, int height) {
         synchronized (pipelineLock) {
             videoSurface = surface;
+            videoSurfaceWidth = Math.max(0, width);
+            videoSurfaceHeight = Math.max(0, height);
             if (rtspMode) {
-                rtspPreview.setSurface(surface);
+                rtspPreview.setSurface(surface, videoSurfaceWidth, videoSurfaceHeight);
             } else if (state == RecordConnectionState.READY) {
                 restartVideoLocked();
             }
@@ -726,14 +762,18 @@ public final class YoRecordClientImpl implements YoRecordClient {
 
     private void enterRtspMode(@NonNull String url) {
         Surface surface;
+        int width;
+        int height;
         synchronized (pipelineLock) {
             surface = videoSurface;
+            width = videoSurfaceWidth;
+            height = videoSurfaceHeight;
         }
         stopRecordingQuietly();
         stopPipelines();
         rtspMode = true;
         rtspUrl = url;
-        rtspPreview.start(url, surface);
+        rtspPreview.start(url, surface, width, height);
         notifyPreviewModeChanged(RecordPreviewMode.RTSP, url);
     }
 
@@ -745,8 +785,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
 
     private void notifyPreviewModeChanged(
             @NonNull RecordPreviewMode mode, @NonNull String url) {
-        RecordSessionObserver session = sessionObserver;
-        if (session != null) {
+        for (RecordSessionObserver session : sessionObservers) {
             mainHandler.post(() -> session.onPreviewModeChanged(mode, url));
         }
     }
@@ -818,6 +857,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
         deviceInfo = RecordDeviceInfo.empty();
         avParams = RecordAvParams.empty();
         avStatus = RecordAvStatus.empty();
+        wifiStatus = RecordWifiStatus.empty();
     }
 
     private void enqueueProtocol(@NonNull BfFrame frame) {
@@ -943,6 +983,10 @@ public final class YoRecordClientImpl implements YoRecordClient {
             applyParsedCamera(cmd, decoded.data);
             return;
         }
+        if (biz == Biz.WIFI.index) {
+            applyParsedWifi(cmd, decoded.data);
+            return;
+        }
         if (biz != Biz.DEV.index) {
             return;
         }
@@ -1027,6 +1071,28 @@ public final class YoRecordClientImpl implements YoRecordClient {
             avStatus = next;
             for (RecordSessionObserver session : sessionObservers) {
                 mainHandler.post(() -> session.onAvStatusUpdated(next));
+            }
+        }
+    }
+
+    private void applyParsedWifi(int cmd, @Nullable byte[] data) {
+        Object parsed = WifiCommandParser.parse(cmd, data);
+        if (parsed instanceof RecordWifiModels.WifiStartAck ack) {
+            RecordLog.i(TAG, "Parsed WifiStart ACK: mac=" + ack.mac()
+                    + " ssid=" + ack.ssid());
+            return;
+        }
+        if (parsed instanceof RecordWifiModels.WifiStatus status) {
+            RecordWifiStatus next = new RecordWifiStatus(
+                    status.mode(), status.status(), status.cause(), status.httpd(),
+                    status.ssid(), status.passwd(), status.ip());
+            RecordLog.i(TAG, "Parsed WifiStatus: mode=" + next.mode()
+                    + " status=" + next.status() + " cause=" + next.cause()
+                    + " ssid=" + next.ssid() + " ip=" + next.ip()
+                    + " httpd=" + next.httpd());
+            wifiStatus = next;
+            for (RecordSessionObserver session : sessionObservers) {
+                mainHandler.post(() -> session.onWifiStatusUpdated(next));
             }
         }
     }
