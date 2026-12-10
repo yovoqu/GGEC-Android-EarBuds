@@ -81,6 +81,21 @@ public interface RecordControlPort {
     }
 
     /**
+     * 下载设备会议录音（调试）：经 CmdHttpStart(STA ssid/password) 启动设备 WiFi + http server，
+     * 拿到 ip 后拉取 {@code .media_manifest.json} 并逐个下载 audios。进度经 {@link RecordObserver} 下载事件回调。
+     *
+     * @param ssid      热点 SSID
+     * @param password  热点密码（可为空）
+     * @param targetDir 下载目录绝对路径；为空使用应用私有目录
+     */
+    default void startMediaDownload(String ssid, String password, String targetDir) {
+    }
+
+    /** 取消正在进行的录音下载。 */
+    default void cancelMediaDownload() {
+    }
+
+    /**
      * 调试：向设备 RX/协议写特征直接写入原始字节（不封装 BF 帧）。
      * 未就绪时忽略。
      */

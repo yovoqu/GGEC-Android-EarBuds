@@ -184,6 +184,34 @@ public interface YoRecordClient {
     default void refreshWifiStatus() {
     }
 
+    /** 设置会议录音下载事件观察者（主线程派发）。 */
+    default void setMediaDownloadObserver(@Nullable RecordMediaDownloadObserver observer) {
+    }
+
+    default void removeMediaDownloadObserver(@NonNull RecordMediaDownloadObserver observer) {
+    }
+
+    /**
+     * 下载设备会议录音：一条 {@code CmdHttpStart(3)} STA 指令（参数同 CmdStart 的 ssid/passwd）
+     * 启动设备 WiFi + http server；收到携带 ip 的 {@code CmdStatus} 后，先拉取
+     * {@code http://ip:8080/api/file/download?path=/mnt/sdcard/.media_manifest.json}，
+     * 解析 {@code audios[]} 的 url，再逐个下载
+     * {@code http://ip:8080/api/file/download?path=/mnt/sdcard/ + url}。
+     *
+     * <p>进度经 {@link #setMediaDownloadObserver} 回调；结果文件落在 {@code targetDir}。</p>
+     *
+     * @param ssid     手机热点 / 同一 AP 的 SSID
+     * @param password 热点密码（可为空）
+     * @param targetDir 下载落盘目录；为 {@code null} 时用应用私有目录 {@code recordDownload/}
+     */
+    default void startMediaDownload(@NonNull String ssid, @Nullable String password,
+                                    @Nullable File targetDir) {
+    }
+
+    /** 取消正在进行的录音下载。 */
+    default void cancelMediaDownload() {
+    }
+
     /** 挂件 PCM 落盘目录（优先 SD 卡 {@code /GGECRecord}）。 */
     @NonNull
     default File pendantStorageDirectory() {

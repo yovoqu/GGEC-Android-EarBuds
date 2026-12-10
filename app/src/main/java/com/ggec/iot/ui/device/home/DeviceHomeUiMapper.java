@@ -72,6 +72,8 @@ public final class DeviceHomeUiMapper {
     public static final String PAGE_RTSP_PREVIEW = "rtsp_preview";
     public static final String PAGE_AV_PROTOCOL_DEBUG = "av_protocol_debug";
     public static final String PAGE_WIFI_PROVISION = "wifi_provision";
+    public static final String PAGE_RECORDED_AUDIO = "recorded_audio";
+    public static final String PAGE_RECORD_DOWNLOAD = "record_download";
 
     /** 首页不再内联任何快捷开关（游戏模式/佩戴检测均已下沉到二级页）。 */
     private static final List<String> QUICK_TOGGLE_IDS = List.of();
@@ -154,6 +156,10 @@ public final class DeviceHomeUiMapper {
                     // 「更多」下的「WiFi 配网」页面卡。
                     cards.add(new DeviceHomeUiState.PageCard(PAGE_WIFI_PROVISION,
                             R.string.record_wifi_provision_title, R.drawable.ic_dev_feature,
+                            DeviceHomeUiState.CardSize.HALF));
+                    // 「更多」下的「已下载录音」页面卡（从设备导入 + 列表 + 播放，依赖 WiFi/同设备）。
+                    cards.add(new DeviceHomeUiState.PageCard(PAGE_RECORDED_AUDIO,
+                            R.string.record_audio_list_title, R.drawable.ic_dev_record,
                             DeviceHomeUiState.CardSize.HALF));
                 }
             } else if (spec.titleRes() == R.string.device_section_wear && wearSupported) {

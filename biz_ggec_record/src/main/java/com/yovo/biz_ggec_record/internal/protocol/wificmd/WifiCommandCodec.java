@@ -25,6 +25,19 @@ public final class WifiCommandCodec {
      * CmdStart (1) STA：JSON 仅 ssid/passwd（无 mode 字段，与 legacy STA 行为一致）。
      */
     public static BfFrame startSta(String ssid, String password) {
+        return wifi(1).dataType(BfFlags.DATA_TYPE_JSON).data(utf8(staJson(ssid, password))).build();
+    }
+
+    /**
+     * CmdHttpStart (3) STA：一条指令启动 WiFi 连接 + http server（§3.4.4），
+     * 参数与 CmdStart 相同（ssid/passwd，无 mode 字段）。
+     */
+    public static BfFrame httpStartSta(String ssid, String password) {
+        return wifi(3).dataType(BfFlags.DATA_TYPE_JSON).data(utf8(staJson(ssid, password))).build();
+    }
+
+    /** STA 配网 JSON：仅在有值时写入 ssid/passwd。 */
+    private static String staJson(String ssid, String password) {
         StringBuilder json = new StringBuilder(64);
         json.append('{');
         boolean first = true;
@@ -39,7 +52,7 @@ public final class WifiCommandCodec {
             json.append("\"passwd\":\"").append(escape(password)).append('"');
         }
         json.append('}');
-        return wifi(1).dataType(BfFlags.DATA_TYPE_JSON).data(utf8(json.toString())).build();
+        return json.toString();
     }
 
     private static String escape(String s) {

@@ -59,4 +59,34 @@ public interface RecordObserver {
     default void onPendantOpusStats(long opusBytes, int frames, int dropped, int seqMissing,
                                     boolean finished) {
     }
+
+    // ---- 录音下载（.media_manifest.json → audios）事件 ----
+
+    default void onDownloadStarted() {
+    }
+
+    /** 清单解析完成。@param audioCount audios 条目数 */
+    default void onDownloadManifestLoaded(int audioCount) {
+    }
+
+    default void onDownloadFileStarted(int index, int total, String fileName) {
+    }
+
+    /** @param totalBytes 未知时为 -1 */
+    default void onDownloadFileProgress(int index, int total, String fileName,
+                                        long downloadedBytes, long totalBytes) {
+    }
+
+    /** @param path 落盘文件绝对路径 */
+    default void onDownloadFileSuccess(int index, int total, String fileName, String path, long bytes) {
+    }
+
+    default void onDownloadFileFailed(int index, int total, String fileName, String reason) {
+    }
+
+    default void onDownloadFinished(int successCount, int failedCount) {
+    }
+
+    default void onDownloadError(String message) {
+    }
 }

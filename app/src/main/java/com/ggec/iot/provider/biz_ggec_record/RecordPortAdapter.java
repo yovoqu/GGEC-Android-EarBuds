@@ -13,6 +13,7 @@ import com.ggec.iot.domain.record.port.RecordObserver;
 import com.ggec.iot.domain.record.port.RecordScanObserver;
 import com.ggec.iot.domain.record.port.RecordScanPort;
 import com.yovo.biz_ggec_record.api.RecordConnectionObserver;
+import com.yovo.biz_ggec_record.api.RecordMediaDownloadObserver;
 import com.yovo.biz_ggec_record.api.RecordNearbyObserver;
 import com.yovo.biz_ggec_record.api.RecordRuntime;
 import com.yovo.biz_ggec_record.api.RecordSessionObserver;
@@ -152,6 +153,76 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
         }
     };
 
+    private final RecordMediaDownloadObserver downloadBridge = new RecordMediaDownloadObserver() {
+        @Override
+        public void onDownloadStarted() {
+            RecordObserver target = observer;
+            if (target != null) {
+                target.onDownloadStarted();
+            }
+        }
+
+        @Override
+        public void onManifestLoaded(int audioCount) {
+            RecordObserver target = observer;
+            if (target != null) {
+                target.onDownloadManifestLoaded(audioCount);
+            }
+        }
+
+        @Override
+        public void onFileStarted(int index, int total, @NonNull String fileName) {
+            RecordObserver target = observer;
+            if (target != null) {
+                target.onDownloadFileStarted(index, total, fileName);
+            }
+        }
+
+        @Override
+        public void onFileProgress(int index, int total, @NonNull String fileName,
+                                   long downloadedBytes, long totalBytes) {
+            RecordObserver target = observer;
+            if (target != null) {
+                target.onDownloadFileProgress(index, total, fileName, downloadedBytes, totalBytes);
+            }
+        }
+
+        @Override
+        public void onFileSuccess(int index, int total, @NonNull String fileName,
+                                  @NonNull File file, long bytes) {
+            RecordObserver target = observer;
+            if (target != null) {
+                target.onDownloadFileSuccess(index, total, fileName,
+                        file == null ? "" : file.getAbsolutePath(), bytes);
+            }
+        }
+
+        @Override
+        public void onFileFailed(int index, int total, @NonNull String fileName,
+                                 @NonNull String reason) {
+            RecordObserver target = observer;
+            if (target != null) {
+                target.onDownloadFileFailed(index, total, fileName, reason);
+            }
+        }
+
+        @Override
+        public void onDownloadFinished(int successCount, int failedCount) {
+            RecordObserver target = observer;
+            if (target != null) {
+                target.onDownloadFinished(successCount, failedCount);
+            }
+        }
+
+        @Override
+        public void onDownloadError(@NonNull String message) {
+            RecordObserver target = observer;
+            if (target != null) {
+                target.onDownloadError(message);
+            }
+        }
+    };
+
     public RecordPortAdapter(@NonNull RecordRuntime runtime) {
         this.runtime = runtime;
         this.client = runtime.client();
@@ -256,6 +327,17 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
     }
 
     @Override
+    public void startMediaDownload(String ssid, String password, String targetDir) {
+        File dir = (targetDir == null || targetDir.isEmpty()) ? null : new File(targetDir);
+        client.startMediaDownload(ssid != null ? ssid : "", password, dir);
+    }
+
+    @Override
+    public void cancelMediaDownload() {
+        client.cancelMediaDownload();
+    }
+
+    @Override
     public void sendRawBytes(byte[] payload) {
         if (payload == null || payload.length == 0) {
             return;
@@ -294,9 +376,11 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
         if (observer == null) {
             client.removeConnectionObserver(connectionBridge);
             client.removeSessionObserver(sessionBridge);
+            client.setMediaDownloadObserver(null);
         } else {
             client.addConnectionObserver(connectionBridge);
             client.addSessionObserver(sessionBridge);
+            client.setMediaDownloadObserver(downloadBridge);
         }
     }
 

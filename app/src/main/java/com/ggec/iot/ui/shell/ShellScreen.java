@@ -11,6 +11,8 @@ import com.ggec.iot.R;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
 import com.ggec.iot.domain.shell.ShellDestination;
 import com.ggec.iot.record.ui.AvProtocolDebugActivity;
+import com.ggec.iot.record.ui.RecordDownloadDebugActivity;
+import com.ggec.iot.record.ui.RecordedAudioActivity;
 import com.ggec.iot.record.ui.WifiProvisionActivity;
 import com.ggec.iot.record.ui.RtspPreviewActivity;
 import com.ggec.iot.ui.ai.chat.AiChatActivity;
@@ -219,6 +221,14 @@ final class ShellScreen {
             }
             if (DeviceHomeUiMapper.PAGE_WIFI_PROVISION.equals(pageId)) {
                 activity.startActivity(WifiProvisionActivity.intent(activity));
+                return;
+            }
+            if (DeviceHomeUiMapper.PAGE_RECORDED_AUDIO.equals(pageId)) {
+                activity.startActivity(RecordedAudioActivity.intent(activity));
+                return;
+            }
+            if (DeviceHomeUiMapper.PAGE_RECORD_DOWNLOAD.equals(pageId)) {
+                activity.startActivity(RecordDownloadDebugActivity.intent(activity));
                 return;
             }
             activity.startActivity(FindDeviceActivity.intent(activity));

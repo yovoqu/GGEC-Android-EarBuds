@@ -1,19 +1,9 @@
 package com.ggec.iot.record.ui;
 
-import android.Manifest;
-import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
-import android.content.pm.PackageManager;
-import android.location.LocationManager;
-import android.net.wifi.ScanResult;
-import android.net.wifi.WifiInfo;
-import android.net.wifi.WifiManager;
-import android.os.Build;
 import android.os.Bundle;
 import android.text.TextUtils;
-import android.util.Log;
 import android.view.View;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
@@ -24,8 +14,6 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -37,25 +25,24 @@ import com.ggec.iot.domain.record.model.RecordWifiStatus;
 import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordObserver;
 import com.ggec.iot.record.wiring.RecordGraph;
+import com.ggec.iot.ui.common.WifiSsidScanner;
 import com.ggec.iot.wiring.AppContainer;
 import com.yohu.youi.api.feedback.YoToast;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 
 /**
  * WiFi STA 配网页：扫描手机附近热点，经 BLE 下发 WIFI CmdStart，并查询/监听 CmdStatus。
- * 优先复用主壳已连接的 Record 会话，不主动断开共享连接。
+ *
+ * <p>热点扫描统一走 {@link WifiSsidScanner}（与录音导入页同一套实现）；
+ * 优先复用主壳已连接的 Record 会话，不主动断开共享连接。</p>
  */
 public final class WifiProvisionActivity extends AppCompatActivity {
 
     public static final String EXTRA_MAC = "extra_mac";
     public static final String EXTRA_NAME = "extra_name";
-
-    private static final String TAG = "WifiProvision";
-    private static final int REQ_WIFI_SCAN = 4201;
 
     @Nullable
     private RecordGraph graph;
@@ -68,7 +55,6 @@ public final class WifiProvisionActivity extends AppCompatActivity {
     private EditText passwordInput;
     private Spinner ssidSpinner;
 
-    private WifiManager wifiManager;
     private ArrayAdapter<String> ssidAdapter;
     /** index0 为占位「请选择」，其后为 SSID。 */
     private final List<String> ssidItems = new ArrayList<>();
@@ -76,19 +62,8 @@ public final class WifiProvisionActivity extends AppCompatActivity {
 
     @Nullable
     private String selectedSsid;
-
-    private final BroadcastReceiver scanReceiver = new BroadcastReceiver() {
-        @Override
-        public void onReceive(Context context, Intent intent) {
-            if (intent == null
-                    || !WifiManager.SCAN_RESULTS_AVAILABLE_ACTION.equals(intent.getAction())) {
-                return;
-            }
-            boolean updated = intent.getBooleanExtra(WifiManager.EXTRA_RESULTS_UPDATED, false);
-            Log.i(TAG, "scanReceiver: EXTRA_RESULTS_UPDATED=" + updated);
-            applyScanResults(true);
-        }
-    };
+    @Nullable
+    private WifiSsidScanner ssidScanner;
 
     @NonNull
     public static Intent intent(@NonNull Context context) {
@@ -120,7 +95,6 @@ public final class WifiProvisionActivity extends AppCompatActivity {
             graph = new RecordGraph(getApplicationContext());
             control = graph.control();
         }
-        wifiManager = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
 
         View root = findViewById(android.R.id.content);
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
@@ -137,7 +111,8 @@ public final class WifiProvisionActivity extends AppCompatActivity {
         ssidSpinner = findViewById(R.id.wifi_provision_ssid_spinner);
 
         ssidItems.add(getString(R.string.record_wifi_provision_spinner_placeholder));
-        ssidAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, ssidItems);
+        ssidAdapter = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_dropdown_item, ssidItems);
         ssidSpinner.setAdapter(ssidAdapter);
         ssidSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
@@ -157,7 +132,13 @@ public final class WifiProvisionActivity extends AppCompatActivity {
             }
         });
 
-        findViewById(R.id.wifi_provision_scan).setOnClickListener(v -> startWifiScan());
+        ssidScanner = new WifiSsidScanner(this, ssidListener);
+
+        findViewById(R.id.wifi_provision_scan).setOnClickListener(v -> {
+            if (ssidScanner != null) {
+                ssidScanner.refresh(true);
+            }
+        });
         findViewById(R.id.wifi_provision_confirm).setOnClickListener(v -> confirmProvision());
         findViewById(R.id.wifi_provision_refresh_status).setOnClickListener(v -> {
             if (!ensureReady()) {
@@ -201,18 +182,8 @@ public final class WifiProvisionActivity extends AppCompatActivity {
     @Override
     protected void onStart() {
         super.onStart();
-        IntentFilter filter = new IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(scanReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
-        } else {
-            registerReceiver(scanReceiver, filter);
-        }
-        // 进入页只读系统缓存，不主动 startScan（避免一进页就耗尽扫描配额）。
-        logPermissionSnapshot("onStart");
-        if (hasScanPermission()) {
-            applyScanResults(false);
-        } else {
-            Log.w(TAG, "onStart: missing scan permission, skip cache load");
+        if (ssidScanner != null) {
+            ssidScanner.start();
         }
     }
 
@@ -220,18 +191,15 @@ public final class WifiProvisionActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         // 从系统 WiFi 页返回后，常能读到系统刚扫到的缓存。
-        if (hasScanPermission()) {
-            int count = applyScanResults(false);
-            Log.i(TAG, "onResume: refresh cache unique=" + count);
+        if (ssidScanner != null) {
+            ssidScanner.refreshCache();
         }
     }
 
     @Override
     protected void onStop() {
-        try {
-            unregisterReceiver(scanReceiver);
-        } catch (IllegalArgumentException ignored) {
-            // already unregistered
+        if (ssidScanner != null) {
+            ssidScanner.stop();
         }
         super.onStop();
     }
@@ -253,21 +221,51 @@ public final class WifiProvisionActivity extends AppCompatActivity {
                                            @NonNull String[] permissions,
                                            @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode != REQ_WIFI_SCAN) {
-            return;
+        if (ssidScanner != null) {
+            ssidScanner.onRequestPermissionsResult(requestCode, permissions, grantResults);
         }
-        for (int i = 0; i < permissions.length; i++) {
-            int granted = i < grantResults.length ? grantResults[i] : PackageManager.PERMISSION_DENIED;
-            Log.i(TAG, "onRequestPermissionsResult: " + permissions[i] + "="
-                    + (granted == PackageManager.PERMISSION_GRANTED ? "GRANTED" : "DENIED"));
+    }
+
+    private final WifiSsidScanner.Listener ssidListener = new WifiSsidScanner.Listener() {
+        @Override
+        public void onSsids(List<String> ssids, String connectedSsid) {
+            applySsids(ssids, connectedSsid);
         }
-        logPermissionSnapshot("afterPermissionResult");
-        if (hasScanPermission()) {
-            startWifiScan();
-        } else {
-            Log.w(TAG, "onRequestPermissionsResult: scan permission still denied");
-            YoToast.show(this, getString(R.string.record_wifi_provision_permission));
+
+        @Override
+        public void onHint(int messageRes) {
+            YoToast.show(WifiProvisionActivity.this, getString(messageRes));
         }
+    };
+
+    private void applySsids(@NonNull List<String> ssids, @Nullable String connected) {
+        String previous = selectedSsid;
+        spinnerUpdating = true;
+        ssidItems.clear();
+        ssidItems.add(getString(R.string.record_wifi_provision_spinner_placeholder));
+        ssidItems.addAll(ssids);
+        ssidAdapter.notifyDataSetChanged();
+        int selectIndex = 0;
+        if (!TextUtils.isEmpty(previous)) {
+            int found = ssidItems.indexOf(previous);
+            if (found > 0) {
+                selectIndex = found;
+            }
+        } else if (!TextUtils.isEmpty(connected)) {
+            int found = ssidItems.indexOf(connected);
+            if (found > 0) {
+                selectIndex = found;
+                selectedSsid = connected;
+                ssidInput.setText(connected);
+                selectedView.setText(getString(R.string.record_wifi_provision_selected, connected));
+            }
+        }
+        if (selectIndex == 0) {
+            selectedSsid = null;
+            selectedView.setText(R.string.record_wifi_provision_selected_none);
+        }
+        ssidSpinner.setSelection(selectIndex);
+        spinnerUpdating = false;
     }
 
     private void maybeConnectFromIntent() {
@@ -330,271 +328,6 @@ public final class WifiProvisionActivity extends AppCompatActivity {
             ssidSpinner.setSelection(index);
             spinnerUpdating = false;
         }
-    }
-
-    private void startWifiScan() {
-        Log.i(TAG, "startWifiScan: click/request");
-        logPermissionSnapshot("startWifiScan");
-        // 官方：startScan/getScanResults 在任意 API（含 33+）都要 ACCESS_FINE_LOCATION；
-        // 仅 NEARBY_WIFI 不能列举 SSID。API 33+ 同时声明/申请 NEARBY_WIFI。
-        if (!hasScanPermission()) {
-            Log.w(TAG, "startWifiScan: missing FINE(+NEARBY) -> request");
-            requestScanPermission();
-            YoToast.show(this, getString(R.string.record_wifi_provision_permission));
-            return;
-        }
-        if (wifiManager == null) {
-            Log.e(TAG, "startWifiScan: WifiManager is null");
-            YoToast.show(this, getString(R.string.record_wifi_provision_scan_failed));
-            return;
-        }
-        boolean wifiEnabled = wifiManager.isWifiEnabled();
-        boolean locationOn = isLocationEnabled();
-        Log.i(TAG, "startWifiScan: wifiEnabled=" + wifiEnabled
-                + " sdk=" + Build.VERSION.SDK_INT
-                + " locationEnabled=" + locationOn);
-        if (!wifiEnabled) {
-            YoToast.show(this, getString(R.string.record_wifi_provision_wifi_off));
-            return;
-        }
-        // getScanResults 还要求系统定位服务开启。
-        if (!locationOn) {
-            Log.w(TAG, "startWifiScan: location service off (required for WiFi scan list)");
-            YoToast.show(this, getString(R.string.record_wifi_provision_location_off));
-            return;
-        }
-        int cached = applyScanResults(false);
-        Log.i(TAG, "startWifiScan: cachedUniqueSsids=" + cached);
-        boolean started;
-        try {
-            started = wifiManager.startScan();
-            Log.i(TAG, "startWifiScan: WifiManager.startScan()=" + started);
-        } catch (SecurityException e) {
-            Log.e(TAG, "startWifiScan: startScan SecurityException", e);
-            requestScanPermission();
-            YoToast.show(this, getString(R.string.record_wifi_provision_permission));
-            return;
-        }
-        if (started) {
-            Log.i(TAG, "startWifiScan: waiting for SCAN_RESULTS_AVAILABLE_ACTION");
-            scheduleScanResultRecheck(false);
-            return;
-        }
-        if (cached > 0) {
-            Log.w(TAG, "startWifiScan: startScan=false, keep cached list size=" + cached);
-            return;
-        }
-        // startScan 失败且无缓存：引导去系统 WiFi 页触发系统扫描，返回后 onResume 刷新。
-        Log.w(TAG, "startWifiScan: startScan=false empty cache -> hint system wifi");
-        YoToast.show(this, getString(R.string.record_wifi_provision_scan_empty));
-    }
-
-    /** startScan 异步/失败时再补读缓存，避免误判为空。 */
-    private void scheduleScanResultRecheck(boolean toastIfEmpty) {
-        ssidSpinner.postDelayed(() -> {
-            int count = applyScanResults(false);
-            Log.i(TAG, "scanResultRecheck: unique=" + count + " toastIfEmpty=" + toastIfEmpty);
-            if (toastIfEmpty && count == 0) {
-                YoToast.show(this, getString(R.string.record_wifi_provision_scan_empty));
-            }
-        }, 1500L);
-    }
-
-    /** @return 下拉中可选 SSID 数量（不含占位项） */
-    private int applyScanResults(boolean toastIfEmpty) {
-        if (!hasScanPermission()) {
-            Log.w(TAG, "applyScanResults: skip, no permission");
-            return 0;
-        }
-        if (wifiManager == null) {
-            Log.w(TAG, "applyScanResults: skip, WifiManager null");
-            return 0;
-        }
-        List<ScanResult> results;
-        try {
-            results = wifiManager.getScanResults();
-        } catch (SecurityException e) {
-            Log.e(TAG, "applyScanResults: getScanResults SecurityException", e);
-            YoToast.show(this, getString(R.string.record_wifi_provision_permission));
-            return 0;
-        }
-        int rawCount = results == null ? -1 : results.size();
-        int emptyOrUnknown = 0;
-        LinkedHashSet<String> unique = new LinkedHashSet<>();
-        String connected = currentConnectedSsid();
-        if (!TextUtils.isEmpty(connected)) {
-            unique.add(connected);
-        }
-        if (results != null && !results.isEmpty()) {
-            List<ScanResult> sorted = new ArrayList<>(results);
-            sorted.sort((a, b) -> Integer.compare(b.level, a.level));
-            for (ScanResult result : sorted) {
-                if (result == null) {
-                    continue;
-                }
-                String ssid = result.SSID;
-                if (TextUtils.isEmpty(ssid) || "<unknown ssid>".equalsIgnoreCase(ssid)) {
-                    emptyOrUnknown++;
-                    continue;
-                }
-                unique.add(ssid);
-            }
-        }
-        String previous = selectedSsid;
-        spinnerUpdating = true;
-        ssidItems.clear();
-        ssidItems.add(getString(R.string.record_wifi_provision_spinner_placeholder));
-        ssidItems.addAll(unique);
-        ssidAdapter.notifyDataSetChanged();
-        int selectIndex = 0;
-        if (!TextUtils.isEmpty(previous)) {
-            int found = ssidItems.indexOf(previous);
-            if (found > 0) {
-                selectIndex = found;
-            }
-        } else if (!TextUtils.isEmpty(connected)) {
-            int found = ssidItems.indexOf(connected);
-            if (found > 0) {
-                selectIndex = found;
-                selectedSsid = connected;
-                ssidInput.setText(connected);
-                selectedView.setText(getString(R.string.record_wifi_provision_selected, connected));
-            }
-        }
-        if (selectIndex == 0) {
-            selectedSsid = null;
-            selectedView.setText(R.string.record_wifi_provision_selected_none);
-        }
-        ssidSpinner.setSelection(selectIndex);
-        spinnerUpdating = false;
-        int selectable = Math.max(0, ssidItems.size() - 1);
-        Log.i(TAG, "applyScanResults: raw=" + rawCount
-                + " emptyOrUnknown=" + emptyOrUnknown
-                + " unique=" + unique.size()
-                + " connected=" + (connected == null ? "-" : connected)
-                + " toastIfEmpty=" + toastIfEmpty
-                + " sample=" + sampleSsids(unique, 5));
-        if (toastIfEmpty && selectable == 0) {
-            YoToast.show(this, getString(R.string.record_wifi_provision_scan_empty));
-        }
-        return selectable;
-    }
-
-    @Nullable
-    private String currentConnectedSsid() {
-        if (wifiManager == null) {
-            return null;
-        }
-        try {
-            WifiInfo info = wifiManager.getConnectionInfo();
-            if (info == null) {
-                return null;
-            }
-            String ssid = info.getSSID();
-            if (TextUtils.isEmpty(ssid) || "<unknown ssid>".equalsIgnoreCase(ssid)) {
-                return null;
-            }
-            if (ssid.startsWith("\"") && ssid.endsWith("\"") && ssid.length() >= 2) {
-                ssid = ssid.substring(1, ssid.length() - 1);
-            }
-            return TextUtils.isEmpty(ssid) ? null : ssid;
-        } catch (SecurityException e) {
-            Log.w(TAG, "currentConnectedSsid: SecurityException", e);
-            return null;
-        }
-    }
-
-    private void logPermissionSnapshot(@NonNull String where) {
-        int fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION);
-        int coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION);
-        int nearby = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                ? ContextCompat.checkSelfPermission(this, Manifest.permission.NEARBY_WIFI_DEVICES)
-                : PackageManager.PERMISSION_DENIED;
-        Log.i(TAG, where
-                + " sdk=" + Build.VERSION.SDK_INT
-                + " FINE=" + permName(fine)
-                + " COARSE=" + permName(coarse)
-                + " NEARBY_WIFI=" + (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                ? permName(nearby) : "N/A")
-                + " hasScanPermission=" + hasScanPermission()
-                + " locationEnabled=" + isLocationEnabled()
-                + " wifiEnabled=" + (wifiManager != null && wifiManager.isWifiEnabled()));
-    }
-
-    @NonNull
-    private static String permName(int result) {
-        return result == PackageManager.PERMISSION_GRANTED ? "GRANTED" : "DENIED";
-    }
-
-    @NonNull
-    private static String sampleSsids(@NonNull LinkedHashSet<String> ssids, int limit) {
-        if (ssids.isEmpty()) {
-            return "[]";
-        }
-        StringBuilder sb = new StringBuilder("[");
-        int i = 0;
-        for (String ssid : ssids) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            sb.append(ssid);
-            i++;
-            if (i >= limit) {
-                break;
-            }
-        }
-        if (ssids.size() > limit) {
-            sb.append(",...");
-        }
-        sb.append(']');
-        return sb.toString();
-    }
-
-    private boolean isLocationEnabled() {
-        LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
-        if (lm == null) {
-            return true;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && lm.isLocationEnabled()) {
-            return true;
-        }
-        try {
-            return lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
-                    || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
-        } catch (Exception e) {
-            return true;
-        }
-    }
-
-    /**
-     * 列举 SSID：必须 ACCESS_FINE_LOCATION；API 33+ 另需 NEARBY_WIFI_DEVICES。
-     */
-    private boolean hasScanPermission() {
-        boolean fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
-                == PackageManager.PERMISSION_GRANTED;
-        if (!fine) {
-            return false;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            return ContextCompat.checkSelfPermission(this, Manifest.permission.NEARBY_WIFI_DEVICES)
-                    == PackageManager.PERMISSION_GRANTED;
-        }
-        return true;
-    }
-
-    private void requestScanPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ActivityCompat.requestPermissions(this, new String[]{
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                    Manifest.permission.NEARBY_WIFI_DEVICES
-            }, REQ_WIFI_SCAN);
-            return;
-        }
-        ActivityCompat.requestPermissions(this, new String[]{
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION
-        }, REQ_WIFI_SCAN);
     }
 
     private void renderDeviceStatus(@NonNull RecordWifiStatus status) {

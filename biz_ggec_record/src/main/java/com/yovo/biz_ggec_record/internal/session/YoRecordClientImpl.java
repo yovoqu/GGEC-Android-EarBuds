@@ -12,9 +12,12 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.biz_ggec_record.api.RecordConnectionObserver;
+import com.yovo.biz_ggec_record.api.RecordMediaDownloadObserver;
 import com.yovo.biz_ggec_record.api.RecordSessionObserver;
 import com.yovo.biz_ggec_record.api.YoRecordClient;
 import com.yovo.biz_ggec_record.internal.audio.AudioStreamDecoder;
+import com.yovo.biz_ggec_record.internal.download.HttpUrlConnectionFetcher;
+import com.yovo.biz_ggec_record.internal.download.MediaDownloadManager;
 import com.yovo.biz_ggec_record.internal.media.MediaFrame;
 import com.yovo.biz_ggec_record.internal.media.PendantMediaProtocol;
 import com.yovo.biz_ggec_record.internal.media.PendantMediaRecorder;
@@ -113,6 +116,17 @@ public final class YoRecordClientImpl implements YoRecordClient {
     @NonNull
     private volatile RecordAvStatus avStatus = RecordAvStatus.empty();
     private volatile RecordWifiStatus wifiStatus = RecordWifiStatus.empty();
+
+    /** 设备 http server 端口（参考设备实现 http://ip:8080/api/file/download）。 */
+    private static final int MEDIA_DOWNLOAD_PORT = 8080;
+    private final MediaDownloadManager mediaDownloadManager =
+            new MediaDownloadManager(new HttpUrlConnectionFetcher(), msg -> RecordLog.i(TAG, msg));
+    private final Object downloadLock = new Object();
+    @Nullable
+    private volatile RecordMediaDownloadObserver mediaDownloadObserver;
+    @Nullable
+    private File pendingDownloadDir;
+    private boolean mediaDownloadArmed;
     private final Runnable protocolTimeoutTask = () -> {
         synchronized (protocolLock) {
             if (!protocolInFlight) {
@@ -366,6 +380,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
         connectionObservers.clear();
         sessionObserver = null;
         sessionObservers.clear();
+        mediaDownloadObserver = null;
+        mediaDownloadManager.cancel();
         resetProtocolSession();
         synchronized (pipelineLock) {
             videoSurface = null;
@@ -551,6 +567,156 @@ public final class YoRecordClientImpl implements YoRecordClient {
             return;
         }
         enqueueProtocol(WifiCommandCodec.status());
+    }
+
+    @Override
+    public void setMediaDownloadObserver(@Nullable RecordMediaDownloadObserver observer) {
+        this.mediaDownloadObserver = observer;
+    }
+
+    @Override
+    public void removeMediaDownloadObserver(@NonNull RecordMediaDownloadObserver observer) {
+        if (this.mediaDownloadObserver == observer) {
+            this.mediaDownloadObserver = null;
+        }
+    }
+
+    @Override
+    public void startMediaDownload(@NonNull String ssid, @Nullable String password,
+                                   @Nullable File targetDir) {
+        Objects.requireNonNull(ssid, "ssid");
+        if (!isReady() || !link.isProtocolLink()) {
+            notifyDownloadError("设备未就绪，无法下载录音");
+            return;
+        }
+        File dir = targetDir != null ? targetDir : defaultDownloadDir();
+        synchronized (downloadLock) {
+            pendingDownloadDir = dir;
+            mediaDownloadArmed = true;
+        }
+        RecordLog.i(TAG, "startMediaDownload: 下发 CmdHttpStart(STA) ssid=" + ssid
+                + " pwd=" + (password == null || password.isEmpty() ? "(empty)" : password)
+                + " dir=" + dir);
+        enqueueProtocol(WifiCommandCodec.httpStartSta(ssid, password));
+    }
+
+    @Override
+    public void cancelMediaDownload() {
+        synchronized (downloadLock) {
+            mediaDownloadArmed = false;
+            pendingDownloadDir = null;
+        }
+        mediaDownloadManager.cancel();
+    }
+
+    /** 设备 WiFi 连接失败时，终止本次已发起的下载并上报错误。 */
+    private void handleWifiForDownload(@NonNull RecordWifiStatus status) {
+        String st = status.status() == null ? "" : status.status().trim();
+        if (!"failed".equalsIgnoreCase(st) && !"fail".equalsIgnoreCase(st)
+                && !"error".equalsIgnoreCase(st)) {
+            return;
+        }
+        boolean armed;
+        synchronized (downloadLock) {
+            armed = mediaDownloadArmed;
+            mediaDownloadArmed = false;
+            pendingDownloadDir = null;
+        }
+        if (armed) {
+            String cause = status.cause();
+            notifyDownloadError("WiFi 连接失败"
+                    + (cause == null || cause.isEmpty() ? "" : "（" + cause + "）"));
+        }
+    }
+
+    /** 收到携带 ip 的 WifiStatus 后，触发一次录音下载。 */
+    private void maybeStartMediaDownload(@NonNull RecordWifiStatus status) {        String ip = status.ip();
+        if (ip == null || ip.trim().isEmpty()) {
+            return;
+        }
+        File dir;
+        synchronized (downloadLock) {
+            if (!mediaDownloadArmed) {
+                return;
+            }
+            mediaDownloadArmed = false;
+            dir = pendingDownloadDir;
+            pendingDownloadDir = null;
+        }
+        final File targetDir = dir != null ? dir : defaultDownloadDir();
+        final String baseUrl = "http://" + ip.trim() + ":" + MEDIA_DOWNLOAD_PORT;
+        RecordLog.i(TAG, "WiFi 就绪，开始下载录音 baseUrl=" + baseUrl + " targetDir=" + targetDir);
+        mediaDownloadManager.start(baseUrl, targetDir, new MediaDownloadManager.Listener() {
+            @Override
+            public void onStarted() {
+                postDownload(RecordMediaDownloadObserver::onDownloadStarted);
+            }
+
+            @Override
+            public void onManifestLoaded(int count) {
+                postDownload(o -> o.onManifestLoaded(count));
+            }
+
+            @Override
+            public void onFileStarted(int index, int total, String fileName) {
+                postDownload(o -> o.onFileStarted(index, total, fileName));
+            }
+
+            @Override
+            public void onFileProgress(int index, int total, String fileName,
+                                       long downloadedBytes, long totalBytes) {
+                postDownload(o -> o.onFileProgress(index, total, fileName, downloadedBytes, totalBytes));
+            }
+
+            @Override
+            public void onFileSuccess(int index, int total, String fileName, File file, long bytes) {
+                postDownload(o -> o.onFileSuccess(index, total, fileName, file, bytes));
+            }
+
+            @Override
+            public void onFileFailed(int index, int total, String fileName, String reason) {
+                postDownload(o -> o.onFileFailed(index, total, fileName, reason));
+            }
+
+            @Override
+            public void onFinished(int successCount, int failedCount) {
+                postDownload(o -> o.onDownloadFinished(successCount, failedCount));
+            }
+
+            @Override
+            public void onError(String message) {
+                postDownload(o -> o.onDownloadError(message));
+            }
+        });
+    }
+
+    @FunctionalInterface
+    private interface DownloadNotify {
+        void apply(@NonNull RecordMediaDownloadObserver observer);
+    }
+
+    private void postDownload(@NonNull DownloadNotify notify) {
+        RecordMediaDownloadObserver observer = mediaDownloadObserver;
+        if (observer != null) {
+            mainHandler.post(() -> notify.apply(observer));
+        }
+    }
+
+    private void notifyDownloadError(@NonNull String message) {
+        postDownload(o -> o.onDownloadError(message));
+    }
+
+    @NonNull
+    private File defaultDownloadDir() {
+        File base = appContext.getExternalFilesDir(null);
+        if (base == null) {
+            base = appContext.getFilesDir();
+        }
+        File dir = new File(base, "recordDownload");
+        if (!dir.exists() && !dir.mkdirs() && !dir.isDirectory()) {
+            RecordLog.w(TAG, "无法创建下载目录: " + dir);
+        }
+        return dir;
     }
 
     @Override
@@ -858,6 +1024,11 @@ public final class YoRecordClientImpl implements YoRecordClient {
         avParams = RecordAvParams.empty();
         avStatus = RecordAvStatus.empty();
         wifiStatus = RecordWifiStatus.empty();
+        synchronized (downloadLock) {
+            mediaDownloadArmed = false;
+            pendingDownloadDir = null;
+        }
+        mediaDownloadManager.cancel();
     }
 
     private void enqueueProtocol(@NonNull BfFrame frame) {
@@ -1091,6 +1262,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
                     + " ssid=" + next.ssid() + " ip=" + next.ip()
                     + " httpd=" + next.httpd());
             wifiStatus = next;
+            maybeStartMediaDownload(next);
+            handleWifiForDownload(next);
             for (RecordSessionObserver session : sessionObservers) {
                 mainHandler.post(() -> session.onWifiStatusUpdated(next));
             }

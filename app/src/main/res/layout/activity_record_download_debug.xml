@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/record_bg"
+    android:orientation="vertical"
+    android:paddingHorizontal="16dp"
+    android:paddingTop="16dp"
+    android:paddingBottom="20dp">
+
+    <TextView
+        android:id="@+id/record_download_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/record_download_debug_title"
+        android:textColor="@color/record_text_primary"
+        android:textSize="18sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/record_download_status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="@string/record_status_idle"
+        android:textColor="@color/record_text_secondary"
+        android:textSize="13sp" />
+
+    <TextView
+        android:id="@+id/record_download_dir"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:textColor="@color/record_text_secondary"
+        android:textSize="11sp" />
+
+    <EditText
+        android:id="@+id/record_download_ssid"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:hint="@string/record_download_debug_ssid_hint"
+        android:inputType="text"
+        android:maxLines="1"
+        android:textColor="@color/record_text_primary"
+        android:textColorHint="@color/record_text_secondary"
+        android:textSize="14sp" />
+
+    <EditText
+        android:id="@+id/record_download_password"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:hint="@string/record_download_debug_password_hint"
+        android:inputType="textPassword"
+        android:maxLines="1"
+        android:textColor="@color/record_text_primary"
+        android:textColorHint="@color/record_text_secondary"
+        android:textSize="14sp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/record_download_start"
+            style="@style/Widget.Record.Primary"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:text="@string/record_download_debug_start" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/record_download_cancel"
+            style="@style/Widget.Record.Secondary"
+            android:layout_width="0dp"
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:text="@string/record_download_debug_cancel" />
+    </LinearLayout>
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="12dp"
+        android:layout_weight="1"
+        android:background="@color/record_overlay"
+        android:fillViewport="true"
+        android:padding="12dp">
+
+        <TextView
+            android:id="@+id/record_download_log"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:lineSpacingExtra="2dp"
+            android:textColor="@color/record_text_primary"
+            android:textIsSelectable="true"
+            android:textSize="12sp"
+            android:typeface="monospace" />
+    </ScrollView>
+</LinearLayout>

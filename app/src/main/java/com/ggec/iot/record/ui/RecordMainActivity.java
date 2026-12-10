@@ -75,6 +75,8 @@ public final class RecordMainActivity extends AppCompatActivity {
     private RecordVideoCodec videoCodec = RecordVideoCodec.H265;
     @Nullable
     private Surface videoSurface;
+    @Nullable
+    private RecordObserver sessionObserver;
 
     @NonNull
     public static Intent intent(@NonNull Context context) {
@@ -164,6 +166,8 @@ public final class RecordMainActivity extends AppCompatActivity {
                 control.startRecording();
             }
         });
+        findViewById(R.id.record_audio_list).setOnClickListener(v ->
+                startActivity(RecordedAudioActivity.intent(this)));
         resetCaptureButton();
 
         videoView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
@@ -194,7 +198,7 @@ public final class RecordMainActivity extends AppCompatActivity {
         selectCodec(RecordVideoCodec.H265);
         styleChip(muteButton, false);
 
-        control.setObserver(new RecordObserver() {
+        sessionObserver = new RecordObserver() {
             @Override
             public void onConnectionStateChanged(@NonNull RecordConnectionState state) {
                 statusView.setText(labelFor(state));
@@ -259,7 +263,8 @@ public final class RecordMainActivity extends AppCompatActivity {
                 resetCaptureButton();
                 statusView.setText(getString(R.string.record_capture_failed, message));
             }
-        });
+        };
+        control.setObserver(sessionObserver);
 
         maybeStartFromIntent();
         if (control.isReady()) {
@@ -295,6 +300,15 @@ public final class RecordMainActivity extends AppCompatActivity {
         captureButton.setText(R.string.record_capture_start);
         captureButton.setBackgroundTintList(
                 android.content.res.ColorStateList.valueOf(getColor(R.color.record_accent)));
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // 从「已下载录音」等子页返回时重新接管观察者（端口单观察者，子页会临时替换）。
+        if (control != null && sessionObserver != null) {
+            control.setObserver(sessionObserver);
+        }
     }
 
     @Override
