@@ -5,6 +5,7 @@ import android.view.Surface;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.ggec.iot.domain.record.model.DeviceRecordStatus;
 import com.ggec.iot.domain.record.model.PendantPcmFile;
 import com.ggec.iot.domain.record.model.RecordNearbyDevice;
 import com.ggec.iot.domain.record.model.RecordVideoCodec;
@@ -19,6 +20,7 @@ import com.yovo.biz_ggec_record.api.RecordRuntime;
 import com.yovo.biz_ggec_record.api.RecordSessionObserver;
 import com.yovo.biz_ggec_record.api.YoRecordClient;
 import com.yovo.biz_ggec_record.api.YoRecordNearby;
+import com.yovo.biz_ggec_record.model.RecordDeviceRecordStatus;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -140,6 +142,40 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
             RecordObserver target = observer;
             if (target != null) {
                 target.onWifiStatusUpdated(RecordMappers.wifiStatus(status));
+            }
+        }
+
+        @Override
+        public void onDeviceRecordStatusUpdated(@NonNull RecordDeviceRecordStatus status) {
+            RecordObserver target = observer;
+            if (target != null) {
+                target.onDeviceRecordStatusUpdated(new DeviceRecordStatus(
+                        status.status(), status.durationSec(), status.filename()));
+            }
+        }
+
+        @Override
+        public void onDeviceRecordStopped(@NonNull String filename, double durationSec,
+                                          @NonNull String url) {
+            RecordObserver target = observer;
+            if (target != null) {
+                target.onDeviceRecordStopped(filename, durationSec, url);
+            }
+        }
+
+        @Override
+        public void onDeviceRecordCountUpdated(int count) {
+            RecordObserver target = observer;
+            if (target != null) {
+                target.onDeviceRecordCountUpdated(count);
+            }
+        }
+
+        @Override
+        public void onDeviceRecordDeleted(@NonNull String filename) {
+            RecordObserver target = observer;
+            if (target != null) {
+                target.onDeviceRecordDeleted(filename);
             }
         }
 
@@ -324,6 +360,41 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
     @Override
     public void refreshWifiStatus() {
         client.refreshWifiStatus();
+    }
+
+    @Override
+    public void wifiStaStop() {
+        client.wifiStaStop();
+    }
+
+    @Override
+    public void wifiHttpStop() {
+        client.wifiHttpStop();
+    }
+
+    @Override
+    public void recordStart() {
+        client.recordStart();
+    }
+
+    @Override
+    public void recordStop() {
+        client.recordStop();
+    }
+
+    @Override
+    public void refreshRecordStatus() {
+        client.refreshRecordStatus();
+    }
+
+    @Override
+    public void refreshRecordCount() {
+        client.refreshRecordCount();
+    }
+
+    @Override
+    public void deleteRecordFile(String filename) {
+        client.deleteRecordFile(filename != null ? filename : "");
     }
 
     @Override

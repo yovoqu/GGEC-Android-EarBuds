@@ -27,6 +27,8 @@ public final class MediaDownloadManager {
     private static final String DOWNLOAD_API = "/api/file/download?path=";
     private static final int MANIFEST_RETRY = 3;
     private static final long RETRY_BACKOFF_MS = 500L;
+    private static final int FILE_RETRY = 2;
+    private static final long FILE_RETRY_BACKOFF_MS = 800L;
 
     private final MediaFetcher fetcher;
     private final Consumer<String> logger;
@@ -138,26 +140,58 @@ public final class MediaDownloadManager {
                 if (listener != null) {
                     listener.onFileStarted(index, total, fileName);
                 }
-                try {
-                    deleteQuietly(dest);
-                    long bytes = fetcher.downloadTo(fileUrl, dest, (downloaded, len) -> {
-                        if (listener != null) {
-                            listener.onFileProgress(index, total, fileName, downloaded, len);
+                final long preLen = (dest.exists() && dest.isFile()) ? dest.length() : 0L;
+                Exception lastError = null;
+                long bytes = -1L;
+                for (int attempt = 1; attempt <= FILE_RETRY; attempt++) {
+                    if (cancelled.get()) {
+                        break;
+                    }
+                    try {
+                        final long[] totalLogged = {-1L};
+                        bytes = fetcher.downloadTo(fileUrl, dest, (downloaded, len) -> {
+                            if (totalLogged[0] != len) {
+                                totalLogged[0] = len;
+                                log("文件大小 [" + index + "/" + total + "] " + fileName
+                                        + " contentLength=" + (len >= 0 ? len : "?"));
+                            }
+                            if (listener != null) {
+                                listener.onFileProgress(index, total, fileName, downloaded, len);
+                            }
+                        });
+                        lastError = null;
+                        break;
+                    } catch (Exception e) {
+                        lastError = e;
+                        log("文件失败(第 " + attempt + "/" + FILE_RETRY + " 次) ["
+                                + index + "/" + total + "] " + fileName + " : " + messageOf(e));
+                        if (attempt < FILE_RETRY) {
+                            sleepQuietly(FILE_RETRY_BACKOFF_MS);
                         }
-                    });
+                    }
+                }
+                if (lastError == null && bytes >= 0L) {
                     success++;
-                    log("文件成功 [" + index + "/" + total + "] " + fileName + " bytes=" + bytes);
+                    if (preLen > 0 && bytes == preLen) {
+                        log("已完整，跳过 [" + index + "/" + total + "] " + fileName + " bytes=" + bytes);
+                    } else {
+                        log("文件成功 [" + index + "/" + total + "] " + fileName + " bytes=" + bytes);
+                    }
                     if (listener != null) {
                         listener.onFileSuccess(index, total, fileName, dest, bytes);
                     }
-                } catch (Exception e) {
+                } else if (lastError != null) {
                     failed++;
                     deleteQuietly(dest);
-                    log("文件失败 [" + index + "/" + total + "] " + fileName + " : " + messageOf(e));
-                    log(stackOf(e));
+                    log("文件失败 [" + index + "/" + total + "] " + fileName + " : " + messageOf(lastError));
+                    log(stackOf(lastError));
                     if (listener != null) {
-                        listener.onFileFailed(index, total, fileName, messageOf(e));
+                        listener.onFileFailed(index, total, fileName, messageOf(lastError));
                     }
+                } else {
+                    // 被取消且本文件未真正下载：既不算成功也不删设备，停止后续。
+                    log("已取消，停止下载 [" + index + "/" + total + "] " + fileName);
+                    break;
                 }
             }
             log("下载结束 success=" + success + " failed=" + failed);

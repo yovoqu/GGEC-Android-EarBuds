@@ -5,6 +5,7 @@ import androidx.annotation.NonNull;
 import com.yovo.biz_ggec_record.model.RecordAvParams;
 import com.yovo.biz_ggec_record.model.RecordAvStatus;
 import com.yovo.biz_ggec_record.model.RecordDeviceInfo;
+import com.yovo.biz_ggec_record.model.RecordDeviceRecordStatus;
 import com.yovo.biz_ggec_record.model.RecordLinkStats;
 import com.yovo.biz_ggec_record.model.RecordPreviewMode;
 import com.yovo.biz_ggec_record.model.RecordWifiStatus;
@@ -51,6 +52,23 @@ public interface RecordSessionObserver {
 
     /** WIFI CmdStatus（0）应答/上报。 */
     default void onWifiStatusUpdated(@NonNull RecordWifiStatus status) {
+    }
+
+    /** CUSTOM CmdRecordStatus（2）应答/上报：设备端录音状态。 */
+    default void onDeviceRecordStatusUpdated(@NonNull RecordDeviceRecordStatus status) {
+    }
+
+    /** CUSTOM CmdRecordStop（1）ACK：刚保存的设备录音文件信息。 */
+    default void onDeviceRecordStopped(@NonNull String filename, double durationSec,
+                                       @NonNull String url) {
+    }
+
+    /** CUSTOM CmdGetAudioCount（11）ACK：设备端录音数量。 */
+    default void onDeviceRecordCountUpdated(int count) {
+    }
+
+    /** CUSTOM CmdAudioFileDelete（5）ACK：设备端录音文件已删除。 */
+    default void onDeviceRecordDeleted(@NonNull String filename) {
     }
 
     /**

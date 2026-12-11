@@ -21,6 +21,16 @@ public final class WifiCommandCodec {
         return wifi(0).build();
     }
 
+    /** CmdStop (2)：仅断开 WiFi（关闭 STA 连接）。 */
+    public static BfFrame stopWifi() {
+        return wifi(2).build();
+    }
+
+    /** CmdHttpStop (4)：关闭 http server 并断开 WiFi。 */
+    public static BfFrame httpStop() {
+        return wifi(4).build();
+    }
+
     /**
      * CmdStart (1) STA：JSON 仅 ssid/passwd（无 mode 字段，与 legacy STA 行为一致）。
      */

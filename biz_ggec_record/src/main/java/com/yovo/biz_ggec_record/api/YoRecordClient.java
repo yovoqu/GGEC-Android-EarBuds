@@ -184,6 +184,34 @@ public interface YoRecordClient {
     default void refreshWifiStatus() {
     }
 
+    /** 仅断开设备 WiFi（WIFI CmdStop，cmd=2）。 */
+    default void wifiStaStop() {
+    }
+
+    /** 关闭设备 http server 并断开 WiFi（WIFI CmdHttpStop，cmd=4）。 */
+    default void wifiHttpStop() {
+    }
+
+    /** 设备端开始录音（CUSTOM CmdRecordStart）。 */
+    default void recordStart() {
+    }
+
+    /** 设备端停止录音（CUSTOM CmdRecordStop，ACK 返回文件信息）。 */
+    default void recordStop() {
+    }
+
+    /** 查询设备端录音状态（CUSTOM CmdRecordStatus）。 */
+    default void refreshRecordStatus() {
+    }
+
+    /** 查询设备端录音数量（CUSTOM CmdGetAudioCount）。 */
+    default void refreshRecordCount() {
+    }
+
+    /** 删除设备端录音文件（CUSTOM CmdAudioFileDelete）。 */
+    default void deleteRecordFile(@NonNull String filename) {
+    }
+
     /** 设置会议录音下载事件观察者（主线程派发）。 */
     default void setMediaDownloadObserver(@Nullable RecordMediaDownloadObserver observer) {
     }

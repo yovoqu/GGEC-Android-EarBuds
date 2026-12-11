@@ -1,5 +1,6 @@
 package com.ggec.iot.domain.record.port;
 
+import com.ggec.iot.domain.record.model.DeviceRecordStatus;
 import com.ggec.iot.domain.record.model.RecordAvParams;
 import com.ggec.iot.domain.record.model.RecordAvStatus;
 import com.ggec.iot.domain.record.model.RecordConnectionState;
@@ -48,6 +49,22 @@ public interface RecordObserver {
 
     /** WIFI CmdStatus 应答/上报。 */
     default void onWifiStatusUpdated(RecordWifiStatus status) {
+    }
+
+    /** 设备端录音状态（CUSTOM CmdRecordStatus）。 */
+    default void onDeviceRecordStatusUpdated(DeviceRecordStatus status) {
+    }
+
+    /** 设备端停止录音并保存的文件信息（CUSTOM CmdRecordStop ACK）。 */
+    default void onDeviceRecordStopped(String filename, double durationSec, String url) {
+    }
+
+    /** 设备端录音数量（CUSTOM CmdGetAudioCount）。 */
+    default void onDeviceRecordCountUpdated(int count) {
+    }
+
+    /** 设备端录音文件已删除（CUSTOM CmdAudioFileDelete ACK）。 */
+    default void onDeviceRecordDeleted(String filename) {
     }
 
     /**

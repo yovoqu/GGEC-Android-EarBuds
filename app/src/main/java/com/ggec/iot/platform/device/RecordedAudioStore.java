@@ -59,6 +59,22 @@ public final class RecordedAudioStore {
         return out;
     }
 
+    /** 删除下载目录下所有文件，返回删除数量。 */
+    public static int deleteAll(@NonNull Context context) {
+        File dir = new File(downloadDirPath(context));
+        File[] all = dir.listFiles();
+        if (all == null) {
+            return 0;
+        }
+        int deleted = 0;
+        for (File f : all) {
+            if (f != null && f.isFile() && f.delete()) {
+                deleted++;
+            }
+        }
+        return deleted;
+    }
+
     private static boolean ensureDir(@NonNull File dir) {
         if (dir.isDirectory()) {
             return dir.canWrite();

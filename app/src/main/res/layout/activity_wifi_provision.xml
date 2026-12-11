@@ -131,6 +131,14 @@
                 android:text="@string/record_wifi_provision_refresh_status" />
         </LinearLayout>
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/wifi_provision_stop_wifi"
+            style="@style/Widget.Record.Secondary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/record_wifi_provision_stop_wifi" />
+
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

@@ -29,6 +29,7 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.record.model.DeviceRecordStatus;
 import com.ggec.iot.domain.record.model.RecordConnectionState;
 import com.ggec.iot.domain.record.model.RecordWifiStatus;
 import com.ggec.iot.domain.record.model.RecordedAudioFile;
@@ -40,6 +41,7 @@ import com.ggec.iot.record.wiring.RecordGraph;
 import com.ggec.iot.ui.common.WifiSsidScanner;
 import com.ggec.iot.wiring.AppContainer;
 import com.google.android.material.button.MaterialButton;
+import com.yohu.youi.api.feedback.YoDialog;
 import com.yohu.youi.api.feedback.YoToast;
 
 import java.util.ArrayList;
@@ -73,6 +75,8 @@ public final class RecordedAudioActivity extends AppCompatActivity {
     private TextView dirView;
     private ProgressBar progressBar;
     private TextView progressText;
+    private TextView deviceStatusView;
+    private TextView deviceCountView;
     private int totalFiles;
     private int successFiles;
     private int failedFiles;
@@ -118,6 +122,8 @@ public final class RecordedAudioActivity extends AppCompatActivity {
         listContainer = findViewById(R.id.recorded_audio_list);
         progressBar = findViewById(R.id.recorded_audio_progress);
         progressText = findViewById(R.id.recorded_audio_progress_text);
+        deviceStatusView = findViewById(R.id.recorded_audio_device_status);
+        deviceCountView = findViewById(R.id.recorded_audio_device_count);
         dirView.setText(getString(R.string.record_audio_list_dir,
                 RecordedAudioStore.downloadDirPath(this)));
 
@@ -152,6 +158,30 @@ public final class RecordedAudioActivity extends AppCompatActivity {
             setImportStatus(getString(R.string.record_audio_import_canceled));
         });
         findViewById(R.id.recorded_audio_refresh).setOnClickListener(v -> reload());
+        findViewById(R.id.recorded_audio_clear).setOnClickListener(v -> confirmClearAll());
+
+        findViewById(R.id.recorded_audio_record_start).setOnClickListener(v -> {
+            if (!control.isReady()) {
+                YoToast.show(this, getString(R.string.record_audio_need_connect));
+                return;
+            }
+            control.recordStart();
+        });
+        findViewById(R.id.recorded_audio_record_stop).setOnClickListener(v -> {
+            if (!control.isReady()) {
+                YoToast.show(this, getString(R.string.record_audio_need_connect));
+                return;
+            }
+            control.recordStop();
+        });
+        findViewById(R.id.recorded_audio_record_refresh).setOnClickListener(v -> {
+            if (!control.isReady()) {
+                YoToast.show(this, getString(R.string.record_audio_need_connect));
+                return;
+            }
+            control.refreshRecordStatus();
+            control.refreshRecordCount();
+        });
 
         updateReadyHint();
         reload();
@@ -336,6 +366,8 @@ public final class RecordedAudioActivity extends AppCompatActivity {
         public void onConnectionStateChanged(RecordConnectionState state) {
             if (state == RecordConnectionState.READY) {
                 setImportStatus(getString(R.string.record_audio_ready));
+                control.refreshRecordStatus();
+                control.refreshRecordCount();
             }
         }
 
@@ -354,6 +386,30 @@ public final class RecordedAudioActivity extends AppCompatActivity {
             setImportStatus(message);
             hideProgress();
             YoToast.show(RecordedAudioActivity.this, message);
+        }
+
+        @Override
+        public void onDeviceRecordStatusUpdated(DeviceRecordStatus status) {
+            if (status != null && status.recording()) {
+                deviceStatusView.setText(getString(R.string.record_device_status_recording,
+                        status.durationSec(), status.filename()));
+            } else {
+                deviceStatusView.setText(R.string.record_device_status_idle);
+            }
+        }
+
+        @Override
+        public void onDeviceRecordStopped(String filename, double durationSec, String url) {
+            deviceStatusView.setText(getString(R.string.record_device_stopped, filename, durationSec));
+            YoToast.show(RecordedAudioActivity.this,
+                    getString(R.string.record_device_stopped, filename, durationSec));
+            control.refreshRecordStatus();
+            control.refreshRecordCount();
+        }
+
+        @Override
+        public void onDeviceRecordCountUpdated(int count) {
+            deviceCountView.setText(getString(R.string.record_device_count, count));
         }
 
         @Override
@@ -407,6 +463,9 @@ public final class RecordedAudioActivity extends AppCompatActivity {
             progressBar.setProgress(Math.max(totalFiles, 1));
             progressText.setText(getString(R.string.record_audio_import_done, successCount, failedCount));
             reload();
+            refreshCountIfReady();
+            // 自动删设备是排队执行的，稍后再刷一次数量更准。
+            deviceCountView.postDelayed(RecordedAudioActivity.this::refreshCountIfReady, 1500);
         }
 
         @Override
@@ -425,6 +484,31 @@ public final class RecordedAudioActivity extends AppCompatActivity {
         dirView.setText(getString(R.string.record_audio_list_dir,
                 RecordedAudioStore.downloadDirPath(this)));
         renderList();
+    }
+
+    private void refreshCountIfReady() {
+        if (control != null && control.isReady()) {
+            control.refreshRecordCount();
+        }
+    }
+
+    private void confirmClearAll() {
+        YoDialog.Action ok = YoDialog.Action.positive(
+                getString(R.string.record_audio_clear_action), this::clearAllFiles);
+        YoDialog.create(this)
+                .setTitle(getString(R.string.record_audio_clear_confirm_title))
+                .setMessage(getString(R.string.record_audio_clear_confirm_msg))
+                .setActions(
+                        YoDialog.Action.negative(getString(R.string.record_audio_cancel), null),
+                        ok.alert())
+                .show();
+    }
+
+    private void clearAllFiles() {
+        player.stop();
+        int deleted = RecordedAudioStore.deleteAll(this);
+        reload();
+        YoToast.show(this, getString(R.string.record_audio_clear_done, deleted));
     }
 
     /** 写 /sdcard/GGECRecord 需要「所有文件访问」（R+）或 WRITE_EXTERNAL_STORAGE（<R）。 */

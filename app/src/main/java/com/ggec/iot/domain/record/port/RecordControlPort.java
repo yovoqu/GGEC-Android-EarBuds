@@ -80,6 +80,34 @@ public interface RecordControlPort {
     default void refreshWifiStatus() {
     }
 
+    /** 仅断开设备 WiFi（WIFI CmdStop）。 */
+    default void wifiStaStop() {
+    }
+
+    /** 关闭设备 http server 并断开 WiFi（WIFI CmdHttpStop）。 */
+    default void wifiHttpStop() {
+    }
+
+    /** 设备端开始录音（CUSTOM CmdRecordStart）。 */
+    default void recordStart() {
+    }
+
+    /** 设备端停止录音（CUSTOM CmdRecordStop）。 */
+    default void recordStop() {
+    }
+
+    /** 查询设备端录音状态（CUSTOM CmdRecordStatus）。 */
+    default void refreshRecordStatus() {
+    }
+
+    /** 查询设备端录音数量（CUSTOM CmdGetAudioCount）。 */
+    default void refreshRecordCount() {
+    }
+
+    /** 删除设备端录音文件（CUSTOM CmdAudioFileDelete）。 */
+    default void deleteRecordFile(String filename) {
+    }
+
     /**
      * 下载设备会议录音（调试）：经 CmdHttpStart(STA ssid/password) 启动设备 WiFi + http server，
      * 拿到 ip 后拉取 {@code .media_manifest.json} 并逐个下载 audios。进度经 {@link RecordObserver} 下载事件回调。

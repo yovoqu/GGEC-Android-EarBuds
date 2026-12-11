@@ -33,9 +33,12 @@ import com.yovo.biz_ggec_record.internal.protocol.basecmd.BaseCommandCodec;
 import com.yovo.biz_ggec_record.internal.protocol.basecmd.BaseCommandParser;
 import com.yovo.biz_ggec_record.internal.protocol.cameracmd.CameraCommandCodec;
 import com.yovo.biz_ggec_record.internal.protocol.cameracmd.CameraCommandParser;
+import com.yovo.biz_ggec_record.internal.protocol.customcmd.CustomCommandCodec;
+import com.yovo.biz_ggec_record.internal.protocol.customcmd.CustomCommandParser;
 import com.yovo.biz_ggec_record.internal.protocol.devcmd.DevCommandCodec;
 import com.yovo.biz_ggec_record.internal.protocol.devcmd.DevCommandParser;
 import com.yovo.biz_ggec_record.internal.protocol.model.RecordCameraModels;
+import com.yovo.biz_ggec_record.internal.protocol.model.RecordCustomModels;
 import com.yovo.biz_ggec_record.internal.protocol.model.RecordDevModels;
 import com.yovo.biz_ggec_record.internal.protocol.model.RecordWifiModels;
 import com.yovo.biz_ggec_record.internal.protocol.wificmd.WifiCommandCodec;
@@ -48,6 +51,7 @@ import com.yovo.biz_ggec_record.model.RecordAvParams;
 import com.yovo.biz_ggec_record.model.RecordAvStatus;
 import com.yovo.biz_ggec_record.model.RecordConnectionState;
 import com.yovo.biz_ggec_record.model.RecordDeviceInfo;
+import com.yovo.biz_ggec_record.model.RecordDeviceRecordStatus;
 import com.yovo.biz_ggec_record.model.RecordLinkStats;
 import com.yovo.biz_ggec_record.model.RecordPreviewMode;
 import com.yovo.biz_ggec_record.model.RecordVideoCodec;
@@ -116,6 +120,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
     @NonNull
     private volatile RecordAvStatus avStatus = RecordAvStatus.empty();
     private volatile RecordWifiStatus wifiStatus = RecordWifiStatus.empty();
+    private final java.util.concurrent.ConcurrentLinkedQueue<String> pendingDeleteNames =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
 
     /** 设备 http server 端口（参考设备实现 http://ip:8080/api/file/download）。 */
     private static final int MEDIA_DOWNLOAD_PORT = 8080;
@@ -128,13 +134,18 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private File pendingDownloadDir;
     private boolean mediaDownloadArmed;
     private final Runnable protocolTimeoutTask = () -> {
+        BfFrame timedOut;
         synchronized (protocolLock) {
             if (!protocolInFlight) {
                 return;
             }
             RecordLog.w(TAG, "Protocol command timeout, advancing queue");
+            timedOut = protocolInFlightFrame;
             protocolInFlight = false;
             protocolInFlightFrame = null;
+        }
+        if (timedOut != null && timedOut.biz() == Biz.CUSTOM.index && timedOut.cmd() == 5) {
+            pendingDeleteNames.poll();
         }
         drainProtocolQueue();
     };
@@ -570,6 +581,86 @@ public final class YoRecordClientImpl implements YoRecordClient {
     }
 
     @Override
+    public void wifiStaStop() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        RecordLog.i(TAG, "wifiStaStop: 下发 CmdStop(仅断开 WiFi)");
+        enqueueProtocol(WifiCommandCodec.stopWifi());
+    }
+
+    @Override
+    public void wifiHttpStop() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        RecordLog.i(TAG, "wifiHttpStop: 下发 CmdHttpStop(关 http + 断 WiFi)");
+        cancelMediaDownload();
+        enqueueProtocol(WifiCommandCodec.httpStop());
+    }
+
+    @Override
+    public void recordStart() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        RecordLog.i(TAG, "recordStart: 下发 CmdRecordStart");
+        enqueueProtocol(CustomCommandCodec.recordStart());
+        enqueueProtocol(CustomCommandCodec.recordStatus());
+    }
+
+    @Override
+    public void recordStop() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        RecordLog.i(TAG, "recordStop: 下发 CmdRecordStop");
+        enqueueProtocol(CustomCommandCodec.recordStop());
+    }
+
+    @Override
+    public void refreshRecordStatus() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        enqueueProtocol(CustomCommandCodec.recordStatus());
+    }
+
+    @Override
+    public void refreshRecordCount() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        enqueueProtocol(CustomCommandCodec.getAudioCount());
+    }
+
+    @Override
+    public void deleteRecordFile(@NonNull String filename) {
+        Objects.requireNonNull(filename, "filename");
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        pendingDeleteNames.add(filename);
+        RecordLog.i(TAG, "deleteRecordFile: 下发 CmdAudioFileDelete " + filename);
+        enqueueProtocol(CustomCommandCodec.audioFileDelete(filename));
+    }
+
+    /** 下载成功一个文件后，通知设备删除设备端同名文件。 */
+    private void deleteDeviceFileAfterDownload(@NonNull String fileName) {
+        if (fileName == null || fileName.isEmpty()) {
+            return;
+        }
+        mainHandler.post(() -> {
+            if (!isReady() || !link.isProtocolLink()) {
+                return;
+            }
+            RecordLog.i(TAG, "下载完成，通知设备删除: " + fileName);
+            pendingDeleteNames.add(fileName);
+            enqueueProtocol(CustomCommandCodec.audioFileDelete(fileName));
+        });
+    }
+
+    @Override
     public void setMediaDownloadObserver(@Nullable RecordMediaDownloadObserver observer) {
         this.mediaDownloadObserver = observer;
     }
@@ -671,6 +762,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
             @Override
             public void onFileSuccess(int index, int total, String fileName, File file, long bytes) {
                 postDownload(o -> o.onFileSuccess(index, total, fileName, file, bytes));
+                deleteDeviceFileAfterDownload(fileName);
             }
 
             @Override
@@ -681,12 +773,25 @@ public final class YoRecordClientImpl implements YoRecordClient {
             @Override
             public void onFinished(int successCount, int failedCount) {
                 postDownload(o -> o.onDownloadFinished(successCount, failedCount));
+                autoStopWifiAfterDownload();
             }
 
             @Override
             public void onError(String message) {
                 postDownload(o -> o.onDownloadError(message));
+                autoStopWifiAfterDownload();
             }
+        });
+    }
+
+    /** 下载流程结束（成功或失败）后自动下发 CmdHttpStop：关闭 http server 并断开 WiFi。 */
+    private void autoStopWifiAfterDownload() {
+        mainHandler.post(() -> {
+            if (!isReady() || !link.isProtocolLink()) {
+                return;
+            }
+            RecordLog.i(TAG, "下载结束，自动下发 CmdHttpStop(关服务+断WiFi)");
+            enqueueProtocol(WifiCommandCodec.httpStop());
         });
     }
 
@@ -1024,6 +1129,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
         avParams = RecordAvParams.empty();
         avStatus = RecordAvStatus.empty();
         wifiStatus = RecordWifiStatus.empty();
+        pendingDeleteNames.clear();
         synchronized (downloadLock) {
             mediaDownloadArmed = false;
             pendingDownloadDir = null;
@@ -1111,6 +1217,10 @@ public final class YoRecordClientImpl implements YoRecordClient {
                     || decoded.cmdType == BfFlags.CMD_TYPE_IND)) {
                 applyParsedProtocol(decoded);
             }
+            if (decoded.nck && decoded.biz() == Biz.CUSTOM.index && decoded.cmd() == 5) {
+                // 删除失败(NCK)：出队，避免后续 ACK 错位。
+                pendingDeleteNames.poll();
+            }
             if (shouldSettleProtocol(decoded)) {
                 mainHandler.removeCallbacks(protocolTimeoutTask);
                 synchronized (protocolLock) {
@@ -1156,6 +1266,10 @@ public final class YoRecordClientImpl implements YoRecordClient {
         }
         if (biz == Biz.WIFI.index) {
             applyParsedWifi(cmd, decoded.data);
+            return;
+        }
+        if (biz == Biz.CUSTOM.index) {
+            applyParsedCustom(cmd, decoded.data);
             return;
         }
         if (biz != Biz.DEV.index) {
@@ -1266,6 +1380,50 @@ public final class YoRecordClientImpl implements YoRecordClient {
             handleWifiForDownload(next);
             for (RecordSessionObserver session : sessionObservers) {
                 mainHandler.post(() -> session.onWifiStatusUpdated(next));
+            }
+        }
+    }
+
+    /** CUSTOM (biz 5) 应答/上报：录音状态、停止文件信息、录音数量、删除结果。 */
+    private void applyParsedCustom(int cmd, @Nullable byte[] data) {
+        Object parsed = CustomCommandParser.parse(cmd, data);
+
+        if (parsed instanceof RecordCustomModels.AudioFile af) { // CmdRecordStop ACK
+            RecordLog.i(TAG, "Parsed RecordStop: filename=" + af.filename()
+                    + " size=" + af.size() + " duration=" + af.duration() + " url=" + af.url());
+            for (RecordSessionObserver session : sessionObservers) {
+                mainHandler.post(() -> session.onDeviceRecordStopped(
+                        af.filename(), af.duration(), af.url()));
+            }
+            return;
+        }
+        if (parsed instanceof RecordCustomModels.RecordStatus rs) { // CmdRecordStatus ACK/IND
+            RecordDeviceRecordStatus next = new RecordDeviceRecordStatus(
+                    rs.status(), rs.duration(), rs.filename());
+            RecordLog.i(TAG, "Parsed RecordStatus: status=" + next.status()
+                    + " duration=" + next.durationSec() + " file=" + next.filename());
+            for (RecordSessionObserver session : sessionObservers) {
+                mainHandler.post(() -> session.onDeviceRecordStatusUpdated(next));
+            }
+            return;
+        }
+        if (parsed instanceof RecordCustomModels.Count count) { // CmdGetAudioCount ACK
+            int n = (int) count.count();
+            RecordLog.i(TAG, "Parsed GetAudioCount: " + n);
+            for (RecordSessionObserver session : sessionObservers) {
+                mainHandler.post(() -> session.onDeviceRecordCountUpdated(n));
+            }
+            return;
+        }
+        if (cmd == 5) { // CmdAudioFileDelete ACK（无载荷）
+            String name = pendingDeleteNames.poll();
+            if (name == null) {
+                name = "";
+            }
+            RecordLog.i(TAG, "Parsed AudioFileDelete ACK: " + name);
+            final String deletedName = name;
+            for (RecordSessionObserver session : sessionObservers) {
+                mainHandler.post(() -> session.onDeviceRecordDeleted(deletedName));
             }
         }
     }

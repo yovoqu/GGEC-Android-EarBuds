@@ -16,7 +16,7 @@ import java.nio.charset.StandardCharsets;
 public final class HttpUrlConnectionFetcher implements MediaFetcher {
 
     private static final int CONNECT_TIMEOUT_MS = 5_000;
-    private static final int READ_TIMEOUT_MS = 15_000;
+    private static final int READ_TIMEOUT_MS = 60_000;
     private static final int BUFFER_SIZE = 64 * 1024;
 
     @Override
@@ -43,6 +43,7 @@ public final class HttpUrlConnectionFetcher implements MediaFetcher {
 
     @Override
     public long downloadTo(String url, File dest, ProgressListener listener) throws IOException {
+        long localLen = (dest.exists() && dest.isFile()) ? dest.length() : 0L;
         HttpURLConnection conn = open(url);
         try {
             int code = conn.getResponseCode();
@@ -50,7 +51,21 @@ public final class HttpUrlConnectionFetcher implements MediaFetcher {
                 throw new IOException(describe(conn, code));
             }
             long total = conn.getContentLengthLong();
-            long written = 0;
+            if (localLen > 0 && total > 0 && localLen == total) {
+                // 本地已完整，跳过，不读正文。
+                return localLen;
+            }
+            // 断点续传暂屏蔽（设备端尚未支持 Range）：未完整则默认从头重新下载。
+            return writeBody(conn, dest, total, listener);
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private long writeBody(HttpURLConnection conn, File dest, long total,
+                           ProgressListener listener) throws IOException {
+        long written = 0L;
+        try {
             try (InputStream in = conn.getInputStream();
                  FileOutputStream out = new FileOutputStream(dest, false)) {
                 byte[] buf = new byte[BUFFER_SIZE];
@@ -65,8 +80,10 @@ public final class HttpUrlConnectionFetcher implements MediaFetcher {
                 out.flush();
             }
             return written;
-        } finally {
-            conn.disconnect();
+        } catch (IOException e) {
+            throw new IOException("读取中断(已下载 " + written + "/"
+                    + (total >= 0 ? total : "?") + " 字节, contentType="
+                    + conn.getContentType() + "): " + e.getMessage(), e);
         }
     }
 
@@ -76,6 +93,7 @@ public final class HttpUrlConnectionFetcher implements MediaFetcher {
         conn.setReadTimeout(READ_TIMEOUT_MS);
         conn.setRequestMethod("GET");
         conn.setRequestProperty("Connection", "keep-alive");
+        conn.setRequestProperty("Accept-Encoding", "identity");
         return conn;
     }
 

@@ -147,6 +147,13 @@ public final class WifiProvisionActivity extends AppCompatActivity {
             control.refreshWifiStatus();
             YoToast.show(this, getString(R.string.record_wifi_provision_querying));
         });
+        findViewById(R.id.wifi_provision_stop_wifi).setOnClickListener(v -> {
+            if (!ensureReady()) {
+                return;
+            }
+            control.wifiStaStop();
+            YoToast.show(this, getString(R.string.record_wifi_provision_stop_sent));
+        });
 
         control.setObserver(new RecordObserver() {
             @Override
