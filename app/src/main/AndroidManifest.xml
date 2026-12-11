@@ -141,6 +141,12 @@
             android:theme="@style/Theme.GGECRecord" />
 
         <activity
+            android:name=".record.ui.OtaActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.GGECRecord" />
+
+        <activity
             android:name=".record.ui.WifiProvisionActivity"
             android:exported="false"
             android:screenOrientation="portrait"

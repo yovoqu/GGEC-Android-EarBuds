@@ -108,6 +108,22 @@ public interface RecordControlPort {
     default void deleteRecordFile(String filename) {
     }
 
+    /** 开始 OTA（OTA CmdStart）。 */
+    default void otaStart() {
+    }
+
+    /** 开始 OTA，指定类型：0=镜像(系统)升级，1=应用升级。 */
+    default void otaStart(int mode) {
+    }
+
+    /** 结束 OTA（OTA CmdStop）。 */
+    default void otaStop() {
+    }
+
+    /** 启动设备 WiFi http 服务（WIFI CmdHttpStart），用于“应用升级”前置。 */
+    default void wifiHttpStart(String ssid, String password) {
+    }
+
     /**
      * 下载设备会议录音（调试）：经 CmdHttpStart(STA ssid/password) 启动设备 WiFi + http server，
      * 拿到 ip 后拉取 {@code .media_manifest.json} 并逐个下载 audios。进度经 {@link RecordObserver} 下载事件回调。

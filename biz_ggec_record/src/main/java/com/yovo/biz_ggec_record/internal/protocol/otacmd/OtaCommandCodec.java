@@ -16,8 +16,14 @@ public final class OtaCommandCodec {
         return BfFrame.build(Biz.OTA.index, cmd);
     }
 
+    /** @param mode 0=镜像升级(系统升级)，1=应用升级 (§3.3.1 新协议 U8)。 */
+    public static BfFrame start(int mode) {
+        return ota(0).dataType(BfFlags.DATA_TYPE_U8).data((byte) mode).build();
+    }
+
+    /** 兼容旧调用：默认 0(镜像/系统升级)。 */
     public static BfFrame start() {
-        return ota(0).build();
+        return start(0);
     }
 
     public static BfFrame stop(int reason) {

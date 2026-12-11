@@ -398,6 +398,26 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
     }
 
     @Override
+    public void otaStart() {
+        client.otaStart();
+    }
+
+    @Override
+    public void otaStart(int mode) {
+        client.otaStart(mode);
+    }
+
+    @Override
+    public void otaStop() {
+        client.otaStop();
+    }
+
+    @Override
+    public void wifiHttpStart(String ssid, String password) {
+        client.wifiHttpStart(ssid != null ? ssid : "", password);
+    }
+
+    @Override
     public void startMediaDownload(String ssid, String password, String targetDir) {
         File dir = (targetDir == null || targetDir.isEmpty()) ? null : new File(targetDir);
         client.startMediaDownload(ssid != null ? ssid : "", password, dir);

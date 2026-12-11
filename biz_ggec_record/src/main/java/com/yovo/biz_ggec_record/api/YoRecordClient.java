@@ -212,6 +212,22 @@ public interface YoRecordClient {
     default void deleteRecordFile(@NonNull String filename) {
     }
 
+    /** 开始 OTA（OTA CmdStart）。 */
+    default void otaStart() {
+    }
+
+    /** 开始 OTA，指定类型：0=镜像(系统)升级，1=应用升级（OTA CmdStart U8）。 */
+    default void otaStart(int mode) {
+    }
+
+    /** 结束 OTA（OTA CmdStop，reason=0 表示文件传输完毕结束）。 */
+    default void otaStop() {
+    }
+
+    /** 启动设备 WiFi http 服务（WIFI CmdHttpStart，STA ssid/password），用于“应用升级”前置。 */
+    default void wifiHttpStart(@NonNull String ssid, @Nullable String password) {
+    }
+
     /** 设置会议录音下载事件观察者（主线程派发）。 */
     default void setMediaDownloadObserver(@Nullable RecordMediaDownloadObserver observer) {
     }

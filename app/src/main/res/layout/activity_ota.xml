@@ -1,0 +1,219 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/record_bg"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="16dp"
+        android:paddingBottom="20dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/record_ota_title"
+            android:textColor="@color/record_text_primary"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/ota_link_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/record_status_idle"
+            android:textColor="@color/record_text_secondary"
+            android:textSize="13sp" />
+
+        <!-- 升级类型选择 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/ota_type_system"
+                style="@style/Widget.Record.Primary"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:layout_weight="1"
+                android:text="@string/record_ota_type_system" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/ota_type_app"
+                style="@style/Widget.Record.Secondary"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/record_ota_type_app" />
+        </LinearLayout>
+
+        <!-- WiFi 配网 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/record_wifi_provision_nearby"
+                android:textColor="@color/record_text_primary"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/ota_scan"
+                style="@style/Widget.Record.Secondary"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:minWidth="0dp"
+                android:text="@string/record_wifi_provision_scan"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <Spinner
+            android:id="@+id/ota_ssid_spinner"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginTop="6dp"
+            android:background="@color/record_overlay"
+            android:paddingHorizontal="8dp"
+            android:spinnerMode="dropdown" />
+
+        <TextView
+            android:id="@+id/ota_selected"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/record_wifi_provision_selected_none"
+            android:textColor="@color/record_text_secondary"
+            android:textSize="13sp" />
+
+        <EditText
+            android:id="@+id/ota_ssid_input"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:hint="@string/record_wifi_provision_ssid_hint"
+            android:inputType="text"
+            android:maxLines="1"
+            android:textColor="@color/record_text_primary"
+            android:textColorHint="@color/record_text_secondary"
+            android:textSize="14sp" />
+
+        <EditText
+            android:id="@+id/ota_password"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:hint="@string/record_wifi_provision_password_hint"
+            android:inputType="textPassword"
+            android:maxLines="1"
+            android:textColor="@color/record_text_primary"
+            android:textColorHint="@color/record_text_secondary"
+            android:textSize="14sp" />
+
+        <!-- 系统升级：按键1=配网并开始(系统升级)，按键2=结束OTA -->
+        <LinearLayout
+            android:id="@+id/ota_system_actions"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/ota_system_upgrade"
+                style="@style/Widget.Record.Primary"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:layout_weight="1"
+                android:text="@string/record_ota_system_upgrade" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/ota_system_stop"
+                style="@style/Widget.Record.Secondary"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/record_ota_stop" />
+        </LinearLayout>
+
+        <!-- 应用升级：按键1=配网(http)，按键2=开始OTA，按键3=结束OTA -->
+        <LinearLayout
+            android:id="@+id/ota_app_actions"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/ota_app_provision"
+                style="@style/Widget.Record.Secondary"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/record_ota_provision" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/ota_app_start"
+                style="@style/Widget.Record.Primary"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:text="@string/record_ota_start" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/ota_app_stop"
+                style="@style/Widget.Record.Secondary"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:text="@string/record_ota_stop" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/ota_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="@string/record_ota_status_idle"
+            android:textColor="@color/record_text_secondary"
+            android:textSize="13sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="@string/record_wifi_provision_device_status"
+            android:textColor="@color/record_text_primary"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/ota_device_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:background="@color/record_overlay"
+            android:minLines="4"
+            android:padding="10dp"
+            android:text="@string/record_wifi_provision_status_idle"
+            android:textColor="@color/record_text_secondary"
+            android:textSize="12sp" />
+    </LinearLayout>
+</ScrollView>

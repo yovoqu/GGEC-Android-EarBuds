@@ -35,6 +35,7 @@ import com.yovo.biz_ggec_record.internal.protocol.cameracmd.CameraCommandCodec;
 import com.yovo.biz_ggec_record.internal.protocol.cameracmd.CameraCommandParser;
 import com.yovo.biz_ggec_record.internal.protocol.customcmd.CustomCommandCodec;
 import com.yovo.biz_ggec_record.internal.protocol.customcmd.CustomCommandParser;
+import com.yovo.biz_ggec_record.internal.protocol.otacmd.OtaCommandCodec;
 import com.yovo.biz_ggec_record.internal.protocol.devcmd.DevCommandCodec;
 import com.yovo.biz_ggec_record.internal.protocol.devcmd.DevCommandParser;
 import com.yovo.biz_ggec_record.internal.protocol.model.RecordCameraModels;
@@ -645,9 +646,41 @@ public final class YoRecordClientImpl implements YoRecordClient {
         enqueueProtocol(CustomCommandCodec.audioFileDelete(filename));
     }
 
+    @Override
+    public void otaStart() {
+        otaStart(0);
+    }
+
+    @Override
+    public void otaStart(int mode) {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        RecordLog.i(TAG, "otaStart: 下发 OTA CmdStart mode=" + mode);
+        enqueueProtocol(OtaCommandCodec.start(mode));
+    }
+
+    @Override
+    public void otaStop() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        RecordLog.i(TAG, "otaStop: 下发 OTA CmdStop(0)");
+        enqueueProtocol(OtaCommandCodec.stop(0));
+    }
+
+    @Override
+    public void wifiHttpStart(@NonNull String ssid, @Nullable String password) {
+        Objects.requireNonNull(ssid, "ssid");
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        RecordLog.i(TAG, "wifiHttpStart: 下发 WIFI CmdHttpStart ssid=" + ssid);
+        enqueueProtocol(WifiCommandCodec.httpStartSta(ssid, password));
+    }
+
     /** 下载成功一个文件后，通知设备删除设备端同名文件。 */
-    private void deleteDeviceFileAfterDownload(@NonNull String fileName) {
-        if (fileName == null || fileName.isEmpty()) {
+    private void deleteDeviceFileAfterDownload(@NonNull String fileName) {        if (fileName == null || fileName.isEmpty()) {
             return;
         }
         mainHandler.post(() -> {

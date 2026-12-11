@@ -142,4 +142,20 @@
     <string name="record_audio_clear_done">已删除 %1$d 个文件</string>
     <string name="record_audio_clear_action">删除</string>
     <string name="record_audio_cancel">取消</string>
+    <string name="record_ota_title">OTA</string>
+    <string name="record_ota_section">OTA 升级</string>
+    <string name="record_ota_start">开始 OTA</string>
+    <string name="record_ota_stop">结束 OTA</string>
+    <string name="record_ota_status_idle">OTA：未开始</string>
+    <string name="record_ota_status_started">OTA：已下发开始</string>
+    <string name="record_ota_status_stopped">OTA：已下发结束</string>
+    <string name="record_ota_sent_start">已下发「开始 OTA」指令</string>
+    <string name="record_ota_sent_stop">已下发「结束 OTA」指令</string>
+    <string name="record_ota_type_system">系统升级</string>
+    <string name="record_ota_type_app">应用升级</string>
+    <string name="record_ota_system_upgrade">系统升级</string>
+    <string name="record_ota_provision">配网</string>
+    <string name="record_ota_status_provisioning">配网中…成功后自动开始系统升级</string>
+    <string name="record_ota_status_system_started">系统升级：已下发开始</string>
+    <string name="record_ota_status_app_started">应用升级：已下发开始</string>
 </resources>
