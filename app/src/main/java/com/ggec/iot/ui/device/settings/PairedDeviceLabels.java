@@ -1,5 +1,6 @@
 package com.ggec.iot.ui.device.settings;
 
+import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.StringRes;
 
@@ -30,6 +31,18 @@ public final class PairedDeviceLabels {
             case IDLE -> R.string.device_paired_business_idle;
             case MUSIC -> R.string.device_paired_business_music;
             case CALL -> R.string.device_paired_business_call;
+        };
+    }
+
+    @DrawableRes
+    public static int icon(@NonNull PairedDeviceView.PairedDeviceType type) {
+        return switch (type) {
+            case OTHER -> R.drawable.ic_paired_device_other;
+            case PHONE -> R.drawable.ic_paired_device_phone;
+            case COMPUTER -> R.drawable.ic_paired_device_computer;
+            case PAD -> R.drawable.ic_paired_device_pad;
+            case TV -> R.drawable.ic_paired_device_tv;
+            case WEARABLE -> R.drawable.ic_paired_device_wearable;
         };
     }
 }

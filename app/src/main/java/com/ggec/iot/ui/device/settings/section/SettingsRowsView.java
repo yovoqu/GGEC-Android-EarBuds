@@ -314,7 +314,11 @@ public final class SettingsRowsView implements SettingsSectionView {
                         DualConnectionCard card = new DualConnectionCard(activity, theme, listener);
                         releases.add(card::destroy);
                         card.bind(list.title(), state, state.interactive());
-                        chrome.addCard(content, card.view());
+                        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT);
+                        params.topMargin = theme.dp(DeviceTheme.SPACE_S);
+                        content.addView(card.view(), params);
                     }
                     case RECORD_FILES -> {
                         RecordFilesCard card = new RecordFilesCard(activity, theme, listener);

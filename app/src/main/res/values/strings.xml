@@ -364,6 +364,7 @@
     <string name="earbuds_record_error_device_delete_failed">删除耳机文件失败：%1$s</string>
     <string name="device_paired_priority_value">优先设备：%1$s</string>
     <string name="device_paired_priority_none">未设置优先设备</string>
+    <string name="device_paired_tag_priority">优先</string>
     <string name="device_paired_connect">连接</string>
     <string name="device_paired_disconnect">断开</string>
     <string name="device_paired_set_priority">设为优先设备</string>
