@@ -30,7 +30,7 @@ public final class AiCallHeaderView extends RelativeLayout {
 
     public interface Listener {
         void onClose();
-        void onToggleSubtitles();
+        void onMore(@NonNull View anchor);
         void onToggleDuplex();
     }
 
@@ -41,7 +41,7 @@ public final class AiCallHeaderView extends RelativeLayout {
     private final AiTheme theme;
 
     private final AiHeaderActionButton closeButton;
-    private final AiHeaderActionButton subtitlesButton;
+    private final AiHeaderActionButton moreButton;
 
     private final GradientDrawable statusDotDrawable;
     private final TextView statusText;
@@ -56,8 +56,6 @@ public final class AiCallHeaderView extends RelativeLayout {
     private int lastDotColor = Integer.MIN_VALUE;
     @Nullable
     private VoiceDuplex lastDuplex;
-    @Nullable
-    private Boolean lastCaptionsVisible;
 
     public AiCallHeaderView(@NonNull Context context, @NonNull AiTheme theme, @NonNull Listener listener) {
         super(context);
@@ -78,15 +76,15 @@ public final class AiCallHeaderView extends RelativeLayout {
         closeParams.addRule(CENTER_VERTICAL);
         addView(closeButton, closeParams);
 
-        subtitlesButton = new AiHeaderActionButton(context, theme, AiHeaderActionButton.Style.TOGGLE)
-                .icon(R.drawable.ic_ai_call_subtitles)
-                .contentDesc(R.string.ai_call_subtitles_toggle)
-                .onClick(v -> listener.onToggleSubtitles());
-        subtitlesButton.setId(View.generateViewId());
-        LayoutParams subParams = new LayoutParams(btnSize, btnSize);
-        subParams.addRule(ALIGN_PARENT_END);
-        subParams.addRule(CENTER_VERTICAL);
-        addView(subtitlesButton, subParams);
+        moreButton = new AiHeaderActionButton(context, theme, AiHeaderActionButton.Style.NEUTRAL)
+                .icon(R.drawable.ic_ai_more)
+                .contentDesc(R.string.ai_more_entry)
+                .onClick(listener::onMore);
+        moreButton.setId(View.generateViewId());
+        LayoutParams moreParams = new LayoutParams(btnSize, btnSize);
+        moreParams.addRule(ALIGN_PARENT_END);
+        moreParams.addRule(CENTER_VERTICAL);
+        addView(moreButton, moreParams);
 
         LinearLayout centerPill = new LinearLayout(context);
         centerPill.setId(View.generateViewId());
@@ -204,12 +202,6 @@ public final class AiCallHeaderView extends RelativeLayout {
             duplexButton.setContentDescription(getContext().getString(
                     R.string.ai_call_duplex_toggle_desc,
                     getContext().getString(isFull ? R.string.ai_call_duplex_full : R.string.ai_call_duplex_half)));
-        }
-
-        boolean captionsVisible = state.captionsVisible();
-        if (lastCaptionsVisible == null || lastCaptionsVisible != captionsVisible) {
-            lastCaptionsVisible = captionsVisible;
-            subtitlesButton.setActive(captionsVisible);
         }
     }
 }

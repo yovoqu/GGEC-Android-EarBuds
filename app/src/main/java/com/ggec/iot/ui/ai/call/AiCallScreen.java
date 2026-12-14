@@ -36,6 +36,7 @@ public final class AiCallScreen {
 
     public interface Listener {
         void onClose();
+        void onOpenSettings();
         void onToggleSubtitles();
         void onToggleDuplex();
         void onSelectPhoneMic();
@@ -55,6 +56,8 @@ public final class AiCallScreen {
     private static final int MENU_OUTPUT_EARPIECE = 12;
     private static final int MENU_OUTPUT_SPEAKER = 13;
     private static final int MENU_OUTPUT_MUTED = 14;
+    private static final int MENU_MORE_SETTINGS = 21;
+    private static final int MENU_MORE_SUBTITLES = 22;
     private static final float VISUALIZER_SIZE = 210f;
 
     private final AiTheme theme;
@@ -91,8 +94,8 @@ public final class AiCallScreen {
             }
 
             @Override
-            public void onToggleSubtitles() {
-                listener.onToggleSubtitles();
+            public void onMore(@NonNull View anchor) {
+                showMoreMenu(anchor);
             }
 
             @Override
@@ -339,6 +342,49 @@ public final class AiCallScreen {
                     }
                 })
                 .build();
+        components.own(menu::destroy);
+        menu.show();
+    }
+
+    private void showMoreMenu(@NonNull View anchor) {
+        Context context = theme.context;
+        AiCallUiState state = latestState;
+        boolean captionsVisible = state != null && state.captionsVisible();
+
+        YoMenu.Item settingsItem = YoMenu.Item.of(
+                        MENU_MORE_SETTINGS,
+                        context.getString(R.string.ai_settings_entry))
+                .startIcon(R.drawable.ic_ai_settings);
+
+        YoMenu.Item subtitleItem = YoMenu.Item.of(
+                        MENU_MORE_SUBTITLES,
+                        context.getString(R.string.ai_call_subtitles_toggle))
+                .startIcon(R.drawable.ic_ai_call_subtitles)
+                .subtitle(context.getString(captionsVisible
+                        ? R.string.ai_call_subtitles_on
+                        : R.string.ai_call_subtitles_off))
+                .selected(captionsVisible)
+                .selectIcon(captionsVisible);
+
+        final boolean[] openSettingsAfterDismiss = { false };
+        YoMenu menu = YoMenu.create(context)
+                .addItem(settingsItem)
+                .addItem(subtitleItem)
+                .setAnchorView(anchor)
+                .setPlacement(YoMenu.Placement.BOTTOM_RIGHT)
+                .setOnItemClickListener(id -> {
+                    if (id == MENU_MORE_SETTINGS) {
+                        openSettingsAfterDismiss[0] = true;
+                    } else if (id == MENU_MORE_SUBTITLES) {
+                        listener.onToggleSubtitles();
+                    }
+                })
+                .build();
+        menu.setOnDismissListener(() -> {
+            if (openSettingsAfterDismiss[0]) {
+                listener.onOpenSettings();
+            }
+        });
         components.own(menu::destroy);
         menu.show();
     }

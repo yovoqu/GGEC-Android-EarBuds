@@ -66,7 +66,6 @@ public final class AiSettingsScreen {
      * 推迟到状态已知，用真实模式做 opening selection，首帧即正确。
      */
     @Nullable private YoSegmentButton modes;
-    private final TextView modeHint;
     private final TextView loadingHint;
     @Nullable private AiTextModePanel textPanel;
     @Nullable private VoiceSettingsView voicePanel;
@@ -112,19 +111,6 @@ public final class AiSettingsScreen {
 
         // 分段按钮不在这里建：持久化模式要等异步加载才知道，见 ensureModeSegment()。
 
-        modeHint = theme.text(AiTheme.TEXT_CAPTION, theme.text3);
-        modeHint.setVisibility(View.GONE);
-        modeHint.setLineSpacing(theme.dpf(3), 1f);
-        modeHint.setMaxLines(2);
-        modeHint.setMinLines(2);
-        modeHint.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hintParams.topMargin = theme.dp(AiTheme.SPACE_S);
-        hintParams.leftMargin = theme.dp(AiTheme.LIST_EDGE);
-        hintParams.rightMargin = theme.dp(AiTheme.LIST_EDGE);
-        column.addView(modeHint, hintParams);
-
         contentHost = new ModePanelSwitcher(context);
         column.addView(contentHost, matchWrap());
 
@@ -169,33 +155,11 @@ public final class AiSettingsScreen {
         rendered = true;
         loadingHint.setVisibility(View.GONE);
         loadingHint.setTextColor(theme.text3);
-        boolean voice = state.mode() == AiInteractionMode.VOICE;
-        int selected = voice ? SEGMENT_VOICE : SEGMENT_TEXT;
-        ensureModeSegment(selected);
-        CharSequence nextHint = state.modeHint().resolve(context);
-        if (modeHint.getVisibility() != View.VISIBLE) {
-            modeHint.setVisibility(View.VISIBLE);
-        }
-        if (!nextHint.toString().contentEquals(modeHint.getText())) {
-            modeHint.setText(nextHint);
-        }
-        // 只构建/绑定当前模式的面板：另一块不创建、不测量。切换模式才按需建一次，
-        // 避免"进语音页却顺手把文本页的 YoList 全装配一遍"这种首帧卡顿。
-        if (voice) {
-            VoiceSettingsView voiceContent = voicePanel();
-            contentHost.setActiveView(voiceContent.view());
-            voiceContent.bind(state.voice());
-        } else {
-            AiTextModePanel text = textPanel();
-            contentHost.setActiveView(text.view());
-            text.bind(state.identity(), state.style());
-        }
+        // 目前隐藏文本模式与分段切换，只保留语音交流模式设置内容。
+        VoiceSettingsView voiceContent = voicePanel();
+        contentHost.setActiveView(voiceContent.view());
+        voiceContent.bind(state.voice());
         lastState = state;
-        // 首次渲染完成后再预热另一块面板：把 YoList/控件树的装配挪出用户的第一次点击路径。
-        if (!prewarmed) {
-            prewarmed = true;
-            contentHost.postDelayed(prewarmTask, 120L);
-        }
     }
 
     /**

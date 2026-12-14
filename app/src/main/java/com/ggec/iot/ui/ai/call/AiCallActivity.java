@@ -142,6 +142,11 @@ public final class AiCallActivity extends AppCompatActivity {
         }
 
         @Override
+        public void onOpenSettings() {
+            startActivity(AiSettingsActivity.intent(AiCallActivity.this));
+        }
+
+        @Override
         public void onStartCall() {
             handleStartCall();
         }
