@@ -21,6 +21,7 @@ import com.yovo.lib_bluetooth.model.ble.BlePhyConfig;
 import com.yovo.lib_bluetooth.model.ble.BlePhyOptions;
 import com.yovo.lib_bluetooth.model.ble.BleValueObserver;
 import com.yovo.lib_bluetooth.model.common.Result;
+import com.yovo.lib_bluetooth.provider.lib_common.log.YoBtLogger;
 
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -30,6 +31,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class YoBleLinkTuner {
 
     private static final String MODULE = "ble-link";
+    private static final String TAG = "YoBleLinkTuner";
     public static final long CONNECTION_PRIORITY_FALLBACK_MS = 200L;
     public static final long ANDROID_13_PHY_FALLBACK_MS = 1_000L;
 
@@ -47,7 +49,7 @@ public final class YoBleLinkTuner {
 
     @NonNull
     public BleOperationHandle requestMtu(int requested, @NonNull BleValueObserver<Integer> observer) {
-        int mtu = Math.max(23, Math.min(517, requested));
+        int mtu = Math.max(23, Math.min(512, requested));
         return submit("mtu", OpKind.REQUEST_MTU, BleOperationPriority.HIGH, () -> {
             YoBleGattTransport transport = context.transport();
             if (transport == null || !transport.requestMtu(mtu)) {
@@ -59,7 +61,7 @@ public final class YoBleLinkTuner {
 
     @NonNull
     public Result<Integer> overrideMtu(int requested) {
-        int mtu = Math.max(23, Math.min(517, requested));
+        int mtu = Math.max(23, Math.min(512, requested));
         if (!context.isConnected()) {
             return Result.failure(YoBleErrorMapper.failure(
                     BleErrorCode.CONNECTION_NOT_READY, MODULE, "not connected", context.deviceId()));
@@ -134,6 +136,7 @@ public final class YoBleLinkTuner {
     }
 
     public void onPlatformMtuChanged(int mtu, int status) {
+        YoBtLogger.i(TAG, "onPlatformMtuChanged: mtu=" + mtu + " status=" + status);
         if (status == 0) {
             context.onMtuUpdated(mtu);
             context.notifyConnectionObservers(observer -> observer.onMtuChanged(context.deviceId(), mtu));

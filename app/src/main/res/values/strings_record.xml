@@ -158,4 +158,10 @@
     <string name="record_ota_status_provisioning">配网中…成功后自动开始系统升级</string>
     <string name="record_ota_status_system_started">系统升级：已下发开始</string>
     <string name="record_ota_status_app_started">应用升级：已下发开始</string>
+    <string name="record_mtu_entry">MTU 设置</string>
+    <string name="record_mtu_title">设置 MTU（调试）</string>
+    <string name="record_mtu_hint">MTU（23~512）</string>
+    <string name="record_mtu_action">设置</string>
+    <string name="record_mtu_sent">已请求 MTU %1$d</string>
+    <string name="record_mtu_invalid">MTU 须为 23~512 的整数</string>
 </resources>

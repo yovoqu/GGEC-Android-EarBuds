@@ -30,6 +30,8 @@ import com.yovo.lib_bluetooth.model.ble.BleNotificationObserver;
 import com.yovo.lib_bluetooth.model.ble.BleNotificationSetupMode;
 import com.yovo.lib_bluetooth.model.ble.BleOperationHandle;
 import com.yovo.lib_bluetooth.model.ble.BlePhyConfig;
+import com.yovo.lib_bluetooth.model.ble.BleTransferProgressObserver;
+import com.yovo.lib_bluetooth.model.ble.BleValueObserver;
 import com.yovo.lib_bluetooth.model.ble.BleWriteType;
 import com.yovo.lib_bluetooth.model.common.Result;
 
@@ -45,7 +47,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * Record 音视频 BLE 链路适配。
  * UUID 与 GATT 细节只允许出现在本包；会话层只拿到字节流与就绪状态。
  * <p>
- * 连接后由 {@link BleConnectionConfig} 协商 HIGH priority / MTU 517 / 2M PHY 并自动服务发现；
+ * 连接后由 {@link BleConnectionConfig} 协商 HIGH priority / 2M PHY 并自动服务发现；
+ * 连接时不自动请求 MTU，改由 MTU 调试页手动请求。
  * 就绪后<strong>串行</strong>订阅视频 TX、音频 TX，全部完成才 {@link Listener#onReady()}。
  */
 public final class YoBleRecordLink {
@@ -58,6 +61,9 @@ public final class YoBleRecordLink {
             UUID.fromString("04000400-0000-1000-8000-009078563412");
     public static final UUID BES_SERVICE_UUID =
             UUID.fromString("01000100-0000-1000-8000-009078563412");
+    /** BES 服务的音视频流 NOTIFY 特征（控制走 02000200，音视频走这个 04000400）。 */
+    public static final UUID BES_MEDIA_TX_UUID =
+            UUID.fromString("04000400-0000-1000-8000-009278563412");
     public static final UUID RX_UUID =
             UUID.fromString("00002760-08c2-11e1-9073-0e8ac72e5401");
     public static final UUID VIDEO_TX_UUID =
@@ -81,7 +87,9 @@ public final class YoBleRecordLink {
 
     private static final BleConnectionConfig CONNECTION = BleConnectionConfig.builder()
             .autoConnect(false)
-            .requestMtu(517)
+            // 连接时不自动请求 MTU：Builder 默认 requestMtu=512，必须显式 null 才跳过。
+            // MTU 改由 MTU 调试页手动请求。
+            .requestMtu(null)
             .preferredPhy(BlePhyConfig.le2m())
             .preferredConnectionPriority(BleConnectionPriority.HIGH)
             .autoDiscoverServices(true)
@@ -107,6 +115,10 @@ public final class YoBleRecordLink {
 
         default void onProtocolBytes(@NonNull byte[] payload) {
         }
+
+        /** BES 音视频流特征(04000400) 的字节。 */
+        default void onProtocolMediaBytes(@NonNull byte[] payload) {
+        }
     }
 
     private final YoBleClient client;
@@ -127,6 +139,8 @@ public final class YoBleRecordLink {
     private BleOperationHandle controlSubscription;
     @Nullable
     private BleOperationHandle protocolSubscription;
+    @Nullable
+    private BleOperationHandle protocolMediaSubscription;
     @Nullable
     private BleGattTarget protocolWriteTarget;
     private BleWriteType protocolWriteType = BleWriteType.WITH_RESPONSE;
@@ -283,8 +297,36 @@ public final class YoBleRecordLink {
         }
     }
 
-    public void writeRxText(@NonNull String text) {
-        byte[] payload = text.getBytes(StandardCharsets.US_ASCII);
+    /** 调试：连接后手动请求 MTU（ATT Exchange MTU）。 */
+    public void requestMtu(int mtu) {
+        BleDeviceId target;
+        int currentGeneration;
+        synchronized (lock) {
+            if (deviceId == null || released) {
+                return;
+            }
+            target = deviceId;
+            currentGeneration = generation;
+        }
+        RecordLog.i(TAG, "requestMtu: requested=" + mtu);
+        client.requestMtu(target, mtu, new BleValueObserver<Integer>() {
+            @Override
+            public void onSuccess(@NonNull Integer value) {
+                if (isCurrent(currentGeneration)) {
+                    RecordLog.i(TAG, "requestMtu: success actual=" + value);
+                }
+            }
+
+            @Override
+            public void onFailed(@NonNull BleFailure failure) {
+                if (isCurrent(currentGeneration)) {
+                    RecordLog.w(TAG, "requestMtu: failed " + failure.message());
+                }
+            }
+        });
+    }
+
+    public void writeRxText(@NonNull String text) {        byte[] payload = text.getBytes(StandardCharsets.US_ASCII);
         if (payload.length == 0) {
             return;
         }
@@ -310,6 +352,26 @@ public final class YoBleRecordLink {
         }
         RecordLog.i(TAG, "BLE TX [" + writeTarget.characteristicUuid()
                 + "] len=" + payload.length + " hex=" + toHex(payload));
+        int mtu = BleConnectionSnapshot.DEFAULT_ATT_MTU;
+        Result<BleConnectionSnapshot> snap = client.getConnectionSnapshot(target);
+        if (snap != null && snap.isSuccess() && snap.getValue() != null) {
+            mtu = snap.getValue().mtu();
+        }
+        int maxChunk = Math.max(0, Math.min(mtu - 3, 512));
+        if (payload.length > maxChunk) {
+            RecordLog.i(TAG, "BLE TX split: len=" + payload.length + " maxChunk=" + maxChunk
+                    + " mtu=" + mtu + " type=" + writeType);
+            client.writeSplit(target, writeTarget, payload, writeType, null,
+                    new BleTransferProgressObserver() {
+                        @Override
+                        public void onFailed(@NonNull BleFailure failure) {
+                            if (isCurrent(currentGeneration)) {
+                                notifyFailed("RX 写入失败: " + failure.message());
+                            }
+                        }
+                    });
+            return;
+        }
         client.write(target, writeTarget, payload, writeType, new BleGattObserver() {
             @Override
             public void onFailed(@NonNull BleFailure failure) {
@@ -446,6 +508,28 @@ public final class YoBleRecordLink {
                 return;
             }
             protocolSubscription = handle;
+        }
+        subscribeProtocolMedia(currentGeneration, target, service);
+    }
+
+    /** BES 服务的音视频流 notify（04000400）：单独订阅、单独 demux；不影响 READY。 */
+    private void subscribeProtocolMedia(int currentGeneration, @NonNull BleDeviceId target,
+                                        @NonNull BleGattServiceInfo service) {
+        BleGattCharacteristicInfo mediaChar = service.findCharacteristic(BES_MEDIA_TX_UUID);
+        if (mediaChar == null) {
+            RecordLog.i(TAG, "BES media TX 特征(04000400)不存在，跳过订阅");
+            return;
+        }
+        BleGattTarget mediaTarget = BleGattTarget.characteristic(service.uuid(), mediaChar.uuid());
+        RecordLog.i(TAG, "Protocol MEDIA notify=" + mediaChar.uuid());
+        BleOperationHandle handle = client.subscribe(
+                target, mediaTarget, TX_SETUP, new ProtocolMediaNotifyWatcher(currentGeneration));
+        synchronized (lock) {
+            if (currentGeneration != generation) {
+                handle.cancel();
+                return;
+            }
+            protocolMediaSubscription = handle;
         }
     }
 
@@ -646,6 +730,7 @@ public final class YoBleRecordLink {
         BleOperationHandle audioHandle;
         BleOperationHandle controlHandle;
         BleOperationHandle protocolHandle;
+        BleOperationHandle protocolMediaHandle;
         boolean wasReady;
         synchronized (lock) {
             if (currentGeneration != generation) {
@@ -657,10 +742,12 @@ public final class YoBleRecordLink {
             audioHandle = audioSubscription;
             controlHandle = controlSubscription;
             protocolHandle = protocolSubscription;
+            protocolMediaHandle = protocolMediaSubscription;
             videoSubscription = null;
             audioSubscription = null;
             controlSubscription = null;
             protocolSubscription = null;
+            protocolMediaSubscription = null;
             protocolWriteTarget = null;
             videoSubscribed = false;
             audioSubscribed = false;
@@ -681,6 +768,9 @@ public final class YoBleRecordLink {
         }
         if (protocolHandle != null) {
             protocolHandle.cancel();
+        }
+        if (protocolMediaHandle != null) {
+            protocolMediaHandle.cancel();
         }
         if (error != null) {
             notifyFailed(error);
@@ -716,13 +806,14 @@ public final class YoBleRecordLink {
         videoSubscribeError = null;
         audioSubscribeError = null;
         Retired retired = new Retired(deviceId, connection, videoSubscription, audioSubscription,
-                controlSubscription, protocolSubscription);
+                controlSubscription, protocolSubscription, protocolMediaSubscription);
         deviceId = null;
         connection = null;
         videoSubscription = null;
         audioSubscription = null;
         controlSubscription = null;
         protocolSubscription = null;
+        protocolMediaSubscription = null;
         protocolWriteTarget = null;
         controlSubscribeAttempted = false;
         return retired;
@@ -773,10 +864,7 @@ public final class YoBleRecordLink {
             if (!isCurrent(currentGeneration)) {
                 return;
             }
-            Integer requested = CONNECTION.requestMtu();
-            RecordLog.i(TAG, "MTU negotiated: requested="
-                    + (requested != null ? requested : "default")
-                    + " actual=" + mtu);
+            RecordLog.i(TAG, "MTU negotiated: actual=" + mtu);
         }
 
         @Override
@@ -917,6 +1005,42 @@ public final class YoBleRecordLink {
         }
     }
 
+    private final class ProtocolMediaNotifyWatcher implements BleNotificationObserver {
+        private final int currentGeneration;
+
+        private ProtocolMediaNotifyWatcher(int currentGeneration) {
+            this.currentGeneration = currentGeneration;
+        }
+
+        @Override
+        public void onNotificationEnabled(@NonNull BleDeviceId deviceId, @NonNull BleGattTarget target) {
+            RecordLog.i(TAG, "Protocol MEDIA notify enabled: service="
+                    + target.serviceUuid() + " char=" + target.characteristicUuid());
+        }
+
+        @Override
+        public void onCharacteristicChanged(@NonNull BleDeviceId deviceId,
+                                            @NonNull BleGattTarget target,
+                                            @NonNull byte[] value) {
+            if (!isCurrent(currentGeneration) || value.length == 0) {
+                return;
+            }
+            RecordLog.i(TAG, "BLE RX PROTOCOL MEDIA [" + target.characteristicUuid()
+                    + "] len=" + value.length
+                    + " head=" + toHex(value, Math.min(8, value.length)));
+            Listener current = listener;
+            if (current != null) {
+                current.onProtocolMediaBytes(value);
+            }
+        }
+
+        @Override
+        public void onNotificationFailed(@NonNull BleFailure failure) {
+            RecordLog.w(TAG, "Protocol MEDIA notify subscribe failed: "
+                    + failure.errorCode() + ": " + failure.message());
+        }
+    }
+
     private static final class Retired {
         @Nullable
         private final BleDeviceId deviceId;
@@ -930,19 +1054,23 @@ public final class YoBleRecordLink {
         private final BleOperationHandle controlSubscription;
         @Nullable
         private final BleOperationHandle protocolSubscription;
+        @Nullable
+        private final BleOperationHandle protocolMediaSubscription;
 
         private Retired(@Nullable BleDeviceId deviceId,
                         @Nullable BleOperationHandle connection,
                         @Nullable BleOperationHandle videoSubscription,
                         @Nullable BleOperationHandle audioSubscription,
                         @Nullable BleOperationHandle controlSubscription,
-                        @Nullable BleOperationHandle protocolSubscription) {
+                        @Nullable BleOperationHandle protocolSubscription,
+                        @Nullable BleOperationHandle protocolMediaSubscription) {
             this.deviceId = deviceId;
             this.connection = connection;
             this.videoSubscription = videoSubscription;
             this.audioSubscription = audioSubscription;
             this.controlSubscription = controlSubscription;
             this.protocolSubscription = protocolSubscription;
+            this.protocolMediaSubscription = protocolMediaSubscription;
         }
 
         private void cancel(@NonNull YoBleClient client) {
@@ -957,6 +1085,9 @@ public final class YoBleRecordLink {
             }
             if (protocolSubscription != null) {
                 protocolSubscription.cancel();
+            }
+            if (protocolMediaSubscription != null) {
+                protocolMediaSubscription.cancel();
             }
             if (connection != null) {
                 connection.cancel();

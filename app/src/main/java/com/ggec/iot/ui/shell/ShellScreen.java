@@ -14,6 +14,7 @@ import com.ggec.iot.record.ui.AvProtocolDebugActivity;
 import com.ggec.iot.record.ui.RecordDownloadDebugActivity;
 import com.ggec.iot.record.ui.RecordedAudioActivity;
 import com.ggec.iot.record.ui.OtaActivity;
+import com.ggec.iot.record.ui.MtuDebugActivity;
 import com.ggec.iot.record.ui.WifiProvisionActivity;
 import com.ggec.iot.record.ui.RtspPreviewActivity;
 import com.ggec.iot.ui.ai.chat.AiChatActivity;
@@ -230,6 +231,10 @@ final class ShellScreen {
             }
             if (DeviceHomeUiMapper.PAGE_OTA.equals(pageId)) {
                 activity.startActivity(OtaActivity.intent(activity));
+                return;
+            }
+            if (DeviceHomeUiMapper.PAGE_MTU.equals(pageId)) {
+                activity.startActivity(MtuDebugActivity.intent(activity));
                 return;
             }
             if (DeviceHomeUiMapper.PAGE_RECORD_DOWNLOAD.equals(pageId)) {

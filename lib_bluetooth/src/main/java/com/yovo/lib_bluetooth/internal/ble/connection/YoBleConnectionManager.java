@@ -253,7 +253,7 @@ public final class YoBleConnectionManager implements YoReleasable {
         if (!isLinkUp(publishedState(deviceId))) {
             return Result.failure(missing(deviceId));
         }
-        int clamped = Math.max(23, Math.min(517, mtu));
+        int clamped = Math.max(23, Math.min(512, mtu));
         runtime.state(() -> {
             YoBleGattSession session = sessions.get(deviceId);
             if (session != null) {

@@ -398,6 +398,11 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
     }
 
     @Override
+    public void requestMtu(int mtu) {
+        client.requestMtu(mtu);
+    }
+
+    @Override
     public void otaStart() {
         client.otaStart();
     }

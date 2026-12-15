@@ -212,6 +212,10 @@ public interface YoRecordClient {
     default void deleteRecordFile(@NonNull String filename) {
     }
 
+    /** 调试：连接后手动请求 MTU（ATT Exchange MTU）。 */
+    default void requestMtu(int mtu) {
+    }
+
     /** 开始 OTA（OTA CmdStart）。 */
     default void otaStart() {
     }

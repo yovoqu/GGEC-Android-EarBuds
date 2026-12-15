@@ -20,12 +20,15 @@ import com.yovo.lib_bluetooth.model.ble.BleGattTarget;
 import com.yovo.lib_bluetooth.model.ble.BlePhy;
 import com.yovo.lib_bluetooth.model.ble.BlePhyOptions;
 import com.yovo.lib_bluetooth.model.ble.BleWriteType;
+import com.yovo.lib_bluetooth.provider.lib_common.log.YoBtLogger;
 
 /**
  * 基于真实 Android {@link BluetoothGatt} 的 {@link YoBleGattTransport} 实现。
  */
 @SuppressLint("MissingPermission")
 public final class YoBleAndroidGattTransport implements YoBleGattTransport {
+
+    private static final String TAG = "YoBleAndroidGattTransport";
 
     private final BleDeviceId deviceId;
     private final BluetoothGatt gatt;
@@ -83,7 +86,10 @@ public final class YoBleAndroidGattTransport implements YoBleGattTransport {
 
     @Override
     public boolean requestMtu(int mtu) {
-        return gatt.requestMtu(mtu);
+        boolean accepted = gatt.requestMtu(mtu);
+        YoBtLogger.i(TAG, "requestMtu(" + mtu + ") accepted=" + accepted
+                + " device=" + deviceId.value());
+        return accepted;
     }
 
     @Override

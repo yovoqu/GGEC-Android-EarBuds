@@ -84,6 +84,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private static final long AV_STOP_MIN_MS = 2_500L;
     /** 停流后最长等待。 */
     private static final long AV_STOP_DRAIN_MAX_MS = 8_000L;
+    /** READY 之后自动协商一次的 MTU（避开连接初始化阶段，那时协商会被拒回 23）。 */
+    private static final int READY_AUTO_MTU = 512;
 
     private final Context appContext;
     private final YoBleRecordLink link;
@@ -107,6 +109,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private final CopyOnWriteArrayList<RecordSessionObserver> sessionObservers =
             new CopyOnWriteArrayList<>();
     private final BfMediaDemuxer sharedNotifyDemuxer = new BfMediaDemuxer();
+    /** BES 服务的 04000400 音视频流专用 demuxer（与 02000200 控制流互不串流）。 */
+    private final BfMediaDemuxer protocolMediaDemuxer = new BfMediaDemuxer();
     private final Object protocolLock = new Object();
     private final ArrayDeque<BfFrame> protocolQueue = new ArrayDeque<>();
     private boolean protocolInFlight;
@@ -286,6 +290,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
             @Override
             public void onReady() {
                 setState(RecordConnectionState.READY);
+                // READY 之后（订阅/初始化都已完成）自动协商一次 MTU；连接初始化阶段已 requestMtu(null) 关闭。
+                link.requestMtu(READY_AUTO_MTU);
                 if (link.isProtocolLink()) {
                     startProtocolHandshake();
                     return;
@@ -358,6 +364,11 @@ public final class YoRecordClientImpl implements YoRecordClient {
             @Override
             public void onProtocolBytes(@NonNull byte[] payload) {
                 handleProtocolBytes(payload);
+            }
+
+            @Override
+            public void onProtocolMediaBytes(@NonNull byte[] payload) {
+                handleProtocolMediaBytes(payload);
             }
         });
     }
@@ -644,6 +655,15 @@ public final class YoRecordClientImpl implements YoRecordClient {
         pendingDeleteNames.add(filename);
         RecordLog.i(TAG, "deleteRecordFile: 下发 CmdAudioFileDelete " + filename);
         enqueueProtocol(CustomCommandCodec.audioFileDelete(filename));
+    }
+
+    @Override
+    public void requestMtu(int mtu) {
+        if (!isReady()) {
+            return;
+        }
+        RecordLog.i(TAG, "requestMtu: " + mtu);
+        link.requestMtu(mtu);
     }
 
     @Override
@@ -1016,6 +1036,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private void startPendantCapture() {
         synchronized (protocolLock) {
             sharedNotifyDemuxer.reset();
+            protocolMediaDemuxer.reset();
             mediaFrameLogCount = 0;
         }
         File out = PendantRecordStorage.newPcmFile(appContext, deviceCode);
@@ -1156,6 +1177,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
             protocolInFlight = false;
             protocolInFlightFrame = null;
             sharedNotifyDemuxer.reset();
+            protocolMediaDemuxer.reset();
             mediaFrameLogCount = 0;
         }
         deviceInfo = RecordDeviceInfo.empty();
@@ -1212,30 +1234,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
         synchronized (protocolLock) {
             slice = sharedNotifyDemuxer.feed(payload);
         }
-        if (!slice.mediaFrames.isEmpty()) {
-            mediaFrameLogCount += slice.mediaFrames.size();
-            if (mediaFrameLogCount <= 3 || (mediaFrameLogCount % 100) < slice.mediaFrames.size()) {
-                int opus = 0;
-                int jpeg = 0;
-                for (MediaFrame frame : slice.mediaFrames) {
-                    if (frame.type == MediaFrame.TYPE_OPUS) {
-                        opus++;
-                    } else if (frame.type == MediaFrame.TYPE_JPEG) {
-                        jpeg++;
-                    }
-                }
-                MediaFrame first = slice.mediaFrames.get(0);
-                RecordLog.i(TAG, "RX MEDIA frames=" + slice.mediaFrames.size()
-                        + " total=" + mediaFrameLogCount
-                        + " opus=" + opus
-                        + " jpeg=" + jpeg
-                        + " firstType=" + mediaTypeName(first.type)
-                        + " firstFlags=" + PendantMediaProtocol.flagsName(first.flags)
-                        + " firstSeq=" + first.seq
-                        + " firstLen=" + first.payload.length);
-            }
-            pendantMedia.feedFrames(slice.mediaFrames);
-        }
+        consumeMediaFrames(slice.mediaFrames);
         for (byte[] raw : slice.bfFrames) {
             BfDecoded decoded = BfCodec.decode(raw);
             if (!decoded.headOk || !decoded.csOk || !decoded.complete) {
@@ -1263,6 +1262,47 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 drainProtocolQueue();
             }
         }
+    }
+
+    /** BES 04000400 专属音视频流通道：独立 demux 后只消费媒体帧。 */
+    private void handleProtocolMediaBytes(@NonNull byte[] payload) {
+        BfMediaDemuxer.Slice slice;
+        synchronized (protocolLock) {
+            slice = protocolMediaDemuxer.feed(payload);
+        }
+        consumeMediaFrames(slice.mediaFrames);
+        if (!slice.bfFrames.isEmpty()) {
+            RecordLog.w(TAG, "RX PROTOCOL MEDIA 含非媒体 BF 帧=" + slice.bfFrames.size());
+        }
+    }
+
+    /** 媒体帧统一消费：统计日志 + 交给 pendantMedia 解码落盘。 */
+    private void consumeMediaFrames(@NonNull List<MediaFrame> mediaFrames) {
+        if (mediaFrames.isEmpty()) {
+            return;
+        }
+        mediaFrameLogCount += mediaFrames.size();
+        if (mediaFrameLogCount <= 3 || (mediaFrameLogCount % 100) < mediaFrames.size()) {
+            int opus = 0;
+            int jpeg = 0;
+            for (MediaFrame frame : mediaFrames) {
+                if (frame.type == MediaFrame.TYPE_OPUS) {
+                    opus++;
+                } else if (frame.type == MediaFrame.TYPE_JPEG) {
+                    jpeg++;
+                }
+            }
+            MediaFrame first = mediaFrames.get(0);
+            RecordLog.i(TAG, "RX MEDIA frames=" + mediaFrames.size()
+                    + " total=" + mediaFrameLogCount
+                    + " opus=" + opus
+                    + " jpeg=" + jpeg
+                    + " firstType=" + mediaTypeName(first.type)
+                    + " firstFlags=" + PendantMediaProtocol.flagsName(first.flags)
+                    + " firstSeq=" + first.seq
+                    + " firstLen=" + first.payload.length);
+        }
+        pendantMedia.feedFrames(mediaFrames);
     }
 
     /**

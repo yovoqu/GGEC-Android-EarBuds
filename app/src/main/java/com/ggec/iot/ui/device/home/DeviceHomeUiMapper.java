@@ -74,6 +74,7 @@ public final class DeviceHomeUiMapper {
     public static final String PAGE_WIFI_PROVISION = "wifi_provision";
     public static final String PAGE_RECORDED_AUDIO = "recorded_audio";
     public static final String PAGE_OTA = "ota";
+    public static final String PAGE_MTU = "mtu_debug";
     public static final String PAGE_RECORD_DOWNLOAD = "record_download";
 
     /** 首页不再内联任何快捷开关（游戏模式/佩戴检测均已下沉到二级页）。 */
@@ -165,6 +166,10 @@ public final class DeviceHomeUiMapper {
                     // 「更多」下的「OTA」页面卡（设备 WiFi 配网 + OTA 控制）。
                     cards.add(new DeviceHomeUiState.PageCard(PAGE_OTA,
                             R.string.record_ota_title, R.drawable.ic_dev_feature,
+                            DeviceHomeUiState.CardSize.HALF));
+                    // 「更多」下的「MTU 设置」调试页卡。
+                    cards.add(new DeviceHomeUiState.PageCard(PAGE_MTU,
+                            R.string.record_mtu_entry, R.drawable.ic_dev_feature,
                             DeviceHomeUiState.CardSize.HALF));
                 }
             } else if (spec.titleRes() == R.string.device_section_wear && wearSupported) {

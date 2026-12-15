@@ -35,7 +35,7 @@ import java.util.Set;
 public final class RecordNearbyScanner implements YoRecordNearby {
 
     private static final String TAG = "RecordNearbyScanner";
-    public static final String ADVERTISING_NAME_HINT = "bes_bl";
+    public static final String ADVERTISING_NAME_HINT = "bes_ble";
 
     private final YoBleClient client;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
