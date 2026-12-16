@@ -165,6 +165,8 @@ public final class AvMediaGridAdapter extends RecyclerView.Adapter<RecyclerView.
     private final class MediaCell extends LinearLayout {
         final ImageView image;
         final TextView icon;
+        final View scrim;
+        final TextView durationBadge;
         final TextView name;
         final TextView meta;
 
@@ -192,6 +194,27 @@ public final class AvMediaGridAdapter extends RecyclerView.Adapter<RecyclerView.
             icon.setTypeface(null, Typeface.BOLD);
             icon.setTextColor(ContextCompat.getColor(ctx, R.color.record_text_primary));
             thumb.addView(icon);
+
+            // 底部渐变遮罩：让时长从「图片」自然过渡出来（透明 → 深色）。
+            scrim = new View(ctx);
+            FrameLayout.LayoutParams scrimParams = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(32));
+            scrimParams.gravity = Gravity.BOTTOM;
+            scrim.setLayoutParams(scrimParams);
+            scrim.setBackgroundResource(R.drawable.bg_av_thumb_scrim);
+            scrim.setVisibility(View.GONE);
+            thumb.addView(scrim);
+
+            // 音频时长（右下角）。
+            durationBadge = new TextView(ctx);
+            FrameLayout.LayoutParams badgeParams = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            badgeParams.gravity = Gravity.BOTTOM | Gravity.END;
+            badgeParams.setMargins(0, 0, dp(6), dp(5));
+            durationBadge.setLayoutParams(badgeParams);
+            durationBadge.setTextSize(10f);
+            durationBadge.setVisibility(View.GONE);
+            thumb.addView(durationBadge);
             addView(thumb);
 
             name = new TextView(ctx);
@@ -209,10 +232,14 @@ public final class AvMediaGridAdapter extends RecyclerView.Adapter<RecyclerView.
 
         void bind(@NonNull PendantMediaItem item, @NonNull OnMediaClickListener listener) {
             name.setText(item.fileName());
-            meta.setText(context.getString(R.string.record_av_debug_media_meta,
-                    formatSize(item.sizeBytes())));
+            String size = formatSize(item.sizeBytes());
+            String duration = item.isImage() ? "" : pcmDurationText(item.fileName(), item.sizeBytes());
+            meta.setText(context.getString(R.string.record_av_debug_media_meta, size));
 
             if (item.isImage()) {
+                // 图片有画面内容，底部渐变让缩略图与下方文字过渡自然。
+                scrim.setVisibility(View.VISIBLE);
+                durationBadge.setVisibility(View.GONE);
                 Bitmap bmp = decodeThumb(item.absolutePath());
                 if (bmp != null) {
                     image.setImageBitmap(bmp);
@@ -225,10 +252,22 @@ public final class AvMediaGridAdapter extends RecyclerView.Adapter<RecyclerView.
                     icon.setText(R.string.record_av_debug_media_image);
                 }
             } else {
+                // 音频格子底色本身是深色，叠加黑渐变会发闷；时长用浅色胶囊点缀。
+                scrim.setVisibility(View.GONE);
                 image.setImageDrawable(null);
                 image.setVisibility(View.GONE);
                 icon.setVisibility(View.VISIBLE);
                 icon.setText("♪ " + extensionOf(item.fileName()).toUpperCase(Locale.US));
+                if (duration.isEmpty()) {
+                    durationBadge.setVisibility(View.GONE);
+                } else {
+                    durationBadge.setBackgroundResource(R.drawable.bg_av_duration_pill);
+                    durationBadge.setTextColor(ContextCompat.getColor(context,
+                            R.color.record_text_primary));
+                    durationBadge.setPadding(dp(6), dp(1), dp(6), dp(1));
+                    durationBadge.setText(duration);
+                    durationBadge.setVisibility(View.VISIBLE);
+                }
             }
             setOnClickListener(v -> listener.onMediaClick(item));
         }
@@ -270,6 +309,32 @@ public final class AvMediaGridAdapter extends RecyclerView.Adapter<RecyclerView.
             return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
         }
         return String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0));
+    }
+
+    /** PCM 每秒字节数：16 kHz × 2 声道 × 16-bit。 */
+    private static final long PCM_BYTES_PER_SECOND = 16_000L * 2L * 2L;
+
+    /**
+     * PCM 录音时长文本（mm:ss / h:mm:ss）；非 .pcm 返回空串表示不显示。
+     */
+    @NonNull
+    private static String pcmDurationText(@NonNull String fileName, long sizeBytes) {
+        if (!fileName.toLowerCase(Locale.US).endsWith(".pcm") || sizeBytes <= 0L) {
+            return "";
+        }
+        return formatDuration(sizeBytes * 1000L / PCM_BYTES_PER_SECOND);
+    }
+
+    @NonNull
+    private static String formatDuration(long millis) {
+        long totalSec = Math.max(0L, millis) / 1000L;
+        long hours = totalSec / 3600L;
+        long minutes = (totalSec % 3600L) / 60L;
+        long seconds = totalSec % 60L;
+        if (hours > 0L) {
+            return String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds);
+        }
+        return String.format(Locale.US, "%02d:%02d", minutes, seconds);
     }
 
     private int dp(int value) {

@@ -10,6 +10,7 @@ import com.ggec.iot.domain.record.model.PendantMediaItem;
 import com.ggec.iot.domain.record.model.PendantPcmFile;
 import com.ggec.iot.domain.record.model.RecordNearbyDevice;
 import com.ggec.iot.domain.record.model.RecordVideoCodec;
+import com.ggec.iot.domain.record.model.RecordWifiStatus;
 import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordObserver;
 import com.ggec.iot.domain.record.port.RecordScanObserver;
@@ -40,6 +41,10 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
 
     @Nullable
     private RecordObserver observer;
+
+    /** 最近一次 WIFI CmdStatus 上报的设备 ip（供下载卡片显示）。 */
+    @Nullable
+    private volatile String lastWifiIp;
 
     private final RecordConnectionObserver connectionBridge = new RecordConnectionObserver() {
         @Override
@@ -142,7 +147,9 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
                 @NonNull com.yovo.biz_ggec_record.model.RecordWifiStatus status) {
             RecordObserver target = observer;
             if (target != null) {
-                target.onWifiStatusUpdated(RecordMappers.wifiStatus(status));
+                RecordWifiStatus mapped = RecordMappers.wifiStatus(status);
+                lastWifiIp = mapped.ip();
+                target.onWifiStatusUpdated(mapped);
             }
         }
 
@@ -404,6 +411,12 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
     @Override
     public void deleteRecordFile(String filename) {
         client.deleteRecordFile(filename != null ? filename : "");
+    }
+
+    @Override
+    @androidx.annotation.Nullable
+    public String wifiStatusIp() {
+        return lastWifiIp;
     }
 
     @Override

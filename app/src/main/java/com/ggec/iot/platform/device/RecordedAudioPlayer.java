@@ -12,7 +12,7 @@ import androidx.annotation.Nullable;
 import java.util.Locale;
 
 /**
- * 已下载录音的本地播放器（platform）。UI 只传文件路径，不接触 java.io。
+ * 会议录音的本地播放器（platform）。UI 只传文件路径，不接触 java.io。
  *
  * <p>自适应：{@code .pcm} 裸流（16 kHz/双声道/16-bit）用 {@link AndroidPcmPlayback}；
  * 其余（{@code .wav/.mp3/.ogg(opus)/.m4a}）用 {@link MediaPlayer}。</p>

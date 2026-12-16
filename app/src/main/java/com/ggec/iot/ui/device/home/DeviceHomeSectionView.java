@@ -73,7 +73,17 @@ final class DeviceHomeSectionView {
         if (!show) {
             return;
         }
-        header.setText(section.titleRes());
+        // titleRes == 0：不显示标题小字，同时收起它占的高度与外边距。
+        boolean showHeader = section.hasTitle();
+        header.setVisibility(showHeader ? View.VISIBLE : View.GONE);
+        if (showHeader) {
+            header.setText(section.titleRes());
+        }
+        LinearLayout.LayoutParams headerParams = (LinearLayout.LayoutParams) header.getLayoutParams();
+        if (headerParams != null) {
+            headerParams.bottomMargin = showHeader ? theme.dp(DeviceTheme.SPACE_M) : 0;
+            header.setLayoutParams(headerParams);
+        }
 
         List<DeviceCardRow.Item> items = new ArrayList<>(section.cards().size());
         for (DeviceHomeUiState.Card card : section.cards()) {

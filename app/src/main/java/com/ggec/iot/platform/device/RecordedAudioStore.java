@@ -11,11 +11,12 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
 /**
- * 已下载录音的文件存储：目录定位与列举。文件 IO 收敛在 platform 层，UI 只拿 {@link RecordedAudioFile}。
+ * 会议录音的文件存储：目录定位与列举。文件 IO 收敛在 platform 层，UI 只拿 {@link RecordedAudioFile}。
  *
- * <p>放公共 SD 卡 {@code /sdcard/GGECRecord/audio}（已下载录音专用目录），创建失败回落应用外部私有目录。
+ * <p>放公共 SD 卡 {@code /sdcard/GGECRecord/audio}（会议录音专用目录），创建失败回落应用外部私有目录。
  */
 public final class RecordedAudioStore {
 
@@ -42,7 +43,7 @@ public final class RecordedAudioStore {
         return fallback.getAbsolutePath();
     }
 
-    /** 列出下载目录下所有文件，按修改时间新→旧。 */
+    /** 列出下载目录下的 PCM 文件（仅 .pcm），按修改时间新→旧。 */
     @NonNull
     public static List<RecordedAudioFile> listDownloaded(@NonNull Context context) {
         File dir = new File(downloadDirPath(context));
@@ -51,7 +52,7 @@ public final class RecordedAudioStore {
             return new ArrayList<>();
         }
         List<File> sorted = new ArrayList<>(Arrays.asList(all));
-        sorted.removeIf(f -> f == null || !f.isFile());
+        sorted.removeIf(f -> f == null || !f.isFile() || !isPcmName(f.getName()));
         sorted.sort((a, b) -> Long.compare(b.lastModified(), a.lastModified()));
         List<RecordedAudioFile> out = new ArrayList<>(sorted.size());
         for (File f : sorted) {
@@ -59,6 +60,11 @@ public final class RecordedAudioStore {
                     f.lastModified()));
         }
         return out;
+    }
+
+    /** 会议录音列表只展示 PCM 文件。 */
+    private static boolean isPcmName(@NonNull String name) {
+        return name.toLowerCase(Locale.US).endsWith(".pcm");
     }
 
     /** 删除下载目录下所有文件，返回删除数量。 */

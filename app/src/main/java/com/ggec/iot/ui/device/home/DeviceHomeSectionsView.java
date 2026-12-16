@@ -44,11 +44,23 @@ final class DeviceHomeSectionsView {
 
     void render(@NonNull List<DeviceHomeUiState.Section> sections) {
         view.setVisibility(View.VISIBLE);
+        boolean previousVisible = false;
         for (int index = 0; index < slots.size(); index++) {
             DeviceHomeUiState.Section section = index < sections.size()
                     ? sections.get(index)
                     : new DeviceHomeUiState.Section(0, List.of());
-            slots.get(index).bind(section);
+            DeviceHomeSectionView slot = slots.get(index);
+            slot.bind(section);
+            boolean visible = !section.cards().isEmpty();
+            // 无标题版块紧接上一版块，只留半个间距；有标题的版块保留原间距。
+            LinearLayout.LayoutParams params = slotParams(index);
+            if (previousVisible) {
+                params.topMargin = section.hasTitle()
+                        ? theme.dp(DeviceTheme.SPACE_XL)
+                        : theme.dp(DeviceTheme.SPACE_M);
+            }
+            slot.view().setLayoutParams(params);
+            previousVisible = previousVisible || visible;
         }
     }
 

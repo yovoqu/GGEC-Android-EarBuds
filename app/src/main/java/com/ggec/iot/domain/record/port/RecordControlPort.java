@@ -109,6 +109,12 @@ public interface RecordControlPort {
     default void deleteRecordFile(String filename) {
     }
 
+    /** 最近一次 WIFI CmdStatus 上报的设备 ip；未知返回 null。 */
+    @androidx.annotation.Nullable
+    default String wifiStatusIp() {
+        return null;
+    }
+
     /** 调试：连接后手动请求 MTU（ATT Exchange MTU）。 */
     default void requestMtu(int mtu) {
     }
