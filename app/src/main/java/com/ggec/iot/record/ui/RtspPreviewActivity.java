@@ -25,7 +25,7 @@ import androidx.core.view.WindowInsetsCompat;
 import com.ggec.iot.R;
 import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordObserver;
-import com.ggec.iot.record.wiring.RecordGraph;
+import com.ggec.iot.wiring.AppContainer;
 
 /**
  * 独立的 RTSP 预览测试页，与 AI Record 设备完全解耦。
@@ -39,7 +39,6 @@ public final class RtspPreviewActivity extends AppCompatActivity {
     /** 本地联调用的写死测试地址。 */
     private static final String TEST_RTSP_URL = "rtsp://192.168.1.170/microbt265";
 
-    private RecordGraph graph;
     private RecordControlPort control;
     private TextView statusView;
     private TextView videoPlaceholder;
@@ -70,8 +69,12 @@ public final class RtspPreviewActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         setContentView(R.layout.activity_rtsp_preview);
-        graph = new RecordGraph(getApplicationContext());
-        control = graph.control();
+        AppContainer container = AppContainer.from(this);
+        if (container == null) {
+            finish();
+            return;
+        }
+        control = container.device().recordControlPort();
 
         View root = findViewById(android.R.id.content);
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
@@ -213,10 +216,8 @@ public final class RtspPreviewActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         bindSurface(null, 0, 0);
-        if (graph != null) {
+        if (control != null) {
             control.setObserver(null);
-            graph.close();
-            graph = null;
         }
         super.onDestroy();
     }

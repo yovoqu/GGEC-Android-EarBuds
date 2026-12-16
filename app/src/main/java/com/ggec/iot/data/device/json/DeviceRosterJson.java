@@ -1,184 +1,120 @@
 package com.ggec.iot.data.device.json;
 
-import androidx.annotation.Nullable;
+import androidx.annotation.NonNull;
 
 import com.ggec.iot.data.store.DocumentFormatException;
 import com.ggec.iot.data.store.DocumentStore;
-import com.ggec.iot.domain.device.model.BatterySnapshot;
-import com.ggec.iot.domain.device.model.ControlValue;
-import com.ggec.iot.domain.device.model.DeviceFacts;
 import com.ggec.iot.domain.device.model.DeviceId;
 import com.ggec.iot.domain.device.model.DeviceIdentity;
 import com.ggec.iot.domain.device.model.DeviceRecord;
 import com.ggec.iot.domain.device.model.DeviceRoster;
-import com.ggec.iot.domain.device.model.DeviceState;
-import com.ggec.iot.domain.device.model.DeviceStatus;
-import com.ggec.iot.domain.device.model.WearState;
 
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
 /**
- * 台账文档的编解码：持久化模型（{@link RosterDto} 等）与领域模型在这里显式转换，
- * 领域 record 不参与序列化。IO 只经 {@link DocumentStore}。
+ * 静态台账严格版本化 JSON 读写器（version = 2）。
  *
- * <p>版本必须精确匹配：{@code version} 读不出来或不等于 {@link #VERSION} 一律抛
- * {@link DocumentFormatException}，没有迁移分支。读侧只认 {@code id.modelId} /
- * {@code id.address} / {@code classicAddress} / {@code classicName} 这组键，无双读。</p>
- *
- * <p>损坏的文档不静默清空：读到格式错误时把它原样写到 {@code <document>.bad}
- * 再删掉读不出来的原文件，然后把失败上抛，由仓库转成 {@code STORE_FAILED}。</p>
+ * <p>只持久化设备静态身份（{@link DeviceRecord}）与活动设备键；
+ * 严格校验版本号，无旧版迁移分支、无 fallback 参数，损坏或版本不匹配的文档隔离到 {@code .bad}。</p>
  */
 public final class DeviceRosterJson {
 
-    static final int VERSION = 1;
-    private static final String QUARANTINE_SUFFIX = ".bad";
-    private static final char KEY_SEPARATOR = '@';
+    public static final int VERSION = 2;
 
     private final DocumentStore documents;
     private final String document;
 
-    public DeviceRosterJson(DocumentStore documents, String document) {
+    public DeviceRosterJson(@NonNull DocumentStore documents, @NonNull String document) {
         this.documents = Objects.requireNonNull(documents, "documents");
         this.document = Objects.requireNonNull(document, "document");
     }
 
-    /** 缺失 = 没有台账（不是空台账）；损坏 = 抛。 */
+    @NonNull
     public Optional<DeviceRoster> read() {
-        Optional<String> text = documents.read(document);
-        if (text.isEmpty()) {
+        Optional<String> raw = documents.read(document);
+        if (raw.isEmpty()) {
             return Optional.empty();
         }
         try {
-            return Optional.of(decode(text.get()));
-        } catch (DocumentFormatException corrupt) {
-            documents.write(document + QUARANTINE_SUFFIX, text.get());
+            return Optional.of(decode(raw.get()));
+        } catch (DocumentFormatException broken) {
+            documents.write(document + ".bad", raw.get());
             documents.delete(document);
-            throw corrupt;
+            throw broken;
         }
     }
 
-    public void write(DeviceRoster roster) {
+    public void write(@NonNull DeviceRoster roster) {
+        documents.write(document, encode(roster));
+    }
+
+    @NonNull
+    public static String encode(@NonNull DeviceRoster roster) {
         Objects.requireNonNull(roster, "roster");
-        List<DeviceDto> devices = new ArrayList<>(roster.devices().size());
-        for (DeviceRecord record : roster.devices()) {
-            devices.add(encode(record));
+        List<DeviceDto> devices = new ArrayList<>(roster.records().size());
+        for (DeviceRecord record : roster.records()) {
+            devices.add(toDto(record));
         }
-        String active = roster.activeId().map(DeviceId::key).orElse(null);
-        documents.write(document, new RosterDto(VERSION, active, devices).toJson().toString());
+        String activeKey = roster.activeId() != null ? roster.activeId().key() : null;
+        RosterDto dto = new RosterDto(VERSION, activeKey, devices);
+        return dto.toJson().toString();
     }
 
-    private static DeviceRoster decode(String text) {
-        RosterDto dto;
+    @NonNull
+    public static DeviceRoster decode(@NonNull String raw) {
+        Objects.requireNonNull(raw, "raw");
+        JSONObject root;
         try {
-            dto = RosterDto.fromJson(new JSONObject(text));
-        } catch (JSONException malformed) {
-            throw new DocumentFormatException("document", "roster is not a JSON object", malformed);
+            root = new JSONObject(raw);
+        } catch (JSONException e) {
+            throw new DocumentFormatException("root", "invalid JSON: " + e.getMessage());
         }
+        RosterDto dto = RosterDto.fromJson(root);
         if (dto.version() != VERSION) {
             throw new DocumentFormatException("version",
-                    "roster has unsupported version " + dto.version());
+                    "unsupported roster version: " + dto.version() + " (expected " + VERSION + ")");
         }
-        List<DeviceRecord> devices = new ArrayList<>(dto.devices().size());
-        for (DeviceDto device : dto.devices()) {
-            devices.add(decode(device));
+        List<DeviceRecord> records = new ArrayList<>(dto.devices().size());
+        for (DeviceDto deviceDto : dto.devices()) {
+            records.add(toDomain(deviceDto));
         }
-        return new DeviceRoster(devices, active(dto.activeKey()));
+        DeviceId activeId = null;
+        if (dto.activeKey() != null && !dto.activeKey().isEmpty()) {
+            for (DeviceRecord record : records) {
+                if (record.id().key().equals(dto.activeKey())) {
+                    activeId = record.id();
+                    break;
+                }
+            }
+            if (activeId == null) {
+                throw new DocumentFormatException("active", "active device not found in roster: " + dto.activeKey());
+            }
+        }
+        return new DeviceRoster(records, activeId);
     }
 
-    private static DeviceRecord decode(DeviceDto dto) {
-        try {
-            DecodedDevice decoded = decodeDevice(dto);
-            return new DeviceRecord(
-                    new DeviceId(dto.modelId(), dto.address()),
-                    dto.alias(),
-                    new DeviceIdentity(dto.identity().bleName(), dto.identity().classicAddress(),
-                            dto.identity().classicName()),
-                    DeviceStatus.archived(dto.lastSeenMillis()),
-                    decoded.facts(),
-                    new DeviceState(decoded.values()));
-        } catch (IllegalArgumentException invalid) {
-            throw new DocumentFormatException("devices",
-                    "roster contains an invalid device: " + dto.modelId(), invalid);
-        }
-    }
-
-    private static DecodedDevice decodeDevice(DeviceDto dto) {
-        FactsDto stored = dto.facts();
-        BatterySnapshot battery = new BatterySnapshot(stored.batteryLeft(), stored.batteryRight(),
-                stored.batteryCase(), stored.batteryCharging(),
-                stored.batteryDevice(), stored.batteryDeviceCharging());
-        Map<String, ControlValue> values = new LinkedHashMap<>();
-        for (Map.Entry<String, ValueDto> entry : dto.state().values().entrySet()) {
-            values.put(entry.getKey(), toDomain(entry.getValue()));
-        }
-        return new DecodedDevice(new DeviceFacts(battery, stored.firmware(),
-                WearState.valueOf(stored.wearState()), stored.earColor()), values);
-    }
-
-    private static ControlValue toDomain(ValueDto value) {
-        return switch (value) {
-            case ValueDto.Toggle toggle -> new ControlValue.Toggle(toggle.enabled());
-            case ValueDto.Level level -> new ControlValue.Level(level.value());
-            case ValueDto.Choice choice -> new ControlValue.Choice(choice.optionId());
-            case ValueDto.Curve curve -> new ControlValue.Curve("", curve.points());
-        };
-    }
-
-    private static DeviceDto encode(DeviceRecord record) {
-        Map<String, ValueDto> values = new LinkedHashMap<>();
-        for (Map.Entry<String, ControlValue> entry : record.state().values().entrySet()) {
-            values.put(entry.getKey(), fromDomain(entry.getValue()));
-        }
+    private static DeviceDto toDto(DeviceRecord record) {
+        DeviceIdentity id = record.identity();
         return new DeviceDto(
                 record.id().modelId(),
                 record.id().address(),
+                new IdentityDto(id.bleName(), id.classicAddress(), id.classicName()),
                 record.alias(),
-                new IdentityDto(record.identity().bleName(), record.identity().classicAddress(),
-                        record.identity().classicName()),
-                record.status().lastSeenMillis(),
-                new FactsDto(record.facts().battery().left(), record.facts().battery().right(),
-                        record.facts().battery().caseLevel(), record.facts().battery().caseCharging(),
-                        record.facts().battery().deviceLevel(), record.facts().battery().deviceCharging(),
-                        record.facts().firmware(), record.facts().wearState().name(),
-                        record.facts().earColor()),
-                new StateDto(values));
+                record.lastSeenMillis());
     }
 
-    private static ValueDto fromDomain(ControlValue value) {
-        return switch (value) {
-            case ControlValue.Toggle toggle -> new ValueDto.Toggle(toggle.enabled());
-            case ControlValue.Level level -> new ValueDto.Level(level.value());
-            case ControlValue.Choice choice -> new ValueDto.Choice(choice.optionId());
-            case ControlValue.Curve curve -> new ValueDto.Curve(curve.points());
-        };
-    }
-
-    private static Optional<DeviceId> active(@Nullable String key) {
-        if (key == null || key.isEmpty()) {
-            return Optional.empty();
-        }
-        int split = key.lastIndexOf(KEY_SEPARATOR);
-        if (split <= 0 || split == key.length() - 1) {
-            throw new DocumentFormatException("active",
-                    "active device key is broken in the roster");
-        }
-        try {
-            return Optional.of(new DeviceId(key.substring(0, split), key.substring(split + 1)));
-        } catch (IllegalArgumentException invalid) {
-            throw new DocumentFormatException("active",
-                    "active device key is invalid in the roster", invalid);
-        }
-    }
-
-    /** 一次解码里的事实与能力值，避免在 decode 中间态上建两个临时变量。 */
-    private record DecodedDevice(DeviceFacts facts, Map<String, ControlValue> values) {
+    private static DeviceRecord toDomain(DeviceDto dto) {
+        DeviceId id = new DeviceId(dto.modelId(), dto.bleAddress());
+        DeviceIdentity identity = new DeviceIdentity(
+                dto.identity().bleName(),
+                dto.identity().classicAddress(),
+                dto.identity().classicName());
+        return new DeviceRecord(id, identity, dto.alias(), dto.lastSeenMillis());
     }
 }

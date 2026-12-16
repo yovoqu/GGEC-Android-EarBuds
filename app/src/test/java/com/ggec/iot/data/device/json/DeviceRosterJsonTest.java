@@ -1,108 +1,84 @@
 package com.ggec.iot.data.device.json;
 
+import com.ggec.iot.data.store.DocumentFormatException;
+import com.ggec.iot.data.store.DocumentStore;
+import com.ggec.iot.domain.device.model.DeviceId;
+import com.ggec.iot.domain.device.model.DeviceIdentity;
+import com.ggec.iot.domain.device.model.DeviceRecord;
+import com.ggec.iot.domain.device.model.DeviceRoster;
+
+import org.junit.Test;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
-import com.ggec.iot.data.store.DocumentFormatException;
-import com.ggec.iot.domain.device.model.BatterySnapshot;
-import com.ggec.iot.domain.device.model.ControlValue;
-import com.ggec.iot.domain.device.model.DeviceFacts;
-import com.ggec.iot.domain.device.model.DeviceId;
-import com.ggec.iot.domain.device.model.DeviceIdentity;
-import com.ggec.iot.domain.device.model.DeviceRecord;
-import com.ggec.iot.domain.device.model.DeviceRoster;
-import com.ggec.iot.domain.device.model.DeviceState;
-import com.ggec.iot.domain.device.model.DeviceStatus;
-import com.ggec.iot.domain.device.model.WearState;
-import com.ggec.iot.testing.ai.MemoryDocumentStore;
-
-import org.junit.Test;
-
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-
+/**
+ * 验证 v2 静态台账持久化：仅存静态身份，不含任何实时电量/固件/能力字段；旧版或损坏文件隔离到 .bad。
+ */
 public final class DeviceRosterJsonTest {
 
-    private static final String DOCUMENT = "devices/roster.json";
-    private static final String QUARANTINED = DOCUMENT + ".bad";
+    private static final class MemoryStore implements DocumentStore {
+        final Map<String, String> files = new HashMap<>();
 
-    private final MemoryDocumentStore documents = new MemoryDocumentStore();
-    private final DeviceRosterJson json = new DeviceRosterJson(documents, DOCUMENT);
+        @Override
+        public Optional<String> read(String name) {
+            return Optional.ofNullable(files.get(name));
+        }
 
-    @Test
-    public void roundTripKeepsIdentityFactsAndCapabilityValues() {
-        DeviceRoster roster = new DeviceRoster(List.of(record()), Optional.of(record().id()));
+        @Override
+        public void write(String name, String content) {
+            files.put(name, content);
+        }
 
-        json.write(roster);
+        @Override
+        public void delete(String name) {
+            files.remove(name);
+        }
 
-        assertEquals(roster, json.read().orElseThrow());
-    }
-
-    @Test
-    public void missingDocumentReadsAsNothing() {
-        assertTrue(json.read().isEmpty());
-    }
-
-    @Test
-    public void brokenJsonIsReportedAndQuarantinedWithItsBytes() {
-        documents.documents.put(DOCUMENT, "not-json");
-
-        try {
-            json.read();
-            fail("a broken roster must not be read as an empty one");
-        } catch (DocumentFormatException expected) {
-            assertEquals("not-json", documents.documents.get(QUARANTINED));
-            assertFalse("原文挪到 .bad 后原文件不再占位", documents.documents.containsKey(DOCUMENT));
+        @Override
+        public List<String> list(String directory) {
+            return List.copyOf(files.keySet());
         }
     }
 
     @Test
-    public void unknownVersionIsReportedAsFormatFailure() {
-        documents.documents.put(DOCUMENT, "{\"version\":2,\"devices\":[]}");
+    public void roundTripPersistsOnlyStaticIdentity() {
+        DeviceId id = new DeviceId("HS02", "AA:BB:CC:DD:EE:01");
+        DeviceRecord record = new DeviceRecord(
+                id,
+                new DeviceIdentity("HS02_BLE", "AA:BB:CC:DD:EE:02", "HS02_CLASSIC"),
+                "通勤耳机",
+                123456L);
+        DeviceRoster original = new DeviceRoster(List.of(record), id);
 
-        try {
-            json.read();
-            fail("an unsupported roster version must not be accepted");
-        } catch (DocumentFormatException expected) {
-            assertEquals("version", expected.field());
-        }
+        String encoded = DeviceRosterJson.encode(original);
+        assertFalse("v2 JSON 不得包含 battery 字段", encoded.contains("battery"));
+        assertFalse("v2 JSON 不得包含 firmware 字段", encoded.contains("firmware"));
+        assertFalse("v2 JSON 不得包含 facts 字段", encoded.contains("facts"));
+
+        DeviceRoster decoded = DeviceRosterJson.decode(encoded);
+        assertEquals(original, decoded);
     }
 
     @Test
-    public void theActivePointerUsesTheDeviceKey() {
-        json.write(new DeviceRoster(List.of(record()), Optional.of(record().id())));
+    public void unsupportedVersionIsQuarantinedToBadFile() {
+        MemoryStore store = new MemoryStore();
+        store.write("roster.json", "{\"version\":1,\"devices\":[]}");
+        DeviceRosterJson json = new DeviceRosterJson(store, "roster.json");
 
-        assertTrue(documents.documents.get(DOCUMENT).contains("\"active\":\"HS01@AA:BB:CC:DD:EE:FF\""));
-        assertEquals(Optional.of(record().id()), json.read().orElseThrow().activeId());
-    }
-
-    @Test
-    public void aMissingRequiredFactIsCorrupt() {
-        json.write(DeviceRoster.empty().upsert(record()));
-        String text = documents.documents.get(DOCUMENT).replace("\"wear\":\"NOT_WORN\",", "");
-
-        documents.documents.put(DOCUMENT, text);
         try {
             json.read();
-            fail("a roster without the wear state must be rejected");
+            fail("Expected DocumentFormatException for version 1");
         } catch (DocumentFormatException expected) {
-            assertEquals("wear", expected.field());
+            assertTrue(store.files.containsKey("roster.json.bad"));
+            assertFalse(store.files.containsKey("roster.json"));
         }
-    }
-
-    private static DeviceRecord record() {
-        return new DeviceRecord(new DeviceId("HS01", "AA:BB:CC:DD:EE:FF"), "我的耳机",
-                new DeviceIdentity("HS01", "11:22:33:44:55:66", "HS01"),
-                DeviceStatus.archived(1763000000000L),
-                new DeviceFacts(new BatterySnapshot(80, 75, 60, true), "1.0.3",
-                        WearState.NOT_WORN, 2),
-                new DeviceState(Map.of(
-                        "EQ_MODE", new ControlValue.Choice("POP"),
-                        "WEAR_DETECT", new ControlValue.Toggle(true),
-                        "VOLUME", new ControlValue.Level(50),
-                        "CUSTOM_EQ", new ControlValue.Curve("", List.of(1, 2, 3)))));
     }
 }

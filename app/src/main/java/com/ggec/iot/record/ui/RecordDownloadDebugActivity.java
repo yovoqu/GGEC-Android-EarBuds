@@ -20,7 +20,6 @@ import com.ggec.iot.R;
 import com.ggec.iot.domain.record.model.RecordConnectionState;
 import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordObserver;
-import com.ggec.iot.record.wiring.RecordGraph;
 import com.ggec.iot.platform.device.RecordedAudioStore;
 import com.ggec.iot.wiring.AppContainer;
 import com.yohu.youi.api.feedback.YoToast;
@@ -38,8 +37,6 @@ public final class RecordDownloadDebugActivity extends AppCompatActivity {
     public static final String EXTRA_MAC = "extra_mac";
     public static final String EXTRA_NAME = "extra_name";
 
-    @Nullable
-    private RecordGraph graph;
     private RecordControlPort control;
 
     private TextView statusView;
@@ -75,12 +72,11 @@ public final class RecordDownloadDebugActivity extends AppCompatActivity {
         setContentView(R.layout.activity_record_download_debug);
 
         AppContainer container = AppContainer.from(this);
-        if (container != null) {
-            control = container.device().recordControlPort();
-        } else {
-            graph = new RecordGraph(getApplicationContext());
-            control = graph.control();
+        if (container == null) {
+            finish();
+            return;
         }
+        control = container.device().recordControlPort();
 
         View root = findViewById(android.R.id.content);
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
@@ -190,10 +186,6 @@ public final class RecordDownloadDebugActivity extends AppCompatActivity {
     protected void onDestroy() {
         if (control != null) {
             control.setObserver(null);
-        }
-        if (graph != null) {
-            graph.close();
-            graph = null;
         }
         super.onDestroy();
     }

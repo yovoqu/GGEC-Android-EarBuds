@@ -86,15 +86,16 @@ public final class DeviceSettingsScreen {
         });
         ViewCompat.requestApplyInsets(root);
 
-        rows = alignedGroup(group)
-                ? new AlignedSettingsView(activity, theme, listener, group)
-                : new SettingsRowsView(activity, theme, listener);
+        rows = buildSectionView(group, listener);
         content.addView(rows.view(), matchWrap());
     }
 
-    /** 本轮先对齐的二级页：本机设置（FUNCTION）与音效设置（MUSIC）。 */
-    private static boolean alignedGroup(@NonNull DeviceCapabilityGroup group) {
-        return group == DeviceCapabilityGroup.MUSIC || group == DeviceCapabilityGroup.FUNCTION;
+    private SettingsSectionView buildSectionView(@NonNull DeviceCapabilityGroup group,
+                                                 @NonNull Listener listener) {
+        if (group == DeviceCapabilityGroup.MUSIC || group == DeviceCapabilityGroup.FUNCTION) {
+            return new AlignedSettingsView(activity, theme, listener, group);
+        }
+        return new SettingsRowsView(activity, theme, listener);
     }
 
     @NonNull

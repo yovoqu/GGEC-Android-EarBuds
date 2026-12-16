@@ -251,7 +251,7 @@ public final class WyRecordAdapter implements RecordPort {
     @NonNull
     private static RecordFailure toRecordFailure(@NonNull WyControl.Failure failure) {
         return switch (failure) {
-            case DISCONNECTED, CLASSIC_NOT_CONNECTED -> RecordFailure.NOT_CONNECTED;
+            case DISCONNECTED, NOT_READY, CLASSIC_NOT_CONNECTED -> RecordFailure.NOT_CONNECTED;
             case TIMEOUT -> RecordFailure.TIMEOUT;
             case REJECTED -> RecordFailure.REJECTED;
             case UNSUPPORTED_CAPABILITY -> RecordFailure.UNSUPPORTED;

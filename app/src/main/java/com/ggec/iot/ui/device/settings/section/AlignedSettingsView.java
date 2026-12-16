@@ -127,11 +127,12 @@ public final class AlignedSettingsView implements SettingsSectionView {
 
     private void renderFunction(@NonNull DeviceSettingsUiState state) {
         addToggleSection(state, R.string.device_settings_section_functions,
-                List.of(DeviceCapabilityIds.GAME_MODE, DeviceCapabilityIds.FALL_ALERT,
-                        DeviceCapabilityIds.BEGINNER_MODE, DeviceCapabilityIds.INTERPRET));
-        addLeftovers(state, List.of(DeviceCapabilityIds.GAME_MODE,
-                DeviceCapabilityIds.FALL_ALERT, DeviceCapabilityIds.BEGINNER_MODE,
-                DeviceCapabilityIds.INTERPRET));
+                List.of(DeviceCapabilityIds.DUAL_CONNECTION, DeviceCapabilityIds.GAME_MODE,
+                        DeviceCapabilityIds.FALL_ALERT, DeviceCapabilityIds.BEGINNER_MODE,
+                        DeviceCapabilityIds.INTERPRET));
+        addLeftovers(state, List.of(DeviceCapabilityIds.DUAL_CONNECTION,
+                DeviceCapabilityIds.GAME_MODE, DeviceCapabilityIds.FALL_ALERT,
+                DeviceCapabilityIds.BEGINNER_MODE, DeviceCapabilityIds.INTERPRET));
     }
 
     // ---- 选择型：YoList 单选模式 ----
@@ -396,6 +397,8 @@ public final class AlignedSettingsView implements SettingsSectionView {
     @Nullable
     private String subtitleFor(@NonNull String capabilityId) {
         return switch (capabilityId) {
+            case DeviceCapabilityIds.DUAL_CONNECTION ->
+                    activity.getString(R.string.device_settings_subtitle_dual_connection);
             case DeviceCapabilityIds.GAME_MODE ->
                     activity.getString(R.string.device_settings_subtitle_game_mode);
             case DeviceCapabilityIds.FALL_ALERT ->

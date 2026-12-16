@@ -58,6 +58,9 @@ public interface SettingsInteractionListener {
 
     void onConnectPairedDevice(@NonNull String address);
 
+    default void onRefreshPairedDevices() {
+    }
+
     void onDisconnectPairedDevice(@NonNull String address);
 
     void onSetPriorityPairedDevice(@NonNull String address);

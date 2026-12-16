@@ -3,56 +3,49 @@ package com.ggec.iot.domain.device.model;
 import java.util.Objects;
 
 /**
- * 台账里的一台设备。
+ * 台账中一台设备的静态身份资产（持久化真源）。
  *
- * <p>身份、别名、状态来源、设备事实、能力值放在一条记录里：这是"这台设备是谁 + 最后/现在怎样"
- * 的唯一载体。实时与档案的差别只体现在 {@link DeviceStatus#origin()}，不用两套类型。</p>
+ * <p>严格只包含静态身份与元信息（设备 ID、双模名称/地址、用户别名、最近活跃时间）。
+ * 电量、固件、佩戴、能力值等会话实时状态属于 {@link DeviceLiveState}，严禁出现在本记录中。</p>
  */
-public record DeviceRecord(DeviceId id,
-                           String alias,
-                           DeviceIdentity identity,
-                           DeviceStatus status,
-                           DeviceFacts facts,
-                           DeviceState state) {
+public record DeviceRecord(
+        DeviceId id,
+        DeviceIdentity identity,
+        String alias,
+        long lastSeenMillis) {
 
     public DeviceRecord {
         Objects.requireNonNull(id, "id");
-        alias = Objects.requireNonNull(alias, "alias").trim();
         Objects.requireNonNull(identity, "identity");
-        Objects.requireNonNull(status, "status");
-        Objects.requireNonNull(facts, "facts");
-        Objects.requireNonNull(state, "state");
-    }
-
-    /** 展示名：用户别名优先，其次设备名称，最后型号。 */
-    public String displayName() {
-        if (!alias.isEmpty()) {
-            return alias;
+        alias = Objects.requireNonNull(alias, "alias");
+        if (lastSeenMillis < 0L) {
+            throw new IllegalArgumentException("lastSeenMillis must not be negative");
         }
-        if (!identity.bleName().isEmpty()) {
-            return identity.bleName();
-        }
-        if (!identity.classicName().isEmpty()) {
-            return identity.classicName();
-        }
-        return id.modelId();
     }
 
-    public boolean live() {
-        return status.live();
+    public static DeviceRecord create(DeviceTarget target, long nowMillis) {
+        Objects.requireNonNull(target, "target");
+        return new DeviceRecord(target.id(), target.identity(), "", nowMillis);
     }
 
-    public DeviceRecord archived(long lastSeenMillis) {
-        return new DeviceRecord(id, alias, identity,
-                DeviceStatus.archived(lastSeenMillis), facts, state);
+    public DeviceRecord withIdentity(DeviceIdentity nextIdentity, long nowMillis) {
+        Objects.requireNonNull(nextIdentity, "nextIdentity");
+        DeviceIdentity merged = new DeviceIdentity(
+                !nextIdentity.bleName().isEmpty() ? nextIdentity.bleName() : identity.bleName(),
+                !nextIdentity.classicAddress().isEmpty() ? nextIdentity.classicAddress() : identity.classicAddress(),
+                !nextIdentity.classicName().isEmpty() ? nextIdentity.classicName() : identity.classicName());
+        return new DeviceRecord(id, merged, alias, nowMillis);
     }
 
-    public DeviceRecord live(ConnectionState connection, long nowMillis) {
-        return new DeviceRecord(id, alias, identity,
-                new DeviceStatus(RecordOrigin.LIVE, connection, nowMillis), facts, state);
+    public DeviceRecord withAlias(String nextAlias) {
+        return new DeviceRecord(id, identity, Objects.requireNonNull(nextAlias, "nextAlias").trim(), lastSeenMillis);
     }
 
-    public DeviceRecord renamed(String nextAlias) {
-        return new DeviceRecord(id, nextAlias, identity, status, facts, state);
+    public DeviceRecord withLastSeen(long nowMillis) {
+        return new DeviceRecord(id, identity, alias, nowMillis);
+    }
+
+    public DeviceTarget toTarget() {
+        return new DeviceTarget(id, identity);
     }
 }

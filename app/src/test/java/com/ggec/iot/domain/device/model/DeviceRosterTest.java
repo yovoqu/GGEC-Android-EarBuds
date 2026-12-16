@@ -1,73 +1,54 @@
 package com.ggec.iot.domain.device.model;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
-
 import org.junit.Test;
 
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 public final class DeviceRosterTest {
 
     private static DeviceRecord record(String address, long lastSeen, String alias) {
-        return new DeviceRecord(new DeviceId("HS01", address), alias,
-                new DeviceIdentity("HS01", "11:22:33:44:55:66", "HS01"),
-                DeviceStatus.archived(lastSeen), DeviceFacts.unknown(), new DeviceState(Map.of()));
+        return new DeviceRecord(
+                new DeviceId("HS02", address),
+                new DeviceIdentity("HS02_BLE", address, "HS02_CLASSIC"),
+                alias,
+                lastSeen);
     }
 
     @Test
-    public void upsertReplacesSameIdentityAndKeepsOrder() {
+    public void upsertReplacesByIdAndPreservesOrder() {
         DeviceRoster roster = DeviceRoster.empty()
-                .upsert(record("AA:00:00:00:00:01", 100L, ""))
-                .upsert(record("AA:00:00:00:00:02", 200L, ""))
-                .upsert(record("aa:00:00:00:00:01", 300L, "别名"));
+                .upsert(record("AA:00:00:00:00:01", 100L, ""), true)
+                .upsert(record("AA:00:00:00:00:02", 200L, ""), false)
+                .upsert(record("AA:00:00:00:00:01", 300L, "主力机"), true);
 
-        assertEquals(2, roster.devices().size());
-        DeviceRecord replaced = roster.find(new DeviceId("HS01", "AA:00:00:00:00:01"))
-                .orElseThrow();
-        assertEquals("别名", replaced.alias());
-        assertEquals(300L, replaced.status().lastSeenMillis());
-        assertEquals("AA:00:00:00:00:02", roster.devices().get(1).id().address());
+        assertEquals(2, roster.records().size());
+        DeviceRecord replaced = roster.records().get(0);
+        assertEquals(300L, replaced.lastSeenMillis());
+        assertEquals("主力机", replaced.alias());
+        assertEquals("AA:00:00:00:00:02", roster.records().get(1).id().address());
+        assertEquals(replaced.id(), roster.activeId());
     }
 
     @Test
-    public void sortedPutsActiveFirstThenLastSeenDescending() {
-        DeviceRecord older = record("AA:00:00:00:00:01", 100L, "");
-        DeviceRecord newer = record("AA:00:00:00:00:02", 200L, "");
-        DeviceRoster roster = new DeviceRoster(List.of(older, newer),
-                Optional.of(older.id()));
-
-        List<DeviceRecord> sorted = roster.sorted();
-
-        assertEquals(older.id(), sorted.get(0).id());
-        assertEquals(newer.id(), sorted.get(1).id());
-    }
-
-    @Test
-    public void withoutRemovesRecordAndActivePointer() {
+    public void removeActiveClearsOrAdvancesActiveId() {
         DeviceRecord only = record("AA:00:00:00:00:01", 100L, "");
-        DeviceRoster roster = new DeviceRoster(List.of(only), Optional.of(only.id()));
+        DeviceRoster roster = new DeviceRoster(List.of(only), only.id());
 
-        DeviceRoster next = roster.without(only.id());
-
-        assertTrue(next.devices().isEmpty());
-        assertFalse(next.activeId().isPresent());
+        DeviceRoster next = roster.remove(only.id());
+        assertTrue(next.records().isEmpty());
+        assertNull(next.activeId());
     }
 
     @Test
-    public void displayNameFallsBackToBleNameThenModel() {
-        assertEquals("HS01", record("AA:00:00:00:00:01", 1L, "").displayName());
-        DeviceRecord alias = record("AA:00:00:00:00:01", 1L, "我的耳机");
-        assertEquals("我的耳机", alias.displayName());
-    }
+    public void renameUpdatesAliasOnly() {
+        DeviceRecord rec = record("AA:00:00:00:00:01", 100L, "");
+        DeviceRoster roster = new DeviceRoster(List.of(rec), rec.id())
+                .rename(rec.id(), "我的耳机");
 
-    @Test
-    public void factsKnowsWhetherAnythingWasReported() {
-        assertFalse(DeviceFacts.unknown().known());
-        assertTrue(new DeviceFacts(new BatterySnapshot(80, -1, -1, false), "",
-                WearState.UNKNOWN, DeviceSnapshot.UNKNOWN_EAR_COLOR).known());
+        assertEquals("我的耳机", roster.find(rec.id()).orElseThrow().alias());
     }
 }

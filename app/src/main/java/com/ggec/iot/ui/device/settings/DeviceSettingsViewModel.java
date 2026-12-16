@@ -12,16 +12,18 @@ import com.ggec.iot.domain.device.model.DeviceAction;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
 import com.ggec.iot.domain.device.model.DeviceFailure;
 import com.ggec.iot.domain.device.model.DeviceId;
+import com.ggec.iot.domain.device.model.DeviceInfoSnapshot;
 import com.ggec.iot.domain.device.model.DeviceProfileView;
 import com.ggec.iot.domain.device.model.DeviceSnapshot;
 import com.ggec.iot.domain.device.model.DeviceWriteResult;
 import com.ggec.iot.domain.device.model.RecordFileView;
+import com.ggec.iot.domain.device.model.RefreshScope;
 import com.ggec.iot.domain.device.port.DeviceCapabilityCatalog;
 import com.ggec.iot.domain.device.port.Subscription;
 import com.ggec.iot.domain.device.usecase.ForgetDevice;
-import com.ggec.iot.domain.device.usecase.ObserveDevice;
-import com.ggec.iot.domain.device.usecase.ObserveDeviceRoster;
+import com.ggec.iot.domain.device.usecase.ObserveActiveDevice;
 import com.ggec.iot.domain.device.usecase.RunDeviceAction;
+import com.ggec.iot.domain.device.usecase.SyncDeviceInfo;
 import com.ggec.iot.domain.device.usecase.WriteDeviceControl;
 import com.ggec.iot.ui.device.DeviceCapabilityIds;
 import com.ggec.iot.ui.device.WriteState;
@@ -50,11 +52,11 @@ public final class DeviceSettingsViewModel extends ViewModel implements Settings
 
     private final DeviceCapabilityGroup group;
     private final DeviceCapabilityCatalog catalog;
-    private final ObserveDevice observeDevice;
+    private final ObserveActiveDevice observeActive;
     private final WriteDeviceControl writeControl;
     private final RunDeviceAction runAction;
+    private final SyncDeviceInfo syncDeviceInfo;
     private final ForgetDevice forgetDevice;
-    private final ObserveDeviceRoster observeRoster;
     private final DeviceSettingsUiMapper mapper;
 
     private final MutableLiveData<DeviceSettingsUiState> uiState = new MutableLiveData<>();
@@ -62,33 +64,30 @@ public final class DeviceSettingsViewModel extends ViewModel implements Settings
 
     /** 本次连接内的写入槽，按能力 id 索引。 */
     private final Map<String, DeviceSettingsUiState.WriteSlot> writes = new LinkedHashMap<>();
-    /**
-     * 单调写入序号：每次 {@link #write} 生成一次，随 onStarted/onWriteResult 闭包传递，
-     * 用于把回调精确归属到“这一次写入”，避免同一能力同值的旧回调误确认/误回退新写入。
-     */
     private final AtomicLong writeSeq = new AtomicLong();
-    /** 每个能力当前在途写入的序号（键存在且在途才认领回调）。 */
     private final Map<String, Long> activeSeq = new LinkedHashMap<>();
 
+    @Nullable
+    private DeviceInfoSnapshot activeInfo;
     private DeviceSnapshot snapshot = DeviceSnapshot.idle();
     private Subscription subscription;
     private boolean listDataRequested;
 
     public DeviceSettingsViewModel(@NonNull DeviceCapabilityGroup group,
                                    @NonNull DeviceCapabilityCatalog catalog,
-                                   @NonNull ObserveDevice observeDevice,
+                                   @NonNull ObserveActiveDevice observeActive,
                                    @NonNull WriteDeviceControl writeControl,
                                    @NonNull RunDeviceAction runAction,
+                                   @NonNull SyncDeviceInfo syncDeviceInfo,
                                    @NonNull ForgetDevice forgetDevice,
-                                   @NonNull ObserveDeviceRoster observeRoster,
                                    @NonNull DeviceSettingsUiMapper mapper) {
         this.group = Objects.requireNonNull(group, "group");
         this.catalog = Objects.requireNonNull(catalog, "catalog");
-        this.observeDevice = Objects.requireNonNull(observeDevice, "observeDevice");
+        this.observeActive = Objects.requireNonNull(observeActive, "observeActive");
         this.writeControl = Objects.requireNonNull(writeControl, "writeControl");
         this.runAction = Objects.requireNonNull(runAction, "runAction");
+        this.syncDeviceInfo = Objects.requireNonNull(syncDeviceInfo, "syncDeviceInfo");
         this.forgetDevice = Objects.requireNonNull(forgetDevice, "forgetDevice");
-        this.observeRoster = Objects.requireNonNull(observeRoster, "observeRoster");
         this.mapper = Objects.requireNonNull(mapper, "mapper");
     }
 
@@ -112,9 +111,7 @@ public final class DeviceSettingsViewModel extends ViewModel implements Settings
         if (subscription != null) {
             return;
         }
-        snapshot = observeDevice.current();
-        subscription = observeDevice.execute(this::onSnapshot);
-        publish();
+        subscription = observeActive.execute(this::onDeviceInfo);
     }
 
     /** 控件写入：只看连接是否可写，值域与协议全部在域层。 */
@@ -276,6 +273,11 @@ public final class DeviceSettingsViewModel extends ViewModel implements Settings
     }
 
     @Override
+    public void onRefreshPairedDevices() {
+        run(new DeviceAction.ReadPairedDevices());
+    }
+
+    @Override
     public void onForgetActive() {
         forgetActive();
     }
@@ -307,16 +309,13 @@ public final class DeviceSettingsViewModel extends ViewModel implements Settings
             events.postValue(new DeviceSettingsEvent.RosterMissing());
             return;
         }
-        if (!forgetDevice.execute(id)) {
-            events.postValue(new DeviceSettingsEvent.RosterMissing());
-            return;
-        }
+        forgetDevice.execute(id);
         events.postValue(new DeviceSettingsEvent.Closed());
     }
 
     @Nullable
-    private DeviceId activeId() {
-        return observeRoster.current().activeId().orElse(null);
+    private synchronized DeviceId activeId() {
+        return activeInfo != null ? activeInfo.id() : null;
     }
 
     private boolean isWritable() {
@@ -393,13 +392,18 @@ public final class DeviceSettingsViewModel extends ViewModel implements Settings
         return snapshot;
     }
 
-    private void onSnapshot(DeviceSnapshot next) {
+    private void onDeviceInfo(@NonNull Optional<DeviceInfoSnapshot> maybeNext) {
+        DeviceInfoSnapshot nextInfo = maybeNext.orElse(null);
+        DeviceSnapshot next = nextInfo != null ? nextInfo.toDeviceSnapshot() : DeviceSnapshot.idle();
         synchronized (this) {
+            boolean switched = activeInfo != null && nextInfo != null
+                    && !activeInfo.id().equals(nextInfo.id());
+            activeInfo = nextInfo;
             snapshot = next;
-            if (next.connection() != ConnectionState.READY) {
-                // 写入事实属于当前连接：连接不在就绪态时，旧槽不得在新设备上复活。
+            if (next.connection() != ConnectionState.READY || switched) {
                 writes.clear();
                 activeSeq.clear();
+                listDataRequested = false;
             }
         }
         publish();
@@ -415,29 +419,29 @@ public final class DeviceSettingsViewModel extends ViewModel implements Settings
     }
 
     /**
-     * 列表类组件的数据不在能力状态里：进页（连接就绪后）主动读一次，
-     * 之后随设备事件更新快照。每次连接只读一次。
+     * 列表类组件进页按需刷新：经 {@link SyncDeviceInfo} 交由该设备对应的策略执行。
      */
     private void requestListData(@NonNull Optional<DeviceProfileView> profile,
                                  @NonNull DeviceSnapshot current) {
-        if (profile.isEmpty() || current.connection() != ConnectionState.READY) {
-            listDataRequested = false;
-            return;
+        synchronized (this) {
+            if (profile.isEmpty() || current.connection() != ConnectionState.READY) {
+                listDataRequested = false;
+                return;
+            }
+            if (listDataRequested) {
+                return;
+            }
+            listDataRequested = true;
         }
-        if (listDataRequested) {
-            return;
-        }
-        listDataRequested = true;
         switch (group) {
             case DUAL_CONNECTION -> {
                 if (profile.get().supports(DeviceCapabilityIds.DUAL_CONNECTION_DEVICES)) {
-                    runAction.execute(new DeviceAction.ReadPairedDevices(),
-                            this::onActionResult);
+                    syncDeviceInfo.execute(RefreshScope.DUAL_CONNECTION);
                 }
             }
             case RECORD -> {
                 if (profile.get().supports(DeviceCapabilityIds.RECORD_LIST)) {
-                    runAction.execute(new DeviceAction.ReadRecordList(), this::onActionResult);
+                    syncDeviceInfo.execute(RefreshScope.RECORD_LIST);
                 }
             }
             case MUSIC, CONTROL, FUNCTION, ABOUT -> {

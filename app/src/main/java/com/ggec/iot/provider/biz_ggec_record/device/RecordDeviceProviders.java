@@ -4,9 +4,7 @@ import android.content.Context;
 
 import androidx.annotation.NonNull;
 
-import com.ggec.iot.domain.device.port.DeviceCapabilityCatalog;
-import com.ggec.iot.domain.device.port.DeviceLinkPort;
-import com.ggec.iot.domain.device.port.RecordPort;
+import com.ggec.iot.domain.device.port.DeviceDriverPort;
 import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordScanPort;
 import com.ggec.iot.provider.biz_ggec_record.RecordPortAdapter;
@@ -17,22 +15,21 @@ import com.yovo.biz_ggec_record.api.RecordRuntime;
 import java.util.Objects;
 
 /**
- * 一次 {@link YoRecordSdk} 实例的生命周期持有者。
- * 扫描与（未来）会话共用同一运行时；装配根只拿本类，不接触 SDK 类型。
+ * 进程内唯一的 {@link YoRecordSdk} 实例持有者。
+ * 统一对外提供 {@link DeviceDriverPort} 以及供 {@code record/ui/*} 复用的
+ * {@link RecordControlPort} / {@link RecordScanPort}，彻底消除双 SDK 实例。
  */
 public final class RecordDeviceProviders {
 
     private final RecordRuntime runtime;
-    private final RecordDeviceLinkAdapter link;
-    private final RecordCapabilityCatalogAdapter catalog;
-    private final RecordAvRecordPort record;
+    private final RecordDeviceDriver driver;
     private final RecordPortAdapter portAdapter;
 
     private RecordDeviceProviders(@NonNull RecordRuntime runtime) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
-        this.link = new RecordDeviceLinkAdapter(runtime);
-        this.catalog = new RecordCapabilityCatalogAdapter();
-        this.record = new RecordAvRecordPort();
+        RecordCapabilityCatalogAdapter catalog = new RecordCapabilityCatalogAdapter();
+        RecordAvRecordPort record = new RecordAvRecordPort();
+        this.driver = new RecordDeviceDriver(runtime, catalog, record);
         this.portAdapter = new RecordPortAdapter(runtime);
     }
 
@@ -42,18 +39,8 @@ public final class RecordDeviceProviders {
     }
 
     @NonNull
-    public DeviceLinkPort deviceLink() {
-        return link;
-    }
-
-    @NonNull
-    public DeviceCapabilityCatalog deviceCatalog() {
-        return catalog;
-    }
-
-    @NonNull
-    public RecordPort recordPort() {
-        return record;
+    public DeviceDriverPort driver() {
+        return driver;
     }
 
     @NonNull
@@ -67,6 +54,7 @@ public final class RecordDeviceProviders {
     }
 
     public void close() {
-        link.close();
+        driver.close();
+        runtime.close();
     }
 }

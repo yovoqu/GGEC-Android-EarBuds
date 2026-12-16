@@ -89,7 +89,7 @@ public final class WyValueMapper {
             case PERMISSION_DENIED -> DeviceFailure.PERMISSION_DENIED;
             case SCAN_FAILED -> DeviceFailure.SCAN_FAILED;
             case TIMEOUT -> DeviceFailure.TIMEOUT;
-            case DISCONNECTED -> DeviceFailure.INTERNAL_ERROR;
+            case DISCONNECTED, NOT_READY -> DeviceFailure.NOT_READY;
             case REJECTED -> DeviceFailure.REJECTED;
             case UNSUPPORTED_CAPABILITY -> DeviceFailure.UNSUPPORTED_CAPABILITY;
             case DEVICE_ERROR -> DeviceFailure.DEVICE_ERROR;

@@ -24,7 +24,6 @@ import com.ggec.iot.domain.record.model.RecordConnectionState;
 import com.ggec.iot.domain.record.model.RecordWifiStatus;
 import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordObserver;
-import com.ggec.iot.record.wiring.RecordGraph;
 import com.ggec.iot.ui.common.WifiSsidScanner;
 import com.ggec.iot.wiring.AppContainer;
 import com.yohu.youi.api.feedback.YoToast;
@@ -44,8 +43,6 @@ public final class WifiProvisionActivity extends AppCompatActivity {
     public static final String EXTRA_MAC = "extra_mac";
     public static final String EXTRA_NAME = "extra_name";
 
-    @Nullable
-    private RecordGraph graph;
     private RecordControlPort control;
 
     private TextView linkStatusView;
@@ -89,12 +86,11 @@ public final class WifiProvisionActivity extends AppCompatActivity {
         setContentView(R.layout.activity_wifi_provision);
 
         AppContainer container = AppContainer.from(this);
-        if (container != null) {
-            control = container.device().recordControlPort();
-        } else {
-            graph = new RecordGraph(getApplicationContext());
-            control = graph.control();
+        if (container == null) {
+            finish();
+            return;
         }
+        control = container.device().recordControlPort();
 
         View root = findViewById(android.R.id.content);
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
@@ -215,10 +211,6 @@ public final class WifiProvisionActivity extends AppCompatActivity {
     protected void onDestroy() {
         if (control != null) {
             control.setObserver(null);
-        }
-        if (graph != null) {
-            graph.close();
-            graph = null;
         }
         super.onDestroy();
     }

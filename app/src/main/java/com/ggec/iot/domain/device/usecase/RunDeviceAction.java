@@ -1,22 +1,27 @@
 package com.ggec.iot.domain.device.usecase;
 
+import androidx.annotation.NonNull;
+
+import com.ggec.iot.domain.device.center.DeviceManagementCenter;
 import com.ggec.iot.domain.device.model.DeviceAction;
 import com.ggec.iot.domain.device.model.DeviceWriteResult;
-import com.ggec.iot.domain.device.port.DeviceLinkPort;
 
 import java.util.Objects;
 import java.util.function.Consumer;
 
-/** 执行一个类型化设备动作（找耳机、重启、录音、双连接等）。 */
+/**
+ * 对当前活跃设备执行类型化动作（找耳机、重命名、双连接操作、重启/重置等）。
+ */
 public final class RunDeviceAction {
 
-    private final DeviceLinkPort port;
+    private final DeviceManagementCenter center;
 
-    public RunDeviceAction(DeviceLinkPort port) {
-        this.port = Objects.requireNonNull(port, "port");
+    public RunDeviceAction(@NonNull DeviceManagementCenter center) {
+        this.center = Objects.requireNonNull(center, "center");
     }
 
-    public void execute(DeviceAction action, Consumer<DeviceWriteResult> callback) {
-        port.perform(Objects.requireNonNull(action, "action"), callback);
+    public void execute(@NonNull DeviceAction action,
+                        @NonNull Consumer<DeviceWriteResult> callback) {
+        center.performAction(action, callback);
     }
 }

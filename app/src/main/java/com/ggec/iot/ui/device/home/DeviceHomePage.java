@@ -47,6 +47,21 @@ public final class DeviceHomePage {
         void onQuickToggle(@NonNull String capabilityId, boolean enabled);
 
         void onCheckAppUpdate();
+
+        default void onRefreshPairedDevices() {
+        }
+
+        default void onConnectPairedDevice(@NonNull String address) {
+        }
+
+        default void onDisconnectPairedDevice(@NonNull String address) {
+        }
+
+        default void onSetPriorityPairedDevice(@NonNull String address) {
+        }
+
+        default void onForgetPairedDevice(@NonNull String address) {
+        }
     }
 
     private final AppCompatActivity activity;
@@ -59,6 +74,7 @@ public final class DeviceHomePage {
     private AppHeaderButton addButton;
     private final NestedScrollView scroll;
     private final LinearLayout contentColumn;
+    private final DeviceHomeDualConnectionView dualConnectionView;
     private final DeviceHomeSectionsView sections;
     private final View contentFooter;
     private final LinearLayout emptyBox;
@@ -94,6 +110,7 @@ public final class DeviceHomePage {
         host.addView(scroll, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
+        dualConnectionView = new DeviceHomeDualConnectionView(activity, theme, listener);
         sections = new DeviceHomeSectionsView(activity, theme, listener);
         contentFooter = DeviceHomeFooterView.create(activity, theme, components,
                 listener::onCheckAppUpdate);
@@ -147,6 +164,7 @@ public final class DeviceHomePage {
         if (!hasContent) {
             emptyAmbient.setTitle(state.emptyTitleRes());
             emptyAmbient.playEntranceOnce();
+            dualConnectionView.dispose();
             sections.dispose();
             return;
         }
@@ -154,6 +172,7 @@ public final class DeviceHomePage {
     }
 
     public void destroy() {
+        dualConnectionView.dispose();
         sections.dispose();
         components.close();
     }
@@ -191,6 +210,11 @@ public final class DeviceHomePage {
         contentColumn.removeAllViews();
         contentColumn.addView(DeviceHeroSectionView.create(activity, theme, state),
                 DeviceLayouts.pageInset(theme, DeviceTheme.SPACE_S, 0f));
+        dualConnectionView.render(state.dualConnection());
+        if (state.dualConnection().isPresent()) {
+            contentColumn.addView(dualConnectionView.view(),
+                    DeviceLayouts.verticalOnly(theme, DeviceTheme.SPACE_L, 0f));
+        }
         sections.render(state.sections());
         contentColumn.addView(sections.view(),
                 DeviceLayouts.verticalOnly(theme, 0f, DeviceTheme.SPACE_L));

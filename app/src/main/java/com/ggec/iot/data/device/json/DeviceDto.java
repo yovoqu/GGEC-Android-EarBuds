@@ -7,65 +7,53 @@ import com.ggec.iot.data.store.DocumentFormatException;
 
 import org.json.JSONObject;
 
+import java.util.Objects;
+
 /**
- * 台账里一条设备的持久化记录。
- *
- * <p>键名单点：{@code id.modelId} + {@code id.address} 是唯一身份键，读侧只认这一组，
- * 没有第二套字段名可读（旧实现会退回去读 {@code id.bleAddress}，那是双读，已删除）。</p>
+ * 持久化 DTO：单台设备的静态身份资产（严禁包含电量、固件或能力实时值）。
  */
 record DeviceDto(
         String modelId,
-        String address,
-        String alias,
+        String bleAddress,
         IdentityDto identity,
-        long lastSeenMillis,
-        FactsDto facts,
-        StateDto state) {
+        String alias,
+        long lastSeenMillis) {
 
-    @NonNull
-    JSONObject toJson() {
-        JSONObject id = new JSONObject();
-        JsonValues.put(id, "modelId", modelId);
-        JsonValues.put(id, "address", address);
-
-        JSONObject json = new JSONObject();
-        JsonValues.put(json, "id", id);
-        JsonValues.put(json, "alias", alias);
-        JsonValues.put(json, "identity", identity.toJson());
-        JsonValues.put(json, "lastSeen", lastSeenMillis);
-        JsonValues.put(json, "facts", facts.toJson());
-        JsonValues.put(json, "state", state.toJson());
-        return json;
+    DeviceDto {
+        Objects.requireNonNull(modelId, "modelId");
+        Objects.requireNonNull(bleAddress, "bleAddress");
+        Objects.requireNonNull(identity, "identity");
+        Objects.requireNonNull(alias, "alias");
     }
 
     @NonNull
-    static DeviceDto fromJson(@NonNull JSONObject json, @NonNull String path) {
-        JSONObject id = json.optJSONObject("id");
-        if (id == null) {
-            throw new DocumentFormatException(path + ".id", "device id is missing in the roster");
+    JSONObject toJson() {
+        JSONObject root = new JSONObject();
+        JsonValues.put(root, "modelId", modelId);
+        JsonValues.put(root, "bleAddress", bleAddress);
+        JsonValues.put(root, "identity", identity.toJson());
+        JsonValues.put(root, "alias", alias);
+        JsonValues.put(root, "lastSeenMillis", lastSeenMillis);
+        return root;
+    }
+
+    @NonNull
+    static DeviceDto fromJson(@NonNull JSONObject root, @NonNull String path) {
+        String modelId = JsonValues.requiredString(root, "modelId");
+        String bleAddress = JsonValues.requiredString(root, "bleAddress");
+        if (modelId.isBlank() || bleAddress.isBlank()) {
+            throw new DocumentFormatException(path, "modelId and bleAddress must not be blank");
         }
-        JSONObject identity = json.optJSONObject("identity");
-        if (identity == null) {
-            throw new DocumentFormatException(path + ".identity",
-                    "device identity is missing in the roster");
+        JSONObject identityObj = root.optJSONObject("identity");
+        if (identityObj == null) {
+            throw new DocumentFormatException(path + ".identity", "identity is missing");
         }
-        JSONObject facts = json.optJSONObject("facts");
-        if (facts == null) {
-            throw new DocumentFormatException(path + ".facts",
-                    "device facts are missing in the roster");
+        IdentityDto identity = IdentityDto.fromJson(identityObj);
+        String alias = JsonValues.requiredString(root, "alias");
+        long lastSeenMillis = JsonValues.requiredLong(root, "lastSeenMillis");
+        if (lastSeenMillis < 0L) {
+            throw new DocumentFormatException(path + ".lastSeenMillis", "lastSeenMillis must not be negative");
         }
-        JSONObject state = json.optJSONObject("state");
-        if (state == null) {
-            throw new DocumentFormatException(path + ".state",
-                    "device state is missing in the roster");
-        }
-        return new DeviceDto(
-                JsonValues.requiredString(id, "modelId"),
-                JsonValues.requiredString(id, "address"),
-                JsonValues.requiredString(json, "alias"),
-                IdentityDto.fromJson(identity),
-                JsonValues.requiredLong(json, "lastSeen"),
-                FactsDto.fromJson(facts, path + ".facts"),
-                StateDto.fromJson(state, path));
+        return new DeviceDto(modelId, bleAddress, identity, alias, lastSeenMillis);
     }
 }

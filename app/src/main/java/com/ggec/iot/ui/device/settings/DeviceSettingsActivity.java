@@ -175,6 +175,11 @@ public final class DeviceSettingsActivity extends AppCompatActivity {
         }
 
         @Override
+        public void onRefreshPairedDevices() {
+            viewModel.onRefreshPairedDevices();
+        }
+
+        @Override
         public void onConnectPairedDevice(@NonNull String address) {
             viewModel.onConnectPairedDevice(address);
         }

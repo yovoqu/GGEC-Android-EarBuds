@@ -93,9 +93,9 @@ public final class DeviceRosterRepositoryImpl implements DeviceRosterRepository 
                 return;
             }
             current = next;
-            for (Consumer<DeviceRoster> listener : listeners) {
-                listener.accept(next);
-            }
+        }
+        for (Consumer<DeviceRoster> listener : listeners) {
+            listener.accept(next);
         }
         scheduleFlush(next);
     }

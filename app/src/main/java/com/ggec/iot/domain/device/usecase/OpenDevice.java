@@ -1,35 +1,27 @@
 package com.ggec.iot.domain.device.usecase;
 
+import androidx.annotation.NonNull;
+
+import com.ggec.iot.domain.device.center.DeviceManagementCenter;
 import com.ggec.iot.domain.device.model.ConnectSettlement;
-import com.ggec.iot.domain.device.model.DeviceFailure;
 import com.ggec.iot.domain.device.model.DeviceTarget;
-import com.ggec.iot.domain.device.session.DeviceSession;
 
 import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
- * 打开一台设备：缺经典地址就明确失败，否则交给会话。
- *
- * <p>"缺经典地址"是双模链路的前置条件缺失，属于产品分支，不在这里吞掉也不假装成功。
- * 「已是同一台就绪设备」的判定不在这里重复一遍——会话是会话状态的唯一持有者，
- * 它会把这种重复意图直接结算成就绪且不重连。</p>
+ * 打开并连接一台设备（自动切走旧设备、纳入台账并触发首次设备信息拉取策略）。
  */
 public final class OpenDevice {
 
-    private final DeviceSession session;
+    private final DeviceManagementCenter center;
 
-    public OpenDevice(DeviceSession session) {
-        this.session = Objects.requireNonNull(session, "session");
+    public OpenDevice(@NonNull DeviceManagementCenter center) {
+        this.center = Objects.requireNonNull(center, "center");
     }
 
-    public void execute(DeviceTarget target, Consumer<ConnectSettlement> onSettled) {
-        Objects.requireNonNull(target, "target");
-        Objects.requireNonNull(onSettled, "onSettled");
-        if (!target.identity().hasClassicAddress()) {
-            onSettled.accept(new ConnectSettlement.Failed(DeviceFailure.INCOMPLETE_IDENTITY));
-            return;
-        }
-        session.open(target, onSettled);
+    public void execute(@NonNull DeviceTarget target,
+                        @NonNull Consumer<ConnectSettlement> onSettled) {
+        center.open(target, onSettled);
     }
 }

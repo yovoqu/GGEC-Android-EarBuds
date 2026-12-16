@@ -18,6 +18,10 @@ public record DeviceState(Map<String, ControlValue> values) {
         values = Map.copyOf(values);
     }
 
+    public static DeviceState empty() {
+        return new DeviceState(Map.of());
+    }
+
     /** 没有该能力 id，或该能力本轮没有上报值，都返回空。 */
     public Optional<ControlValue> value(String capabilityId) {
         return Optional.ofNullable(values.get(Objects.requireNonNull(capabilityId, "capabilityId")));

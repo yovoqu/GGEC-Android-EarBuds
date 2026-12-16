@@ -33,7 +33,6 @@ import com.ggec.iot.domain.record.model.RecordConnectionState;
 import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordObserver;
 import com.ggec.iot.platform.device.AndroidPcmPlayback;
-import com.ggec.iot.record.wiring.RecordGraph;
 import com.ggec.iot.wiring.AppContainer;
 import com.google.android.material.button.MaterialButton;
 import com.yohu.youi.api.feedback.YoToast;
@@ -57,8 +56,6 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
     private static final byte RAW_PAYLOAD_FILL = (byte) '1';
     private static final int REQ_WRITE_STORAGE = 4101;
 
-    @Nullable
-    private RecordGraph graph;
     private RecordControlPort control;
     private TextView statusView;
     private TextView logView;
@@ -93,12 +90,11 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
         setContentView(R.layout.activity_av_protocol_debug);
 
         AppContainer container = AppContainer.from(this);
-        if (container != null) {
-            control = container.device().recordControlPort();
-        } else {
-            graph = new RecordGraph(getApplicationContext());
-            control = graph.control();
+        if (container == null) {
+            finish();
+            return;
         }
+        control = container.device().recordControlPort();
         pcmPlayback = new AndroidPcmPlayback(this);
 
         View root = findViewById(android.R.id.content);
@@ -233,10 +229,6 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
         }
         if (control != null) {
             control.setObserver(null);
-        }
-        if (graph != null) {
-            graph.close();
-            graph = null;
         }
         super.onDestroy();
     }

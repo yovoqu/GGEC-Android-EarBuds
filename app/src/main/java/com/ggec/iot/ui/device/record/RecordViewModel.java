@@ -7,6 +7,7 @@ import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModel;
 
 import com.ggec.iot.domain.device.model.ConnectionState;
+import com.ggec.iot.domain.device.model.DeviceInfoSnapshot;
 import com.ggec.iot.domain.device.model.DeviceSnapshot;
 import com.ggec.iot.domain.device.model.PlaybackOutput;
 import com.ggec.iot.domain.device.model.RecordMode;
@@ -23,7 +24,7 @@ import com.ggec.iot.domain.device.record.RecordEvent;
 import com.ggec.iot.domain.device.record.RecordFailure;
 import com.ggec.iot.domain.device.record.RecordMachine;
 import com.ggec.iot.domain.device.record.RecordState;
-import com.ggec.iot.domain.device.usecase.ObserveDevice;
+import com.ggec.iot.domain.device.usecase.ObserveActiveDevice;
 import com.ggec.iot.ui.device.DeviceCapabilityIds;
 import com.yovo.lib_common.event.OneShotLiveData;
 
@@ -63,7 +64,7 @@ public final class RecordViewModel extends ViewModel {
     private static final long PLAYBACK_TICK_MS = 500L;
 
     private final RecordPort recordPort;
-    private final ObserveDevice observeDevice;
+    private final ObserveActiveDevice observeActive;
     private final PcmPlaybackPort playbackPort;
     private final Ticker ticker;
     private final LongSupplier clock;
@@ -104,29 +105,30 @@ public final class RecordViewModel extends ViewModel {
     };
 
     public RecordViewModel(@NonNull RecordPort recordPort,
-                           @NonNull ObserveDevice observeDevice,
+                           @NonNull ObserveActiveDevice observeActive,
                            @NonNull PcmPlaybackPort playbackPort,
                            @NonNull Ticker ticker,
                            @NonNull LongSupplier clock) {
-        this(recordPort, observeDevice, playbackPort, ticker, clock, null);
+        this(recordPort, observeActive, playbackPort, ticker, clock, null);
     }
 
     public RecordViewModel(@NonNull RecordPort recordPort,
-                           @NonNull ObserveDevice observeDevice,
+                           @NonNull ObserveActiveDevice observeActive,
                            @NonNull PcmPlaybackPort playbackPort,
                            @NonNull Ticker ticker,
                            @NonNull LongSupplier clock,
                            @Nullable DeviceCapabilityCatalog catalog) {
         this.recordPort = Objects.requireNonNull(recordPort, "recordPort");
-        this.observeDevice = Objects.requireNonNull(observeDevice, "observeDevice");
+        this.observeActive = Objects.requireNonNull(observeActive, "observeActive");
         this.playbackPort = Objects.requireNonNull(playbackPort, "playbackPort");
         this.ticker = Objects.requireNonNull(ticker, "ticker");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.catalog = catalog;
         this.uiState = new MutableLiveData<>(mapper.map(state));
 
-        this.deviceSubscription = observeDevice.execute(this::onDeviceSnapshot);
-        onDeviceSnapshot(observeDevice.current());
+        this.deviceSubscription = observeActive.execute(maybeInfo ->
+                onDeviceSnapshot(maybeInfo.map(DeviceInfoSnapshot::toDeviceSnapshot)
+                        .orElseGet(DeviceSnapshot::idle)));
         dispatch(new RecordEvent.LocalFilesReloadRequested());
     }
 

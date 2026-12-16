@@ -21,7 +21,7 @@ import com.ggec.iot.ui.ai.chat.AiChatPage;
 import com.ggec.iot.ui.ai.chat.AiChatViewModel;
 import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.device.DeviceFailureText;
-import com.ggec.iot.ui.device.roster.DeviceRosterEvent;
+import com.ggec.iot.ui.device.home.DeviceHomeEvent;
 import com.ggec.iot.ui.device.home.DeviceHomePage;
 import com.ggec.iot.ui.device.home.DeviceHomeUiMapper;
 import com.ggec.iot.ui.device.home.DeviceHomeViewModel;
@@ -152,19 +152,19 @@ final class ShellScreen {
         };
     }
 
-    private void onRosterEvent(@NonNull DeviceRosterEvent event) {
+    private void onRosterEvent(@NonNull DeviceHomeEvent event) {
         switch (event) {
-            case DeviceRosterEvent.OpenFailed failed ->
+            case DeviceHomeEvent.OpenFailed failed ->
                     YoToast.showWarning(activity,
                             activity.getString(DeviceFailureText.message(failed.failure())));
-            case DeviceRosterEvent.OpenSucceeded ignored -> {
+            case DeviceHomeEvent.OpenSucceeded ignored -> {
                 // 连接成功后停在设备页：能力入口随台账刷新出现，不替用户跳进某个能力页。
             }
-            case DeviceRosterEvent.StoreFailed ignored ->
+            case DeviceHomeEvent.StoreFailed ignored ->
                     YoToast.showWarning(activity, activity.getString(R.string.device_error_store));
-            case DeviceRosterEvent.DeviceMissing ignored ->
+            case DeviceHomeEvent.DeviceMissing ignored ->
                     YoToast.showWarning(activity, activity.getString(R.string.device_error_not_found));
-            case DeviceRosterEvent.WriteFailed failed ->
+            case DeviceHomeEvent.WriteFailed failed ->
                     YoToast.showWarning(activity,
                             activity.getString(DeviceFailureText.message(failed.failure())));
         }
@@ -248,6 +248,31 @@ final class ShellScreen {
         public void onCheckAppUpdate() {
             // 设备首页底部的「检查更新」入口：交回外壳监听，由宿主驱动更新会话。
             listener.onCheckAppUpdate();
+        }
+
+        @Override
+        public void onRefreshPairedDevices() {
+            home.refreshPairedDevices();
+        }
+
+        @Override
+        public void onConnectPairedDevice(@NonNull String address) {
+            home.connectPairedDevice(address);
+        }
+
+        @Override
+        public void onDisconnectPairedDevice(@NonNull String address) {
+            home.disconnectPairedDevice(address);
+        }
+
+        @Override
+        public void onSetPriorityPairedDevice(@NonNull String address) {
+            home.setPriorityPairedDevice(address);
+        }
+
+        @Override
+        public void onForgetPairedDevice(@NonNull String address) {
+            home.forgetPairedDevice(address);
         }
 
     }

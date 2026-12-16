@@ -1,6 +1,7 @@
 package com.ggec.iot.ui.device.home;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 
 import com.ggec.iot.R;
@@ -14,10 +15,12 @@ import com.ggec.iot.domain.device.model.DeviceEntry;
 import com.ggec.iot.domain.device.model.DeviceExtras;
 import com.ggec.iot.domain.device.model.DeviceFormFactor;
 import com.ggec.iot.domain.device.model.DeviceId;
+import com.ggec.iot.domain.device.model.DeviceInfoSnapshot;
 import com.ggec.iot.domain.device.model.DeviceProfileView;
-import com.ggec.iot.domain.device.model.DeviceRecord;
-import com.ggec.iot.domain.device.model.DeviceRoster;
+import com.ggec.iot.domain.device.model.DeviceRosterView;
 import com.ggec.iot.domain.device.model.DeviceState;
+import com.ggec.iot.domain.device.model.DualConnectionView;
+import com.ggec.iot.domain.device.model.PairedDeviceView;
 import com.ggec.iot.domain.device.port.DeviceCapabilityCatalog;
 import com.ggec.iot.ui.device.DeviceCapabilityIds;
 import com.ggec.iot.ui.device.DeviceFormats;
@@ -25,6 +28,7 @@ import com.ggec.iot.ui.device.DeviceGroupLabels;
 import com.ggec.iot.ui.device.TogglePresentation;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,8 +51,6 @@ public final class DeviceHomeUiMapper {
     }
 
     private static final List<Spec> SPECS = List.of(
-            new Spec(R.string.device_section_connection,
-                    List.of(DeviceCapabilityGroup.DUAL_CONNECTION), List.of()),
             new Spec(R.string.device_section_sound,
                     List.of(DeviceCapabilityGroup.MUSIC), List.of()),
             new Spec(R.string.device_section_interaction,
@@ -86,14 +88,16 @@ public final class DeviceHomeUiMapper {
     }
 
     @NonNull
-    public DeviceHomeUiState map(@NonNull DeviceRoster roster,
-                                 @NonNull List<DeviceEntry> entries,
-                                 @NonNull Map<String, DeviceHomeUiState.WriteSlot> writes) {
-        Objects.requireNonNull(writes, "writes");
-        DeviceRecord active = liveActive(roster);
-        List<DeviceHomeUiState.Choice> choices = new ArrayList<>(roster.devices().size());
-        for (DeviceRecord record : roster.sorted()) {
-            choices.add(choice(record, roster.activeId()));
+    public DeviceHomeUiState map(@NonNull DeviceRosterView roster,
+                                 @NonNull List<DeviceEntry> entries) {
+        Objects.requireNonNull(roster, "roster");
+        Objects.requireNonNull(entries, "entries");
+        DeviceInfoSnapshot active = liveActive(roster);
+        List<DeviceInfoSnapshot> sorted = new ArrayList<>(roster.devices());
+        sorted.sort(Comparator.comparingLong(DeviceInfoSnapshot::lastSeenMillis).reversed());
+        List<DeviceHomeUiState.Choice> choices = new ArrayList<>(sorted.size());
+        for (DeviceInfoSnapshot device : sorted) {
+            choices.add(choice(device, roster.activeId()));
         }
         if (active == null) {
             boolean known = !choices.isEmpty();
@@ -114,7 +118,8 @@ public final class DeviceHomeUiMapper {
         Optional<DeviceProfileView> profile = catalog.model(active.id().modelId());
         boolean findEarSupported = profile.map(p -> p.supports(DeviceCapabilityIds.FIND_EAR))
                 .orElse(false);
-        boolean wearSupported = profile.map(p -> p.supports(DeviceCapabilityIds.WEAR_DETECT))
+        boolean wearSupported = profile.map(p -> p.supports(DeviceCapabilityIds.WEAR_DETECT)
+                        || p.supports(DeviceCapabilityIds.HALL_DETECTION))
                 .orElse(false);
         boolean aiSupported = profile.map(p -> p.supports(DeviceCapabilityIds.AI_CHAT))
                 .orElse(false);
@@ -126,7 +131,7 @@ public final class DeviceHomeUiMapper {
                 .orElse(false);
         Map<String, DeviceHomeUiState.ToggleCard> toggleById = new LinkedHashMap<>();
         for (DeviceHomeUiState.ToggleCard toggle : profile
-                .map(view -> quickToggles(view, active.state(), writes, active.status().ready()))
+                .map(view -> quickToggles(view, active.state(), Map.of(), active.isLive()))
                 .orElseGet(List::of)) {
             toggleById.put(toggle.capabilityId(), toggle);
         }
@@ -195,7 +200,7 @@ public final class DeviceHomeUiMapper {
             sections.add(new DeviceHomeUiState.Section(spec.titleRes(), reflow(cards)));
         }
 
-        BatterySnapshot battery = active.status().ready()
+        BatterySnapshot battery = active.isLive()
                 ? active.facts().battery()
                 : BatterySnapshot.unknown();
         DeviceFormFactor formFactor = profile.map(DeviceProfileView::formFactor)
@@ -204,14 +209,37 @@ public final class DeviceHomeUiMapper {
         DeviceHomeUiState.HeroVisual heroVisual = DeviceHeroVisuals.resolve(
                 formFactor, active.id().modelId());
 
-        int temperatureStatus = active.status().ready()
+        int temperatureStatus = active.isLive()
                 ? active.facts().temperatureStatus()
                 : DeviceExtras.UNKNOWN_INT;
 
-        return new DeviceHomeUiState(nameOf(active), subtitle(active), choices, sections,
-                battery, batterySlots, heroVisual, temperatureStatus,
-                statusText(active), active.status().ready(),
+        Optional<DeviceHomeUiState.DualConnectionPanel> dualPanel = buildDualPanel(
+                profile, active.isLive(), active.dualConnection());
+
+        return new DeviceHomeUiState(active.displayName(), subtitle(active), choices, sections,
+                dualPanel, battery, batterySlots, heroVisual, temperatureStatus,
+                statusText(active), active.isLive(),
                 R.string.device_home_empty_title, R.string.device_home_empty_body);
+    }
+
+    @NonNull
+    private static Optional<DeviceHomeUiState.DualConnectionPanel> buildDualPanel(
+            @NonNull Optional<DeviceProfileView> profile,
+            boolean ready,
+            @NonNull Optional<DualConnectionView> dualConnection) {
+        boolean supported = profile.map(p -> p.supports(DeviceCapabilityIds.DUAL_CONNECTION_DEVICES))
+                .orElse(false);
+        if (!supported) {
+            return Optional.empty();
+        }
+        if (dualConnection.isEmpty()) {
+            return Optional.of(new DeviceHomeUiState.DualConnectionPanel(
+                    false, true, "", List.of(), ready));
+        }
+        DualConnectionView dual = dualConnection.get();
+        List<PairedDeviceView> sorted = DeviceHomeDualConnectionView.sortDevices(dual.devices());
+        return Optional.of(new DeviceHomeUiState.DualConnectionPanel(
+                true, dual.dualEnabled(), dual.priorityAddress(), sorted, ready));
     }
 
     @NonNull
@@ -323,19 +351,14 @@ public final class DeviceHomeUiMapper {
                 ? Optional.of(toggle.enabled()) : Optional.empty());
     }
 
-    @NonNull
-    private static DeviceRecord liveActive(@NonNull DeviceRoster roster) {
-        Optional<DeviceId> activeId = roster.activeId();
-        if (activeId.isEmpty()) {
-            return null;
-        }
-        DeviceRecord record = roster.find(activeId.get()).orElse(null);
-        return record != null && record.live() ? record : null;
+    @Nullable
+    private static DeviceInfoSnapshot liveActive(@NonNull DeviceRosterView roster) {
+        return roster.active().filter(DeviceInfoSnapshot::isLive).orElse(null);
     }
 
     @StringRes
-    private static int statusText(@NonNull DeviceRecord record) {
-        ConnectionState connection = record.status().connection();
+    private static int statusText(@NonNull DeviceInfoSnapshot device) {
+        ConnectionState connection = device.connection();
         return switch (connection) {
             case READY -> R.string.device_state_ready;
             case CONNECTING -> R.string.device_state_connecting;
@@ -345,31 +368,21 @@ public final class DeviceHomeUiMapper {
     }
 
     @NonNull
-    private static String nameOf(@NonNull DeviceRecord record) {
-        String classic = record.identity().classicName();
-        if (!classic.isEmpty()) {
-            return classic;
-        }
-        String ble = record.identity().bleName();
-        return ble.isEmpty() ? record.displayName() : ble;
+    private String subtitle(@NonNull DeviceInfoSnapshot device) {
+        return device.id().displayAddress() + DeviceFormats.META_SEPARATOR
+                + modelName(device.id().modelId());
     }
 
     @NonNull
-    private String subtitle(@NonNull DeviceRecord record) {
-        return record.id().displayAddress() + DeviceFormats.META_SEPARATOR
-                + modelName(record.id().modelId());
-    }
-
-    @NonNull
-    private DeviceHomeUiState.Choice choice(@NonNull DeviceRecord record,
-                                            @NonNull Optional<DeviceId> activeId) {
-        boolean selected = activeId.map(id -> id.equals(record.id())).orElse(false);
+    private DeviceHomeUiState.Choice choice(@NonNull DeviceInfoSnapshot device,
+                                            @Nullable DeviceId activeId) {
+        boolean selected = device.id().equals(activeId);
         return new DeviceHomeUiState.Choice(
-                record.id().key(),
-                nameOf(record),
-                record.id().displayAddress(),
-                modelName(record.id().modelId()),
-                selected && record.live());
+                device.id().key(),
+                device.displayName(),
+                device.id().displayAddress(),
+                modelName(device.id().modelId()),
+                selected && device.isLive());
     }
 
     @NonNull

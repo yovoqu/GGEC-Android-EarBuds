@@ -1,31 +1,39 @@
 package com.ggec.iot.domain.device.model;
 
+import androidx.annotation.Nullable;
+
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
 /**
- * 设备台账：用户管理过的设备 + 当前活动设备指针。
- *
- * <p>不可变；所有变更返回新台账。身份去重只认 {@link DeviceId}，排序规则单点在
- * {@link #sorted()}：活动设备置顶，其余按最后有事实的时间降序，同时间按 key 字典序稳定。</p>
+ * 静态设备台账（纯身份列表 + 当前选中设备 ID），作为持久化仓库的唯一领域模型。
  */
-public record DeviceRoster(List<DeviceRecord> devices, Optional<DeviceId> activeId) {
+public record DeviceRoster(
+        List<DeviceRecord> records,
+        @Nullable DeviceId activeId) {
 
     public DeviceRoster {
-        devices = List.copyOf(Objects.requireNonNull(devices, "devices"));
-        Objects.requireNonNull(activeId, "activeId");
+        records = List.copyOf(Objects.requireNonNull(records, "records"));
+        if (activeId != null && records.stream().noneMatch(r -> r.id().equals(activeId))) {
+            throw new IllegalArgumentException("activeId must exist in records: " + activeId);
+        }
     }
 
     public static DeviceRoster empty() {
-        return new DeviceRoster(List.of(), Optional.empty());
+        return new DeviceRoster(List.of(), null);
+    }
+
+    public boolean isEmpty() {
+        return records.isEmpty();
     }
 
     public Optional<DeviceRecord> find(DeviceId id) {
-        Objects.requireNonNull(id, "id");
-        for (DeviceRecord record : devices) {
+        if (id == null) {
+            return Optional.empty();
+        }
+        for (DeviceRecord record : records) {
             if (record.id().equals(id)) {
                 return Optional.of(record);
             }
@@ -33,16 +41,15 @@ public record DeviceRoster(List<DeviceRecord> devices, Optional<DeviceId> active
         return Optional.empty();
     }
 
-    public Optional<DeviceRecord> activeRecord() {
-        return activeId.flatMap(this::find);
+    public Optional<DeviceRecord> active() {
+        return find(activeId);
     }
 
-    /** 同身份覆盖，其余保序；新设备追加在末尾。 */
-    public DeviceRoster upsert(DeviceRecord record) {
+    public DeviceRoster upsert(DeviceRecord record, boolean makeActive) {
         Objects.requireNonNull(record, "record");
-        List<DeviceRecord> next = new ArrayList<>(devices.size() + 1);
+        List<DeviceRecord> next = new ArrayList<>(records.size() + 1);
         boolean replaced = false;
-        for (DeviceRecord existing : devices) {
+        for (DeviceRecord existing : records) {
             if (existing.id().equals(record.id())) {
                 next.add(record);
                 replaced = true;
@@ -53,39 +60,48 @@ public record DeviceRoster(List<DeviceRecord> devices, Optional<DeviceId> active
         if (!replaced) {
             next.add(record);
         }
-        return new DeviceRoster(next, activeId);
-    }
-
-    /** 删除设备，并从活动指针摘除（不自动改选下一台：选择权在用户）。 */
-    public DeviceRoster without(DeviceId id) {
-        Objects.requireNonNull(id, "id");
-        List<DeviceRecord> next = new ArrayList<>(devices.size());
-        for (DeviceRecord record : devices) {
-            if (!record.id().equals(id)) {
-                next.add(record);
-            }
-        }
-        Optional<DeviceId> nextActive = activeId.filter(id::equals).isPresent()
-                ? Optional.empty() : activeId;
+        DeviceId nextActive = makeActive ? record.id() : activeId;
         return new DeviceRoster(next, nextActive);
     }
 
-    public DeviceRoster withActive(Optional<DeviceId> id) {
+    public DeviceRoster remove(DeviceId id) {
         Objects.requireNonNull(id, "id");
-        return new DeviceRoster(devices, id);
+        List<DeviceRecord> next = new ArrayList<>(records.size());
+        for (DeviceRecord existing : records) {
+            if (!existing.id().equals(id)) {
+                next.add(existing);
+            }
+        }
+        DeviceId nextActive;
+        if (!id.equals(activeId)) {
+            nextActive = activeId;
+        } else {
+            nextActive = next.isEmpty() ? null : next.get(0).id();
+        }
+        return new DeviceRoster(next, nextActive);
     }
 
-    public List<DeviceRecord> sorted() {
-        List<DeviceRecord> copy = new ArrayList<>(devices);
-        Optional<DeviceId> active = activeId;
-        copy.sort(Comparator
-                .comparing((DeviceRecord record) -> !isActive(record, active))
-                .thenComparingLong(record -> -record.status().lastSeenMillis())
-                .thenComparing(record -> record.id().key()));
-        return List.copyOf(copy);
+    public DeviceRoster rename(DeviceId id, String alias) {
+        Objects.requireNonNull(id, "id");
+        Objects.requireNonNull(alias, "alias");
+        List<DeviceRecord> next = new ArrayList<>(records.size());
+        for (DeviceRecord existing : records) {
+            if (existing.id().equals(id)) {
+                next.add(existing.withAlias(alias));
+            } else {
+                next.add(existing);
+            }
+        }
+        return new DeviceRoster(next, activeId);
     }
 
-    private static boolean isActive(DeviceRecord record, Optional<DeviceId> active) {
-        return active.map(id -> id.equals(record.id())).orElse(false);
+    public DeviceRoster selectActive(@Nullable DeviceId id) {
+        if (id == null) {
+            return new DeviceRoster(records, null);
+        }
+        if (find(id).isEmpty()) {
+            return this;
+        }
+        return new DeviceRoster(records, id);
     }
 }

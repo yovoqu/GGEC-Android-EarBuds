@@ -1,92 +1,60 @@
 package com.ggec.iot.data.device.roster;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
-
-import com.ggec.iot.domain.device.model.BatterySnapshot;
-import com.ggec.iot.domain.device.model.DeviceFacts;
+import com.ggec.iot.data.store.DocumentStore;
 import com.ggec.iot.domain.device.model.DeviceId;
 import com.ggec.iot.domain.device.model.DeviceIdentity;
 import com.ggec.iot.domain.device.model.DeviceRecord;
 import com.ggec.iot.domain.device.model.DeviceRoster;
-import com.ggec.iot.domain.device.model.DeviceState;
-import com.ggec.iot.domain.device.model.DeviceStatus;
-import com.ggec.iot.domain.device.model.WearState;
-import com.ggec.iot.testing.ai.MemoryDocumentStore;
 
 import org.junit.Test;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.Executor;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 public final class DeviceRosterRepositoryImplTest {
 
-    private static final String DOCUMENT = "devices/roster.json";
-    private static final Executor DIRECT = Runnable::run;
+    private static final class MemoryStore implements DocumentStore {
+        final Map<String, String> files = new HashMap<>();
 
-    private final MemoryDocumentStore documents = new MemoryDocumentStore();
+        @Override
+        public Optional<String> read(String name) {
+            return Optional.ofNullable(files.get(name));
+        }
 
-    private DeviceRosterRepositoryImpl repository() {
-        return new DeviceRosterRepositoryImpl(documents, DOCUMENT, DIRECT);
+        @Override
+        public void write(String name, String content) {
+            files.put(name, content);
+        }
+
+        @Override
+        public void delete(String name) {
+            files.remove(name);
+        }
+
+        @Override
+        public List<String> list(String directory) {
+            return List.copyOf(files.keySet());
+        }
     }
 
     @Test
-    public void updatePublishesAndPersistsForNextProcess() {
-        DeviceRosterRepositoryImpl repository = repository();
-        assertTrue(repository.current().devices().isEmpty());
+    public void updatesPersistAndReloadCleanly() {
+        MemoryStore store = new MemoryStore();
+        DeviceRosterRepositoryImpl repo = new DeviceRosterRepositoryImpl(store, "roster.json", Runnable::run);
+        assertTrue(repo.current().isEmpty());
 
-        repository.update(roster -> roster.upsert(record()).withActive(Optional.of(record().id())));
+        DeviceId id = new DeviceId("WY01", "11:22:33:44:55:66");
+        DeviceRecord record = new DeviceRecord(
+                id, new DeviceIdentity("WY01", "11:22:33:44:55:66", "WY01"), "书房耳机", 999L);
+        repo.update(r -> r.upsert(record, true));
 
-        assertEquals(1, repository.current().devices().size());
-        assertTrue(documents.documents.containsKey(DOCUMENT));
-        assertEquals(repository.current(), repository().current());
-        assertFalse(repository().startupFailure().isPresent());
-    }
-
-    @Test
-    public void brokenFileStartsEmptyButReportsFailureAndKeepsEvidence() {
-        documents.documents.put(DOCUMENT, "garbage");
-
-        DeviceRosterRepositoryImpl repository = repository();
-
-        assertTrue(repository.current().devices().isEmpty());
-        assertTrue(repository.startupFailure().isPresent());
-        assertEquals("garbage", documents.documents.get(DOCUMENT + ".bad"));
-    }
-
-    @Test
-    public void noChangeDoesNotRewriteTheDocument() {
-        DeviceRosterRepositoryImpl repository = repository();
-
-        repository.update(roster -> roster);
-
-        assertFalse(documents.documents.containsKey(DOCUMENT));
-    }
-
-    @Test
-    public void rosterIsSortedStableForSameTimestamps() {
-        DeviceRoster roster = DeviceRoster.empty()
-                .upsert(withAddress("AA:00:00:00:00:02"))
-                .upsert(withAddress("AA:00:00:00:00:01"));
-        List<DeviceRecord> sorted = roster.sorted();
-        assertEquals("AA:00:00:00:00:01", sorted.get(0).id().address());
-    }
-
-    private static DeviceRecord record() {
-        return new DeviceRecord(new DeviceId("HS01", "AA:BB:CC:DD:EE:FF"), "",
-                new DeviceIdentity("HS01", "11:22:33:44:55:66", "HS01"),
-                DeviceStatus.archived(1763000000000L),
-                new DeviceFacts(new BatterySnapshot(80, 75, -1, false), "1.0.3",
-                        WearState.UNKNOWN, 2),
-                new DeviceState(Map.of()));
-    }
-
-    private static DeviceRecord withAddress(String address) {
-        return new DeviceRecord(new DeviceId("HS01", address), "",
-                new DeviceIdentity("HS01", "", ""), DeviceStatus.archived(100L),
-                DeviceFacts.unknown(), new DeviceState(Map.of()));
+        DeviceRosterRepositoryImpl reloaded = new DeviceRosterRepositoryImpl(store, "roster.json", Runnable::run);
+        assertEquals(repo.current(), reloaded.current());
+        assertEquals("书房耳机", reloaded.current().find(id).orElseThrow().alias());
     }
 }

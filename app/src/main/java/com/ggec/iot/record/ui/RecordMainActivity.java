@@ -32,7 +32,6 @@ import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordObserver;
 import com.ggec.iot.domain.record.port.RecordScanObserver;
 import com.ggec.iot.domain.record.port.RecordScanPort;
-import com.ggec.iot.record.wiring.RecordGraph;
 import com.ggec.iot.wiring.AppContainer;
 import com.google.android.material.button.MaterialButton;
 import com.yohu.youi.api.feedback.YoToast;
@@ -44,7 +43,7 @@ import java.util.List;
  * Record 独立入口页：深色播放器布局，视频为主、控件沉底。
  *
  * <p>只依赖领域端口 {@link RecordControlPort}/{@link RecordScanPort} 与领域模型；不接触任何
- * biz_ggec_record 类型。装配由 {@link RecordGraph}（wiring）完成并注入。</p>
+ * biz_ggec_record 类型。装配由 {@link AppContainer}（wiring）完成并注入。</p>
  *
  * <p>可由主壳扫描页经 {@link #EXTRA_MAC} 直达并自动连接，不经 DeviceSession。</p>
  */
@@ -53,7 +52,6 @@ public final class RecordMainActivity extends AppCompatActivity {
     public static final String EXTRA_MAC = "extra_mac";
     public static final String EXTRA_NAME = "extra_name";
 
-    private RecordGraph graph;
     private RecordControlPort control;
     private RecordScanPort scan;
     private ScanPermissionRequest permissionRequest;
@@ -101,16 +99,13 @@ public final class RecordMainActivity extends AppCompatActivity {
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         setContentView(R.layout.activity_record_main);
         AppContainer container = AppContainer.from(this);
-        if (container != null) {
-            control = container.device().recordControlPort();
-            scan = container.device().recordScanPort();
-            permissionRequest = container.device().scanPermissionRequest(this);
-        } else {
-            graph = new RecordGraph(getApplicationContext());
-            control = graph.control();
-            scan = graph.scan();
-            permissionRequest = graph.scanPermissionRequest(this);
+        if (container == null) {
+            finish();
+            return;
         }
+        control = container.device().recordControlPort();
+        scan = container.device().recordScanPort();
+        permissionRequest = container.device().scanPermissionRequest(this);
 
         View root = findViewById(android.R.id.content);
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
@@ -317,10 +312,6 @@ public final class RecordMainActivity extends AppCompatActivity {
         bindSurface(null);
         if (control != null) {
             control.setObserver(null);
-        }
-        if (graph != null) {
-            graph.close();
-            graph = null;
         }
         super.onDestroy();
     }

@@ -37,7 +37,6 @@ import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordObserver;
 import com.ggec.iot.platform.device.RecordedAudioPlayer;
 import com.ggec.iot.platform.device.RecordedAudioStore;
-import com.ggec.iot.record.wiring.RecordGraph;
 import com.ggec.iot.ui.common.WifiSsidScanner;
 import com.ggec.iot.wiring.AppContainer;
 import com.google.android.material.button.MaterialButton;
@@ -56,8 +55,6 @@ import java.util.Locale;
  */
 public final class RecordedAudioActivity extends AppCompatActivity {
 
-    @Nullable
-    private RecordGraph graph;
     private RecordControlPort control;
 
     private EditText ssidInput;
@@ -99,12 +96,11 @@ public final class RecordedAudioActivity extends AppCompatActivity {
         setContentView(R.layout.activity_recorded_audio);
 
         AppContainer container = AppContainer.from(this);
-        if (container != null) {
-            control = container.device().recordControlPort();
-        } else {
-            graph = new RecordGraph(getApplicationContext());
-            control = graph.control();
+        if (container == null) {
+            finish();
+            return;
         }
+        control = container.device().recordControlPort();
         control.setObserver(sessionObserver);
         player = new RecordedAudioPlayer(this);
 
@@ -238,10 +234,6 @@ public final class RecordedAudioActivity extends AppCompatActivity {
         }
         if (control != null) {
             control.setObserver(null);
-        }
-        if (graph != null) {
-            graph.close();
-            graph = null;
         }
         super.onDestroy();
     }

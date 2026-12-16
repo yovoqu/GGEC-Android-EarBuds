@@ -5,67 +5,59 @@ import androidx.annotation.Nullable;
 
 import com.ggec.iot.data.ai.voice.BluetoothStreamAudioSource;
 import com.ggec.iot.domain.ai.port.AiAudioSourceCatalog;
-import com.ggec.iot.domain.device.model.ConnectionState;
-import com.ggec.iot.domain.device.model.DeviceSnapshot;
+import com.ggec.iot.domain.device.model.DeviceInfoSnapshot;
 import com.ggec.iot.domain.device.model.RecordMode;
 import com.ggec.iot.domain.device.port.DeviceCapabilityCatalog;
 import com.ggec.iot.domain.device.port.RecordPort;
 import com.ggec.iot.domain.device.port.Subscription;
-import com.ggec.iot.domain.device.usecase.ObserveDevice;
-import com.ggec.iot.ui.device.DeviceCapabilityIds;
+import com.ggec.iot.domain.device.usecase.ObserveActiveDevice;
 
 import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * 设备连接态 → AI 音频输入源目录的桥接器：
- * 当活动设备就绪且支持 {@link RecordMode#STREAM}（随录随传）时，自动向
- * {@link AiAudioSourceCatalog} 注册 {@link BluetoothStreamAudioSource}；
- * 设备断开或切换为不支持流式录音的机型时自动注销，触发通话会话无缝回退手机 MIC。
+ * 活跃设备管理中心 → AI 音频输入源目录的桥接器（不再反向引用 ui 层常量）。
  */
 public final class DeviceBluetoothAudioSourceBridge {
 
-    private final ObserveDevice observeDevice;
+    private static final String CAP_ACTIVE_DUPLEX = "ACTIVE_DUPLEX";
+
+    private final ObserveActiveDevice observeActive;
     private final RecordPort recordPort;
     private final AiAudioSourceCatalog audioSourceCatalog;
     @Nullable
     private final DeviceCapabilityCatalog capabilityCatalog;
     private final Object lock = new Object();
 
-    @Nullable
-    private Subscription subscription;
+    private final AtomicReference<Subscription> subscription = new AtomicReference<>();
     @Nullable
     private String registeredKey;
 
-    public DeviceBluetoothAudioSourceBridge(@NonNull ObserveDevice observeDevice,
-                                            @NonNull RecordPort recordPort,
-                                            @NonNull AiAudioSourceCatalog audioSourceCatalog) {
-        this(observeDevice, recordPort, audioSourceCatalog, null);
-    }
-
-    public DeviceBluetoothAudioSourceBridge(@NonNull ObserveDevice observeDevice,
+    public DeviceBluetoothAudioSourceBridge(@NonNull ObserveActiveDevice observeActive,
                                             @NonNull RecordPort recordPort,
                                             @NonNull AiAudioSourceCatalog audioSourceCatalog,
                                             @Nullable DeviceCapabilityCatalog capabilityCatalog) {
-        this.observeDevice = Objects.requireNonNull(observeDevice, "observeDevice");
+        this.observeActive = Objects.requireNonNull(observeActive, "observeActive");
         this.recordPort = Objects.requireNonNull(recordPort, "recordPort");
         this.audioSourceCatalog = Objects.requireNonNull(audioSourceCatalog, "audioSourceCatalog");
         this.capabilityCatalog = capabilityCatalog;
     }
 
     public void start() {
-        synchronized (lock) {
-            if (subscription != null) {
-                return;
-            }
-            subscription = observeDevice.execute(this::onSnapshot);
+        if (subscription.get() != null) {
+            return;
+        }
+        // 在锁外订阅，杜绝与 DeviceManagementCenter.lock 的 AB-BA 死锁。
+        Subscription sub = observeActive.execute(this::onSnapshot);
+        if (!subscription.compareAndSet(null, sub)) {
+            sub.unsubscribe();
         }
     }
 
     public void stop() {
-        Subscription active;
+        Subscription active = subscription.getAndSet(null);
         synchronized (lock) {
-            active = subscription;
-            subscription = null;
             registeredKey = null;
         }
         if (active != null) {
@@ -74,8 +66,9 @@ public final class DeviceBluetoothAudioSourceBridge {
         audioSourceCatalog.unregisterExternal(BluetoothStreamAudioSource.SOURCE_ID);
     }
 
-    private void onSnapshot(@NonNull DeviceSnapshot snapshot) {
-        boolean ready = snapshot.connection() == ConnectionState.READY
+    private void onSnapshot(@NonNull Optional<DeviceInfoSnapshot> maybeSnapshot) {
+        DeviceInfoSnapshot snapshot = maybeSnapshot.orElse(null);
+        boolean ready = snapshot != null && snapshot.isLive()
                 && recordPort.supportedModes().contains(RecordMode.STREAM);
         if (!ready) {
             boolean wasRegistered;
@@ -88,11 +81,10 @@ public final class DeviceBluetoothAudioSourceBridge {
             }
             return;
         }
-        String label = resolveLabel(snapshot);
+        String label = snapshot.displayName();
         boolean activeDuplex = capabilityCatalog != null
-                && snapshot.modelId() != null
-                && capabilityCatalog.model(snapshot.modelId())
-                        .map(p -> p.supports(DeviceCapabilityIds.ACTIVE_DUPLEX))
+                && capabilityCatalog.model(snapshot.id().modelId())
+                        .map(p -> p.supports(CAP_ACTIVE_DUPLEX))
                         .orElse(false);
         String key = label + "|" + activeDuplex;
         synchronized (lock) {
@@ -103,17 +95,5 @@ public final class DeviceBluetoothAudioSourceBridge {
         }
         audioSourceCatalog.registerExternal(
                 new BluetoothStreamAudioSource(recordPort, label, activeDuplex));
-    }
-
-    @NonNull
-    private static String resolveLabel(@NonNull DeviceSnapshot snapshot) {
-        if (!snapshot.classicName().isBlank()) {
-            return snapshot.classicName().strip();
-        }
-        if (!snapshot.bleName().isBlank()) {
-            return snapshot.bleName().strip();
-        }
-        String modelId = snapshot.modelId();
-        return modelId == null || modelId.isBlank() ? "Bluetooth Device" : modelId;
     }
 }

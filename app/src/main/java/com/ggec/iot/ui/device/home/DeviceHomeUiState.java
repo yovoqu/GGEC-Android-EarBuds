@@ -7,6 +7,7 @@ import androidx.annotation.StringRes;
 import com.ggec.iot.domain.device.model.BatterySnapshot;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
 import com.ggec.iot.domain.device.model.DeviceExtras;
+import com.ggec.iot.domain.device.model.PairedDeviceView;
 import com.ggec.iot.ui.device.WriteState;
 
 import java.util.List;
@@ -24,6 +25,7 @@ public record DeviceHomeUiState(@NonNull String title,
                                 @NonNull String subtitle,
                                 @NonNull List<Choice> devices,
                                 @NonNull List<Section> sections,
+                                @NonNull Optional<DualConnectionPanel> dualConnection,
                                 @NonNull BatterySnapshot battery,
                                 @NonNull List<BatterySlot> batterySlots,
                                 @NonNull HeroVisual heroVisual,
@@ -38,11 +40,28 @@ public record DeviceHomeUiState(@NonNull String title,
                              @NonNull List<Choice> devices,
                              @NonNull List<Section> sections,
                              @NonNull BatterySnapshot battery,
+                             @NonNull List<BatterySlot> batterySlots,
+                             @NonNull HeroVisual heroVisual,
+                             int temperatureStatus,
                              @StringRes int statusTextRes,
                              boolean statusOnline,
                              @StringRes int emptyTitleRes,
                              @StringRes int emptyBodyRes) {
-        this(title, subtitle, devices, sections, battery, List.of(),
+        this(title, subtitle, devices, sections, Optional.empty(), battery, batterySlots,
+                heroVisual, temperatureStatus, statusTextRes, statusOnline,
+                emptyTitleRes, emptyBodyRes);
+    }
+
+    public DeviceHomeUiState(@NonNull String title,
+                             @NonNull String subtitle,
+                             @NonNull List<Choice> devices,
+                             @NonNull List<Section> sections,
+                             @NonNull BatterySnapshot battery,
+                             @StringRes int statusTextRes,
+                             boolean statusOnline,
+                             @StringRes int emptyTitleRes,
+                             @StringRes int emptyBodyRes) {
+        this(title, subtitle, devices, sections, Optional.empty(), battery, List.of(),
                 DeviceHeroVisuals.resolve(null, null), DeviceExtras.UNKNOWN_INT,
                 statusTextRes, statusOnline, emptyTitleRes, emptyBodyRes);
     }
@@ -58,7 +77,7 @@ public record DeviceHomeUiState(@NonNull String title,
                              boolean statusOnline,
                              @StringRes int emptyTitleRes,
                              @StringRes int emptyBodyRes) {
-        this(title, subtitle, devices, sections, battery, batterySlots,
+        this(title, subtitle, devices, sections, Optional.empty(), battery, batterySlots,
                 heroVisual, DeviceExtras.UNKNOWN_INT,
                 statusTextRes, statusOnline, emptyTitleRes, emptyBodyRes);
     }
@@ -68,9 +87,22 @@ public record DeviceHomeUiState(@NonNull String title,
         subtitle = subtitle == null ? "" : subtitle;
         devices = devices == null ? List.of() : List.copyOf(devices);
         sections = sections == null ? List.of() : List.copyOf(sections);
+        dualConnection = dualConnection == null ? Optional.empty() : dualConnection;
         battery = battery == null ? BatterySnapshot.unknown() : battery;
         batterySlots = batterySlots == null ? List.of() : List.copyOf(batterySlots);
         heroVisual = heroVisual == null ? DeviceHeroVisuals.resolve(null, null) : heroVisual;
+    }
+
+    /** 首页「设备连接中心」横向双连接设备面板状态。 */
+    public record DualConnectionPanel(boolean loaded,
+                                      boolean dualEnabled,
+                                      @NonNull String priorityAddress,
+                                      @NonNull List<PairedDeviceView> devices,
+                                      boolean interactive) {
+        public DualConnectionPanel {
+            priorityAddress = priorityAddress == null ? "" : priorityAddress;
+            devices = devices == null ? List.of() : List.copyOf(devices);
+        }
     }
 
     /** 概览区单个电量槽位（如左耳 / 右耳 / 充电盒 / 整机电量）。 */

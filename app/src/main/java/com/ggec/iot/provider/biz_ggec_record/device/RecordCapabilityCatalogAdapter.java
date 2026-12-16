@@ -8,8 +8,8 @@ import com.ggec.iot.domain.device.model.DeviceCapabilityView;
 import com.ggec.iot.domain.device.model.DeviceFormFactor;
 import com.ggec.iot.domain.device.model.DeviceProfileView;
 import com.ggec.iot.domain.device.port.DeviceCapabilityCatalog;
-import com.yovo.biz_ggec_record.YoRecordSdk;
-import com.yovo.biz_ggec_record.model.RecordProduct;
+import com.yovo.biz_ggec_record.api.RecordDevice;
+import com.yovo.biz_ggec_record.api.RecordProductCatalog;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -18,7 +18,8 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * 把 Record 产品目录投影成 APP 能力目录。录播机型无耳机设置项，能力列表为空。
+ * 把 {@code biz_ggec_record} 的产品与能力目录真源投影为 APP 领域目录。
+ * 彻底消除 Provider 中硬编码能力表与界面中文文案。
  */
 public final class RecordCapabilityCatalogAdapter implements DeviceCapabilityCatalog {
 
@@ -26,54 +27,23 @@ public final class RecordCapabilityCatalogAdapter implements DeviceCapabilityCat
     private final Map<String, DeviceProfileView> byModelId;
 
     public RecordCapabilityCatalogAdapter() {
-        List<DeviceCapabilityView> avCapabilities = List.of(
-                new DeviceCapabilityView(
-                        "RTSP_PREVIEW",
-                        "RTSP 测试",
-                        DeviceCapabilityGroup.RECORD,
-                        DeviceCapabilityKind.GATE,
-                        List.of(),
-                        Optional.empty()),
-                new DeviceCapabilityView(
-                        "AV_PROTOCOL_DEBUG",
-                        "AV 协议调试",
-                        DeviceCapabilityGroup.RECORD,
-                        DeviceCapabilityKind.GATE,
-                        List.of(),
-                        Optional.empty()),
-                new DeviceCapabilityView(
-                        "WIFI_PROVISION",
-                        "WiFi 配网",
-                        DeviceCapabilityGroup.RECORD,
-                        DeviceCapabilityKind.GATE,
-                        List.of(),
-                        Optional.empty()),
-                new DeviceCapabilityView(
-                        "WEAR_DETECT",
-                        "Hall 检测",
-                        DeviceCapabilityGroup.CONTROL,
-                        DeviceCapabilityKind.GATE,
-                        List.of(),
-                        Optional.empty()),
-                new DeviceCapabilityView(
-                        "HALL_DETECTION",
-                        "Hall 检测",
-                        DeviceCapabilityGroup.CONTROL,
-                        DeviceCapabilityKind.GATE,
-                        List.of(),
-                        Optional.empty()),
-                new DeviceCapabilityView(
-                        "REBOOT",
-                        "恢复出厂设置",
-                        DeviceCapabilityGroup.ABOUT,
-                        DeviceCapabilityKind.ACTION,
+        List<DeviceProfileView> projected = new ArrayList<>();
+        for (RecordDevice.Product product : RecordProductCatalog.deviceProducts()) {
+            List<DeviceCapabilityView> capabilities = new ArrayList<>(product.features().size());
+            for (RecordDevice.Feature feature : product.features()) {
+                capabilities.add(new DeviceCapabilityView(
+                        feature.capability().name(),
+                        feature.capability().name(),
+                        toGroup(feature.group()),
+                        toKind(feature.form()),
                         List.of(),
                         Optional.empty()));
-        List<DeviceProfileView> projected = new ArrayList<>();
-        for (RecordProduct product : YoRecordSdk.products()) {
+            }
             projected.add(new DeviceProfileView(
-                    product.modelId(), product.displayName(),
-                    DeviceFormFactor.PENDANT, avCapabilities));
+                    product.modelId(),
+                    product.displayName(),
+                    DeviceFormFactor.PENDANT,
+                    capabilities));
         }
         this.profiles = List.copyOf(projected);
         Map<String, DeviceProfileView> index = new LinkedHashMap<>();
@@ -96,5 +66,21 @@ public final class RecordCapabilityCatalogAdapter implements DeviceCapabilityCat
             throw new IllegalArgumentException("modelId must not be null");
         }
         return Optional.ofNullable(byModelId.get(modelId));
+    }
+
+    private static DeviceCapabilityGroup toGroup(RecordDevice.Group group) {
+        return switch (group) {
+            case RECORD -> DeviceCapabilityGroup.RECORD;
+            case CONTROL -> DeviceCapabilityGroup.CONTROL;
+            case ABOUT -> DeviceCapabilityGroup.ABOUT;
+        };
+    }
+
+    private static DeviceCapabilityKind toKind(RecordDevice.Form form) {
+        return switch (form) {
+            case TOGGLE -> DeviceCapabilityKind.TOGGLE;
+            case ACTION -> DeviceCapabilityKind.ACTION;
+            case GATE -> DeviceCapabilityKind.GATE;
+        };
     }
 }

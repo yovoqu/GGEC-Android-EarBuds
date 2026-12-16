@@ -1,51 +1,43 @@
 package com.ggec.iot.ui.device.find;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModel;
 
-import com.ggec.iot.domain.device.model.ConnectionState;
 import com.ggec.iot.domain.device.model.DeviceAction;
 import com.ggec.iot.domain.device.model.DeviceFailure;
-import com.ggec.iot.domain.device.model.DeviceRecord;
-import com.ggec.iot.domain.device.model.DeviceRoster;
-import com.ggec.iot.domain.device.model.DeviceSnapshot;
+import com.ggec.iot.domain.device.model.DeviceInfoSnapshot;
 import com.ggec.iot.domain.device.model.DeviceWriteResult;
 import com.ggec.iot.domain.device.port.Subscription;
-import com.ggec.iot.domain.device.usecase.ObserveDevice;
-import com.ggec.iot.domain.device.usecase.ObserveDeviceRoster;
+import com.ggec.iot.domain.device.usecase.ObserveActiveDevice;
 import com.ggec.iot.domain.device.usecase.RunDeviceAction;
 import com.yovo.lib_common.event.OneShotLiveData;
 
 import java.util.Objects;
-import java.util.Optional;
 
 /**
- * 查找设备页状态机：订阅连接与台账，把「左耳响铃 / 右耳响铃 / 停止响铃」交给 {@link RunDeviceAction}。
- *
- * <p>只做一件事：读当前设备名与可写状态，转发 {@link DeviceAction.FindEar} /
- * {@link DeviceAction.StopFindAlert}。失败经 {@link #failures()} 交宿主提示，不在页面吞掉。</p>
+ * 查找设备页状态机：单一订阅 {@link ObserveActiveDevice}，把「左耳响铃 / 右耳响铃 / 停止响铃」
+ * 交给 {@link RunDeviceAction}。
  */
 public final class FindDeviceViewModel extends ViewModel {
 
-    private final ObserveDevice observeDevice;
-    private final ObserveDeviceRoster observeRoster;
+    private final ObserveActiveDevice observeActive;
     private final RunDeviceAction runAction;
 
     private final MutableLiveData<FindDeviceUiState> state =
             new MutableLiveData<>(FindDeviceUiState.idle());
     private final OneShotLiveData<DeviceFailure> failures = new OneShotLiveData<>();
 
-    private DeviceSnapshot snapshot = DeviceSnapshot.idle();
-    private Subscription deviceSubscription;
-    private Subscription rosterSubscription;
+    @Nullable
+    private volatile DeviceInfoSnapshot snapshot;
+    @Nullable
+    private Subscription subscription;
 
-    public FindDeviceViewModel(@NonNull ObserveDevice observeDevice,
-                               @NonNull ObserveDeviceRoster observeRoster,
+    public FindDeviceViewModel(@NonNull ObserveActiveDevice observeActive,
                                @NonNull RunDeviceAction runAction) {
-        this.observeDevice = Objects.requireNonNull(observeDevice, "observeDevice");
-        this.observeRoster = Objects.requireNonNull(observeRoster, "observeRoster");
+        this.observeActive = Objects.requireNonNull(observeActive, "observeActive");
         this.runAction = Objects.requireNonNull(runAction, "runAction");
     }
 
@@ -60,36 +52,31 @@ public final class FindDeviceViewModel extends ViewModel {
     }
 
     public void start() {
-        if (deviceSubscription != null) {
+        if (subscription != null) {
             return;
         }
-        snapshot = observeDevice.current();
-        deviceSubscription = observeDevice.execute(next -> {
-            snapshot = next;
-            publish();
+        subscription = observeActive.execute(next -> {
+            DeviceInfoSnapshot resolved = next.orElse(null);
+            snapshot = resolved;
+            publish(resolved);
         });
-        rosterSubscription = observeRoster.execute(roster -> publish());
-        publish();
     }
 
     public void ringLeft() {
-        ring(DeviceAction.FindEar.Side.LEFT);
+        run(new DeviceAction.FindEar(DeviceAction.FindEar.Side.LEFT));
     }
 
     public void ringRight() {
-        ring(DeviceAction.FindEar.Side.RIGHT);
+        run(new DeviceAction.FindEar(DeviceAction.FindEar.Side.RIGHT));
     }
 
     public void stop() {
         run(new DeviceAction.StopFindAlert());
     }
 
-    private void ring(DeviceAction.FindEar.Side side) {
-        run(new DeviceAction.FindEar(side));
-    }
-
     private void run(@NonNull DeviceAction action) {
-        if (snapshot.connection() != ConnectionState.READY) {
+        DeviceInfoSnapshot current = snapshot;
+        if (current == null || !current.isLive()) {
             return;
         }
         runAction.execute(action, result -> {
@@ -99,37 +86,19 @@ public final class FindDeviceViewModel extends ViewModel {
         });
     }
 
-    private void publish() {
-        boolean interactive = snapshot.connection() == ConnectionState.READY;
-        state.postValue(new FindDeviceUiState(activeName(), interactive));
-    }
-
-    @NonNull
-    private String activeName() {
-        DeviceRoster roster = observeRoster.current();
-        Optional<DeviceRecord> record = roster.activeId().flatMap(roster::find);
-        return record.map(FindDeviceViewModel::nameOf).orElse("");
-    }
-
-    @NonNull
-    private static String nameOf(@NonNull DeviceRecord record) {
-        String classic = record.identity().classicName();
-        if (!classic.isEmpty()) {
-            return classic;
+    private void publish(@Nullable DeviceInfoSnapshot current) {
+        if (current == null) {
+            state.postValue(FindDeviceUiState.idle());
+            return;
         }
-        String ble = record.identity().bleName();
-        return ble.isEmpty() ? record.displayName() : ble;
+        state.postValue(new FindDeviceUiState(current.displayName(), current.isLive()));
     }
 
     @Override
     protected void onCleared() {
-        if (deviceSubscription != null) {
-            deviceSubscription.unsubscribe();
-            deviceSubscription = null;
-        }
-        if (rosterSubscription != null) {
-            rosterSubscription.unsubscribe();
-            rosterSubscription = null;
+        if (subscription != null) {
+            subscription.unsubscribe();
+            subscription = null;
         }
         super.onCleared();
     }
