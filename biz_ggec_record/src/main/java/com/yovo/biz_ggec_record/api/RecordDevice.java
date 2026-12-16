@@ -30,6 +30,7 @@ public final class RecordDevice {
     public enum Group {
         RECORD,
         CONTROL,
+        WEAR,
         ABOUT
     }
 

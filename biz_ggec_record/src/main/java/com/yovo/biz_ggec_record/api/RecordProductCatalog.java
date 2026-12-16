@@ -23,7 +23,7 @@ public final class RecordProductCatalog {
             new RecordDevice.Feature(RecordDevice.Capability.WIFI_PROVISION,
                     RecordDevice.Group.RECORD, RecordDevice.Form.GATE),
             new RecordDevice.Feature(RecordDevice.Capability.HALL_DETECTION,
-                    RecordDevice.Group.CONTROL, RecordDevice.Form.TOGGLE),
+                    RecordDevice.Group.WEAR, RecordDevice.Form.TOGGLE),
             new RecordDevice.Feature(RecordDevice.Capability.FACTORY_RESET,
                     RecordDevice.Group.ABOUT, RecordDevice.Form.ACTION),
             new RecordDevice.Feature(RecordDevice.Capability.BLUETOOTH_NAME,
