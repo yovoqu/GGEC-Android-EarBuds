@@ -5,7 +5,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -16,7 +15,8 @@ import androidx.core.widget.NestedScrollView;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
-import com.ggec.iot.ui.ai.widget.AiHeaderActionButton;
+import com.ggec.iot.ui.design.AppAmbientEmptyView;
+import com.ggec.iot.ui.design.AppHeaderButton;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.settings.section.AlignedSettingsView;
 import com.ggec.iot.ui.device.settings.section.SettingsInteractionListener;
@@ -40,7 +40,7 @@ public final class DeviceSettingsScreen {
     private final LinearLayout root;
     private final TextView title;
     private final NestedScrollView scroll;
-    private final ScrollView empty;
+    private final AppAmbientEmptyView empty;
     private final LinearLayout content;
     private final SettingsSectionView rows;
 
@@ -76,7 +76,8 @@ public final class DeviceSettingsScreen {
         empty = buildEmptyState();
         empty.setVisibility(View.GONE);
         host.addView(empty, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER));
 
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
             Insets bars = YoSystemBar.systemBarsAndCutout(insets);
@@ -108,6 +109,8 @@ public final class DeviceSettingsScreen {
         empty.setVisibility(connected ? View.GONE : View.VISIBLE);
         if (connected) {
             rows.render(state);
+        } else {
+            empty.playEntranceOnce();
         }
     }
 
@@ -115,33 +118,13 @@ public final class DeviceSettingsScreen {
         rows.destroy();
     }
 
-    private ScrollView buildEmptyState() {
-        ScrollView scrollEmpty = new ScrollView(activity);
-        scrollEmpty.setFillViewport(true);
-        scrollEmpty.setVerticalScrollBarEnabled(false);
-        scrollEmpty.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        scrollEmpty.setClipToPadding(false);
-
-        LinearLayout column = new LinearLayout(activity);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(theme.dp(DeviceTheme.PAGE_INSET), theme.dp(DeviceTheme.EMPTY_TOP),
-                theme.dp(DeviceTheme.PAGE_INSET), theme.dp(DeviceTheme.SPACE_XL));
-        scrollEmpty.addView(column, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        TextView heading = theme.text(DeviceTheme.TEXT_HEADLINE, theme.text1,
-                DeviceTheme.Weight.MEDIUM);
-        heading.setText(R.string.device_empty_title);
-        heading.setLineSpacing(theme.dpf(DeviceTheme.LINE_SPACING_EXTRA), 1f);
-        column.addView(heading, matchWrap());
-
-        TextView body = theme.text(DeviceTheme.TEXT_CALLOUT, theme.text2);
-        body.setText(R.string.device_settings_empty_body);
-        body.setLineSpacing(theme.dpf(DeviceTheme.LINE_SPACING_EXTRA), 1f);
-        LinearLayout.LayoutParams bodyParams = matchWrap();
-        bodyParams.topMargin = theme.dp(DeviceTheme.SPACE_S);
-        column.addView(body, bodyParams);
-        return scrollEmpty;
+    private AppAmbientEmptyView buildEmptyState() {
+        AppAmbientEmptyView view = new AppAmbientEmptyView(activity, theme.base);
+        int padH = theme.dp(DeviceTheme.PAGE_INSET);
+        view.setPadding(padH, 0, padH, theme.dp(DeviceTheme.SPACE_XL));
+        view.setEmblem(R.drawable.ic_device_earbuds_placeholder, theme.brand, theme.brand);
+        view.setTitle(R.string.device_empty_title);
+        return view;
     }
 
     private View buildHeader(Listener listener) {
@@ -151,7 +134,7 @@ public final class DeviceSettingsScreen {
         row.setMinimumHeight(theme.dp(DeviceTheme.HEADER_HEIGHT));
         row.setPadding(theme.dp(DeviceTheme.PAGE_INSET), 0, theme.dp(DeviceTheme.PAGE_INSET), 0);
 
-        AiHeaderActionButton back = new AiHeaderActionButton(activity)
+        AppHeaderButton back = new AppHeaderButton(activity, theme.base, AppHeaderButton.Style.NEUTRAL)
                 .icon(R.drawable.ic_ai_back)
                 .contentDesc(R.string.device_back)
                 .onClick(v -> listener.onBack());

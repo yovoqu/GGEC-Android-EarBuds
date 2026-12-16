@@ -16,7 +16,7 @@ import androidx.core.widget.NestedScrollView;
 import com.ggec.iot.R;
 import com.ggec.iot.domain.device.model.RecordMode;
 import com.ggec.iot.domain.device.model.SavedRecordItem;
-import com.ggec.iot.ui.ai.widget.AiHeaderActionButton;
+import com.ggec.iot.ui.design.AppHeaderButton;
 import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.yohu.youi.api.controls.YoSegmentButton;
@@ -76,7 +76,7 @@ public final class RecordScreen {
         header.setMinimumHeight(theme.dp(DeviceTheme.HEADER_HEIGHT));
         header.setPadding(theme.dp(DeviceTheme.PAGE_INSET), 0, theme.dp(DeviceTheme.PAGE_INSET), 0);
 
-        AiHeaderActionButton back = new AiHeaderActionButton(activity)
+        AppHeaderButton back = new AppHeaderButton(activity, theme.base, AppHeaderButton.Style.NEUTRAL)
                 .icon(R.drawable.ic_ai_back)
                 .contentDesc(R.string.device_back)
                 .onClick(v -> listener.onBack());

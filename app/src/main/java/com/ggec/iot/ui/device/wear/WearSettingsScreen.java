@@ -13,7 +13,7 @@ import androidx.core.view.ViewCompat;
 import androidx.core.widget.NestedScrollView;
 
 import com.ggec.iot.R;
-import com.ggec.iot.ui.ai.widget.AiHeaderActionButton;
+import com.ggec.iot.ui.design.AppHeaderButton;
 import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.component.DeviceLayouts;
@@ -132,7 +132,7 @@ public final class WearSettingsScreen {
         int side = theme.dp(DeviceTheme.PAGE_INSET);
         header.setPadding(side, 0, side, 0);
 
-        AiHeaderActionButton back = new AiHeaderActionButton(activity)
+        AppHeaderButton back = new AppHeaderButton(activity, theme.base, AppHeaderButton.Style.NEUTRAL)
                 .icon(R.drawable.ic_ai_back)
                 .contentDesc(R.string.device_back)
                 .onClick(v -> listener.onBack());

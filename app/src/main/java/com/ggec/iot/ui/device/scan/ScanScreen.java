@@ -17,8 +17,9 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.ggec.iot.R;
-import com.ggec.iot.ui.ai.widget.AiHeaderActionButton;
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.AppAmbientEmptyView;
+import com.ggec.iot.ui.design.AppHeaderButton;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.yohu.youi.api.controls.YoButton;
 import com.yohu.youi.api.platform.YoSystemBar;
@@ -52,9 +53,7 @@ public final class ScanScreen {
     private final TextView status;
     private final RecyclerView recyclerView;
     private final ScanDeviceAdapter adapter;
-    private final LinearLayout emptyState;
-    private final TextView emptyHeading;
-    private final TextView emptyBody;
+    private final AppAmbientEmptyView emptyState;
     private final YoButton action;
     private final ScanFilterController filter;
 
@@ -62,8 +61,6 @@ public final class ScanScreen {
     private int lastActionTextRes;
     @StringRes
     private int lastEmptyTitleRes;
-    @StringRes
-    private int lastEmptyBodyRes;
 
     public ScanScreen(@NonNull AppCompatActivity activity, @NonNull Listener listener) {
         this.activity = activity;
@@ -97,20 +94,13 @@ public final class ScanScreen {
         contentContainer.addView(recyclerView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        emptyState = new LinearLayout(activity);
-        emptyState.setOrientation(LinearLayout.VERTICAL);
-        emptyState.setPadding(theme.dp(DeviceTheme.PAGE_INSET), theme.dp(DeviceTheme.EMPTY_TOP),
-                theme.dp(DeviceTheme.PAGE_INSET), theme.dp(DeviceTheme.SPACE_XL));
-        emptyHeading = theme.text(DeviceTheme.TEXT_HEADLINE, theme.text1, DeviceTheme.Weight.MEDIUM);
-        emptyHeading.setLineSpacing(theme.dpf(DeviceTheme.LINE_SPACING_EXTRA), 1f);
-        emptyState.addView(emptyHeading, matchWrap());
-        emptyBody = theme.text(DeviceTheme.TEXT_CALLOUT, theme.text2);
-        emptyBody.setLineSpacing(theme.dpf(DeviceTheme.LINE_SPACING_EXTRA), 1f);
-        LinearLayout.LayoutParams bodyParams = matchWrap();
-        bodyParams.topMargin = theme.dp(DeviceTheme.SPACE_S);
-        emptyState.addView(emptyBody, bodyParams);
+        emptyState = new AppAmbientEmptyView(activity, theme.base);
+        emptyState.setPadding(theme.dp(DeviceTheme.PAGE_INSET), 0,
+                theme.dp(DeviceTheme.PAGE_INSET), 0);
+        emptyState.setEmblem(R.drawable.ic_ai_call_bluetooth, theme.brand, theme.brand);
         contentContainer.addView(emptyState, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER));
 
         root.addView(contentContainer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -135,7 +125,7 @@ public final class ScanScreen {
         ViewCompat.requestApplyInsets(root);
 
         filter.render(idle);
-        renderEmptyState(idle.emptyTitleRes(), idle.emptyBodyRes());
+        renderEmptyState(idle.emptyTitleRes());
     }
 
     @NonNull
@@ -174,7 +164,7 @@ public final class ScanScreen {
             if (emptyState.getVisibility() != View.VISIBLE) {
                 emptyState.setVisibility(View.VISIBLE);
             }
-            renderEmptyState(state.emptyTitleRes(), state.emptyBodyRes());
+            renderEmptyState(state.emptyTitleRes());
             return;
         }
 
@@ -197,15 +187,12 @@ public final class ScanScreen {
         adapter.submitList(results);
     }
 
-    private void renderEmptyState(@StringRes int titleRes, @StringRes int bodyRes) {
+    private void renderEmptyState(@StringRes int titleRes) {
         if (titleRes != lastEmptyTitleRes) {
             lastEmptyTitleRes = titleRes;
-            emptyHeading.setText(titleRes);
+            emptyState.setTitle(titleRes);
         }
-        if (bodyRes != lastEmptyBodyRes) {
-            lastEmptyBodyRes = bodyRes;
-            emptyBody.setText(bodyRes);
-        }
+        emptyState.playEntranceOnce();
     }
 
     private View buildHeader() {
@@ -215,7 +202,7 @@ public final class ScanScreen {
         row.setMinimumHeight(theme.dp(DeviceTheme.HEADER_HEIGHT));
         row.setPadding(theme.dp(DeviceTheme.PAGE_INSET), 0, theme.dp(DeviceTheme.PAGE_INSET), 0);
 
-        AiHeaderActionButton back = new AiHeaderActionButton(activity)
+        AppHeaderButton back = new AppHeaderButton(activity, theme.base, AppHeaderButton.Style.NEUTRAL)
                 .icon(R.drawable.ic_ai_back)
                 .contentDesc(R.string.device_back)
                 .onClick(v -> listener.onBack());

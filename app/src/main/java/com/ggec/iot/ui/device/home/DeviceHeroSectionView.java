@@ -31,8 +31,11 @@ final class DeviceHeroSectionView {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER_HORIZONTAL);
         card.setPadding(theme.dp(20f), theme.dp(16f), theme.dp(20f), theme.dp(20f));
-        card.setBackground(theme.roundedGradient(theme.heroTop, theme.card,
-                DeviceTheme.HERO_RADIUS));
+        android.graphics.drawable.GradientDrawable heroBg = theme.roundedGradient(
+                theme.heroTop, theme.card, DeviceTheme.HERO_RADIUS);
+        heroBg.setStroke(Math.max(1, theme.dp(1f)), theme.cardStroke);
+        card.setBackground(heroBg);
+        card.setElevation(theme.dp(2f));
 
         card.addView(topRow(context, theme, state), new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));

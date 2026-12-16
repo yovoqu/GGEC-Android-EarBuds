@@ -11,7 +11,7 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.ggec.iot.R;
-import com.ggec.iot.ui.ai.widget.AiHeaderActionButton;
+import com.ggec.iot.ui.design.AppHeaderButton;
 import com.ggec.iot.ui.device.DeviceTheme;
 
 /**
@@ -33,7 +33,7 @@ public final class DeviceTitleView {
     private final LinearLayout root;
     private final TextView titleView;
     private final TextView subtitleView;
-    private final AiHeaderActionButton switchButton;
+    private final AppHeaderButton switchButton;
 
     private boolean menuAvailable;
 
@@ -68,7 +68,7 @@ public final class DeviceTitleView {
         root.addView(info, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        switchButton = new AiHeaderActionButton(activity)
+        switchButton = new AppHeaderButton(activity, theme.base, AppHeaderButton.Style.NEUTRAL)
                 .icon(R.drawable.ic_ai_chevron_down)
                 .contentDesc(R.string.device_switch)
                 .onClick(v -> {

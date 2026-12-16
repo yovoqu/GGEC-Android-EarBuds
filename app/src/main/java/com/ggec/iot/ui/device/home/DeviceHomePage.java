@@ -16,8 +16,9 @@ import androidx.core.widget.NestedScrollView;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
-import com.ggec.iot.ui.ai.widget.AiHeaderActionButton;
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.AppAmbientEmptyView;
+import com.ggec.iot.ui.design.AppHeaderButton;
 import com.ggec.iot.ui.device.DeviceFormats;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.component.DeviceLayouts;
@@ -55,13 +56,13 @@ public final class DeviceHomePage {
 
     private final LinearLayout root;
     private final DeviceTitleView titleView;
+    private AppHeaderButton addButton;
     private final NestedScrollView scroll;
     private final LinearLayout contentColumn;
     private final DeviceHomeSectionsView sections;
     private final View contentFooter;
     private final LinearLayout emptyBox;
-    private final TextView emptyTitle;
-    private final TextView emptyBody;
+    private final AppAmbientEmptyView emptyAmbient;
 
     private List<DeviceHomeUiState.Choice> choices = List.of();
     private int bottomInset;
@@ -100,16 +101,14 @@ public final class DeviceHomePage {
         emptyBox = new LinearLayout(activity);
         emptyBox.setOrientation(LinearLayout.VERTICAL);
         emptyBox.setGravity(Gravity.CENTER_HORIZONTAL);
-        emptyBox.setPadding(theme.dp(DeviceTheme.PAGE_INSET), theme.dp(DeviceTheme.EMPTY_TOP),
+        emptyBox.setPadding(theme.dp(DeviceTheme.PAGE_INSET), 0,
                 theme.dp(DeviceTheme.PAGE_INSET), 0);
-        emptyTitle = theme.text(DeviceTheme.TEXT_HEADLINE, theme.text1, DeviceTheme.Weight.MEDIUM);
-        emptyTitle.setGravity(Gravity.CENTER_HORIZONTAL);
-        emptyBox.addView(emptyTitle, DeviceLayouts.matchWrap());
-        emptyBody = theme.text(DeviceTheme.TEXT_CALLOUT, theme.hint);
-        emptyBody.setGravity(Gravity.CENTER_HORIZONTAL);
-        emptyBody.setLineSpacing(theme.dpf(DeviceTheme.LINE_SPACING_EXTRA), 1f);
-        emptyBody.setPadding(0, theme.dp(DeviceTheme.SPACE_S), 0, 0);
-        emptyBox.addView(emptyBody, DeviceLayouts.matchWrap());
+        emptyBox.addView(new Space(activity), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.85f));
+        emptyAmbient = new AppAmbientEmptyView(activity, theme.base);
+        emptyAmbient.setEmblem(R.drawable.ic_device_earbuds_placeholder, theme.brand, theme.brand);
+        emptyAmbient.setAction(R.string.device_add, v -> listener.onOpenScan());
+        emptyBox.addView(emptyAmbient, DeviceLayouts.matchWrap());
         emptyBox.addView(new Space(activity), new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         emptyBox.addView(DeviceHomeFooterView.create(activity, theme, components,
@@ -142,11 +141,12 @@ public final class DeviceHomePage {
         titleView.render(state);
 
         boolean hasContent = !state.title().isEmpty();
+        addButton.setVisibility(hasContent ? View.VISIBLE : View.GONE);
         scroll.setVisibility(hasContent ? View.VISIBLE : View.GONE);
         emptyBox.setVisibility(hasContent ? View.GONE : View.VISIBLE);
         if (!hasContent) {
-            emptyTitle.setText(state.emptyTitleRes());
-            emptyBody.setText(state.emptyBodyRes());
+            emptyAmbient.setTitle(state.emptyTitleRes());
+            emptyAmbient.playEntranceOnce();
             sections.dispose();
             return;
         }
@@ -201,7 +201,7 @@ public final class DeviceHomePage {
         lastSystemBottom = systemBottom;
         int bottom = Math.max(systemBottom, bottomInset) + theme.dp(DeviceTheme.SPACE_XL);
         scroll.setPadding(0, 0, 0, bottom);
-        emptyBox.setPadding(theme.dp(DeviceTheme.PAGE_INSET), theme.dp(DeviceTheme.EMPTY_TOP),
+        emptyBox.setPadding(theme.dp(DeviceTheme.PAGE_INSET), 0,
                 theme.dp(DeviceTheme.PAGE_INSET), bottom);
     }
 
@@ -219,13 +219,13 @@ public final class DeviceHomePage {
         row.addView(titleView.view(), new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        AiHeaderActionButton add = new AiHeaderActionButton(activity)
+        addButton = new AppHeaderButton(activity, theme.base, AppHeaderButton.Style.NEUTRAL)
                 .icon(R.drawable.ic_ai_plus)
                 .contentDesc(R.string.device_add)
                 .onClick(v -> listener.onOpenScan());
-        LinearLayout.LayoutParams addParams = add.createLinearLayoutParams();
+        LinearLayout.LayoutParams addParams = addButton.createLinearLayoutParams();
         addParams.setMarginStart(theme.dp(DeviceTheme.SPACE_XS));
-        row.addView(add, addParams);
+        row.addView(addButton, addParams);
 
         header.addView(row, DeviceLayouts.matchWrap());
         return header;
