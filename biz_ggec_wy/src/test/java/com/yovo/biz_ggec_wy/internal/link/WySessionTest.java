@@ -112,11 +112,10 @@ public class WySessionTest {
 
         assertEquals(WyControl.State.IDLE, session.connectionState());
 
-        // 1. 发起连接
+        // 1. 发起连接（observe 会先重放一次 IDLE）
         session.connect("WY01", new WyDevice.Radios("11:22:33:44:55:66", "WY01-Test"));
         assertEquals(WyControl.State.CONNECTING, session.connectionState());
-        assertEquals(1, states.size());
-        assertEquals(WyControl.State.CONNECTING, states.get(0));
+        assertEquals(List.of(WyControl.State.IDLE, WyControl.State.CONNECTING), states);
 
         // 2. 模拟控制流与音频流连上
         radio.controlConnected = true;
@@ -125,8 +124,7 @@ public class WySessionTest {
         radio.sppListener.onAudioStateChanged(WyClassicRadioPort.SppState.CONNECTED, null);
 
         assertEquals(WyControl.State.READY, session.connectionState());
-        assertEquals(2, states.size());
-        assertEquals(WyControl.State.READY, states.get(1));
+        assertEquals(List.of(WyControl.State.IDLE, WyControl.State.CONNECTING, WyControl.State.READY), states);
 
         // 3. 验证音频流转发
         AtomicReference<byte[]> receivedAudio = new AtomicReference<>();
@@ -170,13 +168,13 @@ public class WySessionTest {
 
         // 核心断言：音频流断开绝不影响全局就绪态
         assertEquals(WyControl.State.READY, session.connectionState());
-        assertEquals(List.of(WyControl.State.CONNECTING, WyControl.State.READY), states);
+        assertEquals(List.of(WyControl.State.IDLE, WyControl.State.CONNECTING, WyControl.State.READY), states);
 
         // 控制流断开时才触发整机断开
         radio.controlConnected = false;
         radio.sppListener.onControlStateChanged(WyClassicRadioPort.SppState.DISCONNECTED, WyControl.Failure.DISCONNECTED);
         assertEquals(WyControl.State.DISCONNECTED, session.connectionState());
-        assertEquals(List.of(WyControl.State.CONNECTING, WyControl.State.READY, WyControl.State.DISCONNECTED), states);
+        assertEquals(List.of(WyControl.State.IDLE, WyControl.State.CONNECTING, WyControl.State.READY, WyControl.State.DISCONNECTED), states);
     }
 
     @Test
@@ -205,14 +203,13 @@ public class WySessionTest {
         radio.controlConnected = true;
         radio.sppListener.onControlStateChanged(WyClassicRadioPort.SppState.CONNECTED, null);
 
-        // 连接就绪后会自动发送一次三部分电量查询 99 EC 80 00 01 00 12 34
-        assertEquals(1, radio.sentControlFrames.size());
-        assertArrayEquals(WyBatteryProtocol.QUERY_ALL, radio.sentControlFrames.get(0));
+        // 连接就绪仅表示传输通道就绪，不静默发业务查询；由上层显式调用 fetchDeviceInfo / SyncDeviceState
+        assertEquals(0, radio.sentControlFrames.size());
 
-        // 1. 测试 SyncDeviceState 动作
+        // 1. 测试显式 fetchDeviceInfo / SyncDeviceState
         final boolean[] started = {false};
         AtomicReference<WyControl.Outcome<Void>> syncResult = new AtomicReference<>();
-        session.perform(new WyControl.Action.SyncDeviceState(), new WyControl.Callback() {
+        session.fetchDeviceInfo(new WyControl.Callback() {
             @Override
             public void onStarted() {
                 started[0] = true;
@@ -224,8 +221,8 @@ public class WySessionTest {
             }
         });
         assertTrue(started[0]);
-        assertEquals(2, radio.sentControlFrames.size());
-        assertArrayEquals(WyBatteryProtocol.QUERY_ALL, radio.sentControlFrames.get(1));
+        assertEquals(1, radio.sentControlFrames.size());
+        assertArrayEquals(WyBatteryProtocol.QUERY_ALL, radio.sentControlFrames.get(0));
 
         // 模拟设备回包：99 EC 80 00 04 00 50 5A 64 12 34 (80%, 90%, 100%)
         radio.sppListener.onControlDataReceived(new byte[]{
@@ -235,7 +232,6 @@ public class WySessionTest {
         assertTrue(syncResult.get() instanceof WyControl.Outcome.Ok);
         assertEquals(new WyDevice.Battery(80, 90, 100, false), session.snapshot().battery());
         assertEquals(1, eventBatteries.size());
-        assertEquals(1, snapshots.size());
 
         // 2. 测试耳机主动上报三部分电量：99 EC 80 00 04 00 46 4B 5F 12 34 (70%, 75%, 95%)
         radio.sppListener.onControlDataReceived(new byte[]{
@@ -248,7 +244,7 @@ public class WySessionTest {
         // 3. 测试 80 三个单路查询协议 (01/02/03) 及响应
         AtomicReference<WyControl.Outcome<Void>> leftResult = new AtomicReference<>();
         session.queryBattery(WyBatteryProtocol.PART_LEFT, leftResult::set);
-        assertArrayEquals(WyBatteryProtocol.QUERY_LEFT, radio.sentControlFrames.get(2));
+        assertArrayEquals(WyBatteryProtocol.QUERY_LEFT, radio.sentControlFrames.get(1));
         radio.sppListener.onControlDataReceived(new byte[]{
                 (byte) 0x99, (byte) 0xEC, (byte) 0x80, 0x00, 0x02, 0x01, 0x3C, 0x12, 0x34
         });
@@ -256,14 +252,14 @@ public class WySessionTest {
         assertEquals(new WyDevice.Battery(60, 75, 95, false), session.snapshot().battery());
 
         session.queryBattery(WyBatteryProtocol.PART_RIGHT, result -> {});
-        assertArrayEquals(WyBatteryProtocol.QUERY_RIGHT, radio.sentControlFrames.get(3));
+        assertArrayEquals(WyBatteryProtocol.QUERY_RIGHT, radio.sentControlFrames.get(2));
         radio.sppListener.onControlDataReceived(new byte[]{
                 (byte) 0x99, (byte) 0xEC, (byte) 0x80, 0x00, 0x02, 0x02, 0x41, 0x12, 0x34
         });
         assertEquals(new WyDevice.Battery(60, 65, 95, false), session.snapshot().battery());
 
         session.queryBattery(WyBatteryProtocol.PART_CASE, result -> {});
-        assertArrayEquals(WyBatteryProtocol.QUERY_CASE, radio.sentControlFrames.get(4));
+        assertArrayEquals(WyBatteryProtocol.QUERY_CASE, radio.sentControlFrames.get(3));
         radio.sppListener.onControlDataReceived(new byte[]{
                 (byte) 0x99, (byte) 0xEC, (byte) 0x80, 0x00, 0x02, 0x03, 0x50, 0x12, 0x34
         });
@@ -279,7 +275,7 @@ public class WySessionTest {
         AtomicReference<WyControl.Outcome<Void>> result = new AtomicReference<>();
         session.perform(new WyControl.Action.SyncDeviceState(), result::set);
         assertTrue(result.get() instanceof WyControl.Outcome.Err);
-        assertEquals(WyControl.Failure.DISCONNECTED,
+        assertEquals(WyControl.Failure.NOT_READY,
                 ((WyControl.Outcome.Err<Void>) result.get()).failure());
     }
 }

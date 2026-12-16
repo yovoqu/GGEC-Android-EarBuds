@@ -94,9 +94,28 @@ public final class YoWySdk {
         graph.link().removeObserver(listener);
     }
 
+    /**
+     * 专职订阅设备主动上报事件。
+     */
+    public void watchEvents(@NonNull WyControl.EventListener listener) {
+        graph.link().observeEvents(listener);
+    }
+
+    public void unwatchEvents(@NonNull WyControl.EventListener listener) {
+        graph.link().removeEvents(listener);
+    }
+
     @NonNull
     public WyDevice.Snapshot snapshot() {
         return graph.link().snapshot();
+    }
+
+    /**
+     * 显式拉取设备基础状态（WY01：查询三部分电量）。
+     * 由上层设备信息管理中心在连接就绪后按设备策略编排调用。
+     */
+    public void fetchDeviceInfo(@NonNull WyControl.Callback callback) {
+        graph.link().fetchDeviceInfo(callback);
     }
 
     @NonNull

@@ -209,13 +209,33 @@ public final class WyClassicRadio implements WyClassicRadioPort {
         stopDiscovery();
 
         final int current;
+        CbtSppConnectionId prevControl;
+        CbtSppConnectionId prevAudio;
         synchronized (lock) {
             cancelLinkSessionLocked();
+            if (controlHandle != null) {
+                controlHandle.cancel();
+                controlHandle = null;
+            }
+            if (audioHandle != null) {
+                audioHandle.cancel();
+                audioHandle = null;
+            }
+            prevControl = controlConnectionId;
+            prevAudio = audioConnectionId;
+            controlConnectionId = null;
+            audioConnectionId = null;
             current = ++generation;
             currentDeviceId = CbtDeviceId.fromAddress(classicAddress);
             currentListener = listener;
             controlConnected = false;
             audioConnected = false;
+        }
+        if (prevControl != null) {
+            client.disconnectSpp(prevControl);
+        }
+        if (prevAudio != null) {
+            client.disconnectSpp(prevAudio);
         }
 
         listener.onControlStateChanged(SppState.CONNECTING, null);

@@ -73,7 +73,7 @@ public final class WyControl {
     }
 
     public enum Failure {
-        BLUETOOTH_DISABLED, PERMISSION_DENIED, SCAN_FAILED, TIMEOUT, DISCONNECTED,
+        BLUETOOTH_DISABLED, PERMISSION_DENIED, SCAN_FAILED, TIMEOUT, DISCONNECTED, NOT_READY,
         REJECTED, UNSUPPORTED_CAPABILITY, DEVICE_ERROR, INTERNAL_ERROR, CLASSIC_NOT_CONNECTED
     }
 
@@ -86,6 +86,10 @@ public final class WyControl {
 
         default void onDeviceEvent(Event event) {
         }
+    }
+
+    public interface EventListener {
+        void onDeviceEvent(Event event);
     }
 
     public sealed interface Event {

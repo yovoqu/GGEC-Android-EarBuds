@@ -22,15 +22,25 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
  * WY 会话管理：管理控制通道与音频通道两条 SPP 链路的创建、连接、收发、音频路由与关闭。
+ *
+ * <p>规范化契约：</p>
+ * <ul>
+ *   <li>全部回调（连接态、快照、主动上报事件、命令回执）均在 {@link MainDispatcher} 主线程派发。</li>
+ *   <li>连接就绪（READY）仅代表传输通道就绪，不静默下发业务查询；由上层调用 {@link #fetchDeviceInfo}。</li>
+ *   <li>断连或非 READY 态一律清空实时数据，快照不残留旧电量或旧能力值。</li>
+ *   <li>未实现的控制/动作诚实返回 {@link WyControl.Failure#UNSUPPORTED_CAPABILITY}，不做本地假写。</li>
+ * </ul>
  */
 public final class WySession {
 
     private static final String TAG = "WySession";
-    private static final long BATTERY_QUERY_TIMEOUT_MS = 5000L;
+    private static final long CONNECT_READY_TIMEOUT_MS = 12_000L;
+    private static final long BATTERY_QUERY_TIMEOUT_MS = 5_000L;
 
     public interface MainDispatcher {
         void post(@NonNull Runnable r);
@@ -57,10 +67,15 @@ public final class WySession {
     private final WyCatalogImpl catalog;
     private final MainDispatcher mainDispatcher;
     private final CopyOnWriteArrayList<WyControl.Listener> observers = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<WyControl.EventListener> eventListeners = new CopyOnWriteArrayList<>();
 
     private final Object batteryLock = new Object();
     private final List<PendingBatteryQuery> pendingBatteryQueries = new ArrayList<>();
     private final WyBatteryProtocol.FrameAccumulator frameAccumulator = new WyBatteryProtocol.FrameAccumulator();
+
+    private final AtomicInteger connectGeneration = new AtomicInteger();
+    @Nullable
+    private volatile Runnable connectTimeoutTask;
 
     private volatile WySessionState sessionState = WySessionState.idle();
     private volatile WyControl.Peer peer = WyControl.Peer.none();
@@ -130,6 +145,11 @@ public final class WySession {
     public void observe(@NonNull WyControl.Listener listener) {
         Objects.requireNonNull(listener, "listener");
         observers.addIfAbsent(listener);
+        mainDispatcher.post(() -> {
+            WySessionState current = sessionState;
+            dispatchSafe(() -> listener.onConnectionChanged(current.state(), current.failure()));
+            dispatchSafe(() -> listener.onSnapshotChanged(snapshot()));
+        });
     }
 
     public void removeObserver(@NonNull WyControl.Listener listener) {
@@ -137,58 +157,92 @@ public final class WySession {
         observers.remove(listener);
     }
 
+    public void observeEvents(@NonNull WyControl.EventListener listener) {
+        Objects.requireNonNull(listener, "listener");
+        eventListeners.addIfAbsent(listener);
+    }
+
+    public void removeEvents(@NonNull WyControl.EventListener listener) {
+        Objects.requireNonNull(listener, "listener");
+        eventListeners.remove(listener);
+    }
+
     @NonNull
     public WyDevice.Snapshot snapshot() {
+        WyControl.State state = sessionState.state();
+        if (state != WyControl.State.READY) {
+            return new WyDevice.Snapshot(
+                    state,
+                    WyDevice.Battery.unknown(),
+                    WyDevice.Info.unknown(),
+                    Collections.emptyMap());
+        }
         Map<WyDevice.Capability, WyControl.Value> copy;
         synchronized (values) {
             copy = new LinkedHashMap<>(values);
         }
-        return new WyDevice.Snapshot(sessionState.state(), battery, deviceInfo, Collections.unmodifiableMap(copy));
+        return new WyDevice.Snapshot(state, battery, deviceInfo, Collections.unmodifiableMap(copy));
     }
 
     public void connect(@NonNull String modelId, @NonNull WyDevice.Radios radios) {
         Objects.requireNonNull(modelId, "modelId");
         Objects.requireNonNull(radios, "radios");
         String address = radios.classicAddress();
-        if (address.isBlank()) {
-            dispatchConnectionChanged(WyControl.State.DISCONNECTED, WyControl.Failure.INTERNAL_ERROR);
+        if (address == null || address.isBlank()) {
+            cancelConnectTimeout();
+            connectGeneration.incrementAndGet();
+            radio.disconnect();
+            this.peer = WyControl.Peer.none();
+            resetSessionData(WyControl.Failure.INTERNAL_ERROR);
+            sessionState = WySessionState.disconnected(WyControl.Failure.INTERNAL_ERROR);
+            dispatchConnectionAndSnapshot(WyControl.State.DISCONNECTED, WyControl.Failure.INTERNAL_ERROR);
             return;
         }
 
+        cancelConnectTimeout();
+        int generation = connectGeneration.incrementAndGet();
         this.peer = new WyControl.Peer(modelId, radios);
         resetSessionData(WyControl.Failure.DISCONNECTED);
-        synchronized (values) {
-            values.clear();
-        }
         this.sessionState = WySessionState.connecting();
-        dispatchConnectionChanged(WyControl.State.CONNECTING, null);
+        dispatchConnectionAndSnapshot(WyControl.State.CONNECTING, null);
+        armConnectTimeout(generation);
         WyLog.i(TAG, "发起双通道 SPP 连接: " + modelId + " " + address);
 
         radio.connect(address, new WyClassicRadioPort.SppStateListener() {
             @Override
             public void onControlStateChanged(@NonNull WyClassicRadioPort.SppState state,
                                               @Nullable WyControl.Failure failure) {
+                if (generation != connectGeneration.get()) {
+                    return;
+                }
                 WyLog.i(TAG, "控制流 SPP 状态变更: " + state + ", failure=" + failure);
-                handleControlSppState(state, failure);
+                handleControlSppState(generation, state, failure);
             }
 
             @Override
             public void onAudioStateChanged(@NonNull WyClassicRadioPort.SppState state,
                                             @Nullable WyControl.Failure failure) {
+                if (generation != connectGeneration.get()) {
+                    return;
+                }
                 WyLog.i(TAG, "音频流 SPP 状态变更: " + state + ", failure=" + failure);
                 handleAudioSppState(state, failure);
             }
 
             @Override
             public void onControlDataReceived(@NonNull byte[] data) {
-                // Biz 层处理 SPP 控制数据时打印真实原始字节（lib 不打印数据）。
+                if (generation != connectGeneration.get()) {
+                    return;
+                }
                 WyLog.d(TAG, "SPP接收控制命令数据: " + HexPreview.of(data, 48));
                 handleControlData(data);
             }
 
             @Override
             public void onAudioDataReceived(@NonNull byte[] data) {
-                // Biz 层处理 SPP 音频数据时打印真实原始字节（lib 不打印数据）。
+                if (generation != connectGeneration.get()) {
+                    return;
+                }
                 WyLog.d(TAG, "SPP接收音频数据: " + HexPreview.of(data, 48));
                 Consumer<byte[]> consumer = audioChunkConsumer;
                 if (consumer != null && data != null && data.length > 0) {
@@ -198,36 +252,69 @@ public final class WySession {
         });
     }
 
-    private synchronized void handleControlSppState(@NonNull WyClassicRadioPort.SppState state,
+    private void armConnectTimeout(int generation) {
+        Runnable task = () -> {
+            if (generation != connectGeneration.get()) {
+                return;
+            }
+            if (sessionState.state() != WyControl.State.CONNECTING) {
+                return;
+            }
+            WyLog.w(TAG, "控制流 SPP 连接超时");
+            connectGeneration.incrementAndGet();
+            radio.disconnect();
+            this.peer = WyControl.Peer.none();
+            sessionState = WySessionState.disconnected(WyControl.Failure.TIMEOUT);
+            resetSessionData(WyControl.Failure.TIMEOUT);
+            dispatchConnectionAndSnapshot(WyControl.State.DISCONNECTED, WyControl.Failure.TIMEOUT);
+        };
+        connectTimeoutTask = task;
+        mainDispatcher.postDelayed(task, CONNECT_READY_TIMEOUT_MS);
+    }
+
+    private void cancelConnectTimeout() {
+        Runnable task = connectTimeoutTask;
+        connectTimeoutTask = null;
+        if (task != null) {
+            mainDispatcher.removeCallbacks(task);
+        }
+    }
+
+    private synchronized void handleControlSppState(int generation,
+                                                    @NonNull WyClassicRadioPort.SppState state,
                                                     @Nullable WyControl.Failure failure) {
+        if (generation != connectGeneration.get()) {
+            return;
+        }
         if (state == WyClassicRadioPort.SppState.CONNECTED) {
-            // 控制流 SPP 连接就绪
             if (radio.isControlConnected() && sessionState.state() != WyControl.State.READY) {
+                cancelConnectTimeout();
                 sessionState = WySessionState.ready();
                 WyLog.i(TAG, "控制流 SPP 就绪 (Ready)");
-                dispatchConnectionChanged(WyControl.State.READY, null);
-                // 连接就绪后主动查询一次三部分电量（99 EC 80 00 01 00 12 34）
-                queryBattery(WyBatteryProtocol.PART_ALL, null);
+                dispatchConnectionAndSnapshot(WyControl.State.READY, null);
             }
-        } else if (state == WyClassicRadioPort.SppState.DISCONNECTED || state == WyClassicRadioPort.SppState.FAILED) {
-            if (sessionState.state() != WyControl.State.DISCONNECTED && sessionState.state() != WyControl.State.IDLE) {
-                sessionState = WySessionState.disconnected(failure);
-                WyLog.w(TAG, "控制流 SPP 连接断开: " + failure);
-                resetSessionData(failure != null ? failure : WyControl.Failure.DISCONNECTED);
+        } else if (state == WyClassicRadioPort.SppState.DISCONNECTED
+                || state == WyClassicRadioPort.SppState.FAILED) {
+            cancelConnectTimeout();
+            if (sessionState.state() != WyControl.State.DISCONNECTED
+                    && sessionState.state() != WyControl.State.IDLE) {
+                WyControl.Failure resolved = failure != null ? failure : WyControl.Failure.DISCONNECTED;
+                this.peer = WyControl.Peer.none();
+                sessionState = WySessionState.disconnected(resolved);
+                WyLog.w(TAG, "控制流 SPP 连接断开: " + resolved);
+                resetSessionData(resolved);
                 radio.disconnectAudioSpp();
-                dispatchConnectionChanged(WyControl.State.DISCONNECTED, failure != null ? failure : WyControl.Failure.DISCONNECTED);
+                dispatchConnectionAndSnapshot(WyControl.State.DISCONNECTED, resolved);
             }
         }
     }
 
     private void handleAudioSppState(@NonNull WyClassicRadioPort.SppState state,
                                      @Nullable WyControl.Failure failure) {
-        // 音频流生命周期随录音业务按需拉起与断开，不影响全局会话连接状态
         WyLog.d(TAG, "音频流 SPP 通道状态: " + state + (failure != null ? (", failure=" + failure) : ""));
     }
 
     private void handleControlData(@NonNull byte[] data) {
-        // 控制流下行协议解析
         WyLog.d(TAG, "收到控制流数据长度: " + data.length);
         List<byte[]> frames = frameAccumulator.append(data);
         for (byte[] frame : frames) {
@@ -244,23 +331,27 @@ public final class WySession {
 
     public void disconnect() {
         WyLog.i(TAG, "主动断开连接");
+        cancelConnectTimeout();
+        connectGeneration.incrementAndGet();
         radio.disconnect();
+        this.peer = WyControl.Peer.none();
         sessionState = WySessionState.disconnected(null);
         resetSessionData(WyControl.Failure.DISCONNECTED);
-        dispatchConnectionChanged(WyControl.State.DISCONNECTED, null);
+        dispatchConnectionAndSnapshot(WyControl.State.DISCONNECTED, null);
     }
 
     public void close() {
         disconnect();
         radio.release();
         observers.clear();
+        eventListeners.clear();
     }
 
     @NonNull
     public WyControl.Outcome<WyControl.Value> read(@NonNull WyDevice.Capability capability) {
         Objects.requireNonNull(capability, "capability");
         if (sessionState.state() != WyControl.State.READY) {
-            return new WyControl.Outcome.Err<>(WyControl.Failure.DISCONNECTED);
+            return new WyControl.Outcome.Err<>(WyControl.Failure.NOT_READY);
         }
         if (!catalog.supports(peer.modelId(), capability)) {
             return new WyControl.Outcome.Err<>(WyControl.Failure.UNSUPPORTED_CAPABILITY);
@@ -271,7 +362,7 @@ public final class WySession {
                 return new WyControl.Outcome.Ok<>(val);
             }
         }
-        return new WyControl.Outcome.Err<>(WyControl.Failure.DEVICE_ERROR);
+        return new WyControl.Outcome.Err<>(WyControl.Failure.NOT_READY);
     }
 
     public void write(@NonNull WyDevice.Capability capability,
@@ -281,35 +372,33 @@ public final class WySession {
         Objects.requireNonNull(value, "value");
         Objects.requireNonNull(callback, "callback");
         if (sessionState.state() != WyControl.State.READY) {
-            callback.onResult(new WyControl.Outcome.Err<>(WyControl.Failure.DISCONNECTED));
+            postResult(callback, new WyControl.Outcome.Err<>(WyControl.Failure.NOT_READY));
             return;
         }
-        if (!catalog.supports(peer.modelId(), capability)) {
-            callback.onResult(new WyControl.Outcome.Err<>(WyControl.Failure.UNSUPPORTED_CAPABILITY));
-            return;
-        }
-        synchronized (values) {
-            values.put(capability, value);
-        }
-        dispatchSnapshotChanged();
-        // WY 写入是本地即时受理：先回调「已受理/处理中」，再回调终态。
-        callback.onStarted();
-        callback.onResult(new WyControl.Outcome.Ok<>(null));
+        // WY 协议当前不包含可写设置项：诚实返回 UNSUPPORTED_CAPABILITY，禁止假写本地 Map。
+        postResult(callback, new WyControl.Outcome.Err<>(WyControl.Failure.UNSUPPORTED_CAPABILITY));
     }
 
     public void perform(@NonNull WyControl.Action action, @NonNull WyControl.Callback callback) {
         Objects.requireNonNull(action, "action");
         Objects.requireNonNull(callback, "callback");
         if (sessionState.state() != WyControl.State.READY) {
-            callback.onResult(new WyControl.Outcome.Err<>(WyControl.Failure.DISCONNECTED));
+            postResult(callback, new WyControl.Outcome.Err<>(WyControl.Failure.NOT_READY));
             return;
         }
         if (action instanceof WyControl.Action.SyncDeviceState) {
-            // 同步设备数据对于 WY01 就是直接调用一次三部分电量查询协议
-            queryBattery(WyBatteryProtocol.PART_ALL, callback);
+            fetchDeviceInfo(callback);
             return;
         }
-        callback.onResult(new WyControl.Outcome.Ok<>(null));
+        postResult(callback, new WyControl.Outcome.Err<>(WyControl.Failure.UNSUPPORTED_CAPABILITY));
+    }
+
+    /**
+     * 显式拉取 WY01 基础设备信息（三部分电量查询）。
+     */
+    public void fetchDeviceInfo(@NonNull WyControl.Callback callback) {
+        Objects.requireNonNull(callback, "callback");
+        queryBattery(WyBatteryProtocol.PART_ALL, callback);
     }
 
     /**
@@ -320,7 +409,7 @@ public final class WySession {
     public void queryBattery(int partId, @Nullable WyControl.Callback callback) {
         if (sessionState.state() != WyControl.State.READY) {
             if (callback != null) {
-                callback.onResult(new WyControl.Outcome.Err<>(WyControl.Failure.DISCONNECTED));
+                postResult(callback, new WyControl.Outcome.Err<>(WyControl.Failure.NOT_READY));
             }
             return;
         }
@@ -334,7 +423,8 @@ public final class WySession {
                 }
                 if (removed) {
                     WyLog.w(TAG, "电量查询超时, partId=0x" + Integer.toHexString(partId));
-                    pending.callback.onResult(new WyControl.Outcome.Err<>(WyControl.Failure.TIMEOUT));
+                    dispatchSafe(() -> pending.callback.onResult(
+                            new WyControl.Outcome.Err<>(WyControl.Failure.TIMEOUT)));
                 }
             };
             pending.timeoutTask = timeoutTask;
@@ -347,7 +437,13 @@ public final class WySession {
         radio.sendControl(frame, (success, failure) -> {
             if (success) {
                 if (pending != null) {
-                    pending.callback.onStarted();
+                    boolean stillPending;
+                    synchronized (batteryLock) {
+                        stillPending = pendingBatteryQueries.contains(pending);
+                    }
+                    if (stillPending) {
+                        mainDispatcher.post(() -> dispatchSafe(pending.callback::onStarted));
+                    }
                 }
                 return;
             }
@@ -358,8 +454,8 @@ public final class WySession {
                 }
                 if (removed) {
                     mainDispatcher.removeCallbacks(pending.timeoutTask);
-                    pending.callback.onResult(new WyControl.Outcome.Err<>(
-                            failure != null ? failure : WyControl.Failure.DEVICE_ERROR));
+                    WyControl.Failure resolved = failure != null ? failure : WyControl.Failure.DEVICE_ERROR;
+                    postResult(pending.callback, new WyControl.Outcome.Err<>(resolved));
                 }
             }
         });
@@ -387,17 +483,17 @@ public final class WySession {
             }
         }
 
-        for (PendingBatteryQuery query : completed) {
-            mainDispatcher.removeCallbacks(query.timeoutTask);
-            query.callback.onResult(new WyControl.Outcome.Ok<>(null));
-        }
-
         if (!updated.equals(previous)) {
             WyLog.i(TAG, "WY01 电量更新: left=" + updated.leftLevel()
                     + ", right=" + updated.rightLevel()
                     + ", case=" + updated.caseLevel());
             dispatchDeviceEvent(new WyControl.Event.BatteryChanged(updated));
             dispatchSnapshotChanged();
+        }
+
+        for (PendingBatteryQuery query : completed) {
+            mainDispatcher.removeCallbacks(query.timeoutTask);
+            postResult(query.callback, new WyControl.Outcome.Ok<>(null));
         }
     }
 
@@ -410,24 +506,36 @@ public final class WySession {
             cancelled = new ArrayList<>(pendingBatteryQueries);
             pendingBatteryQueries.clear();
         }
+        synchronized (values) {
+            values.clear();
+        }
         for (PendingBatteryQuery query : cancelled) {
             mainDispatcher.removeCallbacks(query.timeoutTask);
-            query.callback.onResult(new WyControl.Outcome.Err<>(failure));
+            postResult(query.callback, new WyControl.Outcome.Err<>(failure));
         }
+    }
+
+    private void postResult(@NonNull WyControl.Callback callback, @NonNull WyControl.Outcome<Void> result) {
+        mainDispatcher.post(() -> dispatchSafe(() -> callback.onResult(result)));
     }
 
     private void dispatchDeviceEvent(@NonNull WyControl.Event event) {
         mainDispatcher.post(() -> {
             for (WyControl.Listener observer : observers) {
-                observer.onDeviceEvent(event);
+                dispatchSafe(() -> observer.onDeviceEvent(event));
+            }
+            for (WyControl.EventListener listener : eventListeners) {
+                dispatchSafe(() -> listener.onDeviceEvent(event));
             }
         });
     }
 
-    private void dispatchConnectionChanged(WyControl.State state, WyControl.Failure failure) {
+    private void dispatchConnectionAndSnapshot(WyControl.State state, @Nullable WyControl.Failure failure) {
+        WyDevice.Snapshot snap = snapshot();
         mainDispatcher.post(() -> {
             for (WyControl.Listener observer : observers) {
-                observer.onConnectionChanged(state, failure);
+                dispatchSafe(() -> observer.onConnectionChanged(state, failure));
+                dispatchSafe(() -> observer.onSnapshotChanged(snap));
             }
         });
     }
@@ -436,8 +544,16 @@ public final class WySession {
         WyDevice.Snapshot snap = snapshot();
         mainDispatcher.post(() -> {
             for (WyControl.Listener observer : observers) {
-                observer.onSnapshotChanged(snap);
+                dispatchSafe(() -> observer.onSnapshotChanged(snap));
             }
         });
+    }
+
+    private static void dispatchSafe(@NonNull Runnable action) {
+        try {
+            action.run();
+        } catch (RuntimeException e) {
+            WyLog.e(TAG, "会话观察者执行失败", e);
+        }
     }
 }
