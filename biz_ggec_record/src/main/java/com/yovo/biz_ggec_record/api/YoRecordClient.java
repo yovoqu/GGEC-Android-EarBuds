@@ -212,6 +212,63 @@ public interface YoRecordClient {
     default void deleteRecordFile(@NonNull String filename) {
     }
 
+    // -------------------------------------------------------------------------
+    // 规范化设备管理接口（对齐 HS / WY Biz 规范）
+    // -------------------------------------------------------------------------
+
+    @NonNull
+    default RecordControl.State connection() {
+        return isReady() ? RecordControl.State.READY : RecordControl.State.IDLE;
+    }
+
+    @NonNull
+    default RecordDevice.Snapshot snapshot() {
+        return RecordDevice.Snapshot.empty(connection());
+    }
+
+    default void watch(@NonNull RecordControl.Listener listener) {
+    }
+
+    default void unwatch(@NonNull RecordControl.Listener listener) {
+    }
+
+    default void watchEvents(@NonNull RecordControl.EventListener listener) {
+    }
+
+    default void unwatchEvents(@NonNull RecordControl.EventListener listener) {
+    }
+
+    /** 显式拉取全部基础设备信息（7 项 Dev.* 查询），全部回包后回调结果。 */
+    default void fetchDeviceInfo(@NonNull RecordControl.Callback callback) {
+        callback.onResult(new RecordControl.Outcome.Err<>(RecordControl.Failure.UNSUPPORTED_CAPABILITY));
+    }
+
+    /** 显式拉取设备端录音状态。 */
+    default void fetchRecordStatus(@NonNull RecordControl.Callback callback) {
+        callback.onResult(new RecordControl.Outcome.Err<>(RecordControl.Failure.UNSUPPORTED_CAPABILITY));
+    }
+
+    /** 显式拉取 AV 流状态。 */
+    default void fetchAvStatus(@NonNull RecordControl.Callback callback) {
+        callback.onResult(new RecordControl.Outcome.Err<>(RecordControl.Failure.UNSUPPORTED_CAPABILITY));
+    }
+
+    /** 显式拉取 WiFi 状态。 */
+    default void fetchWifiStatus(@NonNull RecordControl.Callback callback) {
+        callback.onResult(new RecordControl.Outcome.Err<>(RecordControl.Failure.UNSUPPORTED_CAPABILITY));
+    }
+
+    default void write(@NonNull RecordDevice.Capability capability,
+                       @NonNull RecordControl.Value value,
+                       @NonNull RecordControl.Callback callback) {
+        callback.onResult(new RecordControl.Outcome.Err<>(RecordControl.Failure.UNSUPPORTED_CAPABILITY));
+    }
+
+    default void perform(@NonNull RecordControl.Action action,
+                         @NonNull RecordControl.Callback callback) {
+        callback.onResult(new RecordControl.Outcome.Err<>(RecordControl.Failure.UNSUPPORTED_CAPABILITY));
+    }
+
     /** 开始 OTA（OTA CmdStart）。 */
     default void otaStart() {
     }

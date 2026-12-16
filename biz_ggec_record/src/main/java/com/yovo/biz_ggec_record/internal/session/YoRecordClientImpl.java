@@ -12,6 +12,8 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.biz_ggec_record.api.RecordConnectionObserver;
+import com.yovo.biz_ggec_record.api.RecordControl;
+import com.yovo.biz_ggec_record.api.RecordDevice;
 import com.yovo.biz_ggec_record.api.RecordMediaDownloadObserver;
 import com.yovo.biz_ggec_record.api.RecordSessionObserver;
 import com.yovo.biz_ggec_record.api.YoRecordClient;
@@ -69,6 +71,9 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Record 会话实现：连接后硬解播放 + 旁路 MP4 录制。
@@ -106,12 +111,20 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private volatile RecordSessionObserver sessionObserver;
     private final CopyOnWriteArrayList<RecordSessionObserver> sessionObservers =
             new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<RecordControl.Listener> controlListeners =
+            new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<RecordControl.EventListener> controlEventListeners =
+            new CopyOnWriteArrayList<>();
+
+    private record QueuedProtocol(@NonNull BfFrame frame, @Nullable RecordControl.Callback callback) {
+    }
+
     private final BfMediaDemuxer sharedNotifyDemuxer = new BfMediaDemuxer();
     private final Object protocolLock = new Object();
-    private final ArrayDeque<BfFrame> protocolQueue = new ArrayDeque<>();
+    private final ArrayDeque<QueuedProtocol> protocolQueue = new ArrayDeque<>();
     private boolean protocolInFlight;
     @Nullable
-    private BfFrame protocolInFlightFrame;
+    private QueuedProtocol protocolInFlightItem;
     private int protocolSid = 1;
     private int mediaFrameLogCount;
     @NonNull
@@ -120,7 +133,10 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private volatile RecordAvParams avParams = RecordAvParams.empty();
     @NonNull
     private volatile RecordAvStatus avStatus = RecordAvStatus.empty();
+    @NonNull
     private volatile RecordWifiStatus wifiStatus = RecordWifiStatus.empty();
+    @NonNull
+    private volatile RecordDeviceRecordStatus recordStatus = new RecordDeviceRecordStatus(0, 0L, "");
     private final java.util.concurrent.ConcurrentLinkedQueue<String> pendingDeleteNames =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
 
@@ -135,18 +151,21 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private File pendingDownloadDir;
     private boolean mediaDownloadArmed;
     private final Runnable protocolTimeoutTask = () -> {
-        BfFrame timedOut;
+        QueuedProtocol timedOut;
         synchronized (protocolLock) {
             if (!protocolInFlight) {
                 return;
             }
             RecordLog.w(TAG, "Protocol command timeout, advancing queue");
-            timedOut = protocolInFlightFrame;
+            timedOut = protocolInFlightItem;
             protocolInFlight = false;
-            protocolInFlightFrame = null;
+            protocolInFlightItem = null;
         }
-        if (timedOut != null && timedOut.biz() == Biz.CUSTOM.index && timedOut.cmd() == 5) {
-            pendingDeleteNames.poll();
+        if (timedOut != null) {
+            if (timedOut.frame().biz() == Biz.CUSTOM.index && timedOut.frame().cmd() == 5) {
+                pendingDeleteNames.poll();
+            }
+            notifyCallback(timedOut.callback(), new RecordControl.Outcome.Err<>(RecordControl.Failure.TIMEOUT));
         }
         drainProtocolQueue();
     };
@@ -163,6 +182,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private boolean muted;
     @NonNull
     private volatile RecordConnectionState state = RecordConnectionState.IDLE;
+    @Nullable
+    private volatile RecordControl.Failure lastControlFailure;
     /** 录音文件命名用的设备标识（型号/广播名）；连接时写入，空则命名回落 UNKNOWN。 */
     @NonNull
     private volatile String deviceCode = "";
@@ -186,16 +207,16 @@ public final class YoRecordClientImpl implements YoRecordClient {
             lastVideoBytes = video;
             lastAudioBytes = audio;
             lastDecodedFrames = frames;
-            RecordSessionObserver observer = sessionObserver;
-            if (observer != null) {
-                observer.onLinkStats(new RecordLinkStats(
-                        videoKbps,
-                        audioKbps,
-                        fps,
-                        videoDecoder.queuedBytes() / 1024,
-                        audioDecoder.queuedBytes() / 1024,
-                        videoDecoder.droppedChunks.get(),
-                        audioDecoder.droppedChunks.get()));
+            RecordLinkStats stats = new RecordLinkStats(
+                    videoKbps,
+                    audioKbps,
+                    fps,
+                    videoDecoder.queuedBytes() / 1024,
+                    audioDecoder.queuedBytes() / 1024,
+                    videoDecoder.droppedChunks.get(),
+                    audioDecoder.droppedChunks.get());
+            for (RecordSessionObserver observer : sessionObservers) {
+                observer.onLinkStats(stats);
             }
             mainHandler.postDelayed(this, STATS_INTERVAL_MS);
         }
@@ -251,28 +272,31 @@ public final class YoRecordClientImpl implements YoRecordClient {
         avRecorder.setListener(new AvRecorder.Listener() {
             @Override
             public void onStarted(@NonNull File file) {
-                RecordSessionObserver session = sessionObserver;
-                if (session != null) {
-                    String path = file.getAbsolutePath();
-                    mainHandler.post(() -> session.onRecordingStarted(path));
-                }
+                String path = file.getAbsolutePath();
+                mainHandler.post(() -> {
+                    for (RecordSessionObserver session : sessionObservers) {
+                        session.onRecordingStarted(path);
+                    }
+                });
             }
 
             @Override
             public void onFinished(@NonNull File file, long bytes, long durationMs) {
-                RecordSessionObserver session = sessionObserver;
-                if (session != null) {
-                    String path = file.getAbsolutePath();
-                    mainHandler.post(() -> session.onRecordingFinished(path, bytes, durationMs));
-                }
+                String path = file.getAbsolutePath();
+                mainHandler.post(() -> {
+                    for (RecordSessionObserver session : sessionObservers) {
+                        session.onRecordingFinished(path, bytes, durationMs);
+                    }
+                });
             }
 
             @Override
             public void onFailed(@NonNull String message) {
-                RecordSessionObserver session = sessionObserver;
-                if (session != null) {
-                    mainHandler.post(() -> session.onRecordingFailed(message));
-                }
+                mainHandler.post(() -> {
+                    for (RecordSessionObserver session : sessionObservers) {
+                        session.onRecordingFailed(message);
+                    }
+                });
             }
         });
         this.link.setListener(new YoBleRecordLink.Listener() {
@@ -285,11 +309,14 @@ public final class YoRecordClientImpl implements YoRecordClient {
 
             @Override
             public void onReady() {
-                setState(RecordConnectionState.READY);
                 if (link.isProtocolLink()) {
+                    // 先完成会话清空并排队传输层握手（version + bond），再发布 READY，
+                    // 避免上层收到 READY 后立即调用 fetchDeviceInfo 时被 resetProtocolSession 误清。
                     startProtocolHandshake();
+                    setState(RecordConnectionState.READY);
                     return;
                 }
+                setState(RecordConnectionState.READY);
                 startPipelinesLocked();
                 lastVideoBytes = link.videoRxBytes();
                 lastAudioBytes = link.audioRxBytes();
@@ -317,7 +344,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 stopPipelines();
                 stopPendantCaptureNow();
                 mainHandler.removeCallbacks(statsTicker);
-                setState(RecordConnectionState.DISCONNECTED);
+                link.disconnect();
+                setState(RecordConnectionState.DISCONNECTED, RecordControl.Failure.DEVICE_ERROR);
                 for (RecordConnectionObserver observer : connectionObservers) {
                     mainHandler.post(() -> observer.onConnectionFailed(message));
                 }
@@ -373,12 +401,15 @@ public final class YoRecordClientImpl implements YoRecordClient {
     @Override
     public void disconnect() {
         mainHandler.removeCallbacks(statsTicker);
+        resetProtocolSession();
         stopRecordingQuietly();
         stopRtspPreview();
         stopPipelines();
         stopPendantCaptureNow();
         link.disconnect();
-        setState(RecordConnectionState.DISCONNECTED);
+        if (state != RecordConnectionState.DISCONNECTED) {
+            setState(RecordConnectionState.DISCONNECTED);
+        }
     }
 
     @Override
@@ -392,6 +423,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
         connectionObservers.clear();
         sessionObserver = null;
         sessionObservers.clear();
+        controlListeners.clear();
+        controlEventListeners.clear();
         mediaDownloadObserver = null;
         mediaDownloadManager.cancel();
         resetProtocolSession();
@@ -400,6 +433,151 @@ public final class YoRecordClientImpl implements YoRecordClient {
         }
         link.close();
         state = RecordConnectionState.IDLE;
+    }
+
+    @NonNull
+    @Override
+    public RecordControl.State connection() {
+        return toControlState(state);
+    }
+
+    @NonNull
+    @Override
+    public RecordDevice.Snapshot snapshot() {
+        RecordControl.State current = toControlState(state);
+        if (current != RecordControl.State.READY) {
+            return RecordDevice.Snapshot.empty(current);
+        }
+        return new RecordDevice.Snapshot(current, deviceInfo, avStatus, wifiStatus, recordStatus);
+    }
+
+    @Override
+    public void watch(@NonNull RecordControl.Listener listener) {
+        Objects.requireNonNull(listener, "listener");
+        controlListeners.addIfAbsent(listener);
+        RecordControl.State current = connection();
+        RecordControl.Failure failure = lastControlFailure;
+        RecordDevice.Snapshot snap = snapshot();
+        mainHandler.post(() -> {
+            if (!controlListeners.contains(listener)) {
+                return;
+            }
+            dispatchSafe(() -> listener.onConnectionChanged(current, failure));
+            dispatchSafe(() -> listener.onSnapshotChanged(snap));
+        });
+    }
+
+    @Override
+    public void unwatch(@NonNull RecordControl.Listener listener) {
+        Objects.requireNonNull(listener, "listener");
+        controlListeners.remove(listener);
+    }
+
+    @Override
+    public void watchEvents(@NonNull RecordControl.EventListener listener) {
+        Objects.requireNonNull(listener, "listener");
+        controlEventListeners.addIfAbsent(listener);
+    }
+
+    @Override
+    public void unwatchEvents(@NonNull RecordControl.EventListener listener) {
+        Objects.requireNonNull(listener, "listener");
+        controlEventListeners.remove(listener);
+    }
+
+    @Override
+    public void fetchDeviceInfo(@NonNull RecordControl.Callback callback) {
+        Objects.requireNonNull(callback, "callback");
+        if (!isReady() || !link.isProtocolLink()) {
+            notifyCallback(callback, new RecordControl.Outcome.Err<>(RecordControl.Failure.NOT_READY));
+            return;
+        }
+        // 核心基础信息（info + battery）决定成败；其余探测项尽力拉取，单条不支持不拖垮整次同步。
+        enqueueProtocolBatch(List.of(
+                DevCommandCodec.info(),
+                DevCommandCodec.battery()), callback);
+        enqueueProtocol(DevCommandCodec.chargerGet());
+        enqueueProtocol(DevCommandCodec.hallDetectionGet());
+        enqueueProtocol(DevCommandCodec.storageGet());
+        enqueueProtocol(DevCommandCodec.deviceIdGet());
+        enqueueProtocol(DevCommandCodec.temperatureGet());
+    }
+
+    @Override
+    public void fetchRecordStatus(@NonNull RecordControl.Callback callback) {
+        Objects.requireNonNull(callback, "callback");
+        if (!isReady() || !link.isProtocolLink()) {
+            notifyCallback(callback, new RecordControl.Outcome.Err<>(RecordControl.Failure.NOT_READY));
+            return;
+        }
+        enqueueProtocol(CustomCommandCodec.recordStatus(), callback);
+    }
+
+    @Override
+    public void fetchAvStatus(@NonNull RecordControl.Callback callback) {
+        Objects.requireNonNull(callback, "callback");
+        if (!isReady() || !link.isProtocolLink()) {
+            notifyCallback(callback, new RecordControl.Outcome.Err<>(RecordControl.Failure.NOT_READY));
+            return;
+        }
+        enqueueProtocol(CameraCommandCodec.avStatus(), callback);
+    }
+
+    @Override
+    public void fetchWifiStatus(@NonNull RecordControl.Callback callback) {
+        Objects.requireNonNull(callback, "callback");
+        if (!isReady() || !link.isProtocolLink()) {
+            notifyCallback(callback, new RecordControl.Outcome.Err<>(RecordControl.Failure.NOT_READY));
+            return;
+        }
+        enqueueProtocol(WifiCommandCodec.status(), callback);
+    }
+
+    @Override
+    public void write(@NonNull RecordDevice.Capability capability,
+                      @NonNull RecordControl.Value value,
+                      @NonNull RecordControl.Callback callback) {
+        Objects.requireNonNull(capability, "capability");
+        Objects.requireNonNull(value, "value");
+        Objects.requireNonNull(callback, "callback");
+        if (!isReady() || !link.isProtocolLink()) {
+            notifyCallback(callback, new RecordControl.Outcome.Err<>(RecordControl.Failure.NOT_READY));
+            return;
+        }
+        if (capability == RecordDevice.Capability.HALL_DETECTION
+                && value instanceof RecordControl.Value.Toggle toggle) {
+            enqueueProtocol(DevCommandCodec.hallDetectionSet(toggle.enabled() ? 1 : 0), callback);
+            return;
+        }
+        notifyCallback(callback, new RecordControl.Outcome.Err<>(RecordControl.Failure.UNSUPPORTED_CAPABILITY));
+    }
+
+    @Override
+    public void perform(@NonNull RecordControl.Action action, @NonNull RecordControl.Callback callback) {
+        Objects.requireNonNull(action, "action");
+        Objects.requireNonNull(callback, "callback");
+        if (!isReady() || !link.isProtocolLink()) {
+            notifyCallback(callback, new RecordControl.Outcome.Err<>(RecordControl.Failure.NOT_READY));
+            return;
+        }
+        if (action instanceof RecordControl.Action.FactoryReset) {
+            enqueueProtocol(DevCommandCodec.factoryReset(), callback);
+        } else if (action instanceof RecordControl.Action.Rename rename) {
+            String trimmed = rename.name().trim();
+            if (trimmed.isEmpty()) {
+                notifyCallback(callback, new RecordControl.Outcome.Err<>(RecordControl.Failure.REJECTED));
+                return;
+            }
+            enqueueProtocol(DevCommandCodec.bluetoothNameSet(trimmed), callback);
+        } else if (action instanceof RecordControl.Action.SyncDeviceState) {
+            fetchDeviceInfo(callback);
+        } else if (action instanceof RecordControl.Action.StartRecord) {
+            enqueueProtocol(CustomCommandCodec.recordStart(), callback);
+        } else if (action instanceof RecordControl.Action.StopRecord) {
+            enqueueProtocol(CustomCommandCodec.recordStop(), callback);
+        } else {
+            notifyCallback(callback, new RecordControl.Outcome.Err<>(RecordControl.Failure.UNSUPPORTED_CAPABILITY));
+        }
     }
 
     @Override
@@ -1000,10 +1178,11 @@ public final class YoRecordClientImpl implements YoRecordClient {
     }
 
     private void notifyRecordingFailed(@NonNull String message) {
-        RecordSessionObserver session = sessionObserver;
-        if (session != null) {
-            mainHandler.post(() -> session.onRecordingFailed(message));
-        }
+        mainHandler.post(() -> {
+            for (RecordSessionObserver session : sessionObservers) {
+                session.onRecordingFailed(message);
+            }
+        });
     }
 
     private void startPipelinesLocked() {
@@ -1117,10 +1296,69 @@ public final class YoRecordClientImpl implements YoRecordClient {
     }
 
     private void setState(@NonNull RecordConnectionState next) {
+        setState(next, null);
+    }
+
+    private void setState(@NonNull RecordConnectionState next, @Nullable RecordControl.Failure failure) {
+        RecordControl.State prevControl = toControlState(state);
         state = next;
+        lastControlFailure = next == RecordConnectionState.DISCONNECTED ? failure : null;
         for (RecordConnectionObserver observer : connectionObservers) {
             mainHandler.post(() -> observer.onConnectionStateChanged(next));
         }
+        RecordControl.State controlState = toControlState(next);
+        if (controlState == prevControl && failure == null) {
+            return;
+        }
+        RecordDevice.Snapshot snap = snapshot();
+        mainHandler.post(() -> {
+            for (RecordControl.Listener listener : controlListeners) {
+                dispatchSafe(() -> listener.onConnectionChanged(controlState, failure));
+                dispatchSafe(() -> listener.onSnapshotChanged(snap));
+            }
+        });
+        if (next == RecordConnectionState.READY) {
+            drainProtocolQueue();
+        }
+    }
+
+    private static void dispatchSafe(@NonNull Runnable action) {
+        try {
+            action.run();
+        } catch (RuntimeException e) {
+            RecordLog.e(TAG, "Control listener execution failed", e);
+        }
+    }
+
+    @NonNull
+    private static RecordControl.State toControlState(@NonNull RecordConnectionState s) {
+        return switch (s) {
+            case IDLE -> RecordControl.State.IDLE;
+            case CONNECTING, CONNECTED -> RecordControl.State.CONNECTING;
+            case READY -> RecordControl.State.READY;
+            case DISCONNECTED -> RecordControl.State.DISCONNECTED;
+        };
+    }
+
+    private void notifyControlEvent(@NonNull RecordControl.Event event) {
+        RecordDevice.Snapshot snap = snapshot();
+        mainHandler.post(() -> {
+            for (RecordControl.Listener listener : controlListeners) {
+                dispatchSafe(() -> listener.onDeviceEvent(event));
+                dispatchSafe(() -> listener.onSnapshotChanged(snap));
+            }
+            for (RecordControl.EventListener listener : controlEventListeners) {
+                dispatchSafe(() -> listener.onDeviceEvent(event));
+            }
+        });
+    }
+
+    private void notifyCallback(@Nullable RecordControl.Callback callback,
+                                @NonNull RecordControl.Outcome<Void> result) {
+        if (callback == null) {
+            return;
+        }
+        mainHandler.post(() -> dispatchSafe(() -> callback.onResult(result)));
     }
 
     private void notifySessionError(@NonNull String message) {
@@ -1137,24 +1375,22 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 ? androidId
                 : UUID.randomUUID().toString();
         String phoneModel = Build.MODEL != null ? Build.MODEL : "Android";
-        RecordLog.i(TAG, "Starting CG01 handshake & device info sync");
-        enqueueProtocol(BaseCommandCodec.version());
-        enqueueProtocol(BaseCommandCodec.bond(bondUuid, phoneModel, System.currentTimeMillis()));
-        enqueueProtocol(DevCommandCodec.info());
-        enqueueProtocol(DevCommandCodec.battery());
-        enqueueProtocol(DevCommandCodec.chargerGet());
-        enqueueProtocol(DevCommandCodec.hallDetectionGet());
-        enqueueProtocol(DevCommandCodec.storageGet());
-        enqueueProtocol(DevCommandCodec.deviceIdGet());
-        enqueueProtocol(DevCommandCodec.temperatureGet());
+        RecordLog.i(TAG, "Starting CG01 transport handshake (version + bond)");
+        enqueueProtocolInternal(BaseCommandCodec.version(), null, true);
+        enqueueProtocolInternal(BaseCommandCodec.bond(bondUuid, phoneModel, System.currentTimeMillis()), null, true);
     }
 
     private void resetProtocolSession() {
         mainHandler.removeCallbacks(protocolTimeoutTask);
+        List<QueuedProtocol> cancelled = new java.util.ArrayList<>();
         synchronized (protocolLock) {
+            if (protocolInFlightItem != null) {
+                cancelled.add(protocolInFlightItem);
+            }
+            cancelled.addAll(protocolQueue);
             protocolQueue.clear();
             protocolInFlight = false;
-            protocolInFlightFrame = null;
+            protocolInFlightItem = null;
             sharedNotifyDemuxer.reset();
             mediaFrameLogCount = 0;
         }
@@ -1162,16 +1398,34 @@ public final class YoRecordClientImpl implements YoRecordClient {
         avParams = RecordAvParams.empty();
         avStatus = RecordAvStatus.empty();
         wifiStatus = RecordWifiStatus.empty();
+        recordStatus = new RecordDeviceRecordStatus(0, 0L, "");
         pendingDeleteNames.clear();
         synchronized (downloadLock) {
             mediaDownloadArmed = false;
             pendingDownloadDir = null;
         }
         mediaDownloadManager.cancel();
+        for (QueuedProtocol item : cancelled) {
+            notifyCallback(item.callback(), new RecordControl.Outcome.Err<>(RecordControl.Failure.DISCONNECTED));
+        }
     }
 
     private void enqueueProtocol(@NonNull BfFrame frame) {
+        enqueueProtocol(frame, null);
+    }
+
+    private void enqueueProtocol(@NonNull BfFrame frame, @Nullable RecordControl.Callback callback) {
+        enqueueProtocolInternal(frame, callback, false);
+    }
+
+    private void enqueueProtocolInternal(@NonNull BfFrame frame,
+                                         @Nullable RecordControl.Callback callback,
+                                         boolean allowPreReady) {
         synchronized (protocolLock) {
+            if (!allowPreReady && !isReady()) {
+                notifyCallback(callback, new RecordControl.Outcome.Err<>(RecordControl.Failure.NOT_READY));
+                return;
+            }
             int nextSid = protocolSid;
             protocolSid = (protocolSid % 255) + 1;
             BfFrame stamped = BfFrame.build(frame.biz(), frame.cmd())
@@ -1184,27 +1438,65 @@ public final class YoRecordClientImpl implements YoRecordClient {
                     .bigData(frame.bigData())
                     .data(frame.data())
                     .build();
-            protocolQueue.addLast(stamped);
+            protocolQueue.addLast(new QueuedProtocol(stamped, callback));
         }
         drainProtocolQueue();
     }
 
+    private void enqueueProtocolBatch(@NonNull List<BfFrame> frames, @NonNull RecordControl.Callback callback) {
+        if (frames.isEmpty()) {
+            notifyCallback(callback, new RecordControl.Outcome.Ok<>(null));
+            return;
+        }
+        AtomicInteger remaining = new AtomicInteger(frames.size());
+        AtomicReference<RecordControl.Failure> firstFailure = new AtomicReference<>();
+        AtomicBoolean startedSent = new AtomicBoolean(false);
+        RecordControl.Callback aggregator = new RecordControl.Callback() {
+            @Override
+            public void onStarted() {
+                if (startedSent.compareAndSet(false, true)) {
+                    mainHandler.post(callback::onStarted);
+                }
+            }
+
+            @Override
+            public void onResult(@NonNull RecordControl.Outcome<Void> result) {
+                if (result instanceof RecordControl.Outcome.Err<Void> err) {
+                    firstFailure.compareAndSet(null, err.failure());
+                }
+                if (remaining.decrementAndGet() == 0) {
+                    RecordControl.Failure failure = firstFailure.get();
+                    notifyCallback(callback, failure == null
+                            ? new RecordControl.Outcome.Ok<>(null)
+                            : new RecordControl.Outcome.Err<>(failure));
+                }
+            }
+        };
+        for (BfFrame frame : frames) {
+            enqueueProtocol(frame, aggregator);
+        }
+    }
+
     private void drainProtocolQueue() {
-        BfFrame next;
+        QueuedProtocol next;
         synchronized (protocolLock) {
             if (protocolInFlight || protocolQueue.isEmpty() || !isReady()) {
                 return;
             }
             next = protocolQueue.pollFirst();
             protocolInFlight = true;
-            protocolInFlightFrame = next;
+            protocolInFlightItem = next;
         }
-        byte[] encoded = BfCodec.encode(next);
-        RecordLog.i(TAG, "TX BF biz=" + next.biz() + " cmd=" + next.cmd()
-                + " sid=" + next.sid() + " len=" + encoded.length);
+        BfFrame frame = next.frame();
+        byte[] encoded = BfCodec.encode(frame);
+        RecordLog.i(TAG, "TX BF biz=" + frame.biz() + " cmd=" + frame.cmd()
+                + " sid=" + frame.sid() + " len=" + encoded.length);
         mainHandler.removeCallbacks(protocolTimeoutTask);
         mainHandler.postDelayed(protocolTimeoutTask, PROTOCOL_CMD_TIMEOUT_MS);
         link.writeBytes(encoded);
+        if (next.callback() != null) {
+            mainHandler.post(next.callback()::onStarted);
+        }
     }
 
     private void handleProtocolBytes(@NonNull byte[] payload) {
@@ -1256,9 +1548,17 @@ public final class YoRecordClientImpl implements YoRecordClient {
             }
             if (shouldSettleProtocol(decoded)) {
                 mainHandler.removeCallbacks(protocolTimeoutTask);
+                QueuedProtocol settled;
                 synchronized (protocolLock) {
+                    settled = protocolInFlightItem;
                     protocolInFlight = false;
-                    protocolInFlightFrame = null;
+                    protocolInFlightItem = null;
+                }
+                if (settled != null) {
+                    RecordControl.Outcome<Void> outcome = decoded.nck
+                            ? new RecordControl.Outcome.Err<>(RecordControl.Failure.DEVICE_ERROR)
+                            : new RecordControl.Outcome.Ok<>(null);
+                    notifyCallback(settled.callback(), outcome);
                 }
                 drainProtocolQueue();
             }
@@ -1270,19 +1570,20 @@ public final class YoRecordClientImpl implements YoRecordClient {
      * （固件对 AVStatus 等 getter 会回 IND 而非 ACK）。
      */
     private boolean shouldSettleProtocol(@NonNull BfDecoded decoded) {
-        if (decoded.cmdType == BfFlags.CMD_TYPE_ACK
-                || decoded.cmdType == BfFlags.CMD_TYPE_NCK) {
-            return true;
-        }
-        if (decoded.cmdType != BfFlags.CMD_TYPE_IND) {
+        if (decoded.cmdType != BfFlags.CMD_TYPE_ACK
+                && decoded.cmdType != BfFlags.CMD_TYPE_NCK
+                && decoded.cmdType != BfFlags.CMD_TYPE_IND) {
             return false;
         }
         synchronized (protocolLock) {
-            BfFrame inflight = protocolInFlightFrame;
-            return protocolInFlight
-                    && inflight != null
-                    && inflight.biz() == decoded.biz()
-                    && inflight.cmd() == decoded.cmd();
+            BfFrame inflight = protocolInFlightItem != null ? protocolInFlightItem.frame() : null;
+            if (!protocolInFlight || inflight == null) {
+                return false;
+            }
+            if (inflight.biz() != decoded.biz() || inflight.cmd() != decoded.cmd()) {
+                return false;
+            }
+            return decoded.sid == 0 || decoded.sid == inflight.sid();
         }
     }
 
@@ -1316,48 +1617,55 @@ public final class YoRecordClientImpl implements YoRecordClient {
             RecordLog.i(TAG, "RX DEV cmd=" + cmd + " raw="
                     + new String(decoded.data, StandardCharsets.UTF_8));
         }
-        RecordDeviceInfo next = deviceInfo;
-        if (parsed instanceof RecordDevModels.Info info) {
-            RecordLog.i(TAG, "Parsed Info: model=" + info.model() + " fw=" + info.firmware()
-                    + " buildNo=" + info.buildNo() + " isp=" + info.ispVersion()
-                    + " ispBuildNo=" + info.ispBuildNo() + " emmc=" + info.emmcFirmware()
-                    + " sn=" + info.sn() + " btAddr=" + info.btAddr() + " btName=" + info.btName()
-                    + " bat=" + info.battery() + " charger=" + info.charger()
-                    + " storage=" + info.total() + "/" + info.used() + "/" + info.free());
-            next = next.withInfo(info.model(), info.firmware(), info.sn(),
-                    info.btAddr(), info.btName(), info.battery(), info.charger(),
-                    info.total(), info.used(), info.free(),
-                    info.buildNo(), info.ispVersion(), info.ispBuildNo(), info.emmcFirmware());
-        } else if (parsed instanceof RecordDevModels.Battery bat) {
-            RecordLog.i(TAG, "Parsed Battery: " + bat.level());
-            next = next.withBattery(bat.level());
-        } else if (parsed instanceof RecordDevModels.Charger charger) {
-            RecordLog.i(TAG, "Parsed Charger: " + charger.state());
-            next = next.withCharger(charger.state());
-        } else if (parsed instanceof RecordDevModels.Storage storage) {
-            RecordLog.i(TAG, "Parsed Storage: total=" + storage.total()
-                    + " used=" + storage.used() + " free=" + storage.free());
-            next = next.withStorage(storage.total(), storage.used(), storage.free());
-        } else if (parsed instanceof RecordDevModels.DeviceId id) {
-            RecordLog.i(TAG, "Parsed DeviceId: sn=" + id.sn() + " mac=" + id.mac());
-            next = next.withDeviceId(id.sn(), id.mac());
-        } else if (parsed instanceof RecordDevModels.IntValue iv) {
-            if (cmd == 13) {
-                next = next.withHallDetection(iv.value());
-            } else if (cmd == 18) {
-                RecordLog.i(TAG, "Parsed Temperature: " + iv.value());
-                next = next.withTemperature(iv.value());
-            } else if (cmd == 19) {
-                next = next.withHallStatus(iv.value());
+        final RecordDeviceInfo snapshot;
+        synchronized (protocolLock) {
+            if (!isReady()) {
+                return;
             }
-        } else if (parsed instanceof RecordDevModels.TextValue tv && cmd == 14) {
-            next = next.withBluetoothName(tv.value());
+            RecordDeviceInfo next = deviceInfo;
+            if (parsed instanceof RecordDevModels.Info info) {
+                RecordLog.i(TAG, "Parsed Info: model=" + info.model() + " fw=" + info.firmware()
+                        + " buildNo=" + info.buildNo() + " isp=" + info.ispVersion()
+                        + " ispBuildNo=" + info.ispBuildNo() + " emmc=" + info.emmcFirmware()
+                        + " sn=" + info.sn() + " btAddr=" + info.btAddr() + " btName=" + info.btName()
+                        + " bat=" + info.battery() + " charger=" + info.charger()
+                        + " storage=" + info.total() + "/" + info.used() + "/" + info.free());
+                next = next.withInfo(info.model(), info.firmware(), info.sn(),
+                        info.btAddr(), info.btName(), info.battery(), info.charger(),
+                        info.total(), info.used(), info.free(),
+                        info.buildNo(), info.ispVersion(), info.ispBuildNo(), info.emmcFirmware());
+            } else if (parsed instanceof RecordDevModels.Battery bat) {
+                RecordLog.i(TAG, "Parsed Battery: " + bat.level());
+                next = next.withBattery(bat.level());
+            } else if (parsed instanceof RecordDevModels.Charger charger) {
+                RecordLog.i(TAG, "Parsed Charger: " + charger.state());
+                next = next.withCharger(charger.state());
+            } else if (parsed instanceof RecordDevModels.Storage storage) {
+                RecordLog.i(TAG, "Parsed Storage: total=" + storage.total()
+                        + " used=" + storage.used() + " free=" + storage.free());
+                next = next.withStorage(storage.total(), storage.used(), storage.free());
+            } else if (parsed instanceof RecordDevModels.DeviceId id) {
+                RecordLog.i(TAG, "Parsed DeviceId: sn=" + id.sn() + " mac=" + id.mac());
+                next = next.withDeviceId(id.sn(), id.mac());
+            } else if (parsed instanceof RecordDevModels.IntValue iv) {
+                if (cmd == 13) {
+                    next = next.withHallDetection(iv.value());
+                } else if (cmd == 18) {
+                    RecordLog.i(TAG, "Parsed Temperature: " + iv.value());
+                    next = next.withTemperature(iv.value());
+                } else if (cmd == 19) {
+                    next = next.withHallStatus(iv.value());
+                }
+            } else if (parsed instanceof RecordDevModels.TextValue tv && cmd == 14) {
+                next = next.withBluetoothName(tv.value());
+            }
+            deviceInfo = next;
+            snapshot = next;
         }
-        deviceInfo = next;
-        final RecordDeviceInfo snapshot = next;
         for (RecordSessionObserver session : sessionObservers) {
             mainHandler.post(() -> session.onDeviceInfoUpdated(snapshot));
         }
+        notifyControlEvent(new RecordControl.Event.DeviceInfoChanged(snapshot));
     }
 
     private void applyParsedCamera(int cmd, @Nullable byte[] data) {
@@ -1390,6 +1698,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
             for (RecordSessionObserver session : sessionObservers) {
                 mainHandler.post(() -> session.onAvStatusUpdated(next));
             }
+            notifyControlEvent(new RecordControl.Event.AvStatusChanged(next));
         }
     }
 
@@ -1414,6 +1723,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
             for (RecordSessionObserver session : sessionObservers) {
                 mainHandler.post(() -> session.onWifiStatusUpdated(next));
             }
+            notifyControlEvent(new RecordControl.Event.WifiStatusChanged(next));
         }
     }
 
@@ -1433,11 +1743,13 @@ public final class YoRecordClientImpl implements YoRecordClient {
         if (parsed instanceof RecordCustomModels.RecordStatus rs) { // CmdRecordStatus ACK/IND
             RecordDeviceRecordStatus next = new RecordDeviceRecordStatus(
                     rs.status(), rs.duration(), rs.filename());
+            recordStatus = next;
             RecordLog.i(TAG, "Parsed RecordStatus: status=" + next.status()
                     + " duration=" + next.durationSec() + " file=" + next.filename());
             for (RecordSessionObserver session : sessionObservers) {
                 mainHandler.post(() -> session.onDeviceRecordStatusUpdated(next));
             }
+            notifyControlEvent(new RecordControl.Event.RecordStatusChanged(next));
             return;
         }
         if (parsed instanceof RecordCustomModels.Count count) { // CmdGetAudioCount ACK

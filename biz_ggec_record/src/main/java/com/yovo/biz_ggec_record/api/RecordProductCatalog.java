@@ -5,14 +5,32 @@ import androidx.annotation.NonNull;
 import com.yovo.biz_ggec_record.model.RecordProduct;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
- * Record 产品目录真源。App 只读投影，不得另建第二套机型表。
+ * Record 产品与能力目录真源。App 只读投影，不得另建第二套机型表或硬编码能力表。
  */
 public final class RecordProductCatalog {
 
     /** Ambiq BLE 音视频录播设备。 */
     public static final String MODEL_AMBIQ = "AMBIQ";
+
+    private static final List<RecordDevice.Feature> AMBIQ_FEATURES = List.of(
+            new RecordDevice.Feature(RecordDevice.Capability.RTSP_PREVIEW,
+                    RecordDevice.Group.RECORD, RecordDevice.Form.GATE),
+            new RecordDevice.Feature(RecordDevice.Capability.AV_PROTOCOL_DEBUG,
+                    RecordDevice.Group.RECORD, RecordDevice.Form.GATE),
+            new RecordDevice.Feature(RecordDevice.Capability.WIFI_PROVISION,
+                    RecordDevice.Group.RECORD, RecordDevice.Form.GATE),
+            new RecordDevice.Feature(RecordDevice.Capability.HALL_DETECTION,
+                    RecordDevice.Group.CONTROL, RecordDevice.Form.TOGGLE),
+            new RecordDevice.Feature(RecordDevice.Capability.FACTORY_RESET,
+                    RecordDevice.Group.ABOUT, RecordDevice.Form.ACTION),
+            new RecordDevice.Feature(RecordDevice.Capability.BLUETOOTH_NAME,
+                    RecordDevice.Group.ABOUT, RecordDevice.Form.ACTION));
+
+    private static final List<RecordDevice.Product> DEVICE_PRODUCTS = List.of(
+            new RecordDevice.Product(MODEL_AMBIQ, "AIRecord", AMBIQ_FEATURES));
 
     private static final List<RecordProduct> PRODUCTS = List.of(
             new RecordProduct(MODEL_AMBIQ, "AIRecord"));
@@ -23,6 +41,26 @@ public final class RecordProductCatalog {
     @NonNull
     public static List<RecordProduct> products() {
         return PRODUCTS;
+    }
+
+    @NonNull
+    public static List<RecordDevice.Product> deviceProducts() {
+        return DEVICE_PRODUCTS;
+    }
+
+    @NonNull
+    public static Optional<RecordDevice.Feature> feature(@NonNull String modelId,
+                                                         @NonNull RecordDevice.Capability capability) {
+        for (RecordDevice.Product product : DEVICE_PRODUCTS) {
+            if (product.modelId().equals(modelId)) {
+                for (RecordDevice.Feature feature : product.features()) {
+                    if (feature.capability() == capability) {
+                        return Optional.of(feature);
+                    }
+                }
+            }
+        }
+        return Optional.empty();
     }
 
     public static boolean isKnownModel(@NonNull String modelId) {
