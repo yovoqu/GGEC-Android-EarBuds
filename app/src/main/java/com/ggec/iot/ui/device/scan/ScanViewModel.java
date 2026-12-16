@@ -19,6 +19,7 @@ import com.ggec.iot.domain.device.usecase.ScanDevices;
 import com.yovo.lib_common.event.OneShotLiveData;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -33,6 +34,9 @@ import java.util.Set;
  * 新规则下发给端口，<b>不</b>停止或重启扫描。</p>
  */
 public final class ScanViewModel extends ViewModel {
+
+    private static final Set<String> HIDDEN_FILTER_MODEL_IDS = Set.of("HS01");
+    private static final List<String> PREFERRED_FILTER_ORDER = List.of("WY01", "HS02", "AMBIQ");
 
     private final ScanDevices scanDevices;
     private final OpenDevice openDevice;
@@ -351,9 +355,18 @@ public final class ScanViewModel extends ViewModel {
     private static List<ScanFilterOption> buildFilterOptions(@NonNull DeviceCapabilityCatalog catalog) {
         List<ScanFilterOption> options = new ArrayList<>();
         for (DeviceProfileView model : catalog.models()) {
+            if (HIDDEN_FILTER_MODEL_IDS.contains(model.modelId())) {
+                continue;
+            }
             options.add(new ScanFilterOption(model.modelId(), model.displayName()));
         }
+        options.sort(Comparator.comparingInt(option -> filterSortRank(option.modelId())));
         return List.copyOf(options);
+    }
+
+    private static int filterSortRank(@NonNull String modelId) {
+        int index = PREFERRED_FILTER_ORDER.indexOf(modelId);
+        return index >= 0 ? index : PREFERRED_FILTER_ORDER.size();
     }
 
     /** 默认筛选 = 目录首项；目录为空时没有筛选值（空集 = 不限）。 */

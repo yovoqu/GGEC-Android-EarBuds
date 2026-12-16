@@ -60,6 +60,20 @@ public final class ScanViewModelTest {
     }
 
     @Test
+    public void hidesHs01AndOrdersWy01Hs02RecordFirst() {
+        RecordingLinkPort port = new RecordingLinkPort();
+        ScanViewModel vm = viewModel(port, catalog("HS01", "HS02", "AMBIQ", "WY01"), GRANTED);
+
+        ScanUiState state = vm.uiState().getValue();
+        List<String> modelIds = state.filterOptions().stream()
+                .map(ScanFilterOption::modelId)
+                .toList();
+        assertEquals(List.of("WY01", "HS02", "AMBIQ"), modelIds);
+        assertEquals("WY01", state.selectedFilterModelId());
+        assertEquals(List.of(Set.of("WY01")), port.filters);
+    }
+
+    @Test
     public void emptyCatalogMeansUnrestrictedFilter() {
         RecordingLinkPort port = new RecordingLinkPort();
         ScanViewModel vm = viewModel(port, catalog(), GRANTED);

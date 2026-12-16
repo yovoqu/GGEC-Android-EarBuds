@@ -97,8 +97,8 @@ public final class DeviceGraph {
         this.appContext = app;
         this.recordEndpoint = new RecordDeviceEndpoint(app);
         this.endpoints = new DeviceEndpoints(List.<DeviceEndpoint>of(
-                new HsDeviceEndpoint(app),
                 new WyDeviceEndpoint(app),
+                new HsDeviceEndpoint(app),
                 this.recordEndpoint));
         this.gateway = new DeviceGateway(endpoints);
         this.catalog = new DeviceCatalog(endpoints.models());
