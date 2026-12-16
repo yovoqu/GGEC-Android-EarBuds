@@ -243,7 +243,9 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
         }
         apply(new VoiceCallEvent.Start());
         try {
-            link.open(new AiRealtimeLink.Config(plan.baseUrl(), plan.apiKey(), plan.model()),
+            boolean allowBargeIn = model.duplex() == VoiceDuplex.FULL_DUPLEX;
+            link.open(new AiRealtimeLink.Config(
+                            plan.baseUrl(), plan.apiKey(), plan.model(), allowBargeIn),
                     linkListener);
         } catch (RuntimeException broken) {
             apply(new VoiceCallEvent.Failed(classify(broken)));
@@ -403,7 +405,7 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
             } else if (effect instanceof VoiceCallEffect.PlayAudio audio) {
                 playback.write(audio.pcm16(), audio.itemId(), audio.contentIndex());
             } else if (effect instanceof VoiceCallEffect.StopAssistant stop) {
-                stopAssistant(stop.cancelGeneration());
+                stopAssistant(stop.cancelGeneration(), stop.clearUplink());
             } else if (effect instanceof VoiceCallEffect.ScheduleDrain drain) {
                 cancelDrain();
                 drainFuture = timer.schedule(
@@ -426,10 +428,12 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
         dispatch(() -> apply(new VoiceCallEvent.Failed(failure)));
     }
 
-    private void stopAssistant(boolean cancelGeneration) {
+    private void stopAssistant(boolean cancelGeneration, boolean clearUplink) {
         AiAudioPlayback.Heard heard = captureHeard();
         flushPlayback();
-        sendLink(new AiRealtimeInput.Clear());
+        if (clearUplink) {
+            sendLink(new AiRealtimeInput.Clear());
+        }
         if (cancelGeneration) {
             sendLink(new AiRealtimeInput.Cancel());
         }

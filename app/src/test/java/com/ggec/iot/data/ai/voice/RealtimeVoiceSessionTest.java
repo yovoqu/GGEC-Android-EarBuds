@@ -97,6 +97,25 @@ public class RealtimeVoiceSessionTest {
     }
 
     @Test
+    public void lateUserTranscriptIsInsertedBeforeAssistantReply() {
+        newSession(VoiceDuplex.FULL_DUPLEX);
+        session.start(snapshots::add);
+        link.opened();
+
+        // 模拟真机时序：用户说完 -> 助手首帧字幕先到并结束 -> 异步转写结果最后到达
+        link.speechStopped();
+        link.text("I am ChatGPT.");
+        link.responseDone();
+        link.userTranscript("Hello, what's your name?", "user-late-1");
+
+        assertEquals(2, last().turns().size());
+        assertTrue("用户转写虽晚到，仍应排在 AI 回答之前", last().turns().get(0).user());
+        assertEquals("Hello, what's your name?", last().turns().get(0).text());
+        assertFalse(last().turns().get(1).user());
+        assertEquals("I am ChatGPT.", last().turns().get(1).text());
+    }
+
+    @Test
     public void opensThenListensAndUpsamples16kCaptureTo24kWireRate() {
         newSession(VoiceDuplex.HALF_DUPLEX);
         session.start(snapshots::add);
@@ -193,7 +212,7 @@ public class RealtimeVoiceSessionTest {
 
         assertEquals("插话时先丢掉没播完的旧回答", 1, playback.flushes);
         assertEquals("同时让服务端停止生成", 1, link.cancels);
-        assertEquals("丢掉还没断句的上行，避免半句被算进下一轮", 1, link.clears);
+        assertEquals("服务端 VAD 检测到用户开口插话时，不可清空上行缓冲（否则会切掉插话前半句）", 0, link.clears);
         assertEquals("通知服务端截断到实际已播放进度", 1, link.truncates);
         assertEquals("item-ai-42", link.truncatedItemId);
         assertEquals(10, link.truncatedAudioEndMs);
@@ -210,6 +229,7 @@ public class RealtimeVoiceSessionTest {
         session.interrupt();
 
         assertEquals(1, link.cancels);
+        assertEquals("手动打断时清空残留上行缓冲", 1, link.clears);
         assertEquals(1, link.truncates);
         assertEquals("item-ai-99", link.truncatedItemId);
         assertEquals(1, playback.flushes);

@@ -40,7 +40,28 @@ public final class VoiceCallReducer {
             @NonNull VoiceDuplex duplex,
             boolean uplinkEnabled,
             @Nullable AiAudioSource.Descriptor activeSource,
-            @NonNull List<AiAudioSource.Descriptor> availableSources) {
+            @NonNull List<AiAudioSource.Descriptor> availableSources,
+            int pendingUserIndex) {
+
+        public Model(
+                @NonNull VoiceCallState state,
+                @NonNull List<AiVoiceSnapshot.Turn> turns,
+                float level,
+                @Nullable AiFailure failure,
+                @Nullable String assistantTurnId,
+                long audioMicros,
+                int playbackSampleRateHz,
+                boolean micMuted,
+                boolean playbackStarted,
+                int turnsCreated,
+                @NonNull VoiceDuplex duplex,
+                boolean uplinkEnabled,
+                @Nullable AiAudioSource.Descriptor activeSource,
+                @NonNull List<AiAudioSource.Descriptor> availableSources) {
+            this(state, turns, level, failure, assistantTurnId, audioMicros, playbackSampleRateHz,
+                    micMuted, playbackStarted, turnsCreated, duplex, uplinkEnabled, activeSource,
+                    availableSources, -1);
+        }
 
         public Model {
             turns = List.copyOf(turns);
@@ -57,7 +78,7 @@ public final class VoiceCallReducer {
         @NonNull
         public static Model initial(@NonNull VoiceDuplex duplex) {
             return new Model(VoiceCallState.IDLE, List.of(), 0f, null, null, 0L, 0,
-                    false, false, 0, duplex, false, null, List.of());
+                    false, false, 0, duplex, false, null, List.of(), -1);
         }
 
         public boolean terminal() {
@@ -80,21 +101,21 @@ public final class VoiceCallReducer {
         public Model withDuplex(@NonNull VoiceDuplex nextDuplex) {
             return new Model(state, turns, level, failure, assistantTurnId, audioMicros,
                     playbackSampleRateHz, micMuted, playbackStarted, turnsCreated,
-                    nextDuplex, uplinkEnabled, activeSource, availableSources);
+                    nextDuplex, uplinkEnabled, activeSource, availableSources, pendingUserIndex);
         }
 
         @NonNull
         public Model withActiveSource(@Nullable AiAudioSource.Descriptor nextSource) {
             return new Model(state, turns, level, failure, assistantTurnId, audioMicros,
                     playbackSampleRateHz, micMuted, playbackStarted, turnsCreated,
-                    duplex, uplinkEnabled, nextSource, availableSources);
+                    duplex, uplinkEnabled, nextSource, availableSources, pendingUserIndex);
         }
 
         @NonNull
         public Model withAvailableSources(@NonNull List<AiAudioSource.Descriptor> nextSources) {
             return new Model(state, turns, level, failure, assistantTurnId, audioMicros,
                     playbackSampleRateHz, micMuted, playbackStarted, turnsCreated,
-                    duplex, uplinkEnabled, activeSource, nextSources);
+                    duplex, uplinkEnabled, activeSource, nextSources, pendingUserIndex);
         }
     }
 
@@ -216,7 +237,7 @@ public final class VoiceCallReducer {
             Model next = new Model(state, turns, model.level(), model.failure(), turnId,
                     model.audioMicros(), model.playbackSampleRateHz(), model.micMuted(),
                     model.playbackStarted(), created, model.duplex(), model.uplinkEnabled(),
-                    model.activeSource(), model.availableSources());
+                    model.activeSource(), model.availableSources(), model.pendingUserIndex());
             effects.add(new VoiceCallEffect.Publish());
             next = addGateEffect(model, next, effects);
             return new Transition(next, effects);
@@ -242,7 +263,8 @@ public final class VoiceCallReducer {
             Model next = new Model(state, model.turns(), model.level(), model.failure(),
                     model.assistantTurnId(), model.audioMicros() + chunkMicros, rate,
                     model.micMuted(), true, model.turnsCreated(), model.duplex(),
-                    model.uplinkEnabled(), model.activeSource(), model.availableSources());
+                    model.uplinkEnabled(), model.activeSource(), model.availableSources(),
+                    model.pendingUserIndex());
             if (state != model.state()) {
                 effects.add(new VoiceCallEffect.Publish());
             }
@@ -257,7 +279,8 @@ public final class VoiceCallReducer {
                 Model next = new Model(VoiceCallState.DRAINING, turns, 0f, model.failure(), null,
                         model.audioMicros(), model.playbackSampleRateHz(), model.micMuted(),
                         model.playbackStarted(), model.turnsCreated(), model.duplex(),
-                        model.uplinkEnabled(), model.activeSource(), model.availableSources());
+                        model.uplinkEnabled(), model.activeSource(), model.availableSources(),
+                        model.pendingUserIndex());
                 effects.add(new VoiceCallEffect.ScheduleDrain(playbackMillis + DRAIN_TAIL_MS));
                 effects.add(new VoiceCallEffect.Publish());
                 return new Transition(next, effects);
@@ -265,7 +288,7 @@ public final class VoiceCallReducer {
             Model next = new Model(VoiceCallState.LISTENING, turns, 0f, null, null, 0L,
                     model.playbackSampleRateHz(), model.micMuted(), model.playbackStarted(),
                     model.turnsCreated(), model.duplex(), model.uplinkEnabled(),
-                    model.activeSource(), model.availableSources());
+                    model.activeSource(), model.availableSources(), model.pendingUserIndex());
             effects.add(new VoiceCallEffect.Publish());
             next = addGateEffect(model, next, effects);
             return new Transition(next, effects);
@@ -293,7 +316,8 @@ public final class VoiceCallReducer {
                             model.assistantTurnId(), model.audioMicros(),
                             model.playbackSampleRateHz(), model.micMuted(),
                             model.playbackStarted(), model.turnsCreated(), model.duplex(),
-                            model.uplinkEnabled(), model.activeSource(), model.availableSources());
+                            model.uplinkEnabled(), model.activeSource(), model.availableSources(),
+                            model.pendingUserIndex());
                     effects.add(new VoiceCallEffect.Publish());
                     return new Transition(next, effects);
                 }
@@ -305,18 +329,24 @@ public final class VoiceCallReducer {
             if (!model.duplexStrategy().shouldInterruptOnSpeech(model.assistantActive())) {
                 return same(model);
             }
-            return stopAssistant(model, effects);
+            // 用户正在说话触发全双工插话：保留当前上行缓冲，不可发 input_audio_buffer.clear。
+            return stopAssistant(model, effects, false);
         }
 
         if (event instanceof VoiceCallEvent.SpeechStopped) {
             if (model.state() != VoiceCallState.LISTENING) {
                 return same(model);
             }
+            // 记住用户说完这一刻的列表位置：服务端异步转写往往晚于助手首帧 delta，
+            // 到达时必须插回这里，否则字幕会出现「先 AI 后 你」的倒序。
+            int anchor = model.pendingUserIndex() >= 0
+                    ? model.pendingUserIndex()
+                    : model.turns().size();
             Model next = new Model(VoiceCallState.THINKING, model.turns(), 0f, model.failure(),
                     model.assistantTurnId(), model.audioMicros(), model.playbackSampleRateHz(),
                     model.micMuted(), model.playbackStarted(), model.turnsCreated(),
                     model.duplex(), model.uplinkEnabled(),
-                    model.activeSource(), model.availableSources());
+                    model.activeSource(), model.availableSources(), anchor);
             effects.add(new VoiceCallEffect.Publish());
             next = addGateEffect(model, next, effects);
             return new Transition(next, effects);
@@ -346,11 +376,13 @@ public final class VoiceCallReducer {
             String turnId = user.itemId() != null && !user.itemId().isBlank()
                     ? user.itemId()
                     : "user-" + created;
-            List<AiVoiceSnapshot.Turn> turns = appendUserTurn(model.turns(), turnId, text, now);
+            List<AiVoiceSnapshot.Turn> turns = insertUserTurn(
+                    model.turns(), turnId, text, now,
+                    model.pendingUserIndex(), model.assistantTurnId());
             Model next = new Model(model.state(), turns, model.level(), model.failure(),
                     model.assistantTurnId(), model.audioMicros(), model.playbackSampleRateHz(),
                     model.micMuted(), model.playbackStarted(), created, model.duplex(),
-                    model.uplinkEnabled(), model.activeSource(), model.availableSources());
+                    model.uplinkEnabled(), model.activeSource(), model.availableSources(), -1);
             effects.add(new VoiceCallEffect.Publish());
             return new Transition(next, effects);
         }
@@ -361,7 +393,7 @@ public final class VoiceCallReducer {
                     model.assistantTurnId(), model.audioMicros(), model.playbackSampleRateHz(),
                     muteEvent.micMuted(), model.playbackStarted(), model.turnsCreated(),
                     model.duplex(), model.uplinkEnabled(),
-                    model.activeSource(), model.availableSources());
+                    model.activeSource(), model.availableSources(), model.pendingUserIndex());
             if (muteEvent.micMuted() != model.micMuted()) {
                 effects.add(new VoiceCallEffect.Publish());
             }
@@ -373,7 +405,7 @@ public final class VoiceCallReducer {
             if (!model.assistantActive()) {
                 return same(model);
             }
-            return stopAssistant(model, effects);
+            return stopAssistant(model, effects, true);
         }
 
         return same(model);
@@ -381,14 +413,16 @@ public final class VoiceCallReducer {
 
     @NonNull
     private static Transition stopAssistant(@NonNull Model model,
-                                            @NonNull List<VoiceCallEffect> effects) {
+                                            @NonNull List<VoiceCallEffect> effects,
+                                            boolean clearUplink) {
         boolean cancelGeneration = model.generating();
-        effects.add(new VoiceCallEffect.StopAssistant(cancelGeneration));
+        effects.add(new VoiceCallEffect.StopAssistant(cancelGeneration, clearUplink));
         Model next = new Model(VoiceCallState.LISTENING,
                 finalizeTurn(model.turns(), model.assistantTurnId()), 0f, model.failure(),
                 null, 0L, model.playbackSampleRateHz(), model.micMuted(),
                 model.playbackStarted(), model.turnsCreated(), model.duplex(),
-                model.uplinkEnabled(), model.activeSource(), model.availableSources());
+                model.uplinkEnabled(), model.activeSource(), model.availableSources(),
+                model.pendingUserIndex());
         effects.add(new VoiceCallEffect.Publish());
         next = addGateEffect(model, next, effects);
         return new Transition(next, effects);
@@ -412,7 +446,8 @@ public final class VoiceCallReducer {
         return new Model(model.state(), model.turns(), model.level(), model.failure(),
                 model.assistantTurnId(), model.audioMicros(), model.playbackSampleRateHz(),
                 model.micMuted(), model.playbackStarted(), model.turnsCreated(),
-                model.duplex(), wanted, model.activeSource(), model.availableSources());
+                model.duplex(), wanted, model.activeSource(), model.availableSources(),
+                model.pendingUserIndex());
     }
 
     /** 该不该允许上行推流。非活跃通话期或本地静音时关闭；其余由双工策略裁决。 */
@@ -470,9 +505,10 @@ public final class VoiceCallReducer {
     }
 
     @NonNull
-    private static List<AiVoiceSnapshot.Turn> appendUserTurn(
+    private static List<AiVoiceSnapshot.Turn> insertUserTurn(
             @NonNull List<AiVoiceSnapshot.Turn> turns, @NonNull String id,
-            @NonNull String text, long now) {
+            @NonNull String text, long now,
+            int pendingUserIndex, @Nullable String assistantTurnId) {
         List<AiVoiceSnapshot.Turn> next = new ArrayList<>(turns);
         for (int i = 0; i < next.size(); i++) {
             AiVoiceSnapshot.Turn existing = next.get(i);
@@ -481,7 +517,21 @@ public final class VoiceCallReducer {
                 return next;
             }
         }
-        next.add(new AiVoiceSnapshot.Turn(id, true, text, true, now));
+        AiVoiceSnapshot.Turn turn = new AiVoiceSnapshot.Turn(id, true, text, true, now);
+        if (pendingUserIndex >= 0) {
+            int insertAt = Math.min(pendingUserIndex, next.size());
+            next.add(insertAt, turn);
+            return next;
+        }
+        if (assistantTurnId != null) {
+            for (int i = 0; i < next.size(); i++) {
+                if (next.get(i).id().equals(assistantTurnId)) {
+                    next.add(i, turn);
+                    return next;
+                }
+            }
+        }
+        next.add(turn);
         return next;
     }
 

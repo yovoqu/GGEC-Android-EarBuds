@@ -26,6 +26,10 @@ import java.util.Objects;
  */
 public final class RealtimeLinkAdapter implements AiRealtimeLink {
 
+    /** 通用产品级语音助手指令（跨服务商一致；具体方言的音色/转写/降噪由 lib_ai 按方言自决）。 */
+    private static final String DEFAULT_VOICE_INSTRUCTIONS =
+            "You are a helpful voice assistant on a phone. Speak briefly and clearly in the user's language.";
+
     @Nullable
     private volatile YoRealtime.Connection current;
     private volatile int outputSampleRateHz = YoRealtimeConfig.DEFAULT_WIRE_SAMPLE_RATE_HZ;
@@ -51,14 +55,7 @@ public final class RealtimeLinkAdapter implements AiRealtimeLink {
 
         YoRealtimeConfig realtime;
         try {
-            YoRealtimeDialect dialect = YoRealtimeDialect.infer(config.baseUrl(), config.model());
-            realtime = YoRealtimeConfig.builder()
-                    .baseUrl(config.baseUrl())
-                    .apiKey(config.apiKey())
-                    .model(config.model())
-                    .dialect(dialect)
-                    .turnDetection(YoRealtimeTurnDetection.serverVadFor(dialect, false))
-                    .build();
+            realtime = toSdkConfig(config);
         } catch (IllegalArgumentException unusable) {
             failureReported = true;
             emit(listener, new AiRealtimeOutput.Failed(new AiFailure(AiFailureKind.BAD_REQUEST,
@@ -96,6 +93,20 @@ public final class RealtimeLinkAdapter implements AiRealtimeLink {
         if (link != null) {
             bestEffort(link::close);
         }
+    }
+
+    @NonNull
+    static YoRealtimeConfig toSdkConfig(@NonNull Config config) {
+        YoRealtimeDialect dialect = YoRealtimeDialect.infer(config.baseUrl(), config.model());
+        return YoRealtimeConfig.builder()
+                .baseUrl(config.baseUrl())
+                .apiKey(config.apiKey())
+                .model(config.model())
+                .dialect(dialect)
+                .turnDetection(YoRealtimeTurnDetection.serverVadFor(dialect, config.allowBargeIn()))
+                .instructions(DEFAULT_VOICE_INSTRUCTIONS)
+                .applyDialectDefaults()
+                .build();
     }
 
     @NonNull

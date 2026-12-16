@@ -20,9 +20,13 @@ public interface AiRealtimeLink {
     void close();
 
     /**
-     * 连接参数只表达目标平台端点、密钥与模型；方言细节留在基础设施适配器内部解析。
+     * 连接参数只表达目标平台端点、密钥、模型与是否允许服务端插话打断；方言细节留在基础设施适配器内部解析。
      */
-    record Config(@NonNull String baseUrl, @NonNull String apiKey, @NonNull String model) {
+    record Config(@NonNull String baseUrl, @NonNull String apiKey, @NonNull String model,
+                  boolean allowBargeIn) {
+        public Config(@NonNull String baseUrl, @NonNull String apiKey, @NonNull String model) {
+            this(baseUrl, apiKey, model, true);
+        }
     }
 
     interface Listener {

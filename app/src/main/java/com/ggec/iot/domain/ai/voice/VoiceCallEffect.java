@@ -36,9 +36,16 @@ public sealed interface VoiceCallEffect {
     }
 
     /**
-     * 停止当前这一轮助手发言：本地停播 + （需要时）让服务端取消并截断。
+     * 停止当前这一轮助手发言：本地停播 + （需要时）让服务端取消、截断或清空上行缓冲。
+     *
+     * @param cancelGeneration 服务端仍在生成时发送 {@code response.cancel}
+     * @param clearUplink      是否清空服务端尚未断句的上行音频缓冲；全双工由服务端 VAD 触发插话时
+     *                         必须为 {@code false}，以免把用户正在说的插话前半句清掉
      */
-    record StopAssistant(boolean cancelGeneration) implements VoiceCallEffect {
+    record StopAssistant(boolean cancelGeneration, boolean clearUplink) implements VoiceCallEffect {
+        public StopAssistant(boolean cancelGeneration) {
+            this(cancelGeneration, true);
+        }
     }
 
     record StopPlayback() implements VoiceCallEffect {
