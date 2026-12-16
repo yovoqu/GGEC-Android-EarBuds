@@ -332,7 +332,7 @@ public final class HsSessionImplTest {
     }
 
     /**
-     * READY 后的会话自愈：自动补查一次聚合状态，固件随快照落地；同一会话不重复下发。
+     * READY 后显式调用 fetchDeviceInfo 拉取聚合状态，固件与颜色随快照落地。
      */
     @Test
     public void readyQueriesAggregatedStatusOnceAndFirmwareLandsInSnapshot() throws Exception {
@@ -342,29 +342,27 @@ public final class HsSessionImplTest {
             harness.session.observe(observer);
             harness.session.connect(HS02_MODEL, new HsDevice.Radios(MAC, "", "E8:00:00:00:00:01", ""));
             harness.link.ready();
+            awaitReady(harness);
 
-            assertTrue(harness.link.awaitWritten(EAR_COLOR_QUERY));
-            harness.link.inbound(EAR_COLOR_RESPONSE);
-            assertTrue("READY 后必须自动补查一次聚合状态",
+            RecordingCallback fetchCb = new RecordingCallback();
+            harness.session.fetchDeviceInfo(fetchCb);
+
+            assertTrue("fetchDeviceInfo 必须下发首页聚合状态查询",
                     harness.link.awaitWritten(HOME_STATUS_QUERY));
             harness.link.inbound(HOME_STATUS_RESPONSE);
-            // 同一批自愈查询里的 LDAC 查询也要应答，队列才不会被超时顶住。
+            // 第二帧首页与 LDAC、耳机颜色查询
+            if (harness.link.awaitWrittenWithin("99ECC80001001234", 1_000L)) {
+                harness.link.inbound("99ECC80001001234");
+            }
             assertTrue(harness.link.awaitWritten(LDAC_QUERY));
             harness.link.inbound(LDAC_ON_RESPONSE);
+            assertTrue(fetchCb.awaitResult());
+            assertTrue(harness.link.awaitWritten(EAR_COLOR_QUERY));
+            harness.link.inbound(EAR_COLOR_RESPONSE);
 
             assertTrue("固件必须随聚合回包进入快照",
                     observer.awaitFirmware(FIRMWARE_TEXT));
             assertEquals(FIRMWARE_TEXT, harness.session.snapshot().deviceInfo().firmware());
-
-            // 同一会话重复 READY：不得再补查。用一条业务命令落地当屏障。
-            harness.link.ready();
-            RecordingCallback callback = new RecordingCallback();
-            harness.session.write(HsDevice.Capability.EQ_MODE, new HsControl.Value.Choice("1"), callback);
-            assertTrue(harness.link.awaitWritten(EQ_MODE_QUERY));
-            assertEquals("每条会话只补查一次聚合状态", 1,
-                    harness.link.countWrittenWithPrefix("99ECC7"));
-            harness.link.inbound(EQ_MODE_RESPONSE);
-            assertTrue(callback.awaitResult());
         } finally {
             harness.close();
         }
@@ -651,15 +649,21 @@ public final class HsSessionImplTest {
         return builder.append("1234").toString();
     }
 
-    /** 应答 READY 后的两条自动查询：耳机颜色与首页聚合状态。 */    private static void answerAutoQueries(Harness harness) throws InterruptedException {
-        if (harness.link.awaitWrittenWithin(EAR_COLOR_QUERY, 3_000L)) {
-            harness.link.inbound(EAR_COLOR_RESPONSE);
-        }
+    /** 触发并应答 fetchDeviceInfo 的查询序列：首页聚合、LDAC 与耳机颜色。 */
+    private static void answerAutoQueries(Harness harness) throws InterruptedException {
+        awaitReady(harness);
+        harness.session.fetchDeviceInfo(result -> { });
         if (harness.link.awaitWrittenWithin(HOME_STATUS_QUERY, 3_000L)) {
             harness.link.inbound(HOME_STATUS_RESPONSE);
         }
+        if (harness.link.awaitWrittenWithin("99ECC80001001234", 1_000L)) {
+            harness.link.inbound("99ECC80001001234");
+        }
         if (harness.link.awaitWrittenWithin(LDAC_QUERY, 3_000L)) {
             harness.link.inbound(LDAC_ON_RESPONSE);
+        }
+        if (harness.link.awaitWrittenWithin(EAR_COLOR_QUERY, 3_000L)) {
+            harness.link.inbound(EAR_COLOR_RESPONSE);
         }
     }
 

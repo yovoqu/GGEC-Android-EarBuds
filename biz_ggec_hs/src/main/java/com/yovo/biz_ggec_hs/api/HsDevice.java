@@ -114,8 +114,18 @@ public final class HsDevice {
         public static final int UNKNOWN_EAR_COLOR = -1;
     }
 
-    /** 会话快照。未上报的能力不放占位值。 */
+    /** 会话快照。未上报的能力不放占位值；双连接状态由 biz 唯一真源随快照一体化给出。 */
     public record Snapshot(State connection, Battery battery, Info deviceInfo,
-                           Map<Capability, Value> values) {
+                           Map<Capability, Value> values,
+                           Optional<HsControl.Dual> dualConnection) {
+
+        public Snapshot {
+            dualConnection = dualConnection == null ? Optional.empty() : dualConnection;
+        }
+
+        public Snapshot(State connection, Battery battery, Info deviceInfo,
+                        Map<Capability, Value> values) {
+            this(connection, battery, deviceInfo, values, Optional.empty());
+        }
     }
 }

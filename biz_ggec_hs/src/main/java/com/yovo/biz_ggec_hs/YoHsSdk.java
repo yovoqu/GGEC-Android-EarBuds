@@ -7,6 +7,7 @@ import androidx.annotation.Nullable;
 
 import com.yovo.biz_ggec_hs.api.HsControl;
 import com.yovo.biz_ggec_hs.api.HsDevice;
+import com.yovo.biz_ggec_hs.api.HsDualConnectionApi;
 import com.yovo.biz_ggec_hs.api.HsRecordApi;
 import com.yovo.biz_ggec_hs.api.HsScan;
 import com.yovo.biz_ggec_hs.internal.center.HsGraph;
@@ -87,9 +88,9 @@ public final class YoHsSdk {
         return graph.link().peer();
     }
 
-    @Nullable
-    public HsControl.Dual dual() {
-        return graph.link().dual();
+    @NonNull
+    public HsDualConnectionApi dualConnection() {
+        return graph.dualConnection();
     }
 
     @NonNull
@@ -137,6 +138,28 @@ public final class YoHsSdk {
 
     public void perform(@NonNull HsControl.Action action, @NonNull HsControl.Callback callback) {
         graph.link().perform(action, callback);
+    }
+
+    /**
+     * 显式拉取设备基础状态与信息（首页聚合状态、LDAC、耳机颜色等）。
+     * 由上层设备信息管理中心在连接就绪后按设备策略编排调用。
+     */
+    public void fetchDeviceInfo(@NonNull HsControl.Callback callback) {
+        graph.link().fetchDeviceInfo(callback);
+    }
+
+    /**
+     * 显式拉取双连接开关及已配对设备列表。
+     */
+    public void fetchDualConnection(@NonNull HsControl.Callback callback) {
+        graph.link().fetchDualConnection(callback);
+    }
+
+    /**
+     * 显式拉取设备端录音文件列表。
+     */
+    public void fetchRecordList(@NonNull HsControl.Callback callback) {
+        graph.link().fetchRecordList(callback);
     }
 
     @NonNull

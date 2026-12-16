@@ -2,6 +2,7 @@ package com.yovo.biz_ggec_hs.internal.center;
 
 import android.content.Context;
 
+import com.yovo.biz_ggec_hs.api.HsDualConnectionApi;
 import com.yovo.biz_ggec_hs.internal.center.catalog.HsCatalogImpl;
 import com.yovo.biz_ggec_hs.internal.interact.HsCapabilityRouter;
 import com.yovo.biz_ggec_hs.internal.scan.HsNearbyImpl;
@@ -74,6 +75,10 @@ public final class HsGraph {
 
     public HsRecordManager record() {
         return recordManager;
+    }
+
+    public HsDualConnectionApi dualConnection() {
+        return session.dualConnection();
     }
 
     /** 先停扫描再释放链路：扫描句柄与连接句柄共用同一条 BLE 客户端。 */

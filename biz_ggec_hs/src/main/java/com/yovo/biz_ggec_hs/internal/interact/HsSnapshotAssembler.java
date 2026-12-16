@@ -12,6 +12,7 @@ import com.yovo.biz_ggec_hs.internal.link.HsSessionState;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * 把会话域状态整理成对外快照：连接态、电量、设备信息与控制值。
@@ -27,6 +28,13 @@ public final class HsSnapshotAssembler {
             HsDevice.Info.UNKNOWN_EAR_COLOR,
             HsDevice.Ear.UNKNOWN);
 
+    private static final HsDevice.Battery UNKNOWN_BATTERY = new HsDevice.Battery(
+            HsDevice.Battery.UNKNOWN_LEVEL,
+            HsDevice.Battery.UNKNOWN_LEVEL,
+            HsDevice.Battery.UNKNOWN_LEVEL,
+            false,
+            0);
+
     private final HsCapabilityRouter router;
 
     public HsSnapshotAssembler(HsCapabilityRouter router) {
@@ -35,14 +43,24 @@ public final class HsSnapshotAssembler {
 
     public HsDevice.Snapshot assemble(HsSessionState state,
                         DeviceDomainStore domain,
-                        HsControl.Dual dual) {
+                        Optional<HsControl.Dual> dual) {
         HsControl.State connection = state.connection();
+        if (connection != HsControl.State.READY) {
+            return new HsDevice.Snapshot(
+                    connection,
+                    UNKNOWN_BATTERY,
+                    UNKNOWN_DEVICE_INFO,
+                    Collections.emptyMap(),
+                    Optional.empty());
+        }
         HsDevice.Info info = HsModels.info(domain.protocolInfo());
+        HsControl.Dual activeDual = dual.orElse(null);
         return new HsDevice.Snapshot(
                 connection,
                 battery(domain.battery()),
                 info == null ? UNKNOWN_DEVICE_INFO : info,
-                values(connection, domain, dual));
+                values(connection, domain, activeDual),
+                Optional.ofNullable(activeDual));
     }
 
     private Map<HsDevice.Capability, HsControl.Value> values(HsControl.State connection,

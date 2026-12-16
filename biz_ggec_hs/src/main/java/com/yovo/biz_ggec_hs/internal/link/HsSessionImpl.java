@@ -6,11 +6,14 @@ package com.yovo.biz_ggec_hs.internal.link;
 
 import com.yovo.biz_ggec_hs.api.HsDevice;
 import com.yovo.biz_ggec_hs.api.HsControl;
+import com.yovo.biz_ggec_hs.api.HsDualConnectionApi;
 import android.os.Handler;
 import android.os.Looper;
 
 import com.yovo.biz_ggec_hs.internal.center.protocol.ProtocolInfo;
 import com.yovo.biz_ggec_hs.internal.center.protocol.ProtocolPaired;
+import com.yovo.biz_ggec_hs.internal.dual.HsDualConnectionController;
+import com.yovo.biz_ggec_hs.internal.dual.HsDualConnectionStore;
 import com.yovo.biz_ggec_hs.internal.interact.HsModels;
 import com.yovo.biz_ggec_hs.internal.center.catalog.HsCatalogImpl;
 import com.yovo.biz_ggec_hs.internal.center.port.HsAudioDataLink;
@@ -62,15 +65,14 @@ public final class HsSessionImpl {
     private final CopyOnWriteArrayList<HsControl.Listener> observers = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<HsControl.EventListener> eventListeners = new CopyOnWriteArrayList<>();
     private volatile HsSessionState state = HsSessionState.idle();
-    private volatile HsControl.Dual dual;
+    private final HsDualConnectionStore dualStore = new HsDualConnectionStore();
+    private final HsDualConnectionController dualController;
     /** 当前连接目标机型声明的能力集合；机型未登记时为空集（写入/动作一律不支持）。 */
     private volatile Set<HsDevice.Capability> sessionCapabilities = Set.of();
     /** 当前连接的产品型号、广播地址和扫描名。决定协议分支，也是界面标题的唯一来源。 */
     private volatile String connectedModelId = "";
     private volatile HsDevice.Radios connectedRadios = HsDevice.Radios.none();
     private volatile List<HsControl.Recording> recordings = List.of();
-    /** 本会话是否已按接入策略补查过：每条会话一次，失败不重试。 */
-    private volatile boolean readyIntakeSent;
     private final HsSessionIntake intake;
     /** 当前连接代次。经典回调迟到时不得再去开 GATT。 */
     private final AtomicInteger connectGeneration = new AtomicInteger();
@@ -107,6 +109,17 @@ public final class HsSessionImpl {
         this.intake = Objects.requireNonNull(intake, "intake");
         this.mainThread = Objects.requireNonNull(mainThread, "mainThread");
         this.audioDataLink = audioDataLink;
+        this.dualController = new HsDualConnectionController(dualStore, new HsDualConnectionController.Host() {
+            @Override
+            public void writeDualEnabled(boolean enabled, HsControl.Callback callback) {
+                write(HsDevice.Capability.DUAL_CONNECTION, new HsControl.Value.Toggle(enabled), callback);
+            }
+
+            @Override
+            public void performDualAction(HsControl.Action action, HsControl.Callback callback) {
+                perform(action, callback);
+            }
+        });
         engine.applySessionIntake(intake.acceptDeviceReports(), intake.probeEarColorOnReady());
         this.readyTimeout = new HsConnectReadyTimeout(
                 mainThread, CONNECT_READY_TIMEOUT_MILLIS, engine::onConnectAttemptTimedOut);
@@ -126,11 +139,10 @@ public final class HsSessionImpl {
         connectedModelId = Objects.requireNonNull(modelId, "modelId");
         connectedRadios = radios;
         sessionCapabilities = capabilitiesOf(connectedModelId);
-        readyIntakeSent = false;
         if (audioDataLink != null) {
             audioDataLink.bindDevice(null);
         }
-        dual = null;
+        dualStore.clear();
         recordings = List.of();
         readyTimeout.cancel();
         int current = connectGeneration.incrementAndGet();
@@ -174,8 +186,12 @@ public final class HsSessionImpl {
         return new HsControl.Peer(connectedModelId, connectedRadios);
     }
 
+    public HsDualConnectionApi dualConnection() {
+        return dualController;
+    }
+
     public HsControl.Dual dual() {
-        return dual;
+        return dualStore.current().orElse(null);
     }
 
     public List<HsControl.Recording> recordings() {
@@ -192,9 +208,9 @@ public final class HsSessionImpl {
     private void clearPeer() {
         connectedModelId = "";
         connectedRadios = HsDevice.Radios.none();
-        dual = null;
+        sessionCapabilities = Set.of();
+        dualStore.clear();
         recordings = List.of();
-        readyIntakeSent = false;
         if (audioDataLink != null) {
             audioDataLink.bindDevice(null);
         }
@@ -209,7 +225,7 @@ public final class HsSessionImpl {
     }
 
     public HsDevice.Snapshot snapshot() {
-        return assembler.assemble(state, domain, dual);
+        return assembler.assemble(state, domain, dualStore.current());
     }
 
     public void observe(HsControl.Listener observer) {
@@ -245,7 +261,7 @@ public final class HsSessionImpl {
         if (!isSupported(capability)) {
             return new HsControl.Outcome.Err<>(HsControl.Failure.UNSUPPORTED_CAPABILITY);
         }
-        HsControl.Value value = router.value(capability, domain, dual);
+        HsControl.Value value = router.value(capability, domain, dualStore.current().orElse(null));
         if (value == null) {
             // 设备还没上报过该项：契约里没有「未知值」分类，用 NOT_READY 表达「尚不可读」。
             return new HsControl.Outcome.Err<>(HsControl.Failure.NOT_READY);
@@ -267,6 +283,26 @@ public final class HsSessionImpl {
         }
         // 能力与值不匹配属于调用方编程错误：当场抛出，不静默降级成一条失败回执。
         Command command = router.write(connectedModelId, capability, value);
+        if (capability == HsDevice.Capability.DUAL_CONNECTION
+                && value instanceof HsControl.Value.Toggle toggle) {
+            submit(command, new HsControl.Callback() {
+                @Override
+                public void onStarted() {
+                    callback.onStarted();
+                }
+
+                @Override
+                public void onResult(HsControl.Outcome<Void> result) {
+                    if (result instanceof HsControl.Outcome.Ok<?>) {
+                        HsControl.Dual merged = dualStore.applyEnabled(toggle.enabled());
+                        dispatchEvent(new HsControl.Event.DualConnectionChanged(merged));
+                        dispatchSnapshot();
+                    }
+                    callback.onResult(result);
+                }
+            });
+            return;
+        }
         submit(command, callback);
     }
 
@@ -291,10 +327,49 @@ public final class HsSessionImpl {
         submit(commands, callback);
     }
 
+    public void fetchDeviceInfo(HsControl.Callback callback) {
+        Objects.requireNonNull(callback, "callback");
+        if (!isReady()) {
+            postResult(callback, new HsControl.Outcome.Err<>(HsControl.Failure.NOT_READY));
+            return;
+        }
+        List<Command> coreQueries = router.sessionBootstrapQueries(connectedModelId);
+        if (coreQueries.isEmpty()) {
+            postResult(callback, new HsControl.Outcome.Err<>(HsControl.Failure.UNSUPPORTED_CAPABILITY));
+            return;
+        }
+        // 核心首页聚合 + LDAC 作为必选批次决定回调结果；耳机颜色等附加探测尽力拉取，不拖垮整次同步。
+        submit(coreQueries, callback);
+        List<Command> allIntake = intake.readyQueries(connectedModelId);
+        for (int i = coreQueries.size(); i < allIntake.size(); i++) {
+            engine.submit(allIntake.get(i), null);
+        }
+    }
+
+    public void fetchDualConnection(HsControl.Callback callback) {
+        Objects.requireNonNull(callback, "callback");
+        if (!isReady()) {
+            postResult(callback, new HsControl.Outcome.Err<>(HsControl.Failure.NOT_READY));
+            return;
+        }
+        if (!isSupported(HsDevice.Capability.DUAL_CONNECTION_DEVICES)) {
+            postResult(callback, new HsControl.Outcome.Err<>(HsControl.Failure.UNSUPPORTED_CAPABILITY));
+            return;
+        }
+        dualController.refresh(callback);
+    }
+
+    public void fetchRecordList(HsControl.Callback callback) {
+        Objects.requireNonNull(callback, "callback");
+        perform(new HsControl.Action.ReadRecordList(), callback);
+    }
+
     public void close() {
         connectGeneration.incrementAndGet();
         readyTimeout.cancel();
+        clearPeer();
         observers.clear();
+        eventListeners.clear();
         classicRadio.release();
         engine.release();
     }
@@ -347,7 +422,7 @@ public final class HsSessionImpl {
         command.addStateListener(startedListener);
         engine.submit(command, (submitted, completion) -> mainThread.post(() -> {
             command.removeStateListener(startedListener);
-            applyCompletion(submitted, completion);
+            applyCompletionOnMain(submitted, completion);
             callback.onResult(HsFailureMapper.writeResult(completion));
         }));
     }
@@ -357,20 +432,23 @@ public final class HsSessionImpl {
      * 判定只看回包形状，不按命令类型分支。
      */
     public void applyCompletion(Command command, CommandCompletion completion) {
-        mainThread.post(() -> {
-            Optional<HsControl.Event> event = router.deviceEvent(command, completion);
-            if (event.isEmpty()) {
-                return;
-            }
-            HsControl.Event applied = event.get();
-            if (applied instanceof HsControl.Event.DualConnectionChanged changed) {
-                dual = changed.state();
-            } else if (applied instanceof HsControl.Event.RecordFilesChanged changed) {
-                recordings = changed.files();
-            }
-            dispatchEvent(applied);
-            dispatchSnapshot();
-        });
+        mainThread.post(() -> applyCompletionOnMain(command, completion));
+    }
+
+    private void applyCompletionOnMain(Command command, CommandCompletion completion) {
+        Optional<HsControl.Event> event = router.deviceEvent(command, completion);
+        if (event.isEmpty()) {
+            return;
+        }
+        HsControl.Event applied = event.get();
+        if (applied instanceof HsControl.Event.DualConnectionChanged changed) {
+            HsControl.Dual merged = dualStore.applyPage(changed.state());
+            applied = new HsControl.Event.DualConnectionChanged(merged);
+        } else if (applied instanceof HsControl.Event.RecordFilesChanged changed) {
+            recordings = changed.files();
+        }
+        dispatchEvent(applied);
+        dispatchSnapshot();
     }
 
     private void postResult(HsControl.Callback callback, HsControl.Outcome<Void> result) {
@@ -389,34 +467,24 @@ public final class HsSessionImpl {
                 .orElseGet(Set::of);
     }
 
-    /**
-     * READY 后按接入策略补查。连接策略的查询列表为空，因此什么都不发。
-     * 每条会话只发一次，失败不重试，也不改写已经发布的 READY。
-     */
-    private void runReadyIntake() {
-        if (readyIntakeSent) {
-            return;
-        }
-        readyIntakeSent = true;
-        for (Command query : intake.readyQueries(connectedModelId)) {
-            engine.submit(query, null);
-        }
-    }
-
     private void dispatchEvent(HsControl.Event event) {
-        for (HsControl.Listener observer : observers) {
-            dispatch(() -> observer.onDeviceEvent(event));
-        }
-        for (HsControl.EventListener listener : eventListeners) {
-            dispatch(() -> listener.onDeviceEvent(event));
-        }
+        mainThread.post(() -> {
+            for (HsControl.Listener observer : observers) {
+                dispatch(() -> observer.onDeviceEvent(event));
+            }
+            for (HsControl.EventListener listener : eventListeners) {
+                dispatch(() -> listener.onDeviceEvent(event));
+            }
+        });
     }
 
     private void dispatchSnapshot() {
-        HsDevice.Snapshot snapshot = snapshot();
-        for (HsControl.Listener observer : observers) {
-            dispatch(() -> observer.onSnapshotChanged(snapshot));
-        }
+        mainThread.post(() -> {
+            HsDevice.Snapshot snapshot = snapshot();
+            for (HsControl.Listener observer : observers) {
+                dispatch(() -> observer.onSnapshotChanged(snapshot));
+            }
+        });
     }
 
     private void onRemoteStreamStop() {
@@ -447,7 +515,6 @@ public final class HsSessionImpl {
         public void onConnected(String macAddress) {
             readyTimeout.cancel();
             publish(HsSessionState.ready());
-            runReadyIntake();
         }
 
         @Override
@@ -477,12 +544,13 @@ public final class HsSessionImpl {
             state = next;
             HsControl.Failure failure = next.failure();
             HsControl.State connection = next.connection();
-            for (HsControl.Listener observer : observers) {
-                mainThread.post(() -> {
+            HsDevice.Snapshot snap = snapshot();
+            mainThread.post(() -> {
+                for (HsControl.Listener observer : observers) {
                     dispatch(() -> observer.onConnectionChanged(connection, failure));
-                    dispatch(() -> observer.onSnapshotChanged(snapshot()));
-                });
-            }
+                    dispatch(() -> observer.onSnapshotChanged(snap));
+                }
+            });
         }
     }
 
@@ -547,7 +615,11 @@ public final class HsSessionImpl {
 
         @Override
         public void onPairedDevicesChanged(List<ProtocolPaired> devices) {
-            dispatchEvent(new HsControl.Event.PairedDevicesChanged(HsModels.paired(devices)));
+            List<HsControl.Paired> mapped = HsModels.paired(devices);
+            HsControl.Dual merged = dualStore.applyPairedDevices(mapped);
+            dispatchEvent(new HsControl.Event.PairedDevicesChanged(mapped));
+            dispatchEvent(new HsControl.Event.DualConnectionChanged(merged));
+            dispatchSnapshot();
         }
 
         @Override
