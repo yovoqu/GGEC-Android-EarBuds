@@ -218,6 +218,12 @@ public final class YoRecordClientImpl implements YoRecordClient {
                         session.onPendantOpusStats(opusBytes, frames, dropped, seqMissing, finished);
                     }
                 }));
+        this.pendantMedia.setMediaSavedListener((absolutePath, timestampMs, bytes, crcOk) ->
+                mainHandler.post(() -> {
+                    for (RecordSessionObserver session : sessionObservers) {
+                        session.onPendantJpegSaved(absolutePath);
+                    }
+                }));
         this.rtspPreview = new RtspPreview(this.appContext);
         rtspPreview.setListener(new RtspPreview.Listener() {
             @Override
@@ -1076,6 +1082,17 @@ public final class YoRecordClientImpl implements YoRecordClient {
     @Override
     public List<File> listPendantPcmFiles() {
         return PendantRecordStorage.listPcmFiles(appContext);
+    }
+
+    @NonNull
+    @Override
+    public List<File> listPendantMediaFiles() {
+        return PendantRecordStorage.listMediaFiles(appContext);
+    }
+
+    @Override
+    public int clearPendantStorage() {
+        return PendantRecordStorage.deleteAll(appContext);
     }
 
     private void stopPipelines() {

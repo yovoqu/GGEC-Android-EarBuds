@@ -173,18 +173,21 @@ public final class RecordedAudioActivity extends AppCompatActivity {
                 return;
             }
             control.recordStop();
+            // 停止录音后自动做一次「刷新状态/数量」。
+            refreshDeviceRecordState();
         });
-        findViewById(R.id.recorded_audio_record_refresh).setOnClickListener(v -> {
-            if (!control.isReady()) {
-                YoToast.show(this, getString(R.string.record_audio_need_connect));
-                return;
-            }
-            control.refreshRecordStatus();
-            control.refreshRecordCount();
-        });
-
         updateReadyHint();
         reload();
+        // BLE 已连接时，进入页面自动做一次「刷新状态/数量」。
+        refreshDeviceRecordState();
+    }
+
+    /** 同「刷新状态/数量」按钮：查询设备端录音状态 + 数量。未就绪时静默忽略。 */
+    private void refreshDeviceRecordState() {
+        if (control != null && control.isReady()) {
+            control.refreshRecordStatus();
+            control.refreshRecordCount();
+        }
     }
 
     @Override
@@ -511,7 +514,7 @@ public final class RecordedAudioActivity extends AppCompatActivity {
         YoToast.show(this, getString(R.string.record_audio_clear_done, deleted));
     }
 
-    /** 写 /sdcard/GGECRecord 需要「所有文件访问」（R+）或 WRITE_EXTERNAL_STORAGE（<R）。 */
+    /** 写 /sdcard/GGECRecord/audio 需要「所有文件访问」（R+）或 WRITE_EXTERNAL_STORAGE（<R）。 */
     private boolean ensureStorageAccess() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (Environment.isExternalStorageManager()) {

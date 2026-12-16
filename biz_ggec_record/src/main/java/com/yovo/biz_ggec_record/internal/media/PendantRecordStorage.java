@@ -17,23 +17,25 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * 挂件媒体落盘目录：优先公共 SD 卡根下 {@code GGECRecord/}，创建失败时回落应用外部 files/record。
+ * 挂件媒体（AV 调试 PCM/图片）落盘目录：优先公共 SD 卡 {@code GGECRecord/audioimg/}，
+ * 创建失败时回落应用外部 files/GGECRecord/audioimg。
  */
 public final class PendantRecordStorage {
 
     private static final String TAG = "PendantStorage";
     public static final String PUBLIC_DIR_NAME = "GGECRecord";
+    public static final String AUDIO_IMG_DIR_NAME = "audioimg";
 
     private PendantRecordStorage() {
     }
 
     @NonNull
     public static File resolveDir(@NonNull Context context) {
-        File publicDir = publicDir();
+        File publicDir = new File(publicDir(), AUDIO_IMG_DIR_NAME);
         if (ensureDir(publicDir)) {
             return publicDir;
         }
-        File fallback = appFallbackDir(context);
+        File fallback = new File(appFallbackDir(context), AUDIO_IMG_DIR_NAME);
         ensureDir(fallback);
         RecordLog.w(TAG, "公共目录不可用，回落 " + fallback.getAbsolutePath());
         return fallback;
@@ -60,6 +62,53 @@ public final class PendantRecordStorage {
         return Collections.unmodifiableList(out);
     }
 
+    /** AV 调试媒体（图片 + 音频）统一列表，按修改时间新→旧。 */
+    @NonNull
+    public static List<File> listMediaFiles(@NonNull Context context) {
+        File dir = resolveDir(context);
+        File[] files = dir.listFiles((d, name) -> name != null
+                && (isImageName(name) || isAudioName(name)));
+        if (files == null || files.length == 0) {
+            return List.of();
+        }
+        List<File> out = new ArrayList<>(Arrays.asList(files));
+        out.sort((a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        return Collections.unmodifiableList(out);
+    }
+
+    public static boolean isImageName(@Nullable String name) {
+        if (name == null) {
+            return false;
+        }
+        String lower = name.toLowerCase(Locale.US);
+        return lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png");
+    }
+
+    public static boolean isAudioName(@Nullable String name) {
+        if (name == null) {
+            return false;
+        }
+        String lower = name.toLowerCase(Locale.US);
+        // 音频 UI 列表只显示 .pcm，.opus 不展示。
+        return lower.endsWith(".pcm");
+    }
+
+    /** 删除落盘目录下所有文件，返回删除数量。 */
+    public static int deleteAll(@NonNull Context context) {
+        File dir = resolveDir(context);
+        File[] all = dir.listFiles();
+        if (all == null) {
+            return 0;
+        }
+        int deleted = 0;
+        for (File f : all) {
+            if (f != null && f.isFile() && f.delete()) {
+                deleted++;
+            }
+        }
+        return deleted;
+    }
+
     @NonNull
     public static File publicDir() {
         File root = Environment.getExternalStorageDirectory();
@@ -72,7 +121,7 @@ public final class PendantRecordStorage {
         if (base == null) {
             base = context.getFilesDir();
         }
-        return new File(base, "record");
+        return new File(base, PUBLIC_DIR_NAME);
     }
 
     private static boolean ensureDir(@Nullable File dir) {

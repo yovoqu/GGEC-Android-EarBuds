@@ -76,11 +76,15 @@ public interface RecordSessionObserver {
      *
      * @param opusBytes  已提取并写入的 Opus 总字节
      * @param frames     成功提取的帧数
-     * @param dropped    无法取出 240 字节而丢弃的帧数
-     * @param seqMissing 混流公共 seq 缺帧总数（Opus/JPEG 共用序号）
+     * @param dropped    无法取出 Opus 数据而丢弃的帧数
+     * @param seqMissing 音频 seq 缺帧总数（音频独立计数器，u8 回绕）
      * @param finished   true 表示本次开流已结束
      */
     default void onPendantOpusStats(long opusBytes, int frames, int dropped, int seqMissing,
                                     boolean finished) {
+    }
+
+    /** 挂件 JPEG 图片已落盘（AV 调试媒体网格实时刷新）。 */
+    default void onPendantJpegSaved(@NonNull String absolutePath) {
     }
 }

@@ -30,12 +30,16 @@ import java.util.Set;
 
 /**
  * 用 {@link YoBleClient#subscribeScan} 扫描附近 Record 设备。
- * 仅接受 BLE 广播名称包含 {@code bes_ble} 的设备。
+ * 仅接受 BLE 广播名称以 {@code bes_ble} 或 {@code AI_PENDANT} 开头（忽略大小写）的设备。
  */
 public final class RecordNearbyScanner implements YoRecordNearby {
 
     private static final String TAG = "RecordNearbyScanner";
     public static final String ADVERTISING_NAME_HINT = "bes_ble";
+    public static final String ADVERTISING_NAME_HINT_AI_PENDANT = "AI_PENDANT";
+    private static final String[] ADVERTISING_NAME_PREFIXES = {
+            ADVERTISING_NAME_HINT, ADVERTISING_NAME_HINT_AI_PENDANT
+    };
 
     private final YoBleClient client;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -79,7 +83,7 @@ public final class RecordNearbyScanner implements YoRecordNearby {
             dispatchFailure(RecordScanFailure.BLUETOOTH_DISABLED);
             return;
         }
-        RecordLog.i(TAG, "Scan started (filter name contains \"" + ADVERTISING_NAME_HINT + "\")");
+        RecordLog.i(TAG, "Scan started (filter name prefix \"bes_ble\" / \"AI_PENDANT\")");
         scanHandle = client.subscribeScan(new BleScanObserver() {
             @Override
             public void onDeviceFound(@NonNull BleScanResult result) {
@@ -177,7 +181,16 @@ public final class RecordNearbyScanner implements YoRecordNearby {
     }
 
     static boolean matchesAdvertisingName(@Nullable String name) {
-        return name != null && name.toLowerCase(Locale.US).contains(ADVERTISING_NAME_HINT);
+        if (name == null) {
+            return false;
+        }
+        String lower = name.toLowerCase(Locale.US);
+        for (String prefix : ADVERTISING_NAME_PREFIXES) {
+            if (lower.startsWith(prefix.toLowerCase(Locale.US))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void publishSnapshot() {

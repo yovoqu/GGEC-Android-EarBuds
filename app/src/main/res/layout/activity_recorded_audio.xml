@@ -67,14 +67,6 @@
             android:text="@string/record_device_stop" />
     </LinearLayout>
 
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/recorded_audio_record_refresh"
-        style="@style/Widget.Record.Secondary"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:text="@string/record_device_refresh" />
-
     <!-- 从设备导入 -->
     <LinearLayout
         android:layout_width="match_parent"

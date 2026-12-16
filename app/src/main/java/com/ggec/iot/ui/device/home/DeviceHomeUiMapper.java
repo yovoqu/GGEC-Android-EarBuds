@@ -149,7 +149,7 @@ public final class DeviceHomeUiMapper {
                             DeviceHomeUiState.CardSize.HALF));
                 }
                 if (avDebugSupported) {
-                    // 「更多」下的「AV 协议调试」页面卡。
+                    // 「更多」下的「音视频」页面卡。
                     cards.add(new DeviceHomeUiState.PageCard(PAGE_AV_PROTOCOL_DEBUG,
                             R.string.record_av_debug_title, R.drawable.ic_dev_feature,
                             DeviceHomeUiState.CardSize.HALF));

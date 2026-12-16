@@ -23,12 +23,19 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.record.model.RecordConnectionState;
+import com.ggec.iot.domain.record.model.RecordWifiStatus;
 import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordObserver;
 import com.ggec.iot.record.wiring.RecordGraph;
+import com.ggec.iot.wiring.AppContainer;
+import com.yohu.youi.api.feedback.YoToast;
 
 /**
- * 独立的 RTSP 预览测试页，与 AI Record 设备完全解耦。
+ * 独立的 RTSP 预览测试页。
+ *
+ * <p>不写死 IP：进入页面后主动查 WIFI CmdStatus，取设备 ip 拼
+ * {@code rtsp://<ip>:554/ch0/265}。</p>
  */
 public final class RtspPreviewActivity extends AppCompatActivity {
 
@@ -36,8 +43,8 @@ public final class RtspPreviewActivity extends AppCompatActivity {
 
     private static final String TAG = "RtspPreviewUI";
 
-    /** 本地联调用的写死测试地址。 */
-    private static final String TEST_RTSP_URL = "rtsp://192.168.1.170/microbt265";
+    private static final int RTSP_PORT = 554;
+    private static final String RTSP_PATH = "/ch0/265";
 
     private RecordGraph graph;
     private RecordControlPort control;
@@ -49,9 +56,12 @@ public final class RtspPreviewActivity extends AppCompatActivity {
     private int surfaceWidth;
     private int surfaceHeight;
     @NonNull
-    private String lastRtspUrl = TEST_RTSP_URL;
+    private String lastRtspUrl = "";
     @Nullable
     private String pendingRtspUrl;
+    @Nullable
+    private String lastWifiIp;
+    private boolean ipMissingToastShown;
 
     @NonNull
     public static Intent intent(@NonNull Context context) {
@@ -70,8 +80,13 @@ public final class RtspPreviewActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         setContentView(R.layout.activity_rtsp_preview);
-        graph = new RecordGraph(getApplicationContext());
-        control = graph.control();
+        AppContainer container = AppContainer.from(this);
+        if (container != null) {
+            control = container.device().recordControlPort();
+        } else {
+            graph = new RecordGraph(getApplicationContext());
+            control = graph.control();
+        }
 
         View root = findViewById(android.R.id.content);
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
@@ -134,17 +149,67 @@ public final class RtspPreviewActivity extends AppCompatActivity {
                 videoPlaceholder.setVisibility(View.VISIBLE);
                 statusView.setText(getString(R.string.record_status_failed, message));
             }
+
+            @Override
+            public void onWifiStatusUpdated(@NonNull RecordWifiStatus status) {
+                applyWifiStatus(status);
+            }
+
+            @Override
+            public void onConnectionStateChanged(@NonNull RecordConnectionState state) {
+                if (state == RecordConnectionState.READY && lastRtspUrl.isEmpty()) {
+                    requestDeviceIp();
+                }
+            }
         });
 
         Intent intent = getIntent();
         String rtsp = intent != null ? intent.getStringExtra(EXTRA_RTSP) : null;
         if (rtsp != null && !rtsp.isBlank()) {
             lastRtspUrl = rtsp.trim();
+            pendingRtspUrl = lastRtspUrl;
+            statusView.setText(R.string.record_state_rtsp);
+            tryStartPendingRtsp();
         } else {
-            lastRtspUrl = TEST_RTSP_URL;
+            // 不写死地址：主动查 WIFI CmdStatus 取设备 ip，再拼 RTSP 地址。
+            requestDeviceIp();
         }
-        // 进入页自动拉起写死/传入的测试地址，等 Surface 就绪后播放。
-        pendingRtspUrl = lastRtspUrl;
+    }
+
+    /** 主动查询 WIFI CmdStatus，等 onWifiStatusUpdated 拿 ip 拼 RTSP 地址。 */
+    private void requestDeviceIp() {
+        if (control == null) {
+            return;
+        }
+        if (!control.isReady()) {
+            statusView.setText(R.string.record_av_debug_need_connect);
+            return;
+        }
+        statusView.setText(R.string.record_rtsp_getting_ip);
+        control.refreshWifiStatus();
+    }
+
+    private void applyWifiStatus(@NonNull RecordWifiStatus status) {
+        String ip = status.ip() == null ? "" : status.ip().trim();
+        if (ip.isEmpty()) {
+            if (lastRtspUrl.isEmpty()) {
+                statusView.setText(R.string.record_rtsp_ip_missing);
+                if (!ipMissingToastShown) {
+                    ipMissingToastShown = true;
+                    YoToast.show(this, getString(R.string.record_rtsp_ip_missing));
+                }
+            }
+            return;
+        }
+        ipMissingToastShown = false;
+        if (ip.equals(lastWifiIp)) {
+            return;
+        }
+        lastWifiIp = ip;
+        String url = "rtsp://" + ip + ":" + RTSP_PORT + RTSP_PATH;
+        Log.i(TAG, "WIFI CmdStatus ip=" + ip + " -> " + url);
+        lastRtspUrl = url;
+        pendingRtspUrl = url;
         statusView.setText(R.string.record_state_rtsp);
         tryStartPendingRtsp();
     }

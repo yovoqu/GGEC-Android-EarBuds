@@ -36,7 +36,7 @@ public final class RecordCapabilityCatalogAdapter implements DeviceCapabilityCat
                         Optional.empty()),
                 new DeviceCapabilityView(
                         "AV_PROTOCOL_DEBUG",
-                        "AV 协议调试",
+                        "音视频",
                         DeviceCapabilityGroup.RECORD,
                         DeviceCapabilityKind.GATE,
                         List.of(),

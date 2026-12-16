@@ -15,19 +15,21 @@ import java.util.List;
 /**
  * 已下载录音的文件存储：目录定位与列举。文件 IO 收敛在 platform 层，UI 只拿 {@link RecordedAudioFile}。
  *
- * <p>直接放公共 SD 卡 {@code /sdcard/GGECRecord}（与挂件 PCM 同目录），创建失败回落应用外部私有目录。</p>
+ * <p>放公共 SD 卡 {@code /sdcard/GGECRecord/audio}（已下载录音专用目录），创建失败回落应用外部私有目录。
  */
 public final class RecordedAudioStore {
 
     private static final String PUBLIC_DIR_NAME = "GGECRecord";
+    private static final String AUDIO_DIR_NAME = "audio";
 
     private RecordedAudioStore() {
     }
 
-    /** 下载目录绝对路径（公共 SD 卡 GGECRecord，失败回落私有）。 */
+    /** 下载目录绝对路径（公共 SD 卡 GGECRecord/audio，失败回落私有）。 */
     @NonNull
     public static String downloadDirPath(@NonNull Context context) {
-        File publicDir = new File(Environment.getExternalStorageDirectory(), PUBLIC_DIR_NAME);
+        File publicDir = new File(new File(Environment.getExternalStorageDirectory(), PUBLIC_DIR_NAME),
+                AUDIO_DIR_NAME);
         if (ensureDir(publicDir)) {
             return publicDir.getAbsolutePath();
         }
@@ -35,7 +37,7 @@ public final class RecordedAudioStore {
         if (base == null) {
             base = context.getFilesDir();
         }
-        File fallback = new File(base, PUBLIC_DIR_NAME);
+        File fallback = new File(new File(base, PUBLIC_DIR_NAME), AUDIO_DIR_NAME);
         ensureDir(fallback);
         return fallback.getAbsolutePath();
     }

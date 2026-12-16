@@ -11,7 +11,7 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Android 13+ 发送通知（下载/更新完成提示由 lib_common 的 DownloadNotificationController 触发）。 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- 挂件 PCM 写到 /sdcard/GGECRecord：API 29 用 WRITE，API 30+ 用所有文件访问。 -->
+    <!-- 挂件 PCM 写到 /sdcard/GGECRecord/audioimg：API 29 用 WRITE，API 30+ 用所有文件访问。 -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"

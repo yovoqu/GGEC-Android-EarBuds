@@ -6,6 +6,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.ggec.iot.domain.record.model.DeviceRecordStatus;
+import com.ggec.iot.domain.record.model.PendantMediaItem;
 import com.ggec.iot.domain.record.model.PendantPcmFile;
 import com.ggec.iot.domain.record.model.RecordNearbyDevice;
 import com.ggec.iot.domain.record.model.RecordVideoCodec;
@@ -185,6 +186,14 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
             RecordObserver target = observer;
             if (target != null) {
                 target.onPendantOpusStats(opusBytes, frames, dropped, seqMissing, finished);
+            }
+        }
+
+        @Override
+        public void onPendantJpegSaved(@NonNull String absolutePath) {
+            RecordObserver target = observer;
+            if (target != null) {
+                target.onPendantJpegSaved(absolutePath);
             }
         }
     };
@@ -464,6 +473,41 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
                     file.length()));
         }
         return items;
+    }
+
+    @Override
+    public List<PendantMediaItem> listPendantMediaItems() {
+        List<File> files = client.listPendantMediaFiles();
+        if (files == null || files.isEmpty()) {
+            return List.of();
+        }
+        List<PendantMediaItem> items = new ArrayList<>(files.size());
+        for (File file : files) {
+            if (file == null) {
+                continue;
+            }
+            String name = file.getName();
+            items.add(new PendantMediaItem(
+                    file.getAbsolutePath(),
+                    name,
+                    file.length(),
+                    file.lastModified(),
+                    isImageFile(name) ? PendantMediaItem.Kind.IMAGE : PendantMediaItem.Kind.AUDIO));
+        }
+        return items;
+    }
+
+    private static boolean isImageFile(@Nullable String name) {
+        if (name == null) {
+            return false;
+        }
+        String lower = name.toLowerCase(java.util.Locale.US);
+        return lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png");
+    }
+
+    @Override
+    public int clearPendantStorage() {
+        return client.clearPendantStorage();
     }
 
     @Override
