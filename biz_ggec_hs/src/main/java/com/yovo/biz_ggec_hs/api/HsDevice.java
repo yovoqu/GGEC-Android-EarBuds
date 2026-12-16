@@ -61,7 +61,7 @@ public final class HsDevice {
 
     /** 设置分组。 */
     public enum Group {
-        MUSIC, CONTROL, FUNCTION, DUAL_CONNECTION, RECORD, AI, ABOUT
+        MUSIC, CONTROL, WEAR, FUNCTION, DUAL_CONNECTION, RECORD, AI, ABOUT
     }
 
     /** 控件形态。{@code LEVEL} 必须带值域；{@code GATE} 只做能力门控。 */

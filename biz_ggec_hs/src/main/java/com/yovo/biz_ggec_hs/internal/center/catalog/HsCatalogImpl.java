@@ -318,7 +318,7 @@ public final class HsCatalogImpl {
         return switch (capability) {
             case CONNECTION -> of(capability, "连接状态", HsDevice.Group.ABOUT,
                     HsDevice.Form.GATE, List.of());
-            case DUAL_CONNECTION -> of(capability, "双设备连接", HsDevice.Group.FUNCTION,
+            case DUAL_CONNECTION -> of(capability, "双设备连接", HsDevice.Group.DUAL_CONNECTION,
                     HsDevice.Form.TOGGLE, List.of());
             case DUAL_CONNECTION_DEVICES -> of(capability, "已配对设备",
                     HsDevice.Group.DUAL_CONNECTION, HsDevice.Form.LIST, List.of());
@@ -349,17 +349,17 @@ public final class HsCatalogImpl {
                     pressOptions(PressActionConfiguration.DOUBLE_ACTION_MAX, DOUBLE_ACTIONS));
             case TOUCH_TAP -> of(capability, "轻触触控", HsDevice.Group.CONTROL,
                     HsDevice.Form.CHOICE, tapOptions());
-            case WEAR_DETECT -> of(capability, "佩戴检测", HsDevice.Group.CONTROL,
+            case WEAR_DETECT -> of(capability, "佩戴检测", HsDevice.Group.WEAR,
                     HsDevice.Form.TOGGLE, List.of());
-            case VOICE_WAKEUP -> of(capability, "语音唤醒", HsDevice.Group.CONTROL,
+            case VOICE_WAKEUP -> of(capability, "语音唤醒", HsDevice.Group.WEAR,
                     HsDevice.Form.TOGGLE, List.of());
             case GAME_MODE -> of(capability, "游戏模式", HsDevice.Group.FUNCTION,
                     HsDevice.Form.TOGGLE, List.of());
-            case FALL_ALERT -> of(capability, "跌落提醒", HsDevice.Group.FUNCTION,
+            case FALL_ALERT -> of(capability, "跌落提醒", HsDevice.Group.WEAR,
                     HsDevice.Form.TOGGLE, List.of());
             case FIND_EAR -> of(capability, "查找耳机", HsDevice.Group.FUNCTION,
-                    HsDevice.Form.ACTION, List.of());
-            case VOLUME_REMIND -> of(capability, "音量提醒", HsDevice.Group.CONTROL,
+                    HsDevice.Form.GATE, List.of());
+            case VOLUME_REMIND -> of(capability, "音量提醒", HsDevice.Group.WEAR,
                     HsDevice.Form.TOGGLE, List.of());
             case DEVICE_INFO -> of(capability, "设备信息", HsDevice.Group.ABOUT,
                     HsDevice.Form.GATE, List.of());
