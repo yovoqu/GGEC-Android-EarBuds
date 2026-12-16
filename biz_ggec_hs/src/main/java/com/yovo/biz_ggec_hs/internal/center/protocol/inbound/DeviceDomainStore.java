@@ -47,6 +47,8 @@ public final class DeviceDomainStore {
         default void onPairedDevicesChanged(List<ProtocolPaired> devices) {}
 
         default void onDeviceInfoChanged(ProtocolInfo info) {}
+
+        default void onControlSettingsChanged() {}
     }
 
     public static final class BatterySnapshot {
@@ -144,6 +146,18 @@ public final class DeviceDomainStore {
      * {@code BATTERY_IN_CASE} 事件单独写入。
      */
     private Integer earInCaseStatus;
+    private Boolean soundQualityHigh;
+    private Boolean volumeAdaptive;
+    private Boolean volumeRemind;
+    private Boolean wearDetect;
+    private Boolean voiceWakeup;
+    private Boolean fallAlert;
+    private Boolean interpretEnabled;
+    private List<Integer> customEqGains;
+    private Map<String, String> tapSlots;
+    private Map<String, String> longTouchSlots;
+    private Map<String, String> shortTouchSlots;
+    private Map<String, String> doubleTouchSlots;
 
     public void addObserver(Observer observer) {
         if (observer != null && !observers.contains(observer)) {
@@ -228,6 +242,78 @@ public final class DeviceDomainStore {
         }
     }
 
+    public Boolean getSoundQualityHigh() {
+        synchronized (this) {
+            return soundQualityHigh;
+        }
+    }
+
+    public Boolean getVolumeAdaptive() {
+        synchronized (this) {
+            return volumeAdaptive;
+        }
+    }
+
+    public Boolean getVolumeRemind() {
+        synchronized (this) {
+            return volumeRemind;
+        }
+    }
+
+    public Boolean getWearDetect() {
+        synchronized (this) {
+            return wearDetect;
+        }
+    }
+
+    public Boolean getVoiceWakeup() {
+        synchronized (this) {
+            return voiceWakeup;
+        }
+    }
+
+    public Boolean getFallAlert() {
+        synchronized (this) {
+            return fallAlert;
+        }
+    }
+
+    public Boolean getInterpretEnabled() {
+        synchronized (this) {
+            return interpretEnabled;
+        }
+    }
+
+    public List<Integer> getCustomEqGains() {
+        synchronized (this) {
+            return customEqGains == null ? null : List.copyOf(customEqGains);
+        }
+    }
+
+    public Map<String, String> getTapSlots() {
+        synchronized (this) {
+            return tapSlots == null ? null : Map.copyOf(tapSlots);
+        }
+    }
+
+    public Map<String, String> getLongTouchSlots() {
+        synchronized (this) {
+            return longTouchSlots == null ? null : Map.copyOf(longTouchSlots);
+        }
+    }
+
+    public Map<String, String> getShortTouchSlots() {
+        synchronized (this) {
+            return shortTouchSlots == null ? null : Map.copyOf(shortTouchSlots);
+        }
+    }
+
+    public Map<String, String> getDoubleTouchSlots() {
+        synchronized (this) {
+            return doubleTouchSlots == null ? null : Map.copyOf(doubleTouchSlots);
+        }
+    }
+
     void updateBatteryLevels(String left, String right, String batteryCase, int code) {
         BatterySnapshot next;
         synchronized (this) {
@@ -308,6 +394,9 @@ public final class DeviceDomainStore {
 
     void setEqMode(int mode) {
         synchronized (this) {
+            if (Objects.equals(eqMode, mode)) {
+                return;
+            }
             eqMode = mode;
         }
         for (Observer observer : observers) {
@@ -317,6 +406,9 @@ public final class DeviceDomainStore {
 
     void setGameMode(boolean enabled) {
         synchronized (this) {
+            if (Objects.equals(gameMode, enabled)) {
+                return;
+            }
             gameMode = enabled;
         }
         for (Observer observer : observers) {
@@ -326,6 +418,9 @@ public final class DeviceDomainStore {
 
     void setLdacEnabled(boolean enabled) {
         synchronized (this) {
+            if (Objects.equals(ldacEnabled, enabled)) {
+                return;
+            }
             ldacEnabled = enabled;
         }
         for (Observer observer : observers) {
@@ -363,6 +458,9 @@ public final class DeviceDomainStore {
 
     void setBeginnerModeEnabled(boolean enabled) {
         synchronized (this) {
+            if (Objects.equals(beginnerModeEnabled, enabled)) {
+                return;
+            }
             beginnerModeEnabled = enabled;
         }
         for (Observer observer : observers) {
@@ -460,6 +558,161 @@ public final class DeviceDomainStore {
         }
     }
 
+    void setSoundQualityHigh(boolean high) {
+        synchronized (this) {
+            if (Objects.equals(soundQualityHigh, high)) {
+                return;
+            }
+            soundQualityHigh = high;
+        }
+        notifyControlSettings();
+    }
+
+    void setVolumeAdaptive(boolean enabled) {
+        synchronized (this) {
+            if (Objects.equals(volumeAdaptive, enabled)) {
+                return;
+            }
+            volumeAdaptive = enabled;
+        }
+        notifyControlSettings();
+    }
+
+    void setVolumeRemind(boolean enabled) {
+        synchronized (this) {
+            if (Objects.equals(volumeRemind, enabled)) {
+                return;
+            }
+            volumeRemind = enabled;
+        }
+        notifyControlSettings();
+    }
+
+    void setWearDetect(boolean enabled) {
+        synchronized (this) {
+            if (Objects.equals(wearDetect, enabled)) {
+                return;
+            }
+            wearDetect = enabled;
+        }
+        notifyControlSettings();
+    }
+
+    void setVoiceWakeup(boolean enabled) {
+        synchronized (this) {
+            if (Objects.equals(voiceWakeup, enabled)) {
+                return;
+            }
+            voiceWakeup = enabled;
+        }
+        notifyControlSettings();
+    }
+
+    void setFallAlert(boolean enabled) {
+        synchronized (this) {
+            if (Objects.equals(fallAlert, enabled)) {
+                return;
+            }
+            fallAlert = enabled;
+        }
+        notifyControlSettings();
+    }
+
+    void setInterpretEnabled(boolean enabled) {
+        synchronized (this) {
+            if (Objects.equals(interpretEnabled, enabled)) {
+                return;
+            }
+            interpretEnabled = enabled;
+        }
+        notifyControlSettings();
+    }
+
+    void setCustomEqGains(List<Integer> gains) {
+        List<Integer> copy = gains == null || gains.isEmpty() ? null : List.copyOf(gains);
+        synchronized (this) {
+            if (Objects.equals(customEqGains, copy)) {
+                return;
+            }
+            customEqGains = copy;
+        }
+        notifyControlSettings();
+    }
+
+    void putTapSlots(Map<String, String> updates) {
+        if (updates == null || updates.isEmpty()) {
+            return;
+        }
+        synchronized (this) {
+            Map<String, String> merged = tapSlots == null
+                    ? new LinkedHashMap<>() : new LinkedHashMap<>(tapSlots);
+            merged.putAll(updates);
+            if (merged.equals(tapSlots)) {
+                return;
+            }
+            tapSlots = merged;
+        }
+        notifyControlSettings();
+    }
+
+    void putLongTouchSlots(Map<String, String> updates) {
+        if (updates == null || updates.isEmpty()) {
+            return;
+        }
+        synchronized (this) {
+            Map<String, String> merged = longTouchSlots == null
+                    ? new LinkedHashMap<>() : new LinkedHashMap<>(longTouchSlots);
+            merged.putAll(updates);
+            if (merged.equals(longTouchSlots)) {
+                return;
+            }
+            longTouchSlots = merged;
+        }
+        notifyControlSettings();
+    }
+
+    void putShortTouchSlots(Map<String, String> updates) {
+        if (updates == null || updates.isEmpty()) {
+            return;
+        }
+        synchronized (this) {
+            Map<String, String> merged = shortTouchSlots == null
+                    ? new LinkedHashMap<>() : new LinkedHashMap<>(shortTouchSlots);
+            merged.putAll(updates);
+            if (merged.equals(shortTouchSlots)) {
+                return;
+            }
+            shortTouchSlots = merged;
+        }
+        notifyControlSettings();
+    }
+
+    void putDoubleTouchSlots(Map<String, String> updates) {
+        if (updates == null || updates.isEmpty()) {
+            return;
+        }
+        synchronized (this) {
+            Map<String, String> merged = doubleTouchSlots == null
+                    ? new LinkedHashMap<>() : new LinkedHashMap<>(doubleTouchSlots);
+            merged.putAll(updates);
+            if (merged.equals(doubleTouchSlots)) {
+                return;
+            }
+            doubleTouchSlots = merged;
+        }
+        notifyControlSettings();
+    }
+
+    void clearGestureSlots() {
+        synchronized (this) {
+            tapSlots = null;
+            longTouchSlots = null;
+            shortTouchSlots = null;
+            doubleTouchSlots = null;
+        }
+        notifyControlSettings();
+    }
+
     /**
      * 清空整个会话态，含电量。不回调，避免拆链瞬间用空快照冲一次监听。
      *
@@ -483,6 +736,24 @@ public final class DeviceDomainStore {
             firmware = null;
             earColor = null;
             earInCaseStatus = null;
+            soundQualityHigh = null;
+            volumeAdaptive = null;
+            volumeRemind = null;
+            wearDetect = null;
+            voiceWakeup = null;
+            fallAlert = null;
+            interpretEnabled = null;
+            customEqGains = null;
+            tapSlots = null;
+            longTouchSlots = null;
+            shortTouchSlots = null;
+            doubleTouchSlots = null;
+        }
+    }
+
+    private void notifyControlSettings() {
+        for (Observer observer : observers) {
+            safe(observer::onControlSettingsChanged);
         }
     }
 

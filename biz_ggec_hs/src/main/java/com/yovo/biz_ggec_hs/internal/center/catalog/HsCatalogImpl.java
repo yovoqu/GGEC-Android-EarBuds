@@ -74,7 +74,7 @@ public final class HsCatalogImpl {
             HsDevice.Capability.DUAL_CONNECTION, HsDevice.Capability.DUAL_CONNECTION_DEVICES,
             HsDevice.Capability.CUSTOM_EQ, HsDevice.Capability.TOUCH_DOUBLE,
             HsDevice.Capability.AI_CHAT,
-            HsDevice.Capability.SERVICE_STATUS, HsDevice.Capability.BEGINNER_MODE, HsDevice.Capability.INTERPRET);
+            HsDevice.Capability.SERVICE_STATUS, HsDevice.Capability.BEGINNER_MODE);
 
     /** EQ 模式选项（协议取值 0..5）。 */
     private static final List<HsDevice.Option> EQ_MODE_OPTIONS = List.of(

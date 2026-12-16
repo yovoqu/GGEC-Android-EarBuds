@@ -49,15 +49,15 @@ public final class HsCatalogImplTest {
         Set<HsDevice.Capability> hs01 = catalog.model("HS01").orElseThrow().capabilities();
         Set<HsDevice.Capability> hs02 = catalog.model("HS02").orElseThrow().capabilities();
         assertEquals(28, hs01.size());
-        assertEquals(36, hs02.size());
+        assertEquals(35, hs02.size());
         assertEquals("HS02 必须是 HS01 的超集", true, hs02.containsAll(hs01));
         Set<HsDevice.Capability> extra = new HashSet<>(hs02);
         extra.removeAll(hs01);
         assertEquals(Set.of(HsDevice.Capability.DUAL_CONNECTION, HsDevice.Capability.DUAL_CONNECTION_DEVICES,
                 HsDevice.Capability.CUSTOM_EQ, HsDevice.Capability.TOUCH_DOUBLE,
                 HsDevice.Capability.AI_CHAT,
-                HsDevice.Capability.SERVICE_STATUS, HsDevice.Capability.BEGINNER_MODE,
-                HsDevice.Capability.INTERPRET), extra);
+                HsDevice.Capability.SERVICE_STATUS, HsDevice.Capability.BEGINNER_MODE), extra);
+        assertFalse(hs02.contains(HsDevice.Capability.INTERPRET));
         assertTrue(hs01.contains(HsDevice.Capability.TOUCH_TAP));
         assertFalse(hs01.contains(HsDevice.Capability.TOUCH_DOUBLE));
         // 重构前 app 已有的四个入口不得缺失（旧 device_row_ldac / device_row_volume_adaptive /

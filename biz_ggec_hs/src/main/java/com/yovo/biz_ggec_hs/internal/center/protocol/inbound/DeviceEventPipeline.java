@@ -6,6 +6,7 @@ import com.yovo.biz_ggec_hs.internal.center.protocol.ProtocolPaired;
 import com.yovo.biz_ggec_hs.provider.lib_common.log.HsLog;
 import com.yovo.biz_ggec_hs.internal.center.protocol.Command;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -121,6 +122,120 @@ public final class DeviceEventPipeline implements DeviceDomainStore.Observer {
         if (serviceStatus != null) {
             domain.setServiceStatus(serviceStatus);
         }
+
+        // C7/C8 全量配置状态落地：确保首页首次拉取后，各二级页面直接读取统一域真源。
+        applyBooleanKey(status, "81", domain::setSoundQualityHigh);
+        applyBooleanKey(status, "82", domain::setVolumeAdaptive);
+        applyBooleanKey(status, "84_0", domain::setVolumeRemind);
+        applyBooleanKey(status, "87", domain::setWearDetect);
+        applyBooleanKey(status, "88", domain::setVoiceWakeup);
+        applyBooleanKey(status, "89", domain::setGameMode);
+        applyBooleanKey(status, "8A", domain::setFallAlert);
+
+        List<Integer> customGains = parseCsvInts(status.get("B2_GAINS"));
+        if (customGains != null) {
+            domain.setCustomEqGains(customGains);
+        }
+
+        Map<String, String> tapUpdates = parseTapSlots(status);
+        if (!tapUpdates.isEmpty()) {
+            domain.putTapSlots(tapUpdates);
+        }
+        Map<String, String> longUpdates = parsePressSlots(status, "B7");
+        if (!longUpdates.isEmpty()) {
+            domain.putLongTouchSlots(longUpdates);
+        }
+        Map<String, String> shortUpdates = parsePressSlots(status, "B9");
+        if (!shortUpdates.isEmpty()) {
+            domain.putShortTouchSlots(shortUpdates);
+        }
+        Map<String, String> doubleUpdates = parsePressSlots(status, "CA");
+        if (!doubleUpdates.isEmpty()) {
+            domain.putDoubleTouchSlots(doubleUpdates);
+        }
+    }
+
+    /** 写入成功后同步更新域状态真源，避免跨二级页状态回退。 */
+    public void applyEqMode(int mode) {
+        domain.setEqMode(mode);
+    }
+
+    public void applySoundQualityHigh(boolean high) {
+        domain.setSoundQualityHigh(high);
+    }
+
+    public void applyVolumeAdaptive(boolean enabled) {
+        domain.setVolumeAdaptive(enabled);
+    }
+
+    public void applyVolumeRemind(boolean enabled) {
+        domain.setVolumeRemind(enabled);
+    }
+
+    public void applyWearDetect(boolean enabled) {
+        domain.setWearDetect(enabled);
+    }
+
+    public void applyVoiceWakeup(boolean enabled) {
+        domain.setVoiceWakeup(enabled);
+    }
+
+    public void applyGameMode(boolean enabled) {
+        domain.setGameMode(enabled);
+    }
+
+    public void applyFallAlert(boolean enabled) {
+        domain.setFallAlert(enabled);
+    }
+
+    public void applyInterpretEnabled(boolean enabled) {
+        domain.setInterpretEnabled(enabled);
+    }
+
+    public void applyCustomEqGains(List<Integer> gains) {
+        domain.setCustomEqGains(gains);
+    }
+
+    public void applyTapOption(String optionId) {
+        if (optionId == null || optionId.isEmpty()) {
+            return;
+        }
+        String[] parts = optionId.split(":");
+        if (parts.length == 3) {
+            domain.putTapSlots(Map.of(parts[0] + ":" + parts[1], optionId));
+        } else if (parts.length == 2) {
+            domain.putTapSlots(Map.of(parts[0], optionId));
+        }
+    }
+
+    public void applyPressOption(String kind, String optionId) {
+        if (optionId == null || optionId.isEmpty()) {
+            return;
+        }
+        String[] parts = optionId.split(":");
+        if (parts.length != 2) {
+            return;
+        }
+        String earType = parts[0];
+        String action = parts[1];
+        Map<String, String> updates = new LinkedHashMap<>();
+        if ("0".equals(earType)) {
+            // 左右耳同步：同时刷新左耳与右耳槽位
+            updates.put("1", "1:" + action);
+            updates.put("2", "2:" + action);
+        } else {
+            updates.put(earType, optionId);
+        }
+        switch (kind) {
+            case "LONG" -> domain.putLongTouchSlots(updates);
+            case "SHORT" -> domain.putShortTouchSlots(updates);
+            case "DOUBLE" -> domain.putDoubleTouchSlots(updates);
+            default -> { }
+        }
+    }
+
+    public void clearGestureSlots() {
+        domain.clearGestureSlots();
     }
 
     /**
@@ -296,6 +411,11 @@ public final class DeviceEventPipeline implements DeviceDomainStore.Observer {
         forward(current -> current.onDeviceInfoChanged(info));
     }
 
+    @Override
+    public void onControlSettingsChanged() {
+        forward(DeviceDomainStore.Observer::onControlSettingsChanged);
+    }
+
     private void forward(java.util.function.Consumer<DeviceDomainStore.Observer> action) {
         DeviceDomainStore.Observer current = observer;
         if (current == null) {
@@ -326,5 +446,81 @@ public final class DeviceEventPipeline implements DeviceDomainStore.Observer {
             mapped.put(String.format(Locale.ROOT, "%02d", i), value);
         }
         return mapped.isEmpty() ? null : mapped;
+    }
+
+    private static void applyBooleanKey(Map<String, String> status,
+                                        String key,
+                                        java.util.function.Consumer<Boolean> setter) {
+        String raw = status.get(key);
+        if ("01".equals(raw)) {
+            setter.accept(true);
+        } else if ("00".equals(raw)) {
+            setter.accept(false);
+        }
+    }
+
+    private static List<Integer> parseCsvInts(String csv) {
+        if (csv == null || csv.trim().isEmpty()) {
+            return null;
+        }
+        String[] parts = csv.split(",");
+        List<Integer> values = new ArrayList<>(parts.length);
+        for (String part : parts) {
+            try {
+                values.add(Integer.parseInt(part.trim()));
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        return values.isEmpty() ? null : values;
+    }
+
+    private static Map<String, String> parseTapSlots(Map<String, String> status) {
+        Map<String, String> updates = new LinkedHashMap<>();
+        boolean isV12 = status.containsKey("85_2") || status.containsKey("85_3");
+        if (isV12) {
+            putParsedTap(updates, "1:1", "1:1:", status.get("85_0"));
+            putParsedTap(updates, "2:1", "2:1:", status.get("85_1"));
+            putParsedTap(updates, "1:2", "1:2:", status.get("85_2"));
+            putParsedTap(updates, "2:2", "2:2:", status.get("85_3"));
+        } else {
+            putParsedTap(updates, "0", "0:", status.get("85_0"));
+            putParsedTap(updates, "1", "1:", status.get("85_1"));
+        }
+        return updates;
+    }
+
+    private static void putParsedTap(Map<String, String> out,
+                                     String slotKey,
+                                     String optionPrefix,
+                                     String hex) {
+        Integer code = parseHexByte(hex);
+        if (code != null) {
+            out.put(slotKey, optionPrefix + code);
+        }
+    }
+
+    private static Map<String, String> parsePressSlots(Map<String, String> status, String prefix) {
+        Map<String, String> updates = new LinkedHashMap<>();
+        Integer left = parseHexByte(status.get(prefix + "_0"));
+        if (left != null) {
+            updates.put("1", "1:" + left);
+        }
+        Integer right = parseHexByte(status.get(prefix + "_1"));
+        if (right != null) {
+            updates.put("2", "2:" + right);
+        }
+        return updates;
+    }
+
+    private static Integer parseHexByte(String hex) {
+        if (hex == null || hex.isEmpty()) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(hex.trim(), 16);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 }

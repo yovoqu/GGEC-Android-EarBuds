@@ -303,7 +303,21 @@ public final class HsSessionImpl {
             });
             return;
         }
-        submit(command, callback);
+        submit(command, new HsControl.Callback() {
+            @Override
+            public void onStarted() {
+                callback.onStarted();
+            }
+
+            @Override
+            public void onResult(HsControl.Outcome<Void> result) {
+                if (result instanceof HsControl.Outcome.Ok<?>) {
+                    // DeviceDomainStore 变更会自动经 DomainEvents 触发单次 dispatchSnapshot()，避免重复推送。
+                    engine.applyConfirmedWrite(capability, value);
+                }
+                callback.onResult(result);
+            }
+        });
     }
 
     public void perform(HsControl.Action action, HsControl.Callback callback) {
@@ -322,6 +336,25 @@ public final class HsSessionImpl {
         if (commands.isEmpty()) {
             // 命令层不下发的动作（如 STREAM 录音，改由事件驱动承载）：立即给出终态，避免空命令导致回调永不触发。
             postResult(callback, new HsControl.Outcome.Err<>(HsControl.Failure.UNSUPPORTED_CAPABILITY));
+            return;
+        }
+        if (action instanceof HsControl.Action.ResetControl) {
+            submit(commands, new HsControl.Callback() {
+                @Override
+                public void onStarted() {
+                    callback.onStarted();
+                }
+
+                @Override
+                public void onResult(HsControl.Outcome<Void> result) {
+                    if (result instanceof HsControl.Outcome.Ok<?>) {
+                        engine.clearGestureSlots();
+                        // 恢复出厂手势后立即向耳机重拉核心状态，同步默认手势配置。
+                        fetchDeviceInfo(ignored -> { });
+                    }
+                    callback.onResult(result);
+                }
+            });
             return;
         }
         submit(commands, callback);
@@ -628,6 +661,11 @@ public final class HsSessionImpl {
             if (mapped != null) {
                 dispatchEvent(new HsControl.Event.DeviceInfoChanged(mapped));
             }
+            dispatchSnapshot();
+        }
+
+        @Override
+        public void onControlSettingsChanged() {
             dispatchSnapshot();
         }
     }

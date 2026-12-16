@@ -327,6 +327,105 @@ public final class HsProtocolEngine {
         return events.domain();
     }
 
+    /** 协议写入成功后，把已确认状态落地到统一设备域真源（确保跨二级页不回退）。 */
+    public void applyConfirmedWrite(com.yovo.biz_ggec_hs.api.HsDevice.Capability capability,
+                                    com.yovo.biz_ggec_hs.api.HsControl.Value value) {
+        if (capability == null || value == null) {
+            return;
+        }
+        switch (capability) {
+            case EQ_MODE -> {
+                if (value instanceof com.yovo.biz_ggec_hs.api.HsControl.Value.Choice choice) {
+                    try {
+                        events.applyEqMode(Integer.parseInt(choice.optionId()));
+                    } catch (NumberFormatException ignored) { }
+                }
+            }
+            case SOUND_QUALITY -> {
+                if (value instanceof com.yovo.biz_ggec_hs.api.HsControl.Value.Choice choice) {
+                    events.applySoundQualityHigh(
+                            com.yovo.biz_ggec_hs.internal.center.catalog.HsOptionIds.SOUND_QUALITY_HIGH
+                                    .equals(choice.optionId()));
+                }
+            }
+            case CUSTOM_EQ -> {
+                if (value instanceof com.yovo.biz_ggec_hs.api.HsControl.Value.Curve curve) {
+                    events.applyCustomEqGains(curve.points());
+                }
+            }
+            case LDAC -> {
+                if (value instanceof com.yovo.biz_ggec_hs.api.HsControl.Value.Toggle toggle) {
+                    events.applyLdacEnabled(toggle.enabled());
+                }
+            }
+            case VOLUME_ADAPTIVE -> {
+                if (value instanceof com.yovo.biz_ggec_hs.api.HsControl.Value.Toggle toggle) {
+                    events.applyVolumeAdaptive(toggle.enabled());
+                }
+            }
+            case VOLUME_REMIND -> {
+                if (value instanceof com.yovo.biz_ggec_hs.api.HsControl.Value.Toggle toggle) {
+                    events.applyVolumeRemind(toggle.enabled());
+                }
+            }
+            case WEAR_DETECT -> {
+                if (value instanceof com.yovo.biz_ggec_hs.api.HsControl.Value.Toggle toggle) {
+                    events.applyWearDetect(toggle.enabled());
+                }
+            }
+            case VOICE_WAKEUP -> {
+                if (value instanceof com.yovo.biz_ggec_hs.api.HsControl.Value.Toggle toggle) {
+                    events.applyVoiceWakeup(toggle.enabled());
+                }
+            }
+            case GAME_MODE -> {
+                if (value instanceof com.yovo.biz_ggec_hs.api.HsControl.Value.Toggle toggle) {
+                    events.applyGameMode(toggle.enabled());
+                }
+            }
+            case FALL_ALERT -> {
+                if (value instanceof com.yovo.biz_ggec_hs.api.HsControl.Value.Toggle toggle) {
+                    events.applyFallAlert(toggle.enabled());
+                }
+            }
+            case BEGINNER_MODE -> {
+                if (value instanceof com.yovo.biz_ggec_hs.api.HsControl.Value.Toggle toggle) {
+                    events.applyBeginnerModeEnabled(toggle.enabled());
+                }
+            }
+            case INTERPRET -> {
+                if (value instanceof com.yovo.biz_ggec_hs.api.HsControl.Value.Toggle toggle) {
+                    events.applyInterpretEnabled(toggle.enabled());
+                }
+            }
+            case TOUCH_TAP -> {
+                if (value instanceof com.yovo.biz_ggec_hs.api.HsControl.Value.Choice choice) {
+                    events.applyTapOption(choice.optionId());
+                }
+            }
+            case TOUCH_LONG -> {
+                if (value instanceof com.yovo.biz_ggec_hs.api.HsControl.Value.Choice choice) {
+                    events.applyPressOption("LONG", choice.optionId());
+                }
+            }
+            case TOUCH_SHORT -> {
+                if (value instanceof com.yovo.biz_ggec_hs.api.HsControl.Value.Choice choice) {
+                    events.applyPressOption("SHORT", choice.optionId());
+                }
+            }
+            case TOUCH_DOUBLE -> {
+                if (value instanceof com.yovo.biz_ggec_hs.api.HsControl.Value.Choice choice) {
+                    events.applyPressOption("DOUBLE", choice.optionId());
+                }
+            }
+            default -> { }
+        }
+    }
+
+    public void clearGestureSlots() {
+        events.clearGestureSlots();
+    }
+
     /** 电量快照（协议文本原样）。转成结构化电量由上层负责。 */
     public DeviceDomainStore.BatterySnapshot batterySnapshot() {
         return events.batterySnapshot();

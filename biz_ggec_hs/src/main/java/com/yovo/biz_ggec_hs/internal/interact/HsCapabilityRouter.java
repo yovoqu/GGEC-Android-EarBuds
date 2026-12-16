@@ -266,32 +266,65 @@ public final class HsCapabilityRouter {
                          DeviceDomainStore domain,
                          HsControl.Dual dual) {
         return switch (capability) {
-            // 有状态来源
+            // 有状态来源（来自 C7/C8 聚合查询、LDAC 查询、主动上报与已确认写入）
             case EQ_MODE -> domain.getEqMode() == null
                     ? null
                     : new HsControl.Value.Choice(String.valueOf(domain.getEqMode()));
-            case GAME_MODE -> domain.getGameMode() == null
+            case SOUND_QUALITY -> domain.getSoundQualityHigh() == null
                     ? null
-                    : new HsControl.Value.Toggle(domain.getGameMode());
-            case DUAL_CONNECTION -> dual == null
+                    : new HsControl.Value.Choice(domain.getSoundQualityHigh()
+                            ? SOUND_QUALITY_HIGH : SOUND_QUALITY_ENDURANCE);
+            case CUSTOM_EQ -> domain.getCustomEqGains() == null
                     ? null
-                    : new HsControl.Value.Toggle(dual.dualEnabled());
+                    : new HsControl.Value.Curve(domain.getCustomEqGains());
             case LDAC -> domain.getLdacEnabled() == null
                     ? null
                     : new HsControl.Value.Toggle(domain.getLdacEnabled());
+            case VOLUME_ADAPTIVE -> domain.getVolumeAdaptive() == null
+                    ? null
+                    : new HsControl.Value.Toggle(domain.getVolumeAdaptive());
+            case WEAR_DETECT -> domain.getWearDetect() == null
+                    ? null
+                    : new HsControl.Value.Toggle(domain.getWearDetect());
+            case VOICE_WAKEUP -> domain.getVoiceWakeup() == null
+                    ? null
+                    : new HsControl.Value.Toggle(domain.getVoiceWakeup());
+            case VOLUME_REMIND -> domain.getVolumeRemind() == null
+                    ? null
+                    : new HsControl.Value.Toggle(domain.getVolumeRemind());
+            case FALL_ALERT -> domain.getFallAlert() == null
+                    ? null
+                    : new HsControl.Value.Toggle(domain.getFallAlert());
+            case GAME_MODE -> domain.getGameMode() == null
+                    ? null
+                    : new HsControl.Value.Toggle(domain.getGameMode());
             case BEGINNER_MODE -> domain.getBeginnerModeEnabled() == null
                     ? null
                     : new HsControl.Value.Toggle(domain.getBeginnerModeEnabled());
-            // 无状态来源：声明态 / 纯动作 / 只走事件 / 协议无可查询状态
-            case CONNECTION, DUAL_CONNECTION_DEVICES, BATTERY, SOUND_QUALITY, CUSTOM_EQ,
-                 VOLUME_ADAPTIVE,
-                 TOUCH_LONG, TOUCH_SHORT, TOUCH_DOUBLE, TOUCH_TAP, RESET_CONTROL,
-                 WEAR_DETECT, VOICE_WAKEUP, FALL_ALERT, FIND_EAR, VOLUME_REMIND,
+            case INTERPRET -> domain.getInterpretEnabled() == null
+                    ? null
+                    : new HsControl.Value.Toggle(domain.getInterpretEnabled());
+            case DUAL_CONNECTION -> dual == null
+                    ? null
+                    : new HsControl.Value.Toggle(dual.dualEnabled());
+            case TOUCH_TAP -> slotsChoice(domain.getTapSlots());
+            case TOUCH_LONG -> slotsChoice(domain.getLongTouchSlots());
+            case TOUCH_SHORT -> slotsChoice(domain.getShortTouchSlots());
+            case TOUCH_DOUBLE -> slotsChoice(domain.getDoubleTouchSlots());
+            // 无状态来源：声明态 / 纯动作 / 只走事件
+            case CONNECTION, DUAL_CONNECTION_DEVICES, BATTERY, FIND_EAR, RESET_CONTROL,
                  DEVICE_INFO, RENAME, REBOOT, CLEAR_PAIRING,
                  RECORD_LOCAL, RECORD_STREAM, RECORD_LIST, RECORD_TRANSFER,
-                 AI_ASSISTANT, AI_CHAT, SERVICE_STATUS, INTERPRET, OTA, OFFLINE_LOG,
+                 AI_ASSISTANT, AI_CHAT, SERVICE_STATUS, OTA, OFFLINE_LOG,
                  CLASSIC_BT -> null;
         };
+    }
+
+    private static HsControl.Value slotsChoice(java.util.Map<String, String> slots) {
+        if (slots == null || slots.isEmpty()) {
+            return null;
+        }
+        return new HsControl.Value.Choice(String.join(",", slots.values()));
     }
 
     /**
