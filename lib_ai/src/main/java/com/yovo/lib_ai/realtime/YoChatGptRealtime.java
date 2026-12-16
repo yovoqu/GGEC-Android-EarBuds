@@ -2,11 +2,25 @@ package com.yovo.lib_ai.realtime;
 
 import androidx.annotation.NonNull;
 
+import com.yovo.lib_ai.error.YoAiHttpException;
+import com.yovo.lib_ai.error.YoAiProtocolException;
+import com.yovo.lib_ai.error.YoAiTransportException;
 import com.yovo.lib_ai.models.YoModelInfo;
 import com.yovo.lib_ai.models.YoModelRequirement;
+import com.yovo.lib_ai.models.YoServiceEndpoints;
 
+import org.json.JSONException;
+
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+
+import okhttp3.MediaType;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 
 /**
  * ChatGPT Realtime 能交给 APP 的能力，不是 APP 的选择。
@@ -20,9 +34,14 @@ public final class YoChatGptRealtime {
     /** 官方 OpenAI 主机。APP 可以改成兼容网关，不改时用这个。 */
     public static final String OFFICIAL_BASE_URL = "https://api.openai.com";
 
+    /** OpenAI Realtime GA 稳定默认模型别名。 */
+    public static final String DEFAULT_MODEL = "gpt-realtime";
+
+    private static final MediaType JSON_MEDIA_TYPE = MediaType.get("application/json; charset=utf-8");
+
     private static final List<YoRealtimeDialect> DIALECTS = List.of(
-            YoRealtimeDialect.OPENAI_BETA,
-            YoRealtimeDialect.OPENAI_GA);
+            YoRealtimeDialect.OPENAI_GA,
+            YoRealtimeDialect.OPENAI_BETA);
 
     private YoChatGptRealtime() {
     }
@@ -32,9 +51,14 @@ public final class YoChatGptRealtime {
         return OFFICIAL_BASE_URL;
     }
 
+    @NonNull
+    public static String defaultModel() {
+        return DEFAULT_MODEL;
+    }
+
     /**
      * ChatGPT 这条线能说的方言。通义不在里面：那是另一家产品的线路。
-     * 顺序就是建议的展示顺序，第一项是默认。
+     * 顺序就是建议的展示顺序，第一项是默认（GA）。
      */
     @NonNull
     public static List<YoRealtimeDialect> dialects() {
@@ -43,7 +67,7 @@ public final class YoChatGptRealtime {
 
     @NonNull
     public static YoRealtimeDialect defaultDialect() {
-        return YoRealtimeDialect.OPENAI_BETA;
+        return YoRealtimeDialect.OPENAI_GA;
     }
 
     /**
@@ -61,5 +85,43 @@ public final class YoChatGptRealtime {
             }
         }
         return List.copyOf(offered);
+    }
+
+    /**
+     * 调用 OpenAI Realtime GA 专属端点 {@code POST /v1/realtime/client_secrets} 签发短时效临时密钥（{@code ek_...}）。
+     * 阻塞操作，请在后台线程调用；仅适用于 {@link YoRealtimeDialect#OPENAI_GA}。
+     *
+     * @param config     GA 会话配置（使用其中的 {@code baseUrl}、{@code apiKey} 与 GA 会话参数）
+     * @param ttlSeconds 临时密钥有效秒数（例如 600）
+     */
+    @NonNull
+    public static YoRealtimeClientSecret createClientSecret(
+            @NonNull YoRealtimeConfig config,
+            int ttlSeconds) {
+        Objects.requireNonNull(config, "config");
+        String payload;
+        try {
+            payload = RealtimeProtocol.encodeClientSecretRequest(config, ttlSeconds).toString();
+        } catch (JSONException exception) {
+            throw new YoAiProtocolException("client_secrets 请求编码失败", null, exception);
+        }
+        String url = YoServiceEndpoints.realtimeClientSecrets(config.baseUrl());
+        Request request = new Request.Builder()
+                .url(url)
+                .header(RealtimeProtocol.HEADER_AUTHORIZATION, "Bearer " + config.apiKey())
+                .post(RequestBody.create(payload, JSON_MEDIA_TYPE))
+                .build();
+        try (Response response = RealtimeWebSocketLink.SHARED_CLIENT.newCall(request).execute()) {
+            ResponseBody body = response.body();
+            String bodyText = body == null ? "" : body.string();
+            if (!response.isSuccessful()) {
+                throw new YoAiHttpException(
+                        "签发 client_secret 失败（HTTP " + response.code() + "）",
+                        response.code(), null, null, bodyText);
+            }
+            return RealtimeProtocol.parseClientSecret(bodyText);
+        } catch (IOException exception) {
+            throw new YoAiTransportException("签发 client_secret 网络异常", exception);
+        }
     }
 }

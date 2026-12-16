@@ -31,6 +31,7 @@ public final class YoServiceEndpoints {
     private static final String SPEECH_PATH = "/audio/speech";
     private static final String EMBEDDINGS_PATH = "/embeddings";
     private static final String REALTIME_PATH = "/realtime";
+    private static final String REALTIME_CLIENT_SECRETS_PATH = "/realtime/client_secrets";
 
     private YoServiceEndpoints() {
     }
@@ -83,6 +84,14 @@ public final class YoServiceEndpoints {
     @NonNull
     public static String embeddings(@NonNull String baseUrl) {
         return withPath(baseUrl, EMBEDDINGS_PATH);
+    }
+
+    /**
+     * OpenAI Realtime GA 临时密钥签发端点：{@code https://host/v1/realtime/client_secrets}。
+     */
+    @NonNull
+    public static String realtimeClientSecrets(@NonNull String baseUrl) {
+        return withPath(baseUrl, REALTIME_CLIENT_SECRETS_PATH);
     }
 
     /**

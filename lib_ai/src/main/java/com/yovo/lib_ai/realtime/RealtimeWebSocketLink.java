@@ -50,7 +50,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
     private static final long PING_INTERVAL_MILLIS = 20_000L;
     private static final int MAX_BUFFERED_AUDIO_BYTES = 512 * 1024;
 
-    private static final OkHttpClient SHARED_CLIENT = new OkHttpClient.Builder()
+    static final OkHttpClient SHARED_CLIENT = new OkHttpClient.Builder()
             .connectTimeout(CONNECT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .writeTimeout(WRITE_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
@@ -111,7 +111,8 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             if (closed.get()) {
                 return;
             }
-            YoAiDiagnostics.w(TAG, "websocket closing code=" + code);
+            YoAiDiagnostics.w(TAG, "websocket closing code=" + code
+                    + (reason.isEmpty() ? "" : " reason=" + reason));
             terminate(false, YoAiErrorKind.NETWORK, "连接被服务端关闭（" + code
                     + (reason.isEmpty() ? "" : " " + reason) + "）");
         }
@@ -121,7 +122,8 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             if (closed.get()) {
                 return;
             }
-            YoAiDiagnostics.i(TAG, "websocket closed code=" + code);
+            YoAiDiagnostics.i(TAG, "websocket closed code=" + code
+                    + (reason.isEmpty() ? "" : " reason=" + reason));
             terminate(false, YoAiErrorKind.NETWORK, "连接被服务端关闭（" + code
                     + (reason.isEmpty() ? "" : " " + reason) + "）");
         }
@@ -267,7 +269,12 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
                     flushBufferedAudio();
                 }
             }
-            case RealtimeProtocol.Frame.Output outputFrame -> post(outputFrame.output());
+            case RealtimeProtocol.Frame.Output outputFrame -> {
+                if (outputFrame.output() instanceof YoRealtimeOutput.Failed failed) {
+                    YoAiDiagnostics.e(TAG, "server error [" + failed.kind() + "]: " + failed.message());
+                }
+                post(outputFrame.output());
+            }
         }
     }
 

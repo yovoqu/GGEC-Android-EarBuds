@@ -199,6 +199,7 @@ public final class YoRealtimeConfig {
         private final List<YoRealtimeTool> tools = new ArrayList<>();
         private List<YoRealtimeOutputModality> outputModalities;
         private String translationTarget;
+        private boolean useDialectDefaults;
 
         private Builder() {
         }
@@ -297,6 +298,16 @@ public final class YoRealtimeConfig {
             return this;
         }
 
+        /**
+         * 为未显式指定的音色、输入语音转写与降噪补齐当前方言的推荐默认值。
+         * 调用方显式传入的值始终优先，避免在业务适配器中按厂商/方言写分支判断。
+         */
+        @NonNull
+        public Builder applyDialectDefaults() {
+            this.useDialectDefaults = true;
+            return this;
+        }
+
         @NonNull
         public YoRealtimeConfig build() {
             String normalizedBaseUrl = YoServiceTarget.normalizeBaseUrl(requireText(baseUrl, "baseUrl"));
@@ -307,16 +318,21 @@ public final class YoRealtimeConfig {
                     : YoRealtimeDialect.infer(normalizedBaseUrl, modelName);
             YoRealtimeAudioFormat resolvedInputWire = inputWireFormat != null
                     ? inputWireFormat
-                    : YoRealtimeAudioFormat.pcm16(resolvedDialect == YoRealtimeDialect.QWEN
-                            ? DEFAULT_QWEN_INPUT_SAMPLE_RATE_HZ
-                            : DEFAULT_WIRE_SAMPLE_RATE_HZ);
+                    : YoRealtimeAudioFormat.pcm16(resolvedDialect.defaultInputSampleRateHz());
             YoRealtimeAudioFormat resolvedOutputWire = outputWireFormat != null
                     ? outputWireFormat
                     : YoRealtimeAudioFormat.pcm16(DEFAULT_WIRE_SAMPLE_RATE_HZ);
             String resolvedVoice = blankToNull(voice);
-            if (resolvedVoice == null && resolvedDialect == YoRealtimeDialect.QWEN) {
-                resolvedVoice = "Tina";
+            if (resolvedVoice == null
+                    && (useDialectDefaults || resolvedDialect == YoRealtimeDialect.QWEN)) {
+                resolvedVoice = resolvedDialect.defaultVoice();
             }
+            YoRealtimeTranscription resolvedTranscription = transcription != null
+                    ? transcription
+                    : (useDialectDefaults ? resolvedDialect.defaultTranscription() : null);
+            YoRealtimeNoiseReduction resolvedNoise = noiseReduction != null
+                    ? noiseReduction
+                    : (useDialectDefaults ? resolvedDialect.defaultNoiseReduction() : null);
             requireTurnDetectionMatchesDialect(resolvedDialect, turnDetection);
             return new YoRealtimeConfig(
                     normalizedBaseUrl,
@@ -328,8 +344,8 @@ public final class YoRealtimeConfig {
                     resolvedInputWire,
                     resolvedOutputWire,
                     turnDetection,
-                    transcription,
-                    noiseReduction,
+                    resolvedTranscription,
+                    resolvedNoise,
                     List.copyOf(tools),
                     outputModalities == null ? null : List.copyOf(outputModalities),
                     translationTarget);

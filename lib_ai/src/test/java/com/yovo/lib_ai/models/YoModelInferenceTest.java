@@ -42,7 +42,8 @@ public final class YoModelInferenceTest {
                 "gpt-4o-mini-tts", "tts-1", "acme-speech-synth", "text-to-speech");
         assertCategory(YoModelCategory.TEXT, "face-recognition-v1");
         assertCategory(YoModelCategory.MODERATION, "omni-moderation-latest", "text-moderation-stable");
-        assertCategory(YoModelCategory.REALTIME, "gpt-4o-realtime-preview", "acme-realtime-v2");
+        assertCategory(YoModelCategory.REALTIME,
+                "gpt-4o-realtime-preview", "gpt-realtime", "gpt-realtime-2.1", "acme-realtime-v2");
         assertCategory(YoModelCategory.OTHER, "davinci-002", "gpt-3.5-turbo-instruct");
     }
 

@@ -80,6 +80,35 @@ final class RealtimeProtocol {
     }
 
     @NonNull
+    static JSONObject encodeClientSecretRequest(@NonNull YoRealtimeConfig config, int ttlSeconds)
+            throws JSONException {
+        if (config.dialect() != YoRealtimeDialect.OPENAI_GA) {
+            throw new IllegalArgumentException(
+                    "client_secrets is only supported for OPENAI_GA dialect, got " + config.dialect());
+        }
+        if (ttlSeconds <= 0) {
+            throw new IllegalArgumentException("ttlSeconds must be positive");
+        }
+        JSONObject expiresAfter = new JSONObject()
+                .put("anchor", "created_at")
+                .put("seconds", ttlSeconds);
+        return new JSONObject()
+                .put("expires_after", expiresAfter)
+                .put("session", encodeGaSession(config));
+    }
+
+    @NonNull
+    static YoRealtimeClientSecret parseClientSecret(@NonNull String text) throws YoAiProtocolException {
+        JSONObject json = objectOf(text);
+        String value = json.optString("value", "");
+        long expiresAt = json.optLong("expires_at", 0L);
+        if (value.isBlank() || expiresAt <= 0L) {
+            throw new YoAiProtocolException("client_secrets 响应缺少 value 或 expires_at", text);
+        }
+        return new YoRealtimeClientSecret(value, expiresAt);
+    }
+
+    @NonNull
     static JSONObject encodeAudioAppend(@NonNull byte[] pcm16) throws JSONException {
         return new JSONObject().put("type", TYPE_AUDIO_APPEND).put("audio", base64(pcm16));
     }
@@ -154,7 +183,10 @@ final class RealtimeProtocol {
             }
             case TYPE_FUNCTION_CALL_DONE -> new Frame.Output(toolCallOf(frame));
             case TYPE_RESPONSE_DONE -> new Frame.Output(responseDoneOf(frame));
-            case TYPE_ERROR -> new Frame.Output(errorOf(frame));
+            case TYPE_ERROR -> {
+                YoRealtimeOutput.Failed failed = errorOf(frame);
+                yield failed == null ? null : new Frame.Output(failed);
+            }
             default -> null;
         };
     }
@@ -584,12 +616,20 @@ final class RealtimeProtocol {
         return unbase64(delta);
     }
 
-    @NonNull
+    /**
+     * 解析服务端错误帧。对于全双工打断时序竞态引发的良性错误（如回答刚结束时才到达的
+     * {@code response_cancel_not_active}，或本地播放进度略超服务端音频长度的截断越界），
+     * 返回 {@code null} 以忽略而不中断当前通话。
+     */
+    @Nullable
     private static YoRealtimeOutput.Failed errorOf(@NonNull JSONObject frame) {
         JSONObject error = frame.optJSONObject("error");
         String type = error == null ? "" : error.optString("type", "");
         String code = error == null ? "" : scalarText(error.opt("code"));
         String message = error == null ? "" : error.optString("message", "");
+        if (isBenignRaceError(code, message)) {
+            return null;
+        }
         if (message.isBlank()) {
             message = frame.optString("message", "");
         }
@@ -603,6 +643,18 @@ final class RealtimeProtocol {
             message = "服务端返回了未说明的错误";
         }
         return new YoRealtimeOutput.Failed(errorKindOf(type, code, message), message);
+    }
+
+    private static boolean isBenignRaceError(@NonNull String code, @NonNull String message) {
+        String lowerCode = code.toLowerCase(Locale.ROOT);
+        if ("response_cancel_not_active".equals(lowerCode)) {
+            return true;
+        }
+        if ("invalid_value".equals(lowerCode)) {
+            String lowerMsg = message.toLowerCase(Locale.ROOT);
+            return lowerMsg.contains("audio_end_ms") && lowerMsg.contains("already shorter");
+        }
+        return false;
     }
 
     @NonNull

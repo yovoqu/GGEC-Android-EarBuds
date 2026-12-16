@@ -1,6 +1,7 @@
 package com.yovo.lib_ai.realtime;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import java.util.Locale;
 
@@ -41,9 +42,41 @@ public enum YoRealtimeDialect {
         return this == OPENAI_GA;
     }
 
+    /** 该方言默认的上行线速率（Hz）。 */
+    public int defaultInputSampleRateHz() {
+        return this == QWEN
+                ? YoRealtimeConfig.DEFAULT_QWEN_INPUT_SAMPLE_RATE_HZ
+                : YoRealtimeConfig.DEFAULT_WIRE_SAMPLE_RATE_HZ;
+    }
+
+    /** 该方言推荐的默认音色。 */
+    @NonNull
+    public String defaultVoice() {
+        return this == QWEN ? "Tina" : "marin";
+    }
+
+    /** 该方言推荐的输入语音转写配置；不需要或不支持时返回 {@code null}。 */
+    @Nullable
+    public YoRealtimeTranscription defaultTranscription() {
+        return switch (this) {
+            case OPENAI_GA -> YoRealtimeTranscription.of("gpt-4o-mini-transcribe");
+            case OPENAI_BETA -> YoRealtimeTranscription.of("whisper-1");
+            case QWEN -> null;
+        };
+    }
+
+    /** 该方言推荐的近场降噪配置；不支持时返回 {@code null}。 */
+    @Nullable
+    public YoRealtimeNoiseReduction defaultNoiseReduction() {
+        return this == QWEN ? null : YoRealtimeNoiseReduction.NEAR_FIELD;
+    }
+
     /**
      * 根据端点基址与模型标识推断适用的方言。
      * 避免调用方在业务层编写厂商特定的字符串嗅探逻辑。
+     *
+     * <p>OpenAI 官方已停用 {@code OpenAI-Beta: realtime=v1}，因此除明确带 {@code preview}
+     * 标记的旧模型外，OpenAI 及兼容端点默认走 {@link #OPENAI_GA}。</p>
      */
     @NonNull
     public static YoRealtimeDialect infer(@NonNull String baseUrl, @NonNull String model) {
@@ -53,6 +86,9 @@ public enum YoRealtimeDialect {
                 || lowerModel.contains("qwen") || lowerModel.contains("omni")) {
             return QWEN;
         }
-        return OPENAI_BETA;
+        if (lowerModel.contains("preview")) {
+            return OPENAI_BETA;
+        }
+        return OPENAI_GA;
     }
 }

@@ -10,6 +10,7 @@ import static org.junit.Assert.assertTrue;
 
 import com.yovo.lib_ai.error.YoAiErrorKind;
 import com.yovo.lib_ai.error.YoAiProtocolException;
+import com.yovo.lib_ai.models.YoServiceEndpoints;
 
 import org.json.JSONObject;
 import org.junit.Test;
@@ -231,13 +232,21 @@ public final class RealtimeProtocolTest {
 
     @Test
     public void configResolvesWireFormatsPerDialect() {
-        YoRealtimeConfig openAi = base().build();
-        assertNull(openAi.voice());
-        assertNull(openAi.instructions());
-        assertEquals(YoRealtimeDialect.OPENAI_BETA, openAi.dialect());
-        assertEquals(24_000, openAi.inputWireFormat().sampleRateHz());
-        assertEquals(24_000, openAi.outputWireFormat().sampleRateHz());
-        assertFalse(openAi.toString().contains("sk-test"));
+        YoRealtimeConfig openAiPreview = base().build();
+        assertNull(openAiPreview.voice());
+        assertNull(openAiPreview.instructions());
+        assertEquals(YoRealtimeDialect.OPENAI_BETA, openAiPreview.dialect());
+        assertEquals(24_000, openAiPreview.inputWireFormat().sampleRateHz());
+        assertEquals(24_000, openAiPreview.outputWireFormat().sampleRateHz());
+        assertFalse(openAiPreview.toString().contains("sk-test"));
+
+        YoRealtimeConfig openAiGa = YoRealtimeConfig.builder()
+                .baseUrl("https://api.openai.com")
+                .apiKey("sk-test")
+                .model("gpt-realtime")
+                .build();
+        assertEquals(YoRealtimeDialect.OPENAI_GA, openAiGa.dialect());
+        assertEquals(24_000, openAiGa.inputWireFormat().sampleRateHz());
 
         YoRealtimeConfig qwen = YoRealtimeConfig.builder()
                 .baseUrl("https://dashscope.aliyuncs.com")
@@ -370,6 +379,73 @@ public final class RealtimeProtocolTest {
         assertEquals("conversation.item.create", tool.getString("type"));
         assertEquals("function_call_output", tool.getJSONObject("item").getString("type"));
         assertEquals("call_1", tool.getJSONObject("item").getString("call_id"));
+        assertEquals("{\"ok\":true}", tool.getJSONObject("item").getString("output"));
+    }
+
+    @Test
+    public void clientSecretRequestAndResponseFollowGaSchema() throws Exception {
+        assertEquals("https://api.openai.com/v1/realtime/client_secrets",
+                YoServiceEndpoints.realtimeClientSecrets("https://api.openai.com"));
+
+        YoRealtimeConfig config = YoRealtimeConfig.builder()
+                .baseUrl("https://api.openai.com")
+                .apiKey("sk-test")
+                .model("gpt-realtime-2.1")
+                .voice("marin")
+                .transcription(YoRealtimeTranscription.of("gpt-4o-mini-transcribe"))
+                .noiseReduction(YoRealtimeNoiseReduction.NEAR_FIELD)
+                .build();
+
+        JSONObject req = RealtimeProtocol.encodeClientSecretRequest(config, 600);
+        assertEquals("created_at", req.getJSONObject("expires_after").getString("anchor"));
+        assertEquals(600, req.getJSONObject("expires_after").getInt("seconds"));
+        JSONObject session = req.getJSONObject("session");
+        assertEquals("realtime", session.getString("type"));
+        assertEquals("gpt-realtime-2.1", session.getString("model"));
+        assertEquals("gpt-4o-mini-transcribe", session.getJSONObject("audio").getJSONObject("input")
+                .getJSONObject("transcription").getString("model"));
+        assertEquals("near_field", session.getJSONObject("audio").getJSONObject("input")
+                .getJSONObject("noise_reduction").getString("type"));
+
+        YoRealtimeClientSecret secret = RealtimeProtocol.parseClientSecret(
+                "{\"value\":\"ek_test_123\",\"expires_at\":1756310470}");
+        assertEquals("ek_test_123", secret.value());
+        assertEquals(1756310470L, secret.expiresAtEpochSeconds());
+
+        YoRealtimeConfig qwen = YoRealtimeConfig.builder()
+                .baseUrl("https://dashscope.aliyuncs.com")
+                .apiKey("sk-qwen")
+                .model("qwen3.8-omni-flash-realtime")
+                .build();
+        assertThrows(IllegalArgumentException.class,
+                () -> RealtimeProtocol.encodeClientSecretRequest(qwen, 600));
+    }
+
+    @Test
+    public void benignBargeInRaceErrorsAreIgnored() throws Exception {
+        assertNull(RealtimeProtocol.parse(
+                "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\","
+                        + "\"code\":\"response_cancel_not_active\","
+                        + "\"message\":\"Cancellation failed: no active response found\"}}"));
+        assertNull(RealtimeProtocol.parse(
+                "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\","
+                        + "\"code\":\"invalid_value\","
+                        + "\"message\":\"Invalid audio_end_ms: audio is already shorter than 1500ms\"}}"));
+    }
+
+    @Test
+    public void applyDialectDefaultsFillsMissingFieldsWithoutOverridingExplicitValues() {
+        YoRealtimeConfig ga = YoRealtimeConfig.builder()
+                .baseUrl("https://api.openai.com")
+                .apiKey("sk-test")
+                .model("gpt-realtime")
+                .voice("alloy")
+                .applyDialectDefaults()
+                .build();
+        assertEquals("alloy", ga.voice());
+        assertNotNull(ga.transcription());
+        assertEquals("gpt-4o-mini-transcribe", ga.transcription().model());
+        assertEquals(YoRealtimeNoiseReduction.NEAR_FIELD, ga.noiseReduction());
     }
 
     private static YoRealtimeOutput parseOutput(String raw) throws YoAiProtocolException {
