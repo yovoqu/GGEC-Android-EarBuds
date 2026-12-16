@@ -227,10 +227,6 @@ final class ShellScreen {
                 activity.startActivity(OtaActivity.intent(activity));
                 return;
             }
-            if (DeviceHomeUiMapper.PAGE_RECORD_DOWNLOAD.equals(pageId)) {
-                activity.startActivity(RecordDownloadDebugActivity.intent(activity));
-                return;
-            }
             activity.startActivity(FindDeviceActivity.intent(activity));
         }
 

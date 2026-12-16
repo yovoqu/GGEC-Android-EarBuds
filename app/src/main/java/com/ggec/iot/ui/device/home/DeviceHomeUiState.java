@@ -8,7 +8,6 @@ import com.ggec.iot.domain.device.model.BatterySnapshot;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
 import com.ggec.iot.domain.device.model.DeviceExtras;
 import com.ggec.iot.domain.device.model.PairedDeviceView;
-import com.ggec.iot.ui.device.WriteState;
 
 import java.util.List;
 import java.util.Objects;
@@ -153,8 +152,8 @@ public record DeviceHomeUiState(@NonNull String title,
         HALF
     }
 
-    /** 卡片（sealed）：入口卡、开关卡，或跳转独立页的页面卡（查找设备 / 佩戴设置）。 */
-    public sealed interface Card permits EntryCard, ToggleCard, PageCard {
+    /** 卡片（sealed）：入口卡或跳转独立页的页面卡（查找设备 / AI 对话等）。 */
+    public sealed interface Card permits EntryCard, PageCard {
         @NonNull
         CardSize size();
     }
@@ -174,36 +173,6 @@ public record DeviceHomeUiState(@NonNull String title,
 
         public PageCard {
             pageId = pageId == null ? "" : pageId;
-        }
-    }
-
-    /** 开关卡：尾槽为原生开关。 */
-    public record ToggleCard(@NonNull String capabilityId,
-                             @NonNull String title,
-                             @DrawableRes int iconRes,
-                             boolean checked,
-                             boolean enabled,
-                             boolean pending,
-                             @NonNull CardSize size) implements Card {
-
-        public ToggleCard {
-            capabilityId = capabilityId == null ? "" : capabilityId;
-            title = title == null ? "" : title;
-        }
-    }
-
-    /** 一次写入槽：带本次值，失败即丢弃（呈现回退到设备上报值）；状态复用顶层 {@link WriteState}。 */
-    public record WriteSlot(@NonNull WriteState state, @NonNull Optional<Boolean> toggleValue) {
-
-        public WriteSlot {
-            Objects.requireNonNull(state, "state");
-            toggleValue = toggleValue == null ? Optional.empty() : toggleValue;
-        }
-
-        /** 从未写过：空闲、无值。 */
-        @NonNull
-        public static WriteSlot idle() {
-            return new WriteSlot(WriteState.IDLE, Optional.empty());
         }
     }
 }

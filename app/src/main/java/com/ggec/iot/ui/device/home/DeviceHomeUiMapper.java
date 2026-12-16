@@ -7,10 +7,7 @@ import androidx.annotation.StringRes;
 import com.ggec.iot.R;
 import com.ggec.iot.domain.device.model.BatterySnapshot;
 import com.ggec.iot.domain.device.model.ConnectionState;
-import com.ggec.iot.domain.device.model.ControlValue;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
-import com.ggec.iot.domain.device.model.DeviceCapabilityKind;
-import com.ggec.iot.domain.device.model.DeviceCapabilityView;
 import com.ggec.iot.domain.device.model.DeviceEntry;
 import com.ggec.iot.domain.device.model.DeviceExtras;
 import com.ggec.iot.domain.device.model.DeviceFormFactor;
@@ -18,14 +15,12 @@ import com.ggec.iot.domain.device.model.DeviceId;
 import com.ggec.iot.domain.device.model.DeviceInfoSnapshot;
 import com.ggec.iot.domain.device.model.DeviceProfileView;
 import com.ggec.iot.domain.device.model.DeviceRosterView;
-import com.ggec.iot.domain.device.model.DeviceState;
 import com.ggec.iot.domain.device.model.DualConnectionView;
 import com.ggec.iot.domain.device.model.PairedDeviceView;
 import com.ggec.iot.domain.device.port.DeviceCapabilityCatalog;
 import com.ggec.iot.ui.device.DeviceCapabilityIds;
 import com.ggec.iot.ui.device.DeviceFormats;
 import com.ggec.iot.ui.device.DeviceGroupLabels;
-import com.ggec.iot.ui.device.TogglePresentation;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -44,28 +39,23 @@ import java.util.Optional;
  */
 public final class DeviceHomeUiMapper {
 
-    /** 版块定义：标题 + 归属分区 + 归属开关能力 id。 */
+    /** 版块定义：标题 + 归属分区。 */
     private record Spec(@StringRes int titleRes,
-                        List<DeviceCapabilityGroup> groups,
-                        List<String> toggleIds) {
+                        List<DeviceCapabilityGroup> groups) {
     }
 
     private static final List<Spec> SPECS = List.of(
             new Spec(R.string.device_section_sound,
-                    List.of(DeviceCapabilityGroup.MUSIC), List.of()),
+                    List.of(DeviceCapabilityGroup.MUSIC)),
             new Spec(R.string.device_section_interaction,
-                    List.of(DeviceCapabilityGroup.CONTROL),
-                    List.of()),
+                    List.of(DeviceCapabilityGroup.CONTROL)),
             new Spec(R.string.device_section_wear,
-                    List.of(DeviceCapabilityGroup.WEAR),
-                    List.of()),
+                    List.of(DeviceCapabilityGroup.WEAR)),
             new Spec(R.string.device_section_ai,
-                    List.of(),
                     List.of()),
             new Spec(R.string.device_section_more,
                     List.of(DeviceCapabilityGroup.FUNCTION, DeviceCapabilityGroup.RECORD,
-                            DeviceCapabilityGroup.ABOUT),
-                    List.of()));
+                            DeviceCapabilityGroup.ABOUT)));
 
     /** 独立页 id：首页「页面卡」据此路由到对应 Activity。 */
     public static final String PAGE_FIND_DEVICE = "find_device";
@@ -75,10 +65,6 @@ public final class DeviceHomeUiMapper {
     public static final String PAGE_WIFI_PROVISION = "wifi_provision";
     public static final String PAGE_RECORDED_AUDIO = "recorded_audio";
     public static final String PAGE_OTA = "ota";
-    public static final String PAGE_RECORD_DOWNLOAD = "record_download";
-
-    /** 首页不再内联任何快捷开关（游戏模式/佩戴检测均已下沉到二级页）。 */
-    private static final List<String> QUICK_TOGGLE_IDS = List.of();
 
     private final DeviceCapabilityCatalog catalog;
 
@@ -125,12 +111,6 @@ public final class DeviceHomeUiMapper {
                 .orElse(false);
         boolean wifiProvisionSupported = profile.map(p -> p.supports(DeviceCapabilityIds.WIFI_PROVISION))
                 .orElse(false);
-        Map<String, DeviceHomeUiState.ToggleCard> toggleById = new LinkedHashMap<>();
-        for (DeviceHomeUiState.ToggleCard toggle : profile
-                .map(view -> quickToggles(view, active.state(), Map.of(), active.isLive()))
-                .orElseGet(List::of)) {
-            toggleById.put(toggle.capabilityId(), toggle);
-        }
 
         List<DeviceHomeUiState.Section> sections = new ArrayList<>(SPECS.size());
         for (Spec spec : SPECS) {
@@ -173,12 +153,6 @@ public final class DeviceHomeUiMapper {
                 cards.add(new DeviceHomeUiState.PageCard(PAGE_AI_CHAT,
                         R.string.device_entry_ai_chat, R.drawable.ic_ai_chat,
                         DeviceHomeUiState.CardSize.HALF));
-            }
-            for (String id : spec.toggleIds()) {
-                DeviceHomeUiState.ToggleCard toggle = toggleById.get(id);
-                if (toggle != null) {
-                    cards.add(toggle);
-                }
             }
             for (DeviceCapabilityGroup group : spec.groups()) {
                 DeviceEntry entry = entryByGroup.get(group);
@@ -296,50 +270,11 @@ public final class DeviceHomeUiMapper {
             return new DeviceHomeUiState.EntryCard(entry.group(), entry.titleRes(),
                     entry.iconRes(), size);
         }
-        if (card instanceof DeviceHomeUiState.ToggleCard toggle) {
-            return new DeviceHomeUiState.ToggleCard(toggle.capabilityId(), toggle.title(),
-                    toggle.iconRes(), toggle.checked(), toggle.enabled(), toggle.pending(), size);
-        }
         if (card instanceof DeviceHomeUiState.PageCard page) {
             return new DeviceHomeUiState.PageCard(page.pageId(), page.titleRes(),
                     page.iconRes(), size);
         }
         throw new IllegalStateException("未知卡片类型: " + card);
-    }
-
-    @NonNull
-    private static List<DeviceHomeUiState.ToggleCard> quickToggles(
-            @NonNull DeviceProfileView profile, @NonNull DeviceState state,
-            @NonNull Map<String, DeviceHomeUiState.WriteSlot> writes, boolean interactive) {
-        List<DeviceHomeUiState.ToggleCard> out = new ArrayList<>();
-        for (String id : QUICK_TOGGLE_IDS) {
-            if (!profile.supports(id)) {
-                continue;
-            }
-            DeviceCapabilityView capability = profile.capability(id);
-            if (capability.kind() != DeviceCapabilityKind.TOGGLE) {
-                continue;
-            }
-            // 与设置页同一套呈现裁定：reported=设备上报值，pending=写入槽里的本次目标值，
-            // interactive=连接就绪。位置优先用户目标（SENDING/PROCESSING/CONFIRMED），
-            // in-flight 时 enabled=false（禁用重复点击）。
-            Optional<Boolean> reported = toggle(state, id);
-            DeviceHomeUiState.WriteSlot slot =
-                    writes.getOrDefault(id, DeviceHomeUiState.WriteSlot.idle());
-            TogglePresentation presentation = TogglePresentation.of(
-                    slot.state(), reported, slot.toggleValue(), interactive);
-            out.add(new DeviceHomeUiState.ToggleCard(id, capability.title(),
-                    DeviceGroupLabels.toggleIcon(id), presentation.position(),
-                    presentation.enabled(), presentation.writeState().inFlight(),
-                    DeviceHomeUiState.CardSize.FULL));
-        }
-        return out;
-    }
-
-    @NonNull
-    private static Optional<Boolean> toggle(@NonNull DeviceState state, @NonNull String id) {
-        return state.value(id).flatMap(value -> value instanceof ControlValue.Toggle toggle
-                ? Optional.of(toggle.enabled()) : Optional.empty());
     }
 
     @Nullable

@@ -82,11 +82,6 @@ final class DeviceHomeSectionView {
                         context.getString(entry.titleRes()), entry.iconRes(),
                         () -> listener.onOpenEntry(entry.group()));
                 items.add(new DeviceCardRow.Item(view, entry.size() == DeviceHomeUiState.CardSize.HALF));
-            } else if (card instanceof DeviceHomeUiState.ToggleCard toggle) {
-                View view = DeviceCardView.toggle(context, theme, cardComponents, toggle.title(),
-                        toggle.iconRes(), toggle.checked(), toggle.enabled() && !toggle.pending(),
-                        checked -> listener.onQuickToggle(toggle.capabilityId(), checked));
-                items.add(new DeviceCardRow.Item(view, toggle.size() == DeviceHomeUiState.CardSize.HALF));
             } else if (card instanceof DeviceHomeUiState.PageCard page) {
                 View view = DeviceCardView.entry(context, theme,
                         context.getString(page.titleRes()), page.iconRes(),

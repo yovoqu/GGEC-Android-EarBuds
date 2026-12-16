@@ -186,7 +186,6 @@ public final class DeviceGraph {
                         observeActive,
                         writeControl,
                         runAction,
-                        syncDeviceInfo,
                         forgetDevice,
                         settingsMapper));
     }

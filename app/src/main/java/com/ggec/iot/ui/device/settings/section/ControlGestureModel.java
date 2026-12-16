@@ -11,8 +11,11 @@ import com.ggec.iot.ui.device.settings.DeviceSettingsUiState;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 /**
  * 「手势控制」纯数据拆解模型：把 Biz 上报的扁平触控/按压 {@link DeviceSettingRow.Choice}
@@ -36,7 +39,31 @@ public final class ControlGestureModel {
     public record GestureSlot(@NonNull String slotKey,
                               @NonNull String capabilityId,
                               @StringRes int labelRes,
-                              @NonNull List<ActionItem> actions) {
+                              @NonNull List<ActionItem> actions,
+                              @NonNull Optional<String> selectedOptionId) {
+
+        public GestureSlot {
+            selectedOptionId = selectedOptionId == null ? Optional.empty() : selectedOptionId;
+        }
+
+        public int selectedIndex() {
+            if (selectedOptionId.isEmpty()) {
+                return -1;
+            }
+            String target = selectedOptionId.get();
+            for (int index = 0; index < actions.size(); index++) {
+                if (target.equals(actions.get(index).optionId())) {
+                    return index;
+                }
+            }
+            return -1;
+        }
+
+        @NonNull
+        public Optional<String> selectedLabel() {
+            int index = selectedIndex();
+            return index >= 0 ? Optional.of(actions.get(index).label()) : Optional.empty();
+        }
     }
 
     public record GestureTab(@NonNull TabKind kind,
@@ -129,18 +156,23 @@ public final class ControlGestureModel {
             }
         }
 
+        Set<String> reportedIds = parseReportedIds(row.selectedId());
+
         List<GestureSlot> doubleSlots = new ArrayList<>();
         if (!leftDouble.isEmpty()) {
             doubleSlots.add(new GestureSlot("tap_double_left", row.capabilityId(),
-                    R.string.gesture_slot_left, List.copyOf(leftDouble)));
+                    R.string.gesture_slot_left, List.copyOf(leftDouble),
+                    matchSelected(leftDouble, reportedIds)));
         }
         if (!rightDouble.isEmpty()) {
             doubleSlots.add(new GestureSlot("tap_double_right", row.capabilityId(),
-                    R.string.gesture_slot_right, List.copyOf(rightDouble)));
+                    R.string.gesture_slot_right, List.copyOf(rightDouble),
+                    matchSelected(rightDouble, reportedIds)));
         }
         if (doubleSlots.isEmpty() && !unifiedDouble.isEmpty()) {
             doubleSlots.add(new GestureSlot("tap_double_unified", row.capabilityId(),
-                    R.string.gesture_slot_unified, List.copyOf(unifiedDouble)));
+                    R.string.gesture_slot_unified, List.copyOf(unifiedDouble),
+                    matchSelected(unifiedDouble, reportedIds)));
         }
         if (!doubleSlots.isEmpty()) {
             out.add(new GestureTab(TabKind.TAP_DOUBLE, R.string.gesture_tab_tap_double,
@@ -150,15 +182,18 @@ public final class ControlGestureModel {
         List<GestureSlot> tripleSlots = new ArrayList<>();
         if (!leftTriple.isEmpty()) {
             tripleSlots.add(new GestureSlot("tap_triple_left", row.capabilityId(),
-                    R.string.gesture_slot_left, List.copyOf(leftTriple)));
+                    R.string.gesture_slot_left, List.copyOf(leftTriple),
+                    matchSelected(leftTriple, reportedIds)));
         }
         if (!rightTriple.isEmpty()) {
             tripleSlots.add(new GestureSlot("tap_triple_right", row.capabilityId(),
-                    R.string.gesture_slot_right, List.copyOf(rightTriple)));
+                    R.string.gesture_slot_right, List.copyOf(rightTriple),
+                    matchSelected(rightTriple, reportedIds)));
         }
         if (tripleSlots.isEmpty() && !unifiedTriple.isEmpty()) {
             tripleSlots.add(new GestureSlot("tap_triple_unified", row.capabilityId(),
-                    R.string.gesture_slot_unified, List.copyOf(unifiedTriple)));
+                    R.string.gesture_slot_unified, List.copyOf(unifiedTriple),
+                    matchSelected(unifiedTriple, reportedIds)));
         }
         if (!tripleSlots.isEmpty()) {
             out.add(new GestureTab(TabKind.TAP_TRIPLE, R.string.gesture_tab_tap_triple,
@@ -190,23 +225,88 @@ public final class ControlGestureModel {
             }
         }
 
+        Set<String> reportedIds = parseReportedIds(row.selectedId());
+        Optional<String> leftSelected = matchSelected(left, reportedIds);
+        Optional<String> rightSelected = matchSelected(right, reportedIds);
+        Optional<String> bothSelected = inferBothSelected(both, leftSelected, rightSelected, reportedIds);
+
         List<GestureSlot> slots = new ArrayList<>();
         String prefix = kind.name().toLowerCase();
         if (!left.isEmpty()) {
             slots.add(new GestureSlot(prefix + "_left", row.capabilityId(),
-                    R.string.gesture_slot_left, List.copyOf(left)));
+                    R.string.gesture_slot_left, List.copyOf(left), leftSelected));
         }
         if (!right.isEmpty()) {
             slots.add(new GestureSlot(prefix + "_right", row.capabilityId(),
-                    R.string.gesture_slot_right, List.copyOf(right)));
+                    R.string.gesture_slot_right, List.copyOf(right), rightSelected));
         }
         if (!both.isEmpty()) {
             slots.add(new GestureSlot(prefix + "_both", row.capabilityId(),
-                    R.string.gesture_slot_both, List.copyOf(both)));
+                    R.string.gesture_slot_both, List.copyOf(both), bothSelected));
         }
         if (!slots.isEmpty()) {
             out.add(new GestureTab(kind, titleRes, hintRes, List.copyOf(slots)));
         }
+    }
+
+    @NonNull
+    private static Set<String> parseReportedIds(@NonNull Optional<String> selectedId) {
+        if (selectedId.isEmpty() || selectedId.get().isEmpty()) {
+            return Set.of();
+        }
+        String[] parts = selectedId.get().split(",");
+        Set<String> ids = new LinkedHashSet<>(parts.length);
+        for (String part : parts) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty()) {
+                ids.add(trimmed);
+            }
+        }
+        return ids;
+    }
+
+    @NonNull
+    private static Optional<String> matchSelected(@NonNull List<ActionItem> actions,
+                                                  @NonNull Set<String> reportedIds) {
+        if (reportedIds.isEmpty()) {
+            return Optional.empty();
+        }
+        for (ActionItem item : actions) {
+            if (reportedIds.contains(item.optionId())) {
+                return Optional.of(item.optionId());
+            }
+        }
+        return Optional.empty();
+    }
+
+    @NonNull
+    private static Optional<String> inferBothSelected(@NonNull List<ActionItem> bothActions,
+                                                      @NonNull Optional<String> leftSelected,
+                                                      @NonNull Optional<String> rightSelected,
+                                                      @NonNull Set<String> reportedIds) {
+        Optional<String> direct = matchSelected(bothActions, reportedIds);
+        if (direct.isPresent()) {
+            return direct;
+        }
+        if (leftSelected.isPresent() && rightSelected.isPresent()) {
+            String leftAction = actionSuffix(leftSelected.get());
+            String rightAction = actionSuffix(rightSelected.get());
+            if (!leftAction.isEmpty() && leftAction.equals(rightAction)) {
+                String expectedBothId = "0:" + leftAction;
+                for (ActionItem item : bothActions) {
+                    if (expectedBothId.equals(item.optionId())) {
+                        return Optional.of(expectedBothId);
+                    }
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    @NonNull
+    private static String actionSuffix(@NonNull String optionId) {
+        int sep = optionId.lastIndexOf(':');
+        return sep >= 0 && sep + 1 < optionId.length() ? optionId.substring(sep + 1) : "";
     }
 
     @NonNull

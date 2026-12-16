@@ -30,15 +30,17 @@ public final class ControlGestureModelTest {
                         new CapabilityOption("1:1:1", "左耳 · 双击 · 音量加"),
                         new CapabilityOption("2:1:0", "右耳 · 双击 · 播放/暂停"),
                         new CapabilityOption("1:2:0", "左耳 · 三击 · 录音"),
-                        new CapabilityOption("2:2:1", "右耳 · 三击 · 语音助手")));
+                        new CapabilityOption("2:2:1", "右耳 · 三击 · 语音助手")),
+                Optional.of("1:1:1,2:1:0,1:2:0,2:2:1"));
         DeviceSettingRow.Choice pressLong = new DeviceSettingRow.Choice(
                 DeviceCapabilityIds.TOUCH_LONG,
                 "长按触控",
                 Optional.empty(),
                 List.of(
                         new CapabilityOption("0:3", "左右耳 · 游戏模式"),
-                        new CapabilityOption("1:0", "左耳 · 录音"),
-                        new CapabilityOption("2:1", "右耳 · 语音助手")));
+                        new CapabilityOption("1:3", "左耳 · 游戏模式"),
+                        new CapabilityOption("2:3", "右耳 · 游戏模式")),
+                Optional.of("1:3,2:3"));
         DeviceSettingRow.Action reset = new DeviceSettingRow.Action(
                 DeviceCapabilityIds.RESET_CONTROL,
                 "重置触控设置",
@@ -54,16 +56,19 @@ public final class ControlGestureModelTest {
         assertEquals(2, tabs.get(0).slots().size());
         assertEquals(2, tabs.get(0).slots().get(0).actions().size());
         assertEquals("播放/暂停", tabs.get(0).slots().get(0).actions().get(0).label());
+        assertEquals(Optional.of("音量加"), tabs.get(0).slots().get(0).selectedLabel());
+        assertEquals(Optional.of("播放/暂停"), tabs.get(0).slots().get(1).selectedLabel());
 
         assertEquals(ControlGestureModel.TabKind.TAP_TRIPLE, tabs.get(1).kind());
         assertEquals(2, tabs.get(1).slots().size());
-        assertEquals("录音", tabs.get(1).slots().get(0).actions().get(0).label());
+        assertEquals(Optional.of("录音"), tabs.get(1).slots().get(0).selectedLabel());
+        assertEquals(Optional.of("语音助手"), tabs.get(1).slots().get(1).selectedLabel());
 
         assertEquals(ControlGestureModel.TabKind.PRESS_LONG, tabs.get(2).kind());
         assertEquals(3, tabs.get(2).slots().size());
-        assertEquals("录音", tabs.get(2).slots().get(0).actions().get(0).label());
-        assertEquals("语音助手", tabs.get(2).slots().get(1).actions().get(0).label());
-        assertEquals("游戏模式", tabs.get(2).slots().get(2).actions().get(0).label());
+        assertEquals(Optional.of("游戏模式"), tabs.get(2).slots().get(0).selectedLabel());
+        assertEquals(Optional.of("游戏模式"), tabs.get(2).slots().get(1).selectedLabel());
+        assertEquals(Optional.of("游戏模式"), tabs.get(2).slots().get(2).selectedLabel());
 
         assertTrue(ControlGestureModel.hasResetAction(state));
     }

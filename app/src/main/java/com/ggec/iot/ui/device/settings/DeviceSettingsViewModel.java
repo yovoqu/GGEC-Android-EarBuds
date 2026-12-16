@@ -17,15 +17,12 @@ import com.ggec.iot.domain.device.model.DeviceProfileView;
 import com.ggec.iot.domain.device.model.DeviceSnapshot;
 import com.ggec.iot.domain.device.model.DeviceWriteResult;
 import com.ggec.iot.domain.device.model.RecordFileView;
-import com.ggec.iot.domain.device.model.RefreshScope;
 import com.ggec.iot.domain.device.port.DeviceCapabilityCatalog;
 import com.ggec.iot.domain.device.port.Subscription;
 import com.ggec.iot.domain.device.usecase.ForgetDevice;
 import com.ggec.iot.domain.device.usecase.ObserveActiveDevice;
 import com.ggec.iot.domain.device.usecase.RunDeviceAction;
-import com.ggec.iot.domain.device.usecase.SyncDeviceInfo;
 import com.ggec.iot.domain.device.usecase.WriteDeviceControl;
-import com.ggec.iot.ui.device.DeviceCapabilityIds;
 import com.ggec.iot.ui.device.WriteState;
 import com.ggec.iot.ui.device.settings.section.SettingsInteractionListener;
 import com.yovo.lib_common.event.OneShotLiveData;
@@ -55,7 +52,6 @@ public final class DeviceSettingsViewModel extends ViewModel implements Settings
     private final ObserveActiveDevice observeActive;
     private final WriteDeviceControl writeControl;
     private final RunDeviceAction runAction;
-    private final SyncDeviceInfo syncDeviceInfo;
     private final ForgetDevice forgetDevice;
     private final DeviceSettingsUiMapper mapper;
 
@@ -71,14 +67,12 @@ public final class DeviceSettingsViewModel extends ViewModel implements Settings
     private DeviceInfoSnapshot activeInfo;
     private DeviceSnapshot snapshot = DeviceSnapshot.idle();
     private Subscription subscription;
-    private boolean listDataRequested;
 
     public DeviceSettingsViewModel(@NonNull DeviceCapabilityGroup group,
                                    @NonNull DeviceCapabilityCatalog catalog,
                                    @NonNull ObserveActiveDevice observeActive,
                                    @NonNull WriteDeviceControl writeControl,
                                    @NonNull RunDeviceAction runAction,
-                                   @NonNull SyncDeviceInfo syncDeviceInfo,
                                    @NonNull ForgetDevice forgetDevice,
                                    @NonNull DeviceSettingsUiMapper mapper) {
         this.group = Objects.requireNonNull(group, "group");
@@ -86,7 +80,6 @@ public final class DeviceSettingsViewModel extends ViewModel implements Settings
         this.observeActive = Objects.requireNonNull(observeActive, "observeActive");
         this.writeControl = Objects.requireNonNull(writeControl, "writeControl");
         this.runAction = Objects.requireNonNull(runAction, "runAction");
-        this.syncDeviceInfo = Objects.requireNonNull(syncDeviceInfo, "syncDeviceInfo");
         this.forgetDevice = Objects.requireNonNull(forgetDevice, "forgetDevice");
         this.mapper = Objects.requireNonNull(mapper, "mapper");
     }
@@ -403,50 +396,27 @@ public final class DeviceSettingsViewModel extends ViewModel implements Settings
             if (next.connection() != ConnectionState.READY || switched) {
                 writes.clear();
                 activeSeq.clear();
-                listDataRequested = false;
+            } else {
+                // 设备快照已携带真源值时，清理冗余的 CONFIRMED 写入槽，确保界面永远以设备中心真源为准。
+                writes.entrySet().removeIf(entry ->
+                        entry.getValue().state() == WriteState.CONFIRMED
+                                && next.state().value(entry.getKey()).isPresent());
             }
         }
         publish();
     }
 
     private void publish() {
-        DeviceSnapshot current = currentSnapshot();
-        Optional<DeviceProfileView> profile = current.modelId() == null
-                ? Optional.empty()
-                : catalog.model(current.modelId());
-        uiState.postValue(mapper.map(group, profile, current, currentWrites()));
-        requestListData(profile, current);
-    }
-
-    /**
-     * 列表类组件进页按需刷新：经 {@link SyncDeviceInfo} 交由该设备对应的策略执行。
-     */
-    private void requestListData(@NonNull Optional<DeviceProfileView> profile,
-                                 @NonNull DeviceSnapshot current) {
+        DeviceInfoSnapshot info;
+        DeviceSnapshot current;
         synchronized (this) {
-            if (profile.isEmpty() || current.connection() != ConnectionState.READY) {
-                listDataRequested = false;
-                return;
-            }
-            if (listDataRequested) {
-                return;
-            }
-            listDataRequested = true;
+            info = activeInfo;
+            current = snapshot;
         }
-        switch (group) {
-            case DUAL_CONNECTION -> {
-                if (profile.get().supports(DeviceCapabilityIds.DUAL_CONNECTION_DEVICES)) {
-                    syncDeviceInfo.execute(RefreshScope.DUAL_CONNECTION);
-                }
-            }
-            case RECORD -> {
-                if (profile.get().supports(DeviceCapabilityIds.RECORD_LIST)) {
-                    syncDeviceInfo.execute(RefreshScope.RECORD_LIST);
-                }
-            }
-            case MUSIC, CONTROL, FUNCTION, ABOUT -> {
-            }
-        }
+        Optional<DeviceProfileView> profile = info != null && info.profile() != null
+                ? Optional.of(info.profile())
+                : (current.modelId() == null ? Optional.empty() : catalog.model(current.modelId()));
+        uiState.postValue(mapper.map(group, profile, current, currentWrites()));
     }
 
     @Override

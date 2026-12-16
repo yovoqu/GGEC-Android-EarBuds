@@ -52,7 +52,6 @@ public final class SettingsRowsView implements SettingsSectionView {
 
     private YoList.Builder pendingBuilder;
     private List<DeviceSettingRow.Entry> pendingRows = new ArrayList<>();
-    private CustomEqSheet customEqSheet;
 
     public SettingsRowsView(@NonNull AppCompatActivity activity, @NonNull DeviceTheme theme,
                             @NonNull SettingsInteractionListener listener) {
@@ -91,10 +90,6 @@ public final class SettingsRowsView implements SettingsSectionView {
 
     @Override
     public void destroy() {
-        if (customEqSheet != null) {
-            customEqSheet.destroy();
-            customEqSheet = null;
-        }
         components.close();
         content.removeAllViews();
         release();
@@ -226,7 +221,8 @@ public final class SettingsRowsView implements SettingsSectionView {
         }
         switch (row) {
             case DeviceSettingRow.Choice choice -> pickOption(choice);
-            case DeviceSettingRow.Curve curve -> openCustomEq(curve);
+            case DeviceSettingRow.Curve curve -> {
+            }
             case DeviceSettingRow.Toggle toggle -> {
             }
             case DeviceSettingRow.Info info -> {
@@ -264,70 +260,16 @@ public final class SettingsRowsView implements SettingsSectionView {
         menu.show();
     }
 
-    private void openCustomEq(@NonNull DeviceSettingRow.Curve row) {
-        if (customEqSheet != null) {
-            return;
-        }
-        Optional<List<Integer>> pending = rendered == null
-                ? Optional.empty()
-                : rendered.writeOf(row.capabilityId()).curveValue();
-        Optional<String> initialName = rendered == null
-                ? row.name()
-                : rendered.writeOf(row.capabilityId()).curveName().or(() -> row.name());
-        // 段数/值域/编辑起点全部由描述符决定：描述符缺频段表或增益值域时面板不打开（不可用）。
-        customEqSheet = CustomEqSheet.show(activity, theme, row.options(), row.range(),
-                row.points(), pending, initialName, new CustomEqSheet.Listener() {
-                    @Override
-                    public void onSaved(@NonNull String name, @NonNull List<Integer> edited) {
-                        listener.onCurve(row.capabilityId(), name, edited);
-                    }
-
-                    @Override
-                    public void onDismissed() {
-                        customEqSheet = null;
-                    }
-                }).orElse(null);
-    }
-
     // ---- 专门组件 ----
 
     private void addComponent(@NonNull DeviceSettingRow.Component row,
                               @NonNull DeviceSettingsUiState state) {
-        switch (row) {
-            case DeviceSettingRow.Level level -> {
-                SliderCardView card = new SliderCardView(activity, theme, listener,
-                        level.capabilityId());
-                releases.add(card::destroy);
-                card.bind(level, state.writeOf(level.capabilityId()), state.interactive());
-                chrome.addCard(content, card.view());
-            }
-            case DeviceSettingRow.Action action -> {
-                ActionCardView card = new ActionCardView(activity, theme, listener,
-                        state.recordFiles());
-                releases.add(card::destroy);
-                card.bind(action, state.interactive());
-                chrome.addCard(content, card.view());
-            }
-            case DeviceSettingRow.CapabilityList list -> {
-                switch (list.kind()) {
-                    case DUAL_CONNECTION -> {
-                        DualConnectionCard card = new DualConnectionCard(activity, theme, listener);
-                        releases.add(card::destroy);
-                        card.bind(list.title(), state, state.interactive());
-                        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.MATCH_PARENT,
-                                LinearLayout.LayoutParams.WRAP_CONTENT);
-                        params.topMargin = theme.dp(DeviceTheme.SPACE_S);
-                        content.addView(card.view(), params);
-                    }
-                    case RECORD_FILES -> {
-                        RecordFilesCard card = new RecordFilesCard(activity, theme, listener);
-                        releases.add(card::destroy);
-                        card.bind(list.title(), state, state.interactive());
-                        chrome.addCard(content, card.view());
-                    }
-                }
-            }
+        if (row instanceof DeviceSettingRow.Action action) {
+            ActionCardView card = new ActionCardView(activity, theme, listener,
+                    state.recordFiles());
+            releases.add(card::destroy);
+            card.bind(action, state.interactive());
+            chrome.addCard(content, card.view());
         }
     }
 }

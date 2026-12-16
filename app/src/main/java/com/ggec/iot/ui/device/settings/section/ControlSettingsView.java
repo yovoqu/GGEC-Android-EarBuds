@@ -30,9 +30,7 @@ import com.yohu.youi.api.containers.list.ListTextSpec;
 import com.yohu.youi.api.controls.YoSelect;
 import com.yohu.youi.api.feedback.YoDialog;
 
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * 鸿蒙智慧生活风格「手势控制」专属视图（{@code DeviceCapabilityGroup.CONTROL}）。
@@ -57,7 +55,6 @@ public final class ControlSettingsView implements SettingsSectionView {
 
     private final LinearLayout content;
     private YoComponents components = new YoComponents();
-    private final Map<String, String> selectedLabelBySlot = new HashMap<>();
 
     @Nullable
     private DeviceSettingsUiState latestState;
@@ -255,20 +252,9 @@ public final class ControlSettingsView implements SettingsSectionView {
     private YoSelect buildSlotSelect(@NonNull ControlGestureModel.GestureSlot slot,
                                      boolean interactive) {
         List<ControlGestureModel.ActionItem> actions = slot.actions();
-        String currentLabel = selectedLabelBySlot.get(slot.slotKey());
-        String displayValue = currentLabel != null
-                ? currentLabel
-                : activity.getString(R.string.gesture_value_unset);
-
-        int selectedIndex = -1;
-        if (currentLabel != null) {
-            for (int index = 0; index < actions.size(); index++) {
-                if (currentLabel.equals(actions.get(index).label())) {
-                    selectedIndex = index;
-                    break;
-                }
-            }
-        }
+        int selectedIndex = slot.selectedIndex();
+        String displayValue = slot.selectedLabel()
+                .orElse(activity.getString(R.string.gesture_value_unset));
 
         YoSelect.Builder builder = YoSelect.create(activity)
                 .setControlSize(YoSelect.ControlSize.SMALL)
@@ -291,7 +277,6 @@ public final class ControlSettingsView implements SettingsSectionView {
                         return;
                     }
                     ControlGestureModel.ActionItem chosen = actions.get(index);
-                    selectedLabelBySlot.put(slot.slotKey(), chosen.label());
                     listener.onChoice(slot.capabilityId(), chosen.optionId());
                 })
                 .build();
@@ -332,11 +317,8 @@ public final class ControlSettingsView implements SettingsSectionView {
                 .setMessage(activity.getString(R.string.gesture_reset_confirm_message))
                 .setActions(
                         YoDialog.Action.negative(activity.getString(R.string.device_dialog_cancel), null),
-                        YoDialog.Action.positive(activity.getString(R.string.device_dialog_confirm), () -> {
-                            selectedLabelBySlot.clear();
-                            listener.onAction(DeviceSettingRow.ActionKind.RESET_CONTROL);
-                            rebuild();
-                        })
+                        YoDialog.Action.positive(activity.getString(R.string.device_dialog_confirm),
+                                () -> listener.onAction(DeviceSettingRow.ActionKind.RESET_CONTROL))
                 )
                 .show();
     }

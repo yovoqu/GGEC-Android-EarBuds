@@ -40,18 +40,4 @@ public final class DeviceGroupLabels {
             case ABOUT -> R.drawable.ic_hw_about;
         };
     }
-
-    /**
-     * 首页内联开关的图标。能力 id 只在 {@code DeviceCapabilityIds} 里出现；这里只是给已登记的
-     * 三个开关配图标，其余 id 返回 0（不画图标），不猜别的开关长什么样。
-     */
-    @DrawableRes
-    public static int toggleIcon(@NonNull String capabilityId) {
-        return switch (capabilityId) {
-            case DeviceCapabilityIds.GAME_MODE -> R.drawable.ic_dev_game;
-            case DeviceCapabilityIds.WEAR_DETECT -> R.drawable.ic_dev_wear;
-            case DeviceCapabilityIds.VOLUME_ADAPTIVE -> R.drawable.ic_dev_volume;
-            default -> 0;
-        };
-    }
 }

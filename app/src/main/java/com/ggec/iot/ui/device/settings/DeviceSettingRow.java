@@ -37,13 +37,19 @@ public sealed interface DeviceSettingRow {
         }
     }
 
-    /** 选择行；{@code value} 为空表示未上报当前选项。 */
+    /** 选择行；{@code value} 为空表示未上报当前选项，{@code selectedId} 承载原始选项/多槽编码。 */
     record Choice(String capabilityId, String title, Optional<String> value,
-                  List<CapabilityOption> options) implements Entry {
+                  List<CapabilityOption> options, Optional<String> selectedId) implements Entry {
 
         public Choice {
             value = value == null ? Optional.empty() : value;
             options = options == null ? List.of() : List.copyOf(options);
+            selectedId = selectedId == null ? Optional.empty() : selectedId;
+        }
+
+        public Choice(String capabilityId, String title, Optional<String> value,
+                      List<CapabilityOption> options) {
+            this(capabilityId, title, value, options, Optional.empty());
         }
     }
 

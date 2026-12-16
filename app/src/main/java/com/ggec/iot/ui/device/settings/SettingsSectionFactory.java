@@ -67,7 +67,7 @@ public final class SettingsSectionFactory {
                     capability.id(), capability.title(), toggleOf(state, capability.id())));
             case CHOICE -> Optional.of(new DeviceSettingRow.Choice(
                     capability.id(), capability.title(), choiceLabel(capability, state),
-                    capability.options()));
+                    capability.options(), choiceOptionId(capability, state)));
             case LEVEL -> capability.range().map(range -> levelRow(capability, range, state));
             case CURVE -> curveRow(capability, state);
             case ACTION -> Optional.of(actionRow(capability));
@@ -155,6 +155,16 @@ public final class SettingsSectionFactory {
     private static Optional<String> choiceLabel(DeviceCapabilityView capability, DeviceState state) {
         return state.value(capability.id()).flatMap(value -> switch (value) {
             case ControlValue.Choice choice -> optionTitle(capability.options(), choice.optionId());
+            case ControlValue.Toggle toggle -> Optional.empty();
+            case ControlValue.Level level -> Optional.empty();
+            case ControlValue.Curve curve -> Optional.empty();
+        });
+    }
+
+    private static Optional<String> choiceOptionId(DeviceCapabilityView capability, DeviceState state) {
+        return state.value(capability.id()).flatMap(value -> switch (value) {
+            case ControlValue.Choice choice ->
+                    choice.optionId().isEmpty() ? Optional.empty() : Optional.of(choice.optionId());
             case ControlValue.Toggle toggle -> Optional.empty();
             case ControlValue.Level level -> Optional.empty();
             case ControlValue.Curve curve -> Optional.empty();
