@@ -27,6 +27,7 @@ final class AiChatContentView extends FrameLayout {
     interface Listener {
         void onSuggestion(@NonNull String text);
         void onScrollChanged(boolean canScrollUp);
+        void onOpenSettings();
     }
 
     private final AppCompatActivity activity;
@@ -67,9 +68,17 @@ final class AiChatContentView extends FrameLayout {
         });
         addView(messages, matchParent());
 
-        emptyState = new AiEmptyStateView(theme, text -> {
-            jumpToEnd = true;
-            listener.onSuggestion(text);
+        emptyState = new AiEmptyStateView(theme, new AiEmptyStateView.Listener() {
+            @Override
+            public void onSuggestion(@NonNull String text) {
+                jumpToEnd = true;
+                listener.onSuggestion(text);
+            }
+
+            @Override
+            public void onOpenSettings() {
+                listener.onOpenSettings();
+            }
         });
         addView(emptyState, matchParent());
 

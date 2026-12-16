@@ -11,6 +11,8 @@ import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.settings.AiSettingsUiState;
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.AppLayouts;
+import com.ggec.iot.ui.design.AppSectionHeader;
 import com.yohu.youi.api.containers.YoList;
 import com.yohu.youi.api.containers.list.ListPrefixSpec;
 import com.yohu.youi.api.containers.list.ListSuffixSpec;
@@ -51,12 +53,12 @@ final class VoiceDuplexCard {
 
         view = new LinearLayout(context);
         view.setOrientation(LinearLayout.VERTICAL);
-        view.addView(VoiceSectionHeader.titleOnly(theme, context,
-                context.getString(R.string.ai_settings_voice_call_section)), VoiceCard.matchWrap());
+        view.addView(AppSectionHeader.titleOnly(theme.base, context,
+                context.getString(R.string.ai_settings_voice_call_section)), AppLayouts.matchWrap());
 
         list = YoList.create(context).build();
         components.own(list::destroy);
-        view.addView(list.getView(), VoiceCard.matchWrap());
+        view.addView(list.getView(), AppLayouts.matchWrap());
         view.setVisibility(View.GONE);
     }
 

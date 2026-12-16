@@ -7,6 +7,7 @@ import android.graphics.Outline;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -21,10 +22,11 @@ import androidx.core.graphics.ColorUtils;
 
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
+import com.ggec.iot.ui.design.AppTokens;
 
 /**
- * 通话页底部控制面板 (AiCallControlsView)：
- * 复用按钮椭圆 Drawable/Ripple 并按字段差分更新，避免定时器每秒刷新时重复重建样式对象。
+ * 通话页底部悬浮磨砂胶囊控制舱：
+ * 告别厚重全宽白底条，采用悬浮黑曜石玻璃胶囊 + 触感缩放主操作球，与深空流体光场浑然一体。
  */
 public final class AiCallControlsView extends LinearLayout {
 
@@ -35,23 +37,21 @@ public final class AiCallControlsView extends LinearLayout {
         void onHangUp();
     }
 
-    private static final float SIDE_BUTTON_SIZE = 52f;
-    private static final float HERO_BUTTON_SIZE = 64f;
-    private static final float TOP_RADIUS_DP = 24f;
+    private static final float SIDE_BUTTON_SIZE = 54f;
+    private static final float HERO_BUTTON_SIZE = 66f;
+    private static final float DOCK_RADIUS_DP = 44f;
     @ColorInt private static final int HANGUP_RED = AiTheme.HANGUP_START;
     @ColorInt private static final int HANGUP_RED_END = AiTheme.HANGUP_END;
     @ColorInt private static final int CALL_GREEN = AiTheme.CALL_START;
     @ColorInt private static final int CALL_GREEN_END = AiTheme.CALL_END;
 
     private final AiTheme theme;
-
     private final ImageView micButton;
     private final ImageView hangUpButton;
     private final ImageView speakerButton;
     private final GradientDrawable micBg;
     private final GradientDrawable speakerBg;
     private final GradientDrawable heroBg;
-
     private final Listener listener;
     private boolean currentLive;
 
@@ -72,40 +72,28 @@ public final class AiCallControlsView extends LinearLayout {
         setClipChildren(false);
         setClipToPadding(false);
 
-        int padH = theme.dp(AiTheme.PAGE_INSET);
-        int padTop = theme.dp(16f);
-        int padBottom = theme.dp(16f);
-        setPadding(padH, padTop, padH, padBottom);
+        int padH = theme.dp(18f);
+        int padV = theme.dp(12f);
+        setPadding(padH, padV, padH, padV);
 
-        int topRadiusPx = theme.dp(TOP_RADIUS_DP);
-        int panelColor = theme.isDark()
-                ? ColorUtils.setAlphaComponent(theme.card, 0xF6)
-                : AiTheme.MEDIA_WHITE;
-
-        GradientDrawable panelBg = new GradientDrawable();
-        panelBg.setColor(panelColor);
-        panelBg.setCornerRadii(new float[]{
-                topRadiusPx, topRadiusPx,
-                topRadiusPx, topRadiusPx,
-                0f, 0f,
-                0f, 0f
-        });
-        panelBg.setStroke(Math.max(1, theme.dp(1f)), theme.cardStroke);
-        setBackground(panelBg);
-
-        setElevation(theme.dp(8f));
+        int radiusPx = theme.dp(DOCK_RADIUS_DP);
+        GradientDrawable dockBg = theme.roundedStroke(
+                ColorUtils.setAlphaComponent(theme.cardElevated, 0xCC),
+                DOCK_RADIUS_DP,
+                theme.glassStroke,
+                1f);
+        setBackground(dockBg);
+        setElevation(theme.dp(12f));
         setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight() + topRadiusPx, topRadiusPx);
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radiusPx);
                 outline.setAlpha(1.0f);
             }
         });
         setClipToOutline(false);
-
-        int shadowColor = theme.isDark() ? AiTheme.MEDIA_BLACK : theme.text1;
-        setOutlineSpotShadowColor(ColorUtils.setAlphaComponent(shadowColor, theme.isDark() ? 0x60 : 0x14));
-        setOutlineAmbientShadowColor(ColorUtils.setAlphaComponent(shadowColor, theme.isDark() ? 0x30 : 0x0A));
+        setOutlineSpotShadowColor(ColorUtils.setAlphaComponent(AiTheme.MEDIA_BLACK, 0x70));
+        setOutlineAmbientShadowColor(ColorUtils.setAlphaComponent(AiTheme.MEDIA_BLACK, 0x40));
 
         LinearLayout buttonsRow = new LinearLayout(context);
         buttonsRow.setOrientation(HORIZONTAL);
@@ -115,21 +103,20 @@ public final class AiCallControlsView extends LinearLayout {
 
         micBg = new GradientDrawable();
         micBg.setShape(GradientDrawable.OVAL);
-        micButton = createCircleButton(SIDE_BUTTON_SIZE, 12f);
+        micButton = createCircleButton(SIDE_BUTTON_SIZE, 13f);
         micButton.setBackground(new RippleDrawable(ColorStateList.valueOf(theme.brandSoft), micBg, null));
         FrameLayout micSlot = createControlSlot(micButton, v -> listener.onMicMenuRequested(micButton));
 
         heroBg = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                new int[]{CALL_GREEN, CALL_GREEN_END}
-        );
+                new int[]{CALL_GREEN, CALL_GREEN_END});
         heroBg.setShape(GradientDrawable.OVAL);
-        hangUpButton = createHeroButton(HERO_BUTTON_SIZE, 15f);
+        hangUpButton = createHeroButton(HERO_BUTTON_SIZE, 16f);
         FrameLayout hangUpSlot = createControlSlot(hangUpButton, v -> onHeroButtonClicked());
 
         speakerBg = new GradientDrawable();
         speakerBg.setShape(GradientDrawable.OVAL);
-        speakerButton = createCircleButton(SIDE_BUTTON_SIZE, 12f);
+        speakerButton = createCircleButton(SIDE_BUTTON_SIZE, 13f);
         speakerButton.setBackground(new RippleDrawable(ColorStateList.valueOf(theme.brandSoft), speakerBg, null));
         FrameLayout speakerSlot = createControlSlot(speakerButton, v -> listener.onSpeakerMenuRequested(speakerButton));
 
@@ -168,12 +155,9 @@ public final class AiCallControlsView extends LinearLayout {
         }
     }
 
-    /** 响应系统导航栏与全面屏手势条安全区。 */
+    /** 兼容保留：悬浮胶囊的外边距已由 AiCallScreen 通过 WindowInsets 注入。 */
     public void setBottomInset(int navBottomPx) {
-        int padH = theme.dp(AiTheme.PAGE_INSET);
-        int padTop = theme.dp(16f);
-        int padBottom = Math.max(navBottomPx, 0) + theme.dp(12f);
-        setPadding(padH, padTop, padH, padBottom);
+        // 悬浮胶囊由父容器的 bottomMargin 避让手势条，内部 padding 保持对称。
     }
 
     private void applyMicLook(@NonNull AiCallUiState.MicMode mode) {
@@ -195,7 +179,7 @@ public final class AiCallControlsView extends LinearLayout {
             }
             case PHONE_MIC -> {
                 micBg.setColor(theme.fill);
-                micBg.setStroke(Math.max(1, theme.dp(1f)), theme.cardStroke);
+                micBg.setStroke(Math.max(1, theme.dp(1f)), theme.glassStroke);
                 micButton.setImageResource(R.drawable.ic_ai_call_mic);
                 micButton.setColorFilter(theme.text1);
                 micButton.setContentDescription(getContext().getString(R.string.ai_call_mic_label));
@@ -229,7 +213,7 @@ public final class AiCallControlsView extends LinearLayout {
             }
             case EARPIECE -> {
                 speakerBg.setColor(theme.fill);
-                speakerBg.setStroke(Math.max(1, theme.dp(1f)), theme.cardStroke);
+                speakerBg.setStroke(Math.max(1, theme.dp(1f)), theme.glassStroke);
                 speakerButton.setImageResource(R.drawable.ic_ai_call_earpiece);
                 speakerButton.setColorFilter(theme.text1);
                 speakerButton.setContentDescription(getContext().getString(R.string.ai_call_earpiece_label));
@@ -244,19 +228,34 @@ public final class AiCallControlsView extends LinearLayout {
             heroBg.setColors(new int[]{HANGUP_RED, HANGUP_RED_END});
             hangUpButton.setImageResource(R.drawable.ic_ai_call_hangup);
             hangUpButton.setContentDescription(getContext().getString(R.string.ai_call_hang_up));
+            hangUpButton.setOutlineSpotShadowColor(ColorUtils.setAlphaComponent(HANGUP_RED, 0x80));
         } else {
             heroBg.setColors(new int[]{CALL_GREEN, CALL_GREEN_END});
             hangUpButton.setImageResource(R.drawable.ic_ai_call_start);
             hangUpButton.setContentDescription(getContext().getString(R.string.ai_call_start));
+            hangUpButton.setOutlineSpotShadowColor(ColorUtils.setAlphaComponent(CALL_GREEN, 0x80));
         }
     }
 
     private FrameLayout createControlSlot(View button, OnClickListener onClick) {
         FrameLayout buttonSlot = new FrameLayout(getContext());
+        buttonSlot.setClipChildren(false);
+        buttonSlot.setClipToPadding(false);
         FrameLayout.LayoutParams slotButtonLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         buttonSlot.addView(button, slotButtonLp);
         buttonSlot.setOnClickListener(onClick);
+        buttonSlot.setOnTouchListener((v, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> button.animate().scaleX(0.92f).scaleY(0.92f)
+                        .setDuration(AppTokens.DURATION_XS).start();
+                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                        button.animate().scaleX(1f).scaleY(1f).setDuration(AppTokens.DURATION_FAST).start();
+                default -> {
+                }
+            }
+            return false;
+        });
         return buttonSlot;
     }
 
@@ -284,7 +283,8 @@ public final class AiCallControlsView extends LinearLayout {
         iv.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         iv.setImageResource(R.drawable.ic_ai_call_start);
         iv.setColorFilter(Color.WHITE);
-        iv.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), heroBg, null));
+        iv.setElevation(theme.dp(8f));
+        iv.setBackground(new RippleDrawable(ColorStateList.valueOf(theme.base.rippleOnAccent), heroBg, null));
         return iv;
     }
 }

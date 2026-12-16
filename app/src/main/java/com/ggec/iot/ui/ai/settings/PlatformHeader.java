@@ -12,9 +12,9 @@ import androidx.annotation.Nullable;
 
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
-import com.ggec.iot.ui.ai.widget.AiHeaderActionButton;
+import com.ggec.iot.ui.design.AppHeaderButton;
 
-/** 平台详情页页头：返回、标题与可选徽标。统一采用 {@link AiHeaderActionButton} 圆形拟物微质感按键。 */
+/** 平台详情页页头：返回、标题与可选徽标。统一采用 {@link AppHeaderButton} 圆形微质感按键。 */
 final class PlatformHeader {
 
     private final Context context;
@@ -32,11 +32,11 @@ final class PlatformHeader {
         root.setMinimumHeight(theme.dp(AiTheme.HEADER_HEIGHT));
         root.setPadding(theme.dp(AiTheme.PAGE_INSET), 0, theme.dp(AiTheme.PAGE_INSET), 0);
 
-        AiHeaderActionButton back = new AiHeaderActionButton(context, theme, AiHeaderActionButton.Style.NEUTRAL)
+        AppHeaderButton back = new AppHeaderButton(context, theme.base, AppHeaderButton.Style.NEUTRAL)
                 .icon(R.drawable.ic_ai_back)
                 .contentDesc(R.string.ai_cancel)
                 .onClick(view -> onBack.run());
-        root.addView(back, AiHeaderActionButton.createLinearLayoutParams(theme));
+        root.addView(back, back.createLinearLayoutParams());
 
         title = theme.text(AiTheme.TEXT_HEADLINE, theme.text1, AiTheme.Weight.MEDIUM);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(

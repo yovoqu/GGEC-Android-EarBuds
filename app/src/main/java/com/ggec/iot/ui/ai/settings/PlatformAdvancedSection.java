@@ -12,6 +12,7 @@ import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.common.AiFormat;
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.AppSectionHeader;
 import com.yohu.youi.api.containers.YoList;
 import com.yohu.youi.api.containers.list.ListPrefixSpec;
 import com.yohu.youi.api.containers.list.ListSuffixSpec;
@@ -35,7 +36,7 @@ final class PlatformAdvancedSection {
         this.onToggle = onToggle;
         view = new LinearLayout(context);
         view.setOrientation(LinearLayout.VERTICAL);
-        view.addView(AiSectionHeader.titleOnly(theme, context,
+        view.addView(AppSectionHeader.titleOnly(theme.base, context,
                 context.getString(R.string.ai_settings_advanced_section)), matchWrap());
         list = YoList.create(context).setOnItemClickListener(this::onRow).build();
         components.own(list::destroy);

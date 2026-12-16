@@ -32,11 +32,8 @@ final class AiUserMessageView extends FrameLayout {
 
         bubble = theme.text(AiTheme.TEXT_BODY, theme.text1);
         bubble.setLineSpacing(theme.dpf(3), 1f);
-        bubble.setPadding(theme.dp(15), theme.dp(10), theme.dp(15), theme.dp(10));
-        // 中性灰，不用品牌色：对话两侧都该是"内容"，品牌色只留给主操作与进行中的状态
-        // （ChatGPT / Claude / Gemini 三家在这一点上一致）。之前用品牌淡蓝，
-        // 会和"正在生成"的蓝色抢同一个信号。
-        bubble.setBackground(theme.corners(theme.fill, 18, 18, 6, 18));
+        bubble.setPadding(theme.dp(16), theme.dp(11), theme.dp(16), theme.dp(11));
+        bubble.setBackground(theme.corners(theme.fill, 20, 20, 6, 20));
         bubble.setMaxWidth(Math.round(theme.context.getResources().getDisplayMetrics().widthPixels * 0.82f));
         bubble.setTextIsSelectable(false);
         addView(bubble, new FrameLayout.LayoutParams(

@@ -57,6 +57,8 @@ public final class AiFluidVisualizerView extends View {
     private final Paint centerAuraPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint centerCorePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint innerGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint rippleRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint idleRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     // 几何路径与样条控制点
     private final Path fluidPath = new Path();
@@ -135,6 +137,10 @@ public final class AiFluidVisualizerView extends View {
 
         fluidRimPaint.setStyle(Paint.Style.STROKE);
         fluidRimPaint.setStrokeWidth(theme.dpf(1.6f));
+        rippleRingPaint.setStyle(Paint.Style.STROKE);
+        rippleRingPaint.setStrokeWidth(theme.dpf(1.4f));
+        idleRingPaint.setStyle(Paint.Style.STROKE);
+        idleRingPaint.setStrokeWidth(theme.dpf(1.5f));
 
         updatePalette();
     }
@@ -239,6 +245,9 @@ public final class AiFluidVisualizerView extends View {
 
         if (phase != VisualPhase.OFFLINE) {
             drawAtmosphericAura(canvas, cx, cy, shortSide, breathVal);
+            if (phase == VisualPhase.LISTENING || phase == VisualPhase.SPEAKING) {
+                drawAcousticRipples(canvas, cx, cy, shortSide, breathVal);
+            }
         }
 
         drawHarmonicFluidCore(canvas, cx, cy, shortSide, breathVal);
@@ -297,8 +306,8 @@ public final class AiFluidVisualizerView extends View {
         centerCoreShader = new RadialGradient(cx, cy, baseR * 0.35f,
                 centerCoreColors, centerCoreStops, Shader.TileMode.CLAMP);
 
-        innerGlowColors[0] = dark ? 0x99FFFFFF : 0x66FFFFFF;
-        innerGlowColors[1] = dark ? 0x33FFFFFF : 0x1AFFFFFF;
+        innerGlowColors[0] = ColorUtils.setAlphaComponent(Color.WHITE, dark ? 0x99 : 0x66);
+        innerGlowColors[1] = ColorUtils.setAlphaComponent(Color.WHITE, dark ? 0x33 : 0x1A);
         innerGlowColors[2] = Color.TRANSPARENT;
         innerGlowShader = new RadialGradient(cx - baseR * 0.28f, cy - baseR * 0.28f,
                 baseR * 1.25f, innerGlowColors, innerGlowStops, Shader.TileMode.CLAMP);
@@ -328,13 +337,34 @@ public final class AiFluidVisualizerView extends View {
         canvas.drawCircle(cx, cy, auraRadius, auraPaint);
     }
 
+    /** 绘制音量驱动的扩散声波环（零分配复用 rippleRingPaint） */
+    private void drawAcousticRipples(@NonNull Canvas canvas, float cx, float cy, float shortSide, float breathVal) {
+        float baseR = shortSide * BASE_RADIUS_RATIO;
+        float energy = phase == VisualPhase.LISTENING ? (0.35f + 0.65f * smoothLevel) : (0.45f + 0.35f * breathVal);
+        for (int i = 0; i < 2; i++) {
+            float cycle = ((timePhase / (float) (2 * Math.PI)) + i * 0.5f) % 1f;
+            float ringR = baseR * (1.06f + cycle * (0.44f + 0.22f * energy));
+            int alpha = Math.round((1f - cycle) * (theme.isDark() ? 84f : 56f) * energy);
+            if (alpha <= 2) {
+                continue;
+            }
+            rippleRingPaint.setColor(i == 0 ? colorA : colorB);
+            rippleRingPaint.setAlpha(Math.min(255, alpha));
+            canvas.drawCircle(cx, cy, ringR, rippleRingPaint);
+        }
+    }
+
     /** 绘制 64 阶复合正余弦闭合样条流体核 */
     private void drawHarmonicFluidCore(@NonNull Canvas canvas, float cx, float cy, float shortSide, float breathVal) {
         float baseR = Math.max(1f, shortSide * BASE_RADIUS_RATIO);
 
         if (phase == VisualPhase.OFFLINE) {
             fluidPaint.setShader(offlineShader);
-            canvas.drawCircle(cx, cy, baseR * 0.88f, fluidPaint);
+            float idleR = baseR * (0.84f + 0.04f * breathVal);
+            canvas.drawCircle(cx, cy, idleR, fluidPaint);
+            idleRingPaint.setColor(theme.brand);
+            idleRingPaint.setAlpha(Math.round(40f + 45f * breathVal));
+            canvas.drawCircle(cx, cy, idleR * 1.14f, idleRingPaint);
             return;
         }
 

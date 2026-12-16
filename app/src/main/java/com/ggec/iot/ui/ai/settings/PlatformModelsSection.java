@@ -14,6 +14,7 @@ import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.common.AiFormat;
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.AppSectionHeader;
 import com.yohu.youi.api.containers.YoList;
 import com.yohu.youi.api.containers.list.ListPrefixSpec;
 import com.yohu.youi.api.containers.list.ListSuffixSpec;
@@ -57,9 +58,9 @@ final class PlatformModelsSection {
         this.listener = listener;
         view = new LinearLayout(context);
         view.setOrientation(LinearLayout.VERTICAL);
-        title = AiSectionHeader.title(theme);
-        action = AiSectionHeader.action(theme);
-        view.addView(AiSectionHeader.withAction(theme, context, title, action,
+        title = AppSectionHeader.title(theme.base);
+        action = AppSectionHeader.action(theme.base);
+        view.addView(AppSectionHeader.withAction(theme.base, context, title, action,
                 () -> {
                     if (current != null && current.count() == 0) {
                         listener.onFetchModels();

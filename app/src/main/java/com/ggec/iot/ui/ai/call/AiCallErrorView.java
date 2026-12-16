@@ -46,8 +46,9 @@ public final class AiCallErrorView extends LinearLayout {
         setGravity(Gravity.CENTER_HORIZONTAL);
         setPadding(padH, padV, padH, padV);
 
-        // 报警恢复卡片底座
-        GradientDrawable bg = theme.roundedStroke(theme.card, AiTheme.RADIUS_FIELD, theme.alertSoft, 1.5f);
+        // 沉浸磨砂恢复卡片底座
+        GradientDrawable bg = theme.roundedStroke(
+                theme.glass, AiTheme.RADIUS_FIELD, theme.alertSoft, 1.2f);
         setBackground(bg);
 
         // 警告图标
@@ -70,8 +71,8 @@ public final class AiCallErrorView extends LinearLayout {
         actionButton.setPadding(theme.dp(AiTheme.SPACE_XL), theme.dp(AiTheme.SPACE_M),
                 theme.dp(AiTheme.SPACE_XL), theme.dp(AiTheme.SPACE_M));
 
-        GradientDrawable btnBg = theme.rounded(theme.alert, 20f);
-        RippleDrawable ripple = new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), btnBg, null);
+        GradientDrawable btnBg = theme.rounded(theme.alert, 999f);
+        RippleDrawable ripple = new RippleDrawable(ColorStateList.valueOf(theme.base.rippleOnAlert), btnBg, null);
         actionButton.setBackground(ripple);
         actionButton.setOnClickListener(v -> {
             if (currentAction != AiCallUiState.Action.NONE) {

@@ -19,9 +19,12 @@ final class MarkdownQuoteBlockView extends LinearLayout {
                            @NonNull MarkdownView.Callbacks callbacks) {
         super(theme.context);
         setOrientation(HORIZONTAL);
+        setBackground(theme.rounded(theme.fill, 12f));
+        int padH = theme.dp(12f);
+        int padV = theme.dp(10f);
+        setPadding(padH, padV, padH, padV);
         View bar = new View(theme.context);
-        bar.setBackground(theme.rounded(
-                ColorUtils.setAlphaComponent(theme.brand, 0x99), 2));
+        bar.setBackground(theme.gradient(theme.aiGlowStart, theme.aiGlowMid, 2f));
         addView(bar, new LinearLayout.LayoutParams(
                 theme.dp(3), ViewGroup.LayoutParams.MATCH_PARENT));
         inner = new MarkdownView(theme, textSp, theme.text2, callbacks);

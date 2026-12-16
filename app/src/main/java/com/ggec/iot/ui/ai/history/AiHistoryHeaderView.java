@@ -11,12 +11,13 @@ import androidx.appcompat.app.AppCompatActivity;
 
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
-import com.ggec.iot.ui.ai.widget.AiHeaderActionButton;
+import com.ggec.iot.ui.design.AppHeaderButton;
 
-/** 历史面板页头：页名、新建和关闭。统一采用 {@link AiHeaderActionButton} 圆形拟物微质感按键。 */
+/** 历史面板页头：页名、新建和关闭。统一采用 {@link AppHeaderButton} 圆形微质感按键。 */
 final class AiHistoryHeaderView {
 
     private final LinearLayout view;
+    private final AppHeaderButton newChat;
 
     AiHistoryHeaderView(@NonNull AppCompatActivity activity, @NonNull AiTheme theme,
                         @NonNull Runnable onNew, @NonNull Runnable onClose) {
@@ -31,23 +32,27 @@ final class AiHistoryHeaderView {
         view.addView(title, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        AiHeaderActionButton newChat = new AiHeaderActionButton(activity, theme, AiHeaderActionButton.Style.NEUTRAL)
+        newChat = new AppHeaderButton(activity, theme.base, AppHeaderButton.Style.NEUTRAL)
                 .icon(R.drawable.ic_ai_edit)
                 .contentDesc(R.string.ai_history_new_chat)
                 .onClick(ignored -> onNew.run());
-        LinearLayout.LayoutParams newChatParams = AiHeaderActionButton.createLinearLayoutParams(theme);
+        LinearLayout.LayoutParams newChatParams = newChat.createLinearLayoutParams();
         newChatParams.setMarginEnd(theme.dp(AiTheme.SPACE_S));
         view.addView(newChat, newChatParams);
 
-        AiHeaderActionButton close = new AiHeaderActionButton(activity, theme, AiHeaderActionButton.Style.NEUTRAL)
+        AppHeaderButton close = new AppHeaderButton(activity, theme.base, AppHeaderButton.Style.NEUTRAL)
                 .icon(R.drawable.ic_ai_close)
                 .contentDesc(R.string.ai_history_close)
                 .onClick(ignored -> onClose.run());
-        view.addView(close, AiHeaderActionButton.createLinearLayoutParams(theme));
+        view.addView(close, close.createLinearLayoutParams());
     }
 
     @NonNull
     View view() {
         return view;
+    }
+
+    void setNewChatVisible(boolean visible) {
+        newChat.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 }

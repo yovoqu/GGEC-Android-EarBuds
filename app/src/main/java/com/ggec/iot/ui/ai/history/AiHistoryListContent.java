@@ -36,10 +36,11 @@ final class AiHistoryListContent {
     private static final int ACTION_RENAME = 1;
     private static final int ACTION_DELETE = 2;
     private static final float GROUP_TITLE_SIZE = AiTheme.TEXT_CAPTION;
-    private static final float ICON_SIZE = 24f;
+    private static final float ICON_BOX_SIZE = 34f;
+    private static final float ICON_SIZE = 18f;
     private static final float ROW_INSET = AiTheme.SPACE_L;
     private static final float TEXT_GAP = AiTheme.SPACE_M;
-    private static final float DUAL_LINE_HEIGHT = 72f;
+    private static final float DUAL_LINE_HEIGHT = 74f;
 
     private final AppCompatActivity activity;
     private final AiTheme theme;
@@ -135,8 +136,8 @@ final class AiHistoryListContent {
     private LinearLayout newCard() {
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(theme.roundedStroke(theme.card, AiTheme.RADIUS_SHEET,
-                theme.cardStroke, 1));
+        card.setBackground(theme.roundedStroke(theme.cardElevated, 20f,
+                theme.cardStroke, 1f));
         card.setClipToOutline(true);
         return card;
     }
@@ -152,7 +153,7 @@ final class AiHistoryListContent {
     private LinearLayout.LayoutParams dividerParams() {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, theme.dp(1)));
-        params.setMarginStart(theme.dp(ROW_INSET + ICON_SIZE + TEXT_GAP));
+        params.setMarginStart(theme.dp(ROW_INSET + ICON_BOX_SIZE + TEXT_GAP));
         return params;
     }
 
@@ -169,8 +170,11 @@ final class AiHistoryListContent {
 
         ImageView mark = theme.icon(item.current() ? R.drawable.ic_ai_check : R.drawable.ic_ai_chat,
                 item.current() ? theme.brand : theme.text3);
+        int iconPad = theme.dp((ICON_BOX_SIZE - ICON_SIZE) / 2f);
+        mark.setPadding(iconPad, iconPad, iconPad, iconPad);
+        mark.setBackground(theme.circle(item.current() ? theme.brandSoft : theme.fill));
         row.addView(mark, new LinearLayout.LayoutParams(
-                theme.dp(ICON_SIZE), theme.dp(ICON_SIZE)));
+                theme.dp(ICON_BOX_SIZE), theme.dp(ICON_BOX_SIZE)));
 
         LinearLayout lines = new LinearLayout(activity);
         lines.setOrientation(LinearLayout.VERTICAL);

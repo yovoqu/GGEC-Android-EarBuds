@@ -16,6 +16,8 @@ import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.settings.AiSettingsUiState;
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.AppLayouts;
+import com.ggec.iot.ui.design.AppSectionHeader;
 import com.yohu.youi.api.containers.YoList;
 import com.yohu.youi.api.containers.list.ListTextSpec;
 import com.yohu.youi.api.feedback.YoLoadingProgress;
@@ -72,14 +74,14 @@ final class VoiceModelCard {
         view = new LinearLayout(context);
         view.setOrientation(LinearLayout.VERTICAL);
 
-        title = VoiceSectionHeader.title(theme);
-        action = VoiceSectionHeader.action(theme);
-        view.addView(VoiceSectionHeader.withAction(theme, context, title, action, () -> {
+        title = AppSectionHeader.title(theme.base);
+        action = AppSectionHeader.action(theme.base);
+        view.addView(AppSectionHeader.withAction(theme.base, context, title, action, () -> {
             AiSettingsUiState.Voice voice = current;
             if (voice != null && !voice.fetching()) {
                 listener.onFetch();
             }
-        }), VoiceCard.matchWrap());
+        }), AppLayouts.matchWrap());
 
         // 专属空状态卡片：自适应高、居中排版、带轻度点击水波纹
         emptyCard = new LinearLayout(context);
@@ -87,7 +89,7 @@ final class VoiceModelCard {
         emptyCard.setGravity(Gravity.CENTER);
         emptyCard.setPadding(theme.dp(16f), theme.dp(24f), theme.dp(16f), theme.dp(24f));
         emptyCard.setBackground(theme.pressable(
-                theme.rounded(theme.card, AiTheme.RADIUS_SHEET), AiTheme.RADIUS_SHEET));
+                theme.roundedStroke(theme.cardElevated, 20f, theme.cardStroke, 1f), 20f));
         emptyCard.setClipToOutline(true);
         emptyCard.setOnClickListener(v -> {
             AiSettingsUiState.Voice voice = current;
@@ -155,7 +157,7 @@ final class VoiceModelCard {
             }
         });
 
-        view.addView(list.getView(), VoiceCard.matchWrap());
+        view.addView(list.getView(), AppLayouts.matchWrap());
     }
 
     @NonNull

@@ -27,7 +27,7 @@ import com.ggec.iot.ui.ai.AiTheme;
  */
 public final class AiSubtitleItemView extends LinearLayout {
 
-    private static final float MESSAGE_TEXT_SIZE_SP = 14f;
+    private static final float MESSAGE_TEXT_SIZE_SP = 14.5f;
 
     private final AiTheme theme;
     private final View roleDot;
@@ -76,13 +76,14 @@ public final class AiSubtitleItemView extends LinearLayout {
         if (lp == null) {
             lp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         }
-        lp.bottomMargin = isLast ? 0 : theme.dp(10f);
+        lp.bottomMargin = isLast ? 0 : theme.dp(12f);
         setLayoutParams(lp);
 
-        int roleColor = item.isUser() ? theme.text2 : theme.brand;
+        int roleColor = item.isUser() ? theme.text3 : theme.brand;
         roleDot.setBackground(createDotDrawable(roleColor));
         roleText.setTextColor(roleColor);
         roleText.setText(item.isUser() ? R.string.ai_call_tag_user : R.string.ai_call_tag_ai);
+        contentText.setTextColor(isLast ? theme.text1 : theme.text2);
 
         String displayText = item.text();
         if (!item.isFinal() && !displayText.endsWith("…")) {

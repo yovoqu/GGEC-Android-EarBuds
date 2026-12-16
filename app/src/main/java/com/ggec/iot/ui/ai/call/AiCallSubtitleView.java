@@ -40,8 +40,8 @@ import java.util.List;
  */
 public final class AiCallSubtitleView extends FrameLayout {
 
-    public static final float MAX_HEIGHT_DP = 300f;
-    private static final float CARD_RADIUS_DP = 20f;
+    public static final float MAX_HEIGHT_DP = 280f;
+    private static final float CARD_RADIUS_DP = 24f;
 
     private final AiTheme theme;
     private final ScrollView scrollView;
@@ -60,18 +60,18 @@ public final class AiCallSubtitleView extends FrameLayout {
         int padH = theme.dp(AiTheme.PAGE_INSET);
         int padV = theme.dp(12f);
 
-        // 1. 自适应高质感磨砂质感卡片底座
+        // 1. 歌词式轻盈半透明磨砂层：与深空流体光场自然融合，不再是割裂的白底硬框
         int cardBgColor = theme.isDark()
-                ? ColorUtils.setAlphaComponent(theme.card, 0xD8)
-                : ColorUtils.setAlphaComponent(AiTheme.MEDIA_WHITE, 0xF4);
-        GradientDrawable bg = theme.roundedStroke(cardBgColor, CARD_RADIUS_DP, theme.cardStroke, 1f);
+                ? ColorUtils.setAlphaComponent(theme.card, 0x8C)
+                : ColorUtils.setAlphaComponent(AiTheme.MEDIA_WHITE, 0xEE);
+        GradientDrawable bg = theme.roundedStroke(cardBgColor, CARD_RADIUS_DP, theme.glassStroke, 1f);
         setBackground(bg);
         setPadding(padH, padV, padH, padV);
 
-        // 2. 柔和微光浮层阴影与刚性轮廓裁剪
+        // 2. 柔光裁切轮廓
         setClipChildren(true);
         setClipToPadding(true);
-        setElevation(theme.dp(4f));
+        setElevation(theme.dp(2f));
         setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View view, Outline outline) {
@@ -92,7 +92,7 @@ public final class AiCallSubtitleView extends FrameLayout {
         scrollView.setClipChildren(true);
         scrollView.setClipToPadding(true);
         scrollView.setVerticalFadingEdgeEnabled(true);
-        scrollView.setFadingEdgeLength(theme.dp(16f));
+        scrollView.setFadingEdgeLength(theme.dp(26f));
 
         // 4. 消息回合垂直列表容器
         textContainer = new LinearLayout(context);
@@ -116,7 +116,7 @@ public final class AiCallSubtitleView extends FrameLayout {
         scrollPill.setPadding(pillPadH, pillPadV, pillPadH, pillPadV);
 
         GradientDrawable pillBg = theme.roundedStroke(
-                theme.isDark() ? 0xEE1E293B : 0xEEFFFFFF,
+                theme.base.pillElevated,
                 13f,
                 theme.brandSoft,
                 1f

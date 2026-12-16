@@ -10,6 +10,7 @@ import androidx.annotation.NonNull;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.settings.AiSettingsUiState;
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.AppLayouts;
 
 /**
  * 语音交流模式的设置视图（整页右侧面板）。
@@ -76,10 +77,10 @@ public final class VoiceSettingsView {
                 listener.onSelectRealtimeModel(modelId);
             }
         });
-        view.addView(modelCard.view(), VoiceCard.matchWrap());
+        view.addView(modelCard.view(), AppLayouts.matchWrap());
 
         duplexCard = new VoiceDuplexCard(context, theme, components, listener::onSelectDefaultDuplex);
-        view.addView(duplexCard.view(), VoiceCard.matchWrap());
+        view.addView(duplexCard.view(), AppLayouts.matchWrap());
 
         View tail = new View(context);
         tail.setLayoutParams(new LinearLayout.LayoutParams(

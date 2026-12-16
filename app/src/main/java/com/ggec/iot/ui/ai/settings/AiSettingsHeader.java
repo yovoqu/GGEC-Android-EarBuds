@@ -15,11 +15,11 @@ import androidx.appcompat.app.AppCompatActivity;
 
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
-import com.ggec.iot.ui.ai.widget.AiHeaderActionButton;
+import com.ggec.iot.ui.design.AppHeaderButton;
 
 /**
  * 设置类页面共用的页头：返回按键 + 页名 20sp + 底部 1px 分隔线。
- * <p>统一采用 {@link AiHeaderActionButton} 圆形拟物微质感按键体系，自适应深浅色模式。</p>
+ * <p>统一采用 {@link AppHeaderButton} 圆形微质感按键体系，自适应深浅色模式。</p>
  */
 final class AiSettingsHeader {
 
@@ -38,11 +38,11 @@ final class AiSettingsHeader {
         row.setMinimumHeight(theme.dp(AiTheme.HEADER_HEIGHT));
         row.setPadding(theme.dp(AiTheme.PAGE_INSET), theme.dp(AiTheme.SPACE_XS), theme.dp(AiTheme.PAGE_INSET), 0);
 
-        AiHeaderActionButton back = new AiHeaderActionButton(activity, theme, AiHeaderActionButton.Style.NEUTRAL)
+        AppHeaderButton back = new AppHeaderButton(activity, theme.base, AppHeaderButton.Style.NEUTRAL)
                 .icon(R.drawable.ic_ai_back)
                 .contentDesc(R.string.ai_settings_back)
                 .onClick(view -> onBack.run());
-        row.addView(back, AiHeaderActionButton.createLinearLayoutParams(theme));
+        row.addView(back, back.createLinearLayoutParams());
 
         title = theme.text(AiTheme.TEXT_HEADLINE, theme.text1, AiTheme.Weight.MEDIUM);
         title.setText(titleRes);
@@ -63,11 +63,6 @@ final class AiSettingsHeader {
 
         root.addView(row, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        View rule = new View(activity);
-        rule.setBackgroundColor(theme.divider);
-        root.addView(rule, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, theme.dp(1))));
     }
 
     @NonNull

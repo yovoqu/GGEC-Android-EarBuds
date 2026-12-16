@@ -1,5 +1,6 @@
 package com.ggec.iot.ui.ai.chat;
 
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -7,13 +8,18 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
-import com.ggec.iot.ui.ai.widget.AiHeaderActionButton;
+import com.ggec.iot.ui.design.AppHeaderButton;
+import com.ggec.iot.ui.design.AppTokens;
 
-/** 对话页页头：历史、页名、通话与更多。统一采用 {@link AiHeaderActionButton} 圆形拟物微质感按键。 */
+/**
+ * 对话页页头：返回、历史、标题与当前模型胶囊、语音通话与更多。
+ * 全面采用统一组件 {@link AppHeaderButton}。
+ */
 final class AiChatHeaderView extends LinearLayout {
 
     interface Listener {
@@ -23,7 +29,9 @@ final class AiChatHeaderView extends LinearLayout {
         void onMore();
     }
 
+    private final AppHeaderButton callButton;
     private final View moreAnchor;
+    private final TextView modelPill;
     private final View rule;
 
     AiChatHeaderView(@NonNull AppCompatActivity activity, @NonNull AiTheme theme,
@@ -38,39 +46,57 @@ final class AiChatHeaderView extends LinearLayout {
         header.setPadding(theme.dp(AiTheme.PAGE_INSET), theme.dp(AiTheme.SPACE_XS),
                 theme.dp(AiTheme.PAGE_INSET), 0);
 
-        AiHeaderActionButton back = new AiHeaderActionButton(activity, theme, AiHeaderActionButton.Style.NEUTRAL)
+        AppHeaderButton back = new AppHeaderButton(activity, theme.base, AppHeaderButton.Style.NEUTRAL)
                 .icon(R.drawable.ic_ai_back)
                 .contentDesc(R.string.ai_call_close)
                 .onClick(v -> listener.onBack());
-        LinearLayout.LayoutParams backParams = AiHeaderActionButton.createLinearLayoutParams(theme);
+        LayoutParams backParams = back.createLinearLayoutParams();
         backParams.setMarginEnd(theme.dp(AiTheme.SPACE_S));
         header.addView(back, backParams);
 
-        AiHeaderActionButton history = new AiHeaderActionButton(activity, theme, AiHeaderActionButton.Style.NEUTRAL)
+        AppHeaderButton history = new AppHeaderButton(activity, theme.base, AppHeaderButton.Style.NEUTRAL)
                 .icon(R.drawable.ic_ai_history)
                 .contentDesc(R.string.ai_history_entry)
                 .onClick(v -> listener.onHistory());
-        header.addView(history, AiHeaderActionButton.createLinearLayoutParams(theme));
+        header.addView(history, history.createLinearLayoutParams());
 
-        TextView title = theme.text(AiTheme.TEXT_HEADLINE, theme.text1, AiTheme.Weight.MEDIUM);
+        LinearLayout titleCol = new LinearLayout(activity);
+        titleCol.setOrientation(VERTICAL);
+        titleCol.setGravity(Gravity.CENTER_VERTICAL);
+        LayoutParams titleColParams = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        titleColParams.setMarginStart(theme.dp(AiTheme.SPACE_M));
+        titleColParams.setMarginEnd(theme.dp(AiTheme.SPACE_S));
+
+        TextView title = theme.text(AiTheme.TEXT_TITLE, theme.text1, AiTheme.Weight.MEDIUM);
         title.setText(R.string.device_entry_ai_chat);
-        LayoutParams titleParams = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        titleParams.setMarginStart(theme.dp(AiTheme.SPACE_M));
-        header.addView(title, titleParams);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        titleCol.addView(title, new LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        AiHeaderActionButton call = new AiHeaderActionButton(activity, theme, AiHeaderActionButton.Style.BRAND)
+        modelPill = theme.text(AppTokens.TEXT_MICRO, theme.text3, AiTheme.Weight.MEDIUM);
+        modelPill.setSingleLine(true);
+        modelPill.setEllipsize(TextUtils.TruncateAt.END);
+        modelPill.setVisibility(GONE);
+        LayoutParams pillParams = new LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pillParams.topMargin = theme.dp(2f);
+        titleCol.addView(modelPill, pillParams);
+        header.addView(titleCol, titleColParams);
+
+        callButton = new AppHeaderButton(activity, theme.base, AppHeaderButton.Style.BRAND)
                 .icon(R.drawable.ic_ai_call_entry)
                 .contentDesc(R.string.ai_call_entry)
                 .onClick(v -> listener.onCall());
-        LinearLayout.LayoutParams callParams = AiHeaderActionButton.createLinearLayoutParams(theme);
+        LayoutParams callParams = callButton.createLinearLayoutParams();
         callParams.setMarginEnd(theme.dp(AiTheme.SPACE_S));
-        header.addView(call, callParams);
+        header.addView(callButton, callParams);
 
-        AiHeaderActionButton more = new AiHeaderActionButton(activity, theme, AiHeaderActionButton.Style.NEUTRAL)
+        AppHeaderButton more = new AppHeaderButton(activity, theme.base, AppHeaderButton.Style.NEUTRAL)
                 .icon(R.drawable.ic_ai_more)
                 .contentDesc(R.string.ai_more_entry)
                 .onClick(v -> listener.onMore());
-        header.addView(more, AiHeaderActionButton.createLinearLayoutParams(theme));
+        header.addView(more, more.createLinearLayoutParams());
         moreAnchor = more;
         addView(header, new LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -85,6 +111,27 @@ final class AiChatHeaderView extends LinearLayout {
     @NonNull
     View moreAnchor() {
         return moreAnchor;
+    }
+
+    void setCallVisible(boolean visible) {
+        int target = visible ? VISIBLE : GONE;
+        if (callButton.getVisibility() != target) {
+            callButton.setVisibility(target);
+        }
+    }
+
+    void setModelLabel(@Nullable String label) {
+        boolean visible = label != null && !label.isBlank();
+        if (visible) {
+            if (!label.contentEquals(modelPill.getText())) {
+                modelPill.setText(label);
+            }
+            if (modelPill.getVisibility() != VISIBLE) {
+                modelPill.setVisibility(VISIBLE);
+            }
+        } else if (modelPill.getVisibility() != GONE) {
+            modelPill.setVisibility(GONE);
+        }
     }
 
     void setRuleVisible(boolean visible) {

@@ -1,7 +1,6 @@
 package com.ggec.iot.ui.ai.settings.voice;
 
 import android.content.Context;
-import android.graphics.Typeface;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -14,20 +13,22 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
+import androidx.core.graphics.ColorUtils;
 
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.common.AiFormat;
 import com.ggec.iot.ui.ai.settings.AiSettingsUiState;
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.AppLayouts;
+import com.ggec.iot.ui.design.AppTokens;
 import com.yohu.youi.api.controls.YoSelect;
 
 /**
- * 语音设置的概览卡：一张卡里回答"用哪家、能不能用、连到哪、哪个模型"。
- *
- * <p>原来"服务商"是卡片外单独的一块瓦片区，与概览重复、又占一屏。现在服务商收进本卡：
- * 顶部是服务商名 + 下拉箭头（点击展开菜单切换），下面用一条整宽水平线分出事实网格，
- * 地址 / Key / 实时模型三列之间用竖线分隔，信息一眼扫完。</p>
+ * 语音引擎旗舰概览卡：
+ * 顶部服务商极光徽标 + 下拉选择器 + 状态胶囊；
+ * 下方由 2 张独立圆角交互瓦片（接口地址 / API Key）与 1 条当前实时模型信息条组成，
+ * 替代旧版 1px 十字横竖线表格布局。
  */
 final class VoiceHeroCard {
 
@@ -37,11 +38,10 @@ final class VoiceHeroCard {
         void onEditKey();
     }
 
-    private static final float ORB = 52f;
+    private static final float ORB_SIZE = 48f;
 
     private final Context context;
     private final AiTheme theme;
-    private final Listener listener;
     private final LinearLayout card;
     private final ImageView orbIcon;
     private final YoSelect providerSelect;
@@ -57,29 +57,30 @@ final class VoiceHeroCard {
                   @NonNull YoComponents components, @NonNull Listener listener) {
         this.context = context;
         this.theme = theme;
-        this.listener = listener;
+
         card = new LinearLayout(context);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(theme.dp(18f), theme.dp(18f), theme.dp(18f), theme.dp(16f));
-        card.setBackground(theme.gradientStroke(theme.brandSoft, theme.card,
-                AiTheme.RADIUS_SHEET, theme.cardStroke, 1));
+        card.setPadding(theme.dp(18f), theme.dp(18f), theme.dp(18f), theme.dp(18f));
+        int topTint = ColorUtils.blendARGB(theme.cardElevated, theme.aiGlowMid, theme.dark ? 0.14f : 0.06f);
+        card.setBackground(theme.gradientStroke(topTint, theme.cardElevated,
+                AppTokens.RADIUS_LG, theme.cardStroke, 1f));
+        card.setElevation(theme.dp(2f));
         card.setClipToOutline(true);
 
+        // 1. 顶部：极光服务商徽标 + 服务商下拉 + 状态胶囊
         LinearLayout top = new LinearLayout(context);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        card.addView(top, VoiceCard.matchWrap());
+        card.addView(top, AppLayouts.matchWrap());
 
         FrameLayout orb = new FrameLayout(context);
-        orb.setBackground(theme.circle(theme.brand));
+        orb.setBackground(theme.gradient(theme.brand, theme.aiGlowMid, ORB_SIZE / 2f));
         orbIcon = theme.icon(R.drawable.ic_ai_call_entry, theme.onBrand);
         FrameLayout.LayoutParams iconParams = new FrameLayout.LayoutParams(
-                theme.dp(26f), theme.dp(26f));
-        iconParams.gravity = Gravity.CENTER;
+                theme.dp(24f), theme.dp(24f), Gravity.CENTER);
         orb.addView(orbIcon, iconParams);
-        top.addView(orb, new LinearLayout.LayoutParams(theme.dp(ORB), theme.dp(ORB)));
+        top.addView(orb, new LinearLayout.LayoutParams(theme.dp(ORB_SIZE), theme.dp(ORB_SIZE)));
 
-        // 图标固定在最左；中间直接用 YoUI 的 YoSelect 下拉按钮；右侧是状态。
         providerSelect = YoSelect.create(context)
                 .setControlSize(YoSelect.ControlSize.SMALL)
                 .setArrowPosition(YoSelect.ArrowPosition.END)
@@ -92,50 +93,53 @@ final class VoiceHeroCard {
                 })
                 .build();
         components.own(providerSelect::destroy);
-        LinearLayout.LayoutParams selectParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        selectParams.setMarginStart(theme.dp(14f));
+        LinearLayout.LayoutParams selectParams = AppLayouts.wrapWrap();
+        selectParams.setMarginStart(theme.dp(12f));
         top.addView(providerSelect.getView(), selectParams);
 
-        View spacer = new View(context);
-        top.addView(spacer, new LinearLayout.LayoutParams(
-                0, 1, 1f));
+        top.addView(new View(context), new LinearLayout.LayoutParams(0, 1, 1f));
 
-        status = theme.text(AiTheme.TEXT_CAPTION, theme.brand, AiTheme.Weight.MEDIUM);
+        status = theme.text(AppTokens.TEXT_MICRO, theme.brand, AiTheme.Weight.MEDIUM);
         status.setGravity(Gravity.CENTER);
-        status.setPadding(theme.dp(AiTheme.SPACE_M), theme.dp(AiTheme.SPACE_XS),
-                theme.dp(AiTheme.SPACE_M), theme.dp(AiTheme.SPACE_XS));
-        top.addView(status, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        status.setPadding(theme.dp(10f), theme.dp(5f), theme.dp(10f), theme.dp(5f));
+        top.addView(status, AppLayouts.wrapWrap());
 
-        LinearLayout.LayoutParams lineParams = VoiceCard.matchWrap();
-        lineParams.topMargin = theme.dp(14f);
-        lineParams.bottomMargin = theme.dp(10f);
-        card.addView(VoiceCard.horizontalLine(context, theme), lineParams);
+        // 2. 中部双瓦片行：接口地址 + API Key（独立圆角交互表面）
+        LinearLayout tileRow = new LinearLayout(context);
+        tileRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams tileRowLp = AppLayouts.matchWrap();
+        tileRowLp.topMargin = theme.dp(AppTokens.SPACE_16);
+        card.addView(tileRow, tileRowLp);
 
-        LinearLayout facts = new LinearLayout(context);
-        facts.setOrientation(LinearLayout.VERTICAL);
-        card.addView(facts, VoiceCard.matchWrap());
+        addressValue = addSurfaceTile(tileRow, R.string.ai_settings_voice_url, 1.45f,
+                listener::onEditUrl, true);
+        View tileGap = new View(context);
+        tileRow.addView(tileGap, new LinearLayout.LayoutParams(theme.dp(AppTokens.SPACE_10), 1));
+        keyValue = addSurfaceTile(tileRow, R.string.ai_settings_voice_key, 1f,
+                listener::onEditKey, true);
 
-        LinearLayout firstRow = new LinearLayout(context);
-        firstRow.setOrientation(LinearLayout.HORIZONTAL);
-        firstRow.setGravity(Gravity.TOP);
-        facts.addView(firstRow, VoiceCard.matchWrap());
+        // 3. 底部当前实时模型信息条
+        LinearLayout modelRow = new LinearLayout(context);
+        modelRow.setOrientation(LinearLayout.HORIZONTAL);
+        modelRow.setGravity(Gravity.CENTER_VERTICAL);
+        modelRow.setPadding(theme.dp(12f), theme.dp(10f), theme.dp(12f), theme.dp(10f));
+        modelRow.setBackground(theme.rounded(theme.base.surfaceTile, AppTokens.RADIUS_SM));
+        LinearLayout.LayoutParams modelRowLp = AppLayouts.matchWrap();
+        modelRowLp.topMargin = theme.dp(AppTokens.SPACE_10);
+        card.addView(modelRow, modelRowLp);
 
-        addressValue = addFact(firstRow, R.string.ai_settings_voice_url, 1.7f, () -> listener.onEditUrl());
-        firstRow.addView(verticalSpacer());
-        keyValue = addFact(firstRow, R.string.ai_settings_voice_key, 1f, () -> listener.onEditKey());
+        TextView modelLabel = theme.text(AppTokens.TEXT_CAPTION, theme.text3, AiTheme.Weight.MEDIUM);
+        modelLabel.setText(R.string.ai_settings_voice_realtime_model);
+        modelRow.addView(modelLabel, AppLayouts.wrapWrap());
 
-        LinearLayout.LayoutParams rowLine = VoiceCard.matchWrap();
-        rowLine.topMargin = theme.dp(8f);
-        rowLine.bottomMargin = theme.dp(6f);
-        facts.addView(VoiceCard.horizontalLine(context, theme), rowLine);
-
-        LinearLayout secondRow = new LinearLayout(context);
-        secondRow.setOrientation(LinearLayout.HORIZONTAL);
-        secondRow.setGravity(Gravity.TOP);
-        facts.addView(secondRow, VoiceCard.matchWrap());
-        modelValue = addFact(secondRow, R.string.ai_settings_voice_realtime_model, 1f, null);
+        modelValue = theme.text(AppTokens.TEXT_CAPTION, theme.text1, AiTheme.Weight.MEDIUM);
+        modelValue.setGravity(Gravity.END);
+        modelValue.setSingleLine(true);
+        modelValue.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams modelValLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        modelValLp.setMarginStart(theme.dp(AppTokens.SPACE_12));
+        modelRow.addView(modelValue, modelValLp);
     }
 
     @NonNull
@@ -166,7 +170,7 @@ final class VoiceHeroCard {
         keyValue.setText(voice.configured()
                 ? R.string.ai_settings_voice_key_set
                 : R.string.ai_settings_voice_key_empty);
-        keyValue.setTextColor(voice.configured() ? theme.text1 : theme.warning);
+        keyValue.setTextColor(voice.configured() ? theme.confirm : theme.warning);
         modelValue.setText(voice.realtimeModelId().isEmpty()
                 ? context.getString(R.string.ai_settings_voice_models_empty)
                 : voice.realtimeModelId());
@@ -174,51 +178,52 @@ final class VoiceHeroCard {
 
         if (voice.configured()) {
             status.setText(R.string.ai_settings_voice_status_ready);
-            status.setTextColor(theme.brand);
-            status.setBackground(theme.rounded(theme.brandSoft, 10f));
+            status.setTextColor(theme.confirm);
+            status.setBackground(theme.rounded(theme.confirmSoft, AppTokens.RADIUS_PILL));
         } else {
             status.setText(R.string.ai_settings_voice_status_key_missing);
             status.setTextColor(theme.warning);
-            status.setBackground(theme.rounded(theme.warningSoft, 10f));
+            status.setBackground(theme.rounded(theme.warningSoft, AppTokens.RADIUS_PILL));
         }
     }
 
     @NonNull
-    private TextView addFact(@NonNull LinearLayout parent, @StringRes int labelRes,
-                             float weight, @Nullable Runnable onClick) {
-        LinearLayout column = new LinearLayout(context);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(theme.dp(AiTheme.SPACE_S), theme.dp(2f),
-                theme.dp(AiTheme.SPACE_S), theme.dp(2f));
+    private TextView addSurfaceTile(@NonNull LinearLayout parent, @StringRes int labelRes,
+                                    float weight, @Nullable Runnable onClick, boolean editable) {
+        LinearLayout tile = new LinearLayout(context);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setPadding(theme.dp(12f), theme.dp(10f), theme.dp(12f), theme.dp(10f));
         if (onClick != null) {
-            column.setBackground(theme.pressable(AiTheme.RADIUS_ROW));
-            column.setOnClickListener(view -> onClick.run());
+            tile.setBackground(theme.pressable(
+                    theme.roundedStroke(theme.base.surfaceTile, AppTokens.RADIUS_SM, theme.cardStroke, 1f),
+                    AppTokens.RADIUS_SM));
+            tile.setOnClickListener(v -> onClick.run());
+        } else {
+            tile.setBackground(theme.rounded(theme.base.surfaceTile, AppTokens.RADIUS_SM));
         }
 
-        TextView label = theme.text(11f, theme.text3);
+        LinearLayout header = new LinearLayout(context);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView label = theme.text(AppTokens.TEXT_MICRO, theme.text3, AiTheme.Weight.MEDIUM);
         label.setText(labelRes);
-        column.addView(label, VoiceCard.matchWrap());
+        header.addView(label, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (editable) {
+            ImageView editIcon = theme.icon(R.drawable.ic_ai_edit, theme.text3);
+            header.addView(editIcon, new LinearLayout.LayoutParams(theme.dp(12f), theme.dp(12f)));
+        }
+        tile.addView(header, AppLayouts.matchWrap());
 
-        TextView value = theme.text(AiTheme.TEXT_CAPTION, theme.text1, AiTheme.Weight.MEDIUM);
-        value.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
-        value.setMaxLines(2);
+        TextView value = theme.text(AppTokens.TEXT_SUBHEAD, theme.text1, AiTheme.Weight.MEDIUM);
+        value.setSingleLine(true);
         value.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams valueParams = VoiceCard.matchWrap();
-        valueParams.topMargin = theme.dp(3f);
-        column.addView(value, valueParams);
+        LinearLayout.LayoutParams valueParams = AppLayouts.matchWrap();
+        valueParams.topMargin = theme.dp(5f);
+        tile.addView(value, valueParams);
 
-        parent.addView(column, new LinearLayout.LayoutParams(
+        parent.addView(tile, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, weight));
         return value;
-    }
-
-    @NonNull
-    private View verticalSpacer() {
-        View line = VoiceCard.verticalLine(context, theme);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                Math.max(1, theme.dp(1)), theme.dp(44f));
-        params.topMargin = theme.dp(2f);
-        line.setLayoutParams(params);
-        return line;
     }
 }

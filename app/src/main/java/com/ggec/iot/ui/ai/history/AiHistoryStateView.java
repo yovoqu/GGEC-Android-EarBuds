@@ -4,9 +4,10 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import androidx.annotation.ColorInt;
+import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.StringRes;
 import androidx.appcompat.app.AppCompatActivity;
@@ -15,8 +16,7 @@ import androidx.core.widget.NestedScrollView;
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.common.YoComponents;
-import com.yohu.youi.api.controls.YoButton;
-
+import com.ggec.iot.ui.design.AppAmbientEmptyView;
 
 /** 历史面板的互斥四态：加载、内容、空、失败。 */
 final class AiHistoryStateView {
@@ -31,19 +31,17 @@ final class AiHistoryStateView {
 
     private final AppCompatActivity activity;
     private final AiTheme theme;
-    private final Listener listener;
     private final FrameLayout view;
     private final NestedScrollView scroll;
     private final AiHistoryListContent list;
     private final TextView loading;
-    private final LinearLayout empty;
-    private final LinearLayout failed;
+    private final AppAmbientEmptyView empty;
+    private final AppAmbientEmptyView failed;
 
     AiHistoryStateView(@NonNull AppCompatActivity activity, @NonNull AiTheme theme,
                        @NonNull YoComponents components, @NonNull Listener listener) {
         this.activity = activity;
         this.theme = theme;
-        this.listener = listener;
         view = new FrameLayout(activity);
 
         scroll = new NestedScrollView(activity);
@@ -77,17 +75,19 @@ final class AiHistoryStateView {
         loading = theme.text(AiTheme.TEXT_SUBHEAD, theme.text3);
         loading.setText(R.string.ai_history_loading);
         loading.setGravity(Gravity.CENTER);
-        view.addView(loading, centered());
+        view.addView(loading, centeredWrap());
         loading.setVisibility(View.GONE);
 
-        empty = state(R.string.ai_history_empty_title, R.string.ai_history_empty_action,
-                ignored -> listener.onStartNew(), components);
-        view.addView(empty, centered());
+        empty = ambientState(R.drawable.ic_ai_chat, theme.brand, theme.aiGlowMid,
+                R.string.ai_history_empty_title, R.string.ai_history_empty_action,
+                ignored -> listener.onStartNew());
+        view.addView(empty, centeredMatchWidth());
         empty.setVisibility(View.GONE);
 
-        failed = state(R.string.ai_history_load_failed_title, R.string.ai_history_load_failed_action,
-                ignored -> listener.onRetry(), components);
-        view.addView(failed, centered());
+        failed = ambientState(R.drawable.ic_ai_warning, theme.alert, theme.alert,
+                R.string.ai_history_load_failed_title, R.string.ai_history_load_failed_action,
+                ignored -> listener.onRetry());
+        view.addView(failed, centeredMatchWidth());
         failed.setVisibility(View.GONE);
     }
 
@@ -100,7 +100,14 @@ final class AiHistoryStateView {
         loading.setVisibility(state.loading() ? View.VISIBLE : View.GONE);
         scroll.setVisibility(state.content() ? View.VISIBLE : View.GONE);
         empty.setVisibility(state.empty() ? View.VISIBLE : View.GONE);
-        failed.setVisibility(state.failed() && !state.content() ? View.VISIBLE : View.GONE);
+        if (state.empty()) {
+            empty.playEntranceOnce();
+        }
+        boolean showFailed = state.failed() && !state.content();
+        failed.setVisibility(showFailed ? View.VISIBLE : View.GONE);
+        if (showFailed) {
+            failed.playEntranceOnce();
+        }
         if (state.content()) {
             list.render(state.items());
         }
@@ -111,38 +118,31 @@ final class AiHistoryStateView {
     }
 
     @NonNull
-    private LinearLayout state(@StringRes int message, @StringRes int action,
-                               @NonNull View.OnClickListener onClick,
-                               @NonNull YoComponents components) {
-        LinearLayout block = new LinearLayout(activity);
-        block.setOrientation(LinearLayout.VERTICAL);
-        block.setGravity(Gravity.CENTER_HORIZONTAL);
-        block.setPadding(theme.dp(AiTheme.SPACE_XL), 0, theme.dp(AiTheme.SPACE_XL), 0);
-
-        TextView hint = theme.text(AiTheme.TEXT_BODY, theme.text2);
-        hint.setText(message);
-        hint.setGravity(Gravity.CENTER);
-        block.addView(hint, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        YoButton button = YoButton.create(activity)
-                .setText(activity.getString(action))
-                .setStyle(YoButton.Style.TEXT)
-                .setSize(YoButton.Size.SMALL)
-                .setOnClickListener(onClick)
-                .build();
-        components.own(button::destroy);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        params.topMargin = theme.dp(AiTheme.SPACE_S);
-        block.addView(button.getView(), params);
-        return block;
+    private AppAmbientEmptyView ambientState(@DrawableRes int iconRes, @ColorInt int tint,
+                                             @ColorInt int glow, @StringRes int titleRes,
+                                             @StringRes int actionRes,
+                                             @NonNull View.OnClickListener onClick) {
+        AppAmbientEmptyView state = new AppAmbientEmptyView(activity, theme.base);
+        int padH = theme.dp(AiTheme.PAGE_INSET);
+        state.setPadding(padH, 0, padH, 0);
+        state.setEmblem(iconRes, tint, glow);
+        state.setTitle(titleRes);
+        state.setAction(actionRes, onClick);
+        state.setFootnote(0);
+        return state;
     }
 
     @NonNull
-    private static FrameLayout.LayoutParams centered() {
+    private static FrameLayout.LayoutParams centeredWrap() {
         return new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER);
+    }
+
+    @NonNull
+    private static FrameLayout.LayoutParams centeredMatchWidth() {
+        return new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER);
     }
 

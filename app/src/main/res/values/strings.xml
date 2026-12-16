@@ -25,6 +25,9 @@
     <!-- 对话页：空状态 -->
     <string name="ai_welcome_title">耳机有什么问题？</string>
     <string name="ai_welcome_subtitle_voice">直接问，或者点右上角通话说给它听。</string>
+    <string name="ai_starter_prompt_1">帮我调一套适合通勤听人声的 EQ 参数</string>
+    <string name="ai_starter_prompt_2">双设备同时连接手机和电脑怎么切换更顺畅？</string>
+    <string name="ai_starter_prompt_3">降噪模式和通透模式分别适合什么场景？</string>
     <string name="ai_setup_title">还没接入 AI 平台</string>
     <string name="ai_setup_message">接入平台、选好模型之后，这里就能对话。</string>
     <string name="ai_pick_model_title">还没有可用的模型</string>

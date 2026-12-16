@@ -1,5 +1,7 @@
 package com.ggec.iot.ui.ai.call;
 
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.drawable.GradientDrawable;
@@ -19,12 +21,10 @@ import androidx.annotation.Nullable;
 import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.voice.VoiceDuplex;
 import com.ggec.iot.ui.ai.AiTheme;
-import com.ggec.iot.ui.ai.widget.AiHeaderActionButton;
+import com.ggec.iot.ui.design.AppHeaderButton;
 
 /**
- * 通话页顶部导航栏 (AiCallHeaderView)：
- * 基于 {@link AiTheme} 语义化调色系统构建，复用指示灯 Drawable 并按字段差异刷新，
- * 避免每秒时长跳变触发重复 Drawable 分配。
+ * 通话页悬浮磨砂顶栏：玻璃态圆形按钮 + 中央状态胶囊（状态灯、阶段、时长、双工切换）。
  */
 public final class AiCallHeaderView extends RelativeLayout {
 
@@ -35,21 +35,20 @@ public final class AiCallHeaderView extends RelativeLayout {
     }
 
     private static final float STATUS_DOT_SIZE = 7f;
-    private static final float DUPLEX_ICON_SIZE = 15f;
+    private static final float DUPLEX_ICON_SIZE = 14f;
     private static final float BUTTON_SIZE_DP = 40f;
 
     private final AiTheme theme;
-
-    private final AiHeaderActionButton closeButton;
-    private final AiHeaderActionButton moreButton;
-
+    private final View statusDot;
     private final GradientDrawable statusDotDrawable;
     private final TextView statusText;
     private final TextView durationText;
-
     private final LinearLayout duplexButton;
     private final ImageView duplexIcon;
     private final TextView duplexText;
+    @Nullable
+    private ObjectAnimator dotPulse;
+    private boolean lastPulseActive;
 
     private int lastTitle;
     private int lastDurationSeconds = -1;
@@ -66,7 +65,7 @@ public final class AiCallHeaderView extends RelativeLayout {
 
         int btnSize = theme.dp(BUTTON_SIZE_DP);
 
-        closeButton = new AiHeaderActionButton(context, theme, AiHeaderActionButton.Style.NEUTRAL)
+        AppHeaderButton closeButton = new AppHeaderButton(context, theme.base, AppHeaderButton.Style.GLASS)
                 .icon(R.drawable.ic_ai_back)
                 .contentDesc(R.string.ai_call_close)
                 .onClick(v -> listener.onClose());
@@ -76,7 +75,7 @@ public final class AiCallHeaderView extends RelativeLayout {
         closeParams.addRule(CENTER_VERTICAL);
         addView(closeButton, closeParams);
 
-        moreButton = new AiHeaderActionButton(context, theme, AiHeaderActionButton.Style.NEUTRAL)
+        AppHeaderButton moreButton = new AppHeaderButton(context, theme.base, AppHeaderButton.Style.GLASS)
                 .icon(R.drawable.ic_ai_more)
                 .contentDesc(R.string.ai_more_entry)
                 .onClick(listener::onMore);
@@ -90,12 +89,10 @@ public final class AiCallHeaderView extends RelativeLayout {
         centerPill.setId(View.generateViewId());
         centerPill.setOrientation(LinearLayout.HORIZONTAL);
         centerPill.setGravity(Gravity.CENTER_VERTICAL);
+        centerPill.setBackground(theme.glassSurface(BUTTON_SIZE_DP / 2f));
+        centerPill.setPadding(theme.dp(14f), 0, theme.dp(10f), 0);
 
-        GradientDrawable pillBg = theme.roundedStroke(theme.card, BUTTON_SIZE_DP / 2f, theme.cardStroke, 1f);
-        centerPill.setBackground(pillBg);
-        centerPill.setPadding(theme.dp(12f), 0, theme.dp(10f), 0);
-
-        View statusDot = new View(context);
+        statusDot = new View(context);
         statusDotDrawable = new GradientDrawable();
         statusDotDrawable.setShape(GradientDrawable.OVAL);
         statusDotDrawable.setColor(theme.brand);
@@ -109,7 +106,7 @@ public final class AiCallHeaderView extends RelativeLayout {
         statusText.setText(R.string.ai_call_phase_idle);
         LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        statusParams.leftMargin = theme.dp(6f);
+        statusParams.leftMargin = theme.dp(7f);
         statusParams.rightMargin = theme.dp(4f);
         centerPill.addView(statusText, statusParams);
 
@@ -120,6 +117,7 @@ public final class AiCallHeaderView extends RelativeLayout {
 
         durationText = theme.text(AiTheme.TEXT_SUBHEAD, theme.text2);
         durationText.setSingleLine(true);
+        durationText.setFontFeatureSettings("tnum");
         durationText.setText("00:00");
         LinearLayout.LayoutParams durParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -127,9 +125,9 @@ public final class AiCallHeaderView extends RelativeLayout {
         centerPill.addView(durationText, durParams);
 
         View divider = new View(context);
-        divider.setBackgroundColor(theme.cardStroke);
+        divider.setBackgroundColor(theme.glassStroke);
         LinearLayout.LayoutParams divParams = new LinearLayout.LayoutParams(
-                theme.dp(1f), theme.dp(16f));
+                Math.max(1, theme.dp(1f)), theme.dp(14f));
         divParams.leftMargin = theme.dp(10f);
         divParams.rightMargin = theme.dp(8f);
         centerPill.addView(divider, divParams);
@@ -151,10 +149,9 @@ public final class AiCallHeaderView extends RelativeLayout {
         duplexIcon = new ImageView(context);
         duplexIcon.setImageResource(R.drawable.ic_ai_swap);
         int iconPx = theme.dp(DUPLEX_ICON_SIZE);
-        LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(iconPx, iconPx);
-        duplexButton.addView(duplexIcon, iconParams);
+        duplexButton.addView(duplexIcon, new LinearLayout.LayoutParams(iconPx, iconPx));
 
-        duplexText = theme.text(AiTheme.TEXT_CAPTION_LARGE, theme.brand, AiTheme.Weight.MEDIUM);
+        duplexText = theme.text(AiTheme.TEXT_CAPTION, theme.brand, AiTheme.Weight.MEDIUM);
         duplexText.setSingleLine(true);
         LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -190,6 +187,11 @@ public final class AiCallHeaderView extends RelativeLayout {
             lastDotColor = dotColor;
             statusDotDrawable.setColor(dotColor);
         }
+        boolean pulseActive = state.live() || state.phase() == AiCallUiState.Phase.CONNECTING;
+        if (pulseActive != lastPulseActive) {
+            lastPulseActive = pulseActive;
+            updateDotPulse(pulseActive);
+        }
 
         VoiceDuplex currentDuplex = state.duplex();
         if (currentDuplex != lastDuplex) {
@@ -203,5 +205,27 @@ public final class AiCallHeaderView extends RelativeLayout {
                     R.string.ai_call_duplex_toggle_desc,
                     getContext().getString(isFull ? R.string.ai_call_duplex_full : R.string.ai_call_duplex_half)));
         }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        updateDotPulse(false);
+        super.onDetachedFromWindow();
+    }
+
+    private void updateDotPulse(boolean active) {
+        if (dotPulse != null) {
+            dotPulse.cancel();
+            dotPulse = null;
+        }
+        if (!active) {
+            statusDot.setAlpha(1f);
+            return;
+        }
+        dotPulse = ObjectAnimator.ofFloat(statusDot, View.ALPHA, 1f, 0.35f);
+        dotPulse.setDuration(900L);
+        dotPulse.setRepeatCount(ValueAnimator.INFINITE);
+        dotPulse.setRepeatMode(ValueAnimator.REVERSE);
+        dotPulse.start();
     }
 }

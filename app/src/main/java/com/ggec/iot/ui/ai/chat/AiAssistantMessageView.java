@@ -42,11 +42,21 @@ final class AiAssistantMessageView extends LinearLayout {
         setPadding(theme.dp(AiTheme.PAGE_INSET), theme.dp(AiTheme.SPACE_M),
                 theme.dp(AiTheme.PAGE_INSET), theme.dp(AiTheme.SPACE_S));
 
-        // 头部：只留一行模型名，字号和系统列表里的说明文字一样，不放头像和图标。
+        // 头部：极光微徽标 + 模型名，一眼区分助手与用户回合
         LinearLayout header = new LinearLayout(theme.context);
         header.setOrientation(HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        name = theme.text(AiTheme.TEXT_CAPTION, theme.text3, AiTheme.Weight.MEDIUM);
+
+        android.widget.ImageView badge = theme.icon(R.drawable.ic_ai_bolt, theme.onBrand);
+        int badgeSize = theme.dp(20f);
+        int badgePad = theme.dp(4f);
+        badge.setPadding(badgePad, badgePad, badgePad, badgePad);
+        badge.setBackground(theme.gradient(theme.aiGlowStart, theme.aiGlowMid, 10f));
+        LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(badgeSize, badgeSize);
+        badgeParams.setMarginEnd(theme.dp(8f));
+        header.addView(badge, badgeParams);
+
+        name = theme.text(AiTheme.TEXT_CAPTION, theme.text2, AiTheme.Weight.MEDIUM);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         header.addView(name, new LinearLayout.LayoutParams(

@@ -47,6 +47,7 @@ public final class AiHistorySheet {
     private final YoComponents components = new YoComponents();
 
     private final View content;
+    private final AiHistoryHeaderView headerView;
     /** 面板头以下、页脚以上的那一块：四态都叠在这里，同一时刻只显示一种。 */
     private final AiHistoryStateView stateView;
     private final AiHistoryDialogs dialogs;
@@ -112,7 +113,8 @@ public final class AiHistorySheet {
         root.addView(clearRow, clearParams);
         clearRow.setVisibility(View.GONE);
 
-        root.addView(new AiHistoryHeaderView(activity, theme, this::startNewChat, this::dismiss).view(),
+        headerView = new AiHistoryHeaderView(activity, theme, this::startNewChat, this::dismiss);
+        root.addView(headerView.view(),
                 new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         theme.dp(AiTheme.HEADER_HEIGHT), Gravity.TOP));
@@ -187,6 +189,7 @@ public final class AiHistorySheet {
         if (state == null) {
             state = AiHistoryUiState.initial();
         }
+        headerView.setNewChatVisible(!state.empty());
         clearRow.setVisibility(state.content() ? View.VISIBLE : View.GONE);
         stateView.bind(state);
     }

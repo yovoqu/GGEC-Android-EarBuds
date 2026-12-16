@@ -32,7 +32,7 @@ final class MarkdownCodeBlockView extends LinearLayout {
         this.theme = theme;
         this.callbacks = callbacks;
         setOrientation(VERTICAL);
-        setBackground(theme.rounded(theme.code, 12));
+        setBackground(theme.roundedStroke(theme.code, 14f, theme.cardStroke, 1f));
         setClipToOutline(true);
         setOutlineProvider(ViewOutlineProvider.BACKGROUND);
 
@@ -61,7 +61,12 @@ final class MarkdownCodeBlockView extends LinearLayout {
         header.addView(copy, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, theme.dp(34)));
         addView(header, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, theme.dp(34)));
+                ViewGroup.LayoutParams.MATCH_PARENT, theme.dp(36)));
+
+        android.view.View divider = new android.view.View(theme.context);
+        divider.setBackgroundColor(theme.cardStroke);
+        addView(divider, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, theme.dp(1f))));
 
         HorizontalScrollView scroller = new HorizontalScrollView(theme.context);
         scroller.setHorizontalScrollBarEnabled(false);
@@ -77,11 +82,15 @@ final class MarkdownCodeBlockView extends LinearLayout {
 
         restoreCopy = () -> {
             copyIcon.setImageResource(R.drawable.ic_ai_copy);
+            copyIcon.setColorFilter(theme.text2, android.graphics.PorterDuff.Mode.SRC_IN);
+            copyLabel.setTextColor(theme.text2);
             copyLabel.setText(R.string.ai_copy);
         };
         copy.setOnClickListener(view -> {
             callbacks.onCopyCode(current);
             copyIcon.setImageResource(R.drawable.ic_ai_check);
+            copyIcon.setColorFilter(theme.confirm, android.graphics.PorterDuff.Mode.SRC_IN);
+            copyLabel.setTextColor(theme.confirm);
             copyLabel.setText(R.string.ai_copied);
             removeCallbacks(restoreCopy);
             postDelayed(restoreCopy, 1500);

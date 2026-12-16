@@ -2,12 +2,15 @@ package com.ggec.iot.ui.ai.call;
 
 import android.content.Context;
 import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.constraintlayout.widget.ConstraintLayout;
+import androidx.core.graphics.ColorUtils;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -18,19 +21,8 @@ import com.ggec.iot.ui.common.YoComponents;
 import com.yohu.youi.api.navigation.YoMenu;
 
 /**
- * 通话页全景布局容器 (AiCallScreen)：
- * 全面基于 {@link ConstraintLayout} 刚性约束拓扑与 {@link AiTheme} 语义化设计构建。
- *
- * <p>布局架构与空间互斥原则：
- * <ul>
- *   <li><b>顶栏避让</b>：精准避让系统状态栏与摄像头挖孔刘海屏（Cutout），首帧即对齐；</li>
- *   <li><b>控制舱底座</b>：底部悬浮于全面屏导航栏安全区上方，严密响应 WindowInsets；</li>
- *   <li><b>流式字幕防重叠刚性壁垒</b>：字幕卡片底部通过 `bottomToTopOf = ai_call_controls`
- *       锚定于控制舱顶部，并保持 16dp 刚性安全间隙，彻底杜绝物理重叠；</li>
- *   <li><b>弹性中央流体舞台</b>：流体球在顶栏与字幕（或控制舱）之间维持黄金比例偏心（bias=0.45），
- *       无字幕时舒展居中，有字幕时自然承托于上方，空间动态自适应。</li>
- * </ul>
- * </p>
+ * 通话页全景沉浸光场容器 (AiCallScreen)：
+ * 深空黑曜石背景 + 随声场相位呼吸的径向极光环境光 + 256dp 流体光球 + 歌词式半透明流式字幕 + 底部悬浮磨砂控制胶囊。
  */
 public final class AiCallScreen {
 
@@ -58,19 +50,24 @@ public final class AiCallScreen {
     private static final int MENU_OUTPUT_MUTED = 14;
     private static final int MENU_MORE_SETTINGS = 21;
     private static final int MENU_MORE_SUBTITLES = 22;
-    private static final float VISUALIZER_SIZE = 210f;
+    private static final float VISUALIZER_SIZE = 256f;
+    private static final float AMBIENT_GLOW_SIZE = 380f;
 
     private final AiTheme theme;
     private final Listener listener;
     private final YoComponents components = new YoComponents();
     private final ConstraintLayout root;
+    private final View ambientBackdrop;
     private final AiCallHeaderView headerView;
     private final AiFluidVisualizerView visualizerView;
+    private final TextView hintView;
     private final AiCallSubtitleView subtitleView;
     private final AiCallErrorView errorView;
     private final AiCallControlsView controlsView;
     @Nullable
     private AiCallUiState latestState;
+    @Nullable
+    private AiCallUiState.Phase renderedAmbientPhase;
 
     public AiCallScreen(@NonNull AiTheme theme, @NonNull Listener listener) {
         this.theme = theme;
@@ -81,12 +78,24 @@ public final class AiCallScreen {
         root.setClipChildren(false);
         root.setClipToPadding(false);
 
-        // 自适应深浅色背景：深色采用黑曜石夜空渐变，浅色采用清爽纯白雪夜渐变
         GradientDrawable pageBg = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM, theme.callPageStops());
         root.setBackground(pageBg);
 
-        // 1. 顶部导航栏 (ai_call_header)
+        // 0. 弥散环境极光底衬（随相位柔光变色，让深空舞台具备空间纵深）
+        ambientBackdrop = new View(context);
+        ambientBackdrop.setId(View.generateViewId());
+        ambientBackdrop.setAlpha(0.75f);
+        int ambientPx = theme.dp(AMBIENT_GLOW_SIZE);
+        ConstraintLayout.LayoutParams ambientParams = new ConstraintLayout.LayoutParams(ambientPx, ambientPx);
+        ambientParams.topToTop = ConstraintLayout.LayoutParams.PARENT_ID;
+        ambientParams.bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID;
+        ambientParams.startToStart = ConstraintLayout.LayoutParams.PARENT_ID;
+        ambientParams.endToEnd = ConstraintLayout.LayoutParams.PARENT_ID;
+        ambientParams.verticalBias = 0.32f;
+        root.addView(ambientBackdrop, ambientParams);
+
+        // 1. 顶部悬浮玻璃导航栏
         headerView = new AiCallHeaderView(context, theme, new AiCallHeaderView.Listener() {
             @Override
             public void onClose() {
@@ -109,11 +118,10 @@ public final class AiCallScreen {
         headerParams.topToTop = ConstraintLayout.LayoutParams.PARENT_ID;
         headerParams.startToStart = ConstraintLayout.LayoutParams.PARENT_ID;
         headerParams.endToEnd = ConstraintLayout.LayoutParams.PARENT_ID;
-        // 首帧只放基础间距；状态栏/刘海高度等 insets 派发后由监听器补齐。
         headerParams.topMargin = theme.dp(AiTheme.SPACE_S);
         root.addView(headerView, headerParams);
 
-        // 2. 底部黄金三键悬浮控制舱 (ai_call_controls)
+        // 2. 底部悬浮玻璃胶囊控制舱
         controlsView = new AiCallControlsView(context, theme, new AiCallControlsView.Listener() {
             @Override
             public void onMicMenuRequested(@NonNull View anchor) {
@@ -141,10 +149,12 @@ public final class AiCallScreen {
         controlsParams.bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID;
         controlsParams.startToStart = ConstraintLayout.LayoutParams.PARENT_ID;
         controlsParams.endToEnd = ConstraintLayout.LayoutParams.PARENT_ID;
+        controlsParams.leftMargin = theme.dp(AiTheme.PAGE_INSET);
+        controlsParams.rightMargin = theme.dp(AiTheme.PAGE_INSET);
+        controlsParams.bottomMargin = theme.dp(AiTheme.SPACE_L);
         root.addView(controlsView, controlsParams);
 
-        // 3. 悬浮流式字幕卡片 (ai_call_subtitle)
-        // 关键约束：bottomToTop 锚定 controlsView 顶部，刚性设立 16dp 间隙，永不重叠
+        // 3. 悬浮歌词式流式字幕区
         subtitleView = new AiCallSubtitleView(context, theme);
         subtitleView.setId(View.generateViewId());
         ConstraintLayout.LayoutParams subParams = new ConstraintLayout.LayoutParams(
@@ -155,11 +165,10 @@ public final class AiCallScreen {
         subParams.endToEnd = ConstraintLayout.LayoutParams.PARENT_ID;
         subParams.leftMargin = theme.dp(AiTheme.PAGE_INSET);
         subParams.rightMargin = theme.dp(AiTheme.PAGE_INSET);
-        subParams.bottomMargin = theme.dp(16f);
+        subParams.bottomMargin = theme.dp(AiTheme.SPACE_L);
         root.addView(subtitleView, subParams);
 
-        // 4. 中央全息流体声场引擎 (ai_call_visualizer)
-        // 垂直弹簧链：位于 header 与 subtitle 之间，偏心比 0.45 黄金视觉中心
+        // 4. 中央全息流体声场光球
         visualizerView = new AiFluidVisualizerView(context, theme);
         visualizerView.setId(View.generateViewId());
         visualizerView.setOnBargeInListener(listener::onInterrupt);
@@ -169,12 +178,30 @@ public final class AiCallScreen {
         orbParams.bottomToTop = subtitleView.getId();
         orbParams.startToStart = ConstraintLayout.LayoutParams.PARENT_ID;
         orbParams.endToEnd = ConstraintLayout.LayoutParams.PARENT_ID;
-        orbParams.verticalBias = 0.40f;
-        orbParams.topMargin = theme.dp(8f);
-        orbParams.bottomMargin = theme.dp(8f);
+        orbParams.verticalBias = 0.42f;
+        orbParams.topMargin = theme.dp(AiTheme.SPACE_S);
+        orbParams.bottomMargin = theme.dp(AiTheme.SPACE_S);
         root.addView(visualizerView, orbParams);
 
-        // 5. 异常中断恢复卡片 (ai_call_error)
+        // 4b. 轻柔交互提示（说话时提示轻触光晕打断）
+        hintView = theme.text(AiTheme.TEXT_CAPTION, theme.text3, AiTheme.Weight.MEDIUM);
+        hintView.setId(View.generateViewId());
+        hintView.setText(R.string.ai_call_interrupt_hint);
+        hintView.setGravity(Gravity.CENTER);
+        hintView.setPadding(theme.dp(12f), theme.dp(5f), theme.dp(12f), theme.dp(5f));
+        hintView.setBackground(theme.roundedStroke(
+                ColorUtils.setAlphaComponent(theme.card, 0x88), 999f, theme.glassStroke, 1f));
+        hintView.setAlpha(0f);
+        hintView.setVisibility(View.INVISIBLE);
+        ConstraintLayout.LayoutParams hintParams = new ConstraintLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintParams.topToBottom = visualizerView.getId();
+        hintParams.startToStart = ConstraintLayout.LayoutParams.PARENT_ID;
+        hintParams.endToEnd = ConstraintLayout.LayoutParams.PARENT_ID;
+        hintParams.topMargin = theme.dp(AiTheme.SPACE_XS);
+        root.addView(hintView, hintParams);
+
+        // 5. 异常中断恢复卡片
         errorView = new AiCallErrorView(context, theme, listener::onAction);
         errorView.setId(View.generateViewId());
         ConstraintLayout.LayoutParams errParams = new ConstraintLayout.LayoutParams(
@@ -183,24 +210,28 @@ public final class AiCallScreen {
         errParams.bottomToTop = controlsView.getId();
         errParams.startToStart = ConstraintLayout.LayoutParams.PARENT_ID;
         errParams.endToEnd = ConstraintLayout.LayoutParams.PARENT_ID;
-        errParams.leftMargin = theme.dp(AiTheme.PAGE_INSET * 1.5f);
-        errParams.rightMargin = theme.dp(AiTheme.PAGE_INSET * 1.5f);
+        errParams.leftMargin = theme.dp(AiTheme.PAGE_INSET * 1.2f);
+        errParams.rightMargin = theme.dp(AiTheme.PAGE_INSET * 1.2f);
         root.addView(errorView, errParams);
 
-        // 严谨适配全面屏 Edge-to-Edge WindowInsets（状态栏、刘海屏、导航条）
+        applyAmbientBackdrop(AiCallUiState.Phase.IDLE);
+
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
             Insets statusInsets = insets.getInsets(
                     WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.displayCutout());
             Insets navInsets = insets.getInsets(WindowInsetsCompat.Type.navigationBars());
 
-            int top = statusInsets.top;
             ConstraintLayout.LayoutParams hp = (ConstraintLayout.LayoutParams) headerView.getLayoutParams();
             if (hp != null) {
-                hp.topMargin = top + theme.dp(AiTheme.SPACE_S);
+                hp.topMargin = statusInsets.top + theme.dp(AiTheme.SPACE_S);
                 headerView.setLayoutParams(hp);
             }
 
-            controlsView.setBottomInset(navInsets.bottom);
+            ConstraintLayout.LayoutParams cp = (ConstraintLayout.LayoutParams) controlsView.getLayoutParams();
+            if (cp != null) {
+                cp.bottomMargin = Math.max(navInsets.bottom, 0) + theme.dp(AiTheme.SPACE_L);
+                controlsView.setLayoutParams(cp);
+            }
             return insets;
         });
     }
@@ -215,6 +246,7 @@ public final class AiCallScreen {
         headerView.render(state);
         controlsView.render(state);
         errorView.render(state.reason(), state.action());
+        applyAmbientBackdrop(state.phase());
 
         AiFluidVisualizerView.VisualPhase vPhase = switch (state.phase()) {
             case CONNECTING -> AiFluidVisualizerView.VisualPhase.CONNECTING;
@@ -228,11 +260,46 @@ public final class AiCallScreen {
 
         if (state.action() != AiCallUiState.Action.NONE) {
             visualizerView.setVisibility(View.INVISIBLE);
+            hintView.setVisibility(View.INVISIBLE);
             subtitleView.setVisibility(View.GONE);
         } else {
             visualizerView.setVisibility(View.VISIBLE);
             subtitleView.renderItems(state.subtitleItems(), state.captionsVisible());
+            boolean showHint = state.phase() == AiCallUiState.Phase.SPEAKING;
+            updateInterruptHint(showHint);
         }
+    }
+
+    private void updateInterruptHint(boolean show) {
+        if (show) {
+            if (hintView.getVisibility() != View.VISIBLE) {
+                hintView.setVisibility(View.VISIBLE);
+                hintView.setAlpha(0f);
+                hintView.animate().alpha(0.92f).setDuration(AiTheme.DURATION_M).start();
+            }
+        } else if (hintView.getVisibility() == View.VISIBLE) {
+            hintView.animate().alpha(0f).setDuration(AiTheme.DURATION_S)
+                    .withEndAction(() -> hintView.setVisibility(View.INVISIBLE))
+                    .start();
+        }
+    }
+
+    private void applyAmbientBackdrop(@NonNull AiCallUiState.Phase phase) {
+        if (phase == renderedAmbientPhase) {
+            return;
+        }
+        renderedAmbientPhase = phase;
+        int glowColor = switch (phase) {
+            case LISTENING -> theme.callPalette(AiTheme.CallPhase.LISTENING).auraGlow();
+            case SPEAKING -> theme.callPalette(AiTheme.CallPhase.SPEAKING).auraGlow();
+            case THINKING -> theme.callPalette(AiTheme.CallPhase.THINKING).auraGlow();
+            case CONNECTING -> theme.callPalette(AiTheme.CallPhase.CONNECTING).auraGlow();
+            case IDLE, OFFLINE, PERMISSION_DENIED -> theme.base.idleAura;
+        };
+        int alpha = (phase == AiCallUiState.Phase.IDLE || phase == AiCallUiState.Phase.OFFLINE)
+                ? 0x26 : 0x3D;
+        ambientBackdrop.setBackground(theme.radialGlow(
+                ColorUtils.setAlphaComponent(glowColor, alpha), AMBIENT_GLOW_SIZE));
     }
 
     public void destroy() {
@@ -388,5 +455,4 @@ public final class AiCallScreen {
         components.own(menu::destroy);
         menu.show();
     }
-
 }

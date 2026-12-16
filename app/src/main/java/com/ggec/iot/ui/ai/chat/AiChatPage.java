@@ -55,7 +55,7 @@ public final class AiChatPage implements AiMessageActions {
 
         root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(theme.page);
+        root.setBackground(theme.base.gradientVertical(theme.aiAmbientTop, theme.page, 0f));
 
         menus = new AiChatMenus(activity, components, new AiChatMenus.Listener() {
             @Override
@@ -70,17 +70,17 @@ public final class AiChatPage implements AiMessageActions {
 
             @Override
             public void onCopy(@NonNull String text) {
-                onCopy(text);
+                AiChatPage.this.onCopy(text);
             }
 
             @Override
             public void onRegenerate() {
-                onRegenerate();
+                AiChatPage.this.onRegenerate();
             }
 
             @Override
             public void onDelete(@NonNull String messageId) {
-                onDelete(messageId);
+                AiChatPage.this.onDelete(messageId);
             }
         });
         header = new AiChatHeaderView(activity, theme, new AiChatHeaderView.Listener() {
@@ -117,6 +117,11 @@ public final class AiChatPage implements AiMessageActions {
                     @Override
                     public void onScrollChanged(boolean canScrollUp) {
                         header.setRuleVisible(canScrollUp);
+                    }
+
+                    @Override
+                    public void onOpenSettings() {
+                        activity.startActivity(AiSettingsActivity.intent(activity));
                     }
                 });
         root.addView(content, new LinearLayout.LayoutParams(
@@ -197,7 +202,15 @@ public final class AiChatPage implements AiMessageActions {
     }
 
     private void render(@NonNull AiChatUiState state) {
+        boolean setupEmpty = state.welcome() == AiChatUiState.Welcome.NEEDS_PLATFORM
+                || state.welcome() == AiChatUiState.Welcome.NEEDS_MODEL;
+        header.setModelLabel(state.composer().modelChip());
+        header.setCallVisible(!setupEmpty);
         content.render(state);
+        composerBlock.setVisibility(setupEmpty ? View.GONE : View.VISIBLE);
+        if (setupEmpty) {
+            composer.hideKeyboard();
+        }
         composer.setState(state.composer());
         composer.setDraft(viewModel.draft());
     }

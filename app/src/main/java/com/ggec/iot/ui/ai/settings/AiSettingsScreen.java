@@ -84,7 +84,7 @@ public final class AiSettingsScreen {
 
         root = new LinearLayout(context);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(theme.page);
+        root.setBackground(theme.base.gradientVertical(theme.aiAmbientTop, theme.page, 0f));
 
         header = new AiSettingsHeader(context, theme,
                 R.string.ai_settings_title, listener::onClose);
