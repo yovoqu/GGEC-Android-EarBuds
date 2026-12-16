@@ -27,7 +27,6 @@ import com.ggec.iot.ui.device.home.DeviceHomeUiMapper;
 import com.ggec.iot.ui.device.home.DeviceHomeViewModel;
 import com.ggec.iot.ui.device.record.RecordActivity;
 import com.ggec.iot.ui.device.find.FindDeviceActivity;
-import com.ggec.iot.ui.device.wear.WearSettingsActivity;
 import com.ggec.iot.ui.device.scan.ScanActivity;
 import com.ggec.iot.ui.device.settings.DeviceSettingsActivity;
 import com.yohu.youi.api.feedback.YoToast;
@@ -204,10 +203,6 @@ final class ShellScreen {
 
         @Override
         public void onOpenPage(@NonNull String pageId) {
-            if (DeviceHomeUiMapper.PAGE_WEAR_SETTINGS.equals(pageId)) {
-                activity.startActivity(WearSettingsActivity.intent(activity));
-                return;
-            }
             if (DeviceHomeUiMapper.PAGE_AI_CHAT.equals(pageId)) {
                 activity.startActivity(AiCallActivity.intent(activity));
                 return;

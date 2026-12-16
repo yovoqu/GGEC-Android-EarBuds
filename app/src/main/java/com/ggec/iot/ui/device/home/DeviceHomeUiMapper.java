@@ -57,7 +57,7 @@ public final class DeviceHomeUiMapper {
                     List.of(DeviceCapabilityGroup.CONTROL),
                     List.of()),
             new Spec(R.string.device_section_wear,
-                    List.of(),
+                    List.of(DeviceCapabilityGroup.WEAR),
                     List.of()),
             new Spec(R.string.device_section_ai,
                     List.of(),
@@ -69,7 +69,6 @@ public final class DeviceHomeUiMapper {
 
     /** 独立页 id：首页「页面卡」据此路由到对应 Activity。 */
     public static final String PAGE_FIND_DEVICE = "find_device";
-    public static final String PAGE_WEAR_SETTINGS = "wear_settings";
     public static final String PAGE_AI_CHAT = "ai_chat";
     public static final String PAGE_RTSP_PREVIEW = "rtsp_preview";
     public static final String PAGE_AV_PROTOCOL_DEBUG = "av_protocol_debug";
@@ -117,9 +116,6 @@ public final class DeviceHomeUiMapper {
         }
         Optional<DeviceProfileView> profile = catalog.model(active.id().modelId());
         boolean findEarSupported = profile.map(p -> p.supports(DeviceCapabilityIds.FIND_EAR))
-                .orElse(false);
-        boolean wearSupported = profile.map(p -> p.supports(DeviceCapabilityIds.WEAR_DETECT)
-                        || p.supports(DeviceCapabilityIds.HALL_DETECTION))
                 .orElse(false);
         boolean aiSupported = profile.map(p -> p.supports(DeviceCapabilityIds.AI_CHAT))
                 .orElse(false);
@@ -172,11 +168,6 @@ public final class DeviceHomeUiMapper {
                             R.string.record_ota_title, R.drawable.ic_dev_feature,
                             DeviceHomeUiState.CardSize.HALF));
                 }
-            } else if (spec.titleRes() == R.string.device_section_wear && wearSupported) {
-                // 「佩戴」改为独立「佩戴设置」入口（不再在首页内联开关）。
-                cards.add(new DeviceHomeUiState.PageCard(PAGE_WEAR_SETTINGS,
-                        R.string.wear_settings_title, R.drawable.ic_hw_wear,
-                        DeviceHomeUiState.CardSize.HALF));
             } else if (spec.titleRes() == R.string.device_section_ai && aiSupported) {
                 // 「AI」版块下的「AI 对话」入口（HS02 / WY01 支持）。
                 cards.add(new DeviceHomeUiState.PageCard(PAGE_AI_CHAT,

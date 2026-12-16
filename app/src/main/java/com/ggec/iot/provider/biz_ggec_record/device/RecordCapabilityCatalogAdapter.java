@@ -72,6 +72,7 @@ public final class RecordCapabilityCatalogAdapter implements DeviceCapabilityCat
         return switch (group) {
             case RECORD -> DeviceCapabilityGroup.RECORD;
             case CONTROL -> DeviceCapabilityGroup.CONTROL;
+            case WEAR -> DeviceCapabilityGroup.WEAR;
             case ABOUT -> DeviceCapabilityGroup.ABOUT;
         };
     }

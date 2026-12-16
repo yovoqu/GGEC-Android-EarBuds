@@ -21,15 +21,24 @@ public final class DeviceCapabilityIds {
     public static final String EQ_MODE = "EQ_MODE";
     public static final String SOUND_QUALITY = "SOUND_QUALITY";
 
-    /** 本机设置（设备功能）里的三个通用开关能力。 */
-    public static final String FALL_ALERT = "FALL_ALERT";
+    /** 本机设置（设备功能）里的通用开关能力。 */
+    public static final String GAME_MODE = "GAME_MODE";
     public static final String BEGINNER_MODE = "BEGINNER_MODE";
     public static final String INTERPRET = "INTERPRET";
 
-    /** 首页内联的常用开关（通用 TOGGLE 能力）：游戏模式、佩戴检测。 */
-    public static final String GAME_MODE = "GAME_MODE";
+    /** 佩戴设置（WEAR）里的通用开关能力。 */
     public static final String WEAR_DETECT = "WEAR_DETECT";
     public static final String HALL_DETECTION = "HALL_DETECTION";
+    public static final String VOICE_WAKEUP = "VOICE_WAKEUP";
+    public static final String VOLUME_REMIND = "VOLUME_REMIND";
+    public static final String FALL_ALERT = "FALL_ALERT";
+
+    /** 手势控制（CONTROL）里的触控/按压能力。 */
+    public static final String TOUCH_TAP = "TOUCH_TAP";
+    public static final String TOUCH_LONG = "TOUCH_LONG";
+    public static final String TOUCH_SHORT = "TOUCH_SHORT";
+    public static final String TOUCH_DOUBLE = "TOUCH_DOUBLE";
+
     public static final String AI_CHAT = "AI_CHAT";
 
     public static final String FIND_EAR = "FIND_EAR";

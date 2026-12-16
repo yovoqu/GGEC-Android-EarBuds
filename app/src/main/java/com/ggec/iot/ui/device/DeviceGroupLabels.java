@@ -18,6 +18,7 @@ public final class DeviceGroupLabels {
         return switch (group) {
             case MUSIC -> R.string.device_entry_music;
             case CONTROL -> R.string.device_entry_control;
+            case WEAR -> R.string.wear_settings_title;
             case FUNCTION -> R.string.device_entry_function;
             case DUAL_CONNECTION -> R.string.device_entry_dual;
             case RECORD -> R.string.device_entry_record;
@@ -31,6 +32,7 @@ public final class DeviceGroupLabels {
         return switch (group) {
             case MUSIC -> R.drawable.ic_hw_sound;
             case CONTROL -> R.drawable.ic_hw_control;
+            case WEAR -> R.drawable.ic_hw_wear;
             case FUNCTION -> R.drawable.ic_hw_settings;
             case DUAL_CONNECTION -> R.drawable.ic_dev_dual;
             case RECORD -> R.drawable.ic_hw_record;

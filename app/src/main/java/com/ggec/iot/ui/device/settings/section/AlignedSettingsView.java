@@ -83,6 +83,8 @@ public final class AlignedSettingsView implements SettingsSectionView {
 
         if (group == DeviceCapabilityGroup.MUSIC) {
             renderMusic(state);
+        } else if (group == DeviceCapabilityGroup.WEAR) {
+            renderWear(state);
         } else {
             renderFunction(state);
         }
@@ -123,16 +125,28 @@ public final class AlignedSettingsView implements SettingsSectionView {
                 DeviceCapabilityIds.LDAC, DeviceCapabilityIds.VOLUME_ADAPTIVE));
     }
 
+    // ---- 佩戴设置 ----
+
+    private void renderWear(@NonNull DeviceSettingsUiState state) {
+        List<String> wearIds = List.of(
+                DeviceCapabilityIds.WEAR_DETECT,
+                DeviceCapabilityIds.HALL_DETECTION,
+                DeviceCapabilityIds.VOICE_WAKEUP,
+                DeviceCapabilityIds.VOLUME_REMIND,
+                DeviceCapabilityIds.FALL_ALERT);
+        addToggleSection(state, R.string.wear_settings_section, wearIds);
+        addLeftovers(state, wearIds);
+    }
+
     // ---- 本机设置 ----
 
     private void renderFunction(@NonNull DeviceSettingsUiState state) {
-        addToggleSection(state, R.string.device_settings_section_functions,
-                List.of(DeviceCapabilityIds.DUAL_CONNECTION, DeviceCapabilityIds.GAME_MODE,
-                        DeviceCapabilityIds.FALL_ALERT, DeviceCapabilityIds.BEGINNER_MODE,
-                        DeviceCapabilityIds.INTERPRET));
-        addLeftovers(state, List.of(DeviceCapabilityIds.DUAL_CONNECTION,
-                DeviceCapabilityIds.GAME_MODE, DeviceCapabilityIds.FALL_ALERT,
-                DeviceCapabilityIds.BEGINNER_MODE, DeviceCapabilityIds.INTERPRET));
+        List<String> functionIds = List.of(
+                DeviceCapabilityIds.GAME_MODE,
+                DeviceCapabilityIds.BEGINNER_MODE,
+                DeviceCapabilityIds.INTERPRET);
+        addToggleSection(state, R.string.device_settings_section_functions, functionIds);
+        addLeftovers(state, functionIds);
     }
 
     // ---- 选择型：YoList 单选模式 ----
@@ -397,6 +411,14 @@ public final class AlignedSettingsView implements SettingsSectionView {
     @Nullable
     private String subtitleFor(@NonNull String capabilityId) {
         return switch (capabilityId) {
+            case DeviceCapabilityIds.WEAR_DETECT ->
+                    activity.getString(R.string.wear_detect_subtitle);
+            case DeviceCapabilityIds.HALL_DETECTION ->
+                    activity.getString(R.string.hall_detect_subtitle);
+            case DeviceCapabilityIds.VOICE_WAKEUP ->
+                    activity.getString(R.string.device_settings_subtitle_voice_wakeup);
+            case DeviceCapabilityIds.VOLUME_REMIND ->
+                    activity.getString(R.string.device_settings_subtitle_volume_remind);
             case DeviceCapabilityIds.DUAL_CONNECTION ->
                     activity.getString(R.string.device_settings_subtitle_dual_connection);
             case DeviceCapabilityIds.GAME_MODE ->

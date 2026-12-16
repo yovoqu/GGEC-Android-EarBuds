@@ -7,6 +7,7 @@ import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModel;
 
 import com.ggec.iot.domain.device.model.ConnectSettlement;
+import com.ggec.iot.domain.device.model.ControlValue;
 import com.ggec.iot.domain.device.model.DeviceAction;
 import com.ggec.iot.domain.device.model.DeviceEntry;
 import com.ggec.iot.domain.device.model.DeviceInfoSnapshot;
@@ -21,6 +22,7 @@ import com.ggec.iot.domain.device.usecase.ObserveDeviceRoster;
 import com.ggec.iot.domain.device.usecase.OpenDevice;
 import com.ggec.iot.domain.device.usecase.RunDeviceAction;
 import com.ggec.iot.domain.device.usecase.SyncDeviceInfo;
+import com.ggec.iot.domain.device.usecase.WriteDeviceControl;
 import com.yovo.lib_common.event.OneShotLiveData;
 
 import java.util.List;
@@ -39,6 +41,7 @@ public final class DeviceHomeViewModel extends ViewModel {
     private final SyncDeviceInfo syncDeviceInfo;
     private final ForgetDevice forgetDevice;
     private final RunDeviceAction runAction;
+    private final WriteDeviceControl writeControl;
     private final DeviceHomeUiMapper mapper;
 
     private final MutableLiveData<DeviceHomeUiState> uiState = new MutableLiveData<>();
@@ -55,6 +58,7 @@ public final class DeviceHomeViewModel extends ViewModel {
                                @NonNull SyncDeviceInfo syncDeviceInfo,
                                @NonNull ForgetDevice forgetDevice,
                                @NonNull RunDeviceAction runAction,
+                               @NonNull WriteDeviceControl writeControl,
                                @NonNull DeviceHomeUiMapper mapper) {
         this.observeRoster = Objects.requireNonNull(observeRoster, "observeRoster");
         this.listEntries = Objects.requireNonNull(listEntries, "listEntries");
@@ -63,6 +67,7 @@ public final class DeviceHomeViewModel extends ViewModel {
         this.syncDeviceInfo = Objects.requireNonNull(syncDeviceInfo, "syncDeviceInfo");
         this.forgetDevice = Objects.requireNonNull(forgetDevice, "forgetDevice");
         this.runAction = Objects.requireNonNull(runAction, "runAction");
+        this.writeControl = Objects.requireNonNull(writeControl, "writeControl");
         this.mapper = Objects.requireNonNull(mapper, "mapper");
     }
 
@@ -117,7 +122,11 @@ public final class DeviceHomeViewModel extends ViewModel {
     }
 
     public void toggle(@NonNull String capabilityId, boolean enabled) {
-        // 首页已不再内联快捷开关；保留接口兼容页面监听。
+        writeControl.execute(capabilityId, new ControlValue.Toggle(enabled), result -> {
+            if (result instanceof DeviceWriteResult.Failed failed) {
+                events.postValue(new DeviceHomeEvent.WriteFailed(failed.failure()));
+            }
+        });
     }
 
     public void refreshPairedDevices() {

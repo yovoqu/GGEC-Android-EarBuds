@@ -9,6 +9,7 @@ package com.ggec.iot.domain.device.model;
 public enum DeviceCapabilityGroup {
     MUSIC,
     CONTROL,
+    WEAR,
     FUNCTION,
     DUAL_CONNECTION,
     RECORD,

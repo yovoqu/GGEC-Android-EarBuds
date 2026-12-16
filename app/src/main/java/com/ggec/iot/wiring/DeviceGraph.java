@@ -49,7 +49,6 @@ import com.ggec.iot.ui.device.scan.ScanViewModel;
 import com.ggec.iot.ui.device.settings.DeviceSettingsUiMapper;
 import com.ggec.iot.ui.device.settings.DeviceSettingsViewModel;
 import com.ggec.iot.ui.device.settings.SettingsSectionFactory;
-import com.ggec.iot.ui.device.wear.WearSettingsViewModel;
 
 import java.io.File;
 import java.util.List;
@@ -146,6 +145,7 @@ public final class DeviceGraph {
                         syncDeviceInfo,
                         forgetDevice,
                         runAction,
+                        writeControl,
                         homeMapper));
     }
 
@@ -195,12 +195,6 @@ public final class DeviceGraph {
     public ViewModelProvider.Factory findFactory() {
         return new Factory<>(FindDeviceViewModel.class,
                 () -> new FindDeviceViewModel(observeActive, runAction));
-    }
-
-    @NonNull
-    public ViewModelProvider.Factory wearFactory() {
-        return new Factory<>(WearSettingsViewModel.class,
-                () -> new WearSettingsViewModel(observeActive, writeControl, driverRegistry));
     }
 
     @NonNull

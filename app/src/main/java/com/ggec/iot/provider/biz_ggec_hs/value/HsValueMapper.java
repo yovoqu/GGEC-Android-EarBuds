@@ -54,6 +54,7 @@ public final class HsValueMapper {
         return switch (group) {
             case MUSIC -> DeviceCapabilityGroup.MUSIC;
             case CONTROL -> DeviceCapabilityGroup.CONTROL;
+            case WEAR -> DeviceCapabilityGroup.WEAR;
             case FUNCTION -> DeviceCapabilityGroup.FUNCTION;
             case DUAL_CONNECTION -> DeviceCapabilityGroup.DUAL_CONNECTION;
             case RECORD -> DeviceCapabilityGroup.RECORD;
