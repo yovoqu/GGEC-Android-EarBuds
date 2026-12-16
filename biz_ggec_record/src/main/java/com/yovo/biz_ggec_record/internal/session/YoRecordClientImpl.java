@@ -18,6 +18,7 @@ import com.yovo.biz_ggec_record.api.YoRecordClient;
 import com.yovo.biz_ggec_record.internal.audio.AudioStreamDecoder;
 import com.yovo.biz_ggec_record.internal.download.HttpUrlConnectionFetcher;
 import com.yovo.biz_ggec_record.internal.download.MediaDownloadManager;
+import com.yovo.biz_ggec_record.internal.download.OggOpusToPcmConverter;
 import com.yovo.biz_ggec_record.internal.media.MediaFrame;
 import com.yovo.biz_ggec_record.internal.media.PendantMediaProtocol;
 import com.yovo.biz_ggec_record.internal.media.PendantMediaRecorder;
@@ -132,6 +133,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private static final int MEDIA_DOWNLOAD_PORT = 8080;
     private final MediaDownloadManager mediaDownloadManager =
             new MediaDownloadManager(new HttpUrlConnectionFetcher(), msg -> RecordLog.i(TAG, msg));
+    /** 下载完成的 .opus → .pcm（与音视频页同一套 Opus 解码）。 */
+    private final OggOpusToPcmConverter opusToPcm;
     private final Object downloadLock = new Object();
     @Nullable
     private volatile RecordMediaDownloadObserver mediaDownloadObserver;
@@ -211,6 +214,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
         Context app = context.getApplicationContext();
         this.appContext = app != null ? app : context;
         this.link = Objects.requireNonNull(link, "link");
+        this.opusToPcm = new OggOpusToPcmConverter(Objects.requireNonNull(codecs, "codecs"));
         this.pendantMedia = new PendantMediaRecorder(Objects.requireNonNull(codecs, "codecs"));
         this.pendantMedia.setOpusStatsListener((opusBytes, frames, dropped, seqMissing, finished) ->
                 mainHandler.post(() -> {
@@ -820,6 +824,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
 
             @Override
             public void onFileSuccess(int index, int total, String fileName, File file, long bytes) {
+                // 每成功一个就转成同名 .pcm（与音视频页同一套 Opus 解码）。
+                convertDownloadedOpus(file);
                 postDownload(o -> o.onFileSuccess(index, total, fileName, file, bytes));
                 deleteDeviceFileAfterDownload(fileName);
             }
@@ -841,6 +847,21 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 autoStopWifiAfterDownload();
             }
         });
+    }
+
+    /** 下载成功的 .opus 立即转成同目录同名 .pcm；失败只记日志，不影响下载结果。 */
+    private void convertDownloadedOpus(@Nullable File file) {
+        if (file == null || !OggOpusToPcmConverter.isOpusName(file.getName())) {
+            return;
+        }
+        try {
+            File pcm = opusToPcm.convert(file);
+            if (pcm == null) {
+                RecordLog.w(TAG, "Opus 转 PCM 失败（保留原文件） " + file.getName());
+            }
+        } catch (RuntimeException e) {
+            RecordLog.w(TAG, "Opus 转 PCM 异常 " + file.getName() + " : " + e.getMessage());
+        }
     }
 
     /** 下载流程结束（成功或失败）后自动下发 CmdHttpStop：关闭 http server 并断开 WiFi。 */

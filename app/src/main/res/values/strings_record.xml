@@ -29,6 +29,8 @@
     <string name="record_rtsp_play">播放</string>
     <string name="record_rtsp_cancel">取消</string>
     <string name="record_rtsp_stop">停止预览</string>
+    <string name="record_rtsp_provision">配网</string>
+    <string name="record_rtsp_provisioned">已下发 WiFi 配网指令</string>
     <string name="record_rtsp_placeholder">输入 RTSP 地址后在此播放画面</string>
     <string name="record_rtsp_getting_ip">正在获取设备 IP…</string>
     <string name="record_rtsp_ip_missing">未获取到设备 IP，请先在 WiFi 配网页完成配网</string>
