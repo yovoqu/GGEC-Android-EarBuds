@@ -6,7 +6,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -18,6 +17,9 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 import androidx.core.graphics.ColorUtils;
+
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
 
 import java.util.List;
 
@@ -96,6 +98,9 @@ public final class AppAmbientEmptyView extends LinearLayout {
         actionButton.setElevation(theme.dp(4f));
         actionButton.setOutlineSpotShadowColor(ColorUtils.setAlphaComponent(theme.brand, 0x38));
         actionButton.setVisibility(GONE);
+        actionButton.setClickable(true);
+        actionButton.setFocusable(true);
+        AppMotion.attachPressFeedback(actionButton, AppTokens.PRESS_SCALE_PILL);
         LayoutParams ctaLp = new LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         ctaLp.topMargin = theme.dp(AppTokens.SPACE_24);
@@ -122,22 +127,24 @@ public final class AppAmbientEmptyView extends LinearLayout {
     }
 
     public void setAction(@StringRes int labelRes, @Nullable OnClickListener listener) {
+        boolean animate = isAttachedToWindow() && isLaidOut();
         if (labelRes == 0 || listener == null) {
-            actionButton.setVisibility(GONE);
             actionButton.setOnClickListener(null);
+            HeightRevealAnimator.setExpanded(actionButton, false, animate);
         } else {
             actionButton.setText(labelRes);
             actionButton.setOnClickListener(listener);
-            actionButton.setVisibility(VISIBLE);
+            HeightRevealAnimator.setExpanded(actionButton, true, animate);
         }
     }
 
     public void setFootnote(@StringRes int footnoteRes) {
+        boolean animate = isAttachedToWindow() && isLaidOut();
         if (footnoteRes == 0) {
-            footnoteView.setVisibility(GONE);
+            HeightRevealAnimator.setExpanded(footnoteView, false, animate);
         } else {
             footnoteView.setText(footnoteRes);
-            footnoteView.setVisibility(VISIBLE);
+            HeightRevealAnimator.setExpanded(footnoteView, true, animate);
         }
     }
 
@@ -146,21 +153,9 @@ public final class AppAmbientEmptyView extends LinearLayout {
             return;
         }
         animated = true;
-        int step = 0;
-        for (View child : List.of(emblemHost, titleView, actionButton, footnoteView)) {
-            if (child.getVisibility() != VISIBLE) {
-                continue;
-            }
-            child.setAlpha(0f);
-            child.setTranslationY(theme.dpf(12f));
-            child.animate()
-                    .alpha(1f)
-                    .translationY(0f)
-                    .setDuration(AppTokens.DURATION_EMPHASIS)
-                    .setStartDelay(step * 55L)
-                    .setInterpolator(new DecelerateInterpolator(1.5f))
-                    .start();
-            step++;
-        }
+        AppMotion.staggerEntrance(
+                List.of(emblemHost, titleView, actionButton, footnoteView),
+                14f,
+                55L);
     }
 }

@@ -4,6 +4,7 @@ import android.app.Application;
 
 import androidx.annotation.NonNull;
 
+import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.wiring.AppContainer;
 
 /**
@@ -19,6 +20,7 @@ public final class EarbudsApplication extends Application implements AppContaine
     @Override
     public void onCreate() {
         super.onCreate();
+        AppMotion.install(this);
         container = new AppContainer(this);
     }
 

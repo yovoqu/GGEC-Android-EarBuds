@@ -1,8 +1,8 @@
 package com.ggec.iot.ui.design;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.drawable.GradientDrawable;
-import android.view.MotionEvent;
 import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -15,8 +15,13 @@ import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 import androidx.appcompat.widget.AppCompatImageView;
 
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.AppMotionSpecs;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
+
 /**
- * 全应用统一标题栏圆形微质感按键（40dp 触控区，带轻弹按压缩放与镜面细描边）。
+ * 全应用统一标题栏圆形微质感按键（40dp 触控区，带轻弹按压缩放与边缘平滑变形）。
  */
 public class AppHeaderButton extends AppCompatImageView {
 
@@ -37,10 +42,15 @@ public class AppHeaderButton extends AppCompatImageView {
     private static final float BORDER_ACTIVE_DP = 1.25f;
 
     private final AppTheme theme;
+    private final GradientDrawable bgDrawable;
     private Style style;
     private boolean active;
     @Nullable
     private Integer customIconTint;
+    private int currentIconTint;
+    private boolean tintInitialized;
+    @Nullable
+    private ValueAnimator tintAnimator;
 
     public AppHeaderButton(@NonNull Context context) {
         this(context, AppTheme.of(context), Style.NEUTRAL);
@@ -55,7 +65,10 @@ public class AppHeaderButton extends AppCompatImageView {
         setPadding(pad, pad, pad, pad);
         setClickable(true);
         setFocusable(true);
-        updateVisualState();
+        bgDrawable = theme.circleStroke(theme.surfaceElevated, theme.stroke, BORDER_NORMAL_DP);
+        setBackground(theme.pressableCircle(bgDrawable));
+        AppMotion.attachPressFeedback(this, AppTokens.PRESS_SCALE_BUTTON);
+        updateVisualState(false);
     }
 
     @NonNull
@@ -86,7 +99,7 @@ public class AppHeaderButton extends AppCompatImageView {
     public AppHeaderButton style(@NonNull Style next) {
         if (this.style != next) {
             this.style = next;
-            updateVisualState();
+            updateVisualState(isAttachedToWindow() && isLaidOut());
         }
         return this;
     }
@@ -94,7 +107,7 @@ public class AppHeaderButton extends AppCompatImageView {
     public void setActive(boolean active) {
         if (this.active != active) {
             this.active = active;
-            updateVisualState();
+            updateVisualState(isAttachedToWindow() && isLaidOut());
         }
     }
 
@@ -104,45 +117,75 @@ public class AppHeaderButton extends AppCompatImageView {
 
     public void setCustomIconTint(@Nullable @ColorInt Integer tint) {
         this.customIconTint = tint;
-        updateVisualState();
+        updateVisualState(isAttachedToWindow() && isLaidOut());
     }
 
     @Override
-    public boolean onTouchEvent(MotionEvent event) {
-        if (isEnabled()) {
-            switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN -> animate().scaleX(0.92f).scaleY(0.92f)
-                        .setDuration(AppTokens.DURATION_XS).start();
-                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                        animate().scaleX(1f).scaleY(1f).setDuration(AppTokens.DURATION_FAST).start();
-                default -> {
-                }
-            }
+    protected void onDetachedFromWindow() {
+        if (tintAnimator != null) {
+            tintAnimator.cancel();
+            tintAnimator = null;
         }
-        return super.onTouchEvent(event);
+        super.onDetachedFromWindow();
     }
 
-    private void updateVisualState() {
-        GradientDrawable bg;
+    private void updateVisualState(boolean animate) {
+        int fillColor;
+        int strokeColor;
+        float strokeWidthDp;
         int iconTint;
         if (style == Style.TOGGLE && active) {
-            bg = theme.circleStroke(theme.brandSoft, theme.brand, BORDER_ACTIVE_DP);
+            fillColor = theme.brandSoft;
+            strokeColor = theme.brand;
+            strokeWidthDp = BORDER_ACTIVE_DP;
             iconTint = theme.brand;
         } else if (style == Style.GLASS) {
-            bg = theme.circleStroke(theme.surfaceGlass, theme.strokeGlass, BORDER_NORMAL_DP);
+            fillColor = theme.surfaceGlass;
+            strokeColor = theme.strokeGlass;
+            strokeWidthDp = BORDER_NORMAL_DP;
             iconTint = theme.text1;
         } else if (style == Style.BRAND) {
-            bg = theme.circleStroke(theme.brandSoft, theme.brandBorder, BORDER_NORMAL_DP);
+            fillColor = theme.brandSoft;
+            strokeColor = theme.brandBorder;
+            strokeWidthDp = BORDER_NORMAL_DP;
             iconTint = theme.brand;
         } else {
-            bg = theme.circleStroke(theme.surfaceElevated, theme.stroke, BORDER_NORMAL_DP);
+            fillColor = theme.surfaceElevated;
+            strokeColor = theme.stroke;
+            strokeWidthDp = BORDER_NORMAL_DP;
             iconTint = style == Style.TOGGLE ? theme.text2 : theme.text1;
         }
         if (customIconTint != null) {
             iconTint = customIconTint;
         }
-        setColorFilter(iconTint);
-        setBackground(theme.pressableCircle(bg));
+        SurfaceEdgeSpec spec = SurfaceEdgeSpec.oval(
+                fillColor, strokeColor, Math.max(1f, theme.dpf(strokeWidthDp)), 0f);
+        SurfaceEdgeAnimator.apply(this, spec, animate, AppTokens.DURATION_EDGE);
+        applyIconTint(iconTint, animate);
+    }
+
+    private void applyIconTint(@ColorInt int targetTint, boolean animate) {
+        if (tintAnimator != null) {
+            tintAnimator.cancel();
+            tintAnimator = null;
+        }
+        if (!animate || !tintInitialized || currentIconTint == targetTint) {
+            currentIconTint = targetTint;
+            tintInitialized = true;
+            setColorFilter(targetTint);
+            return;
+        }
+        int startTint = currentIconTint;
+        ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+        animator.setDuration(AppTokens.DURATION_EDGE);
+        animator.setInterpolator(AppMotionSpecs.Curves.STANDARD);
+        animator.addUpdateListener(anim -> {
+            float f = (float) anim.getAnimatedValue();
+            currentIconTint = AppMotionSpecs.lerpColor(startTint, targetTint, f);
+            setColorFilter(currentIconTint);
+        });
+        tintAnimator = animator;
+        animator.start();
     }
 
     @NonNull

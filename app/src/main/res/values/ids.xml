@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="tag_surface_edge_animator" type="id" />
+    <item name="tag_height_reveal_animator" type="id" />
+    <item name="tag_press_feedback" type="id" />
+    <item name="tag_visibility_animator" type="id" />
+</resources>

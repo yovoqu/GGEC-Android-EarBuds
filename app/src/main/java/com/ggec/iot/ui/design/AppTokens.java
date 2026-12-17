@@ -60,7 +60,16 @@ public final class AppTokens {
     // ---- 动效时长 (ms) ----
     public static final long DURATION_XS = 120L;
     public static final long DURATION_FAST = 150L;
+    public static final long DURATION_EDGE = 200L;
     public static final long DURATION_NORMAL = 220L;
+    public static final long DURATION_HEIGHT = 260L;
+    public static final long DURATION_PANEL = 280L;
     public static final long DURATION_EMPHASIS = 320L;
     public static final long DURATION_SCROLL_SETTLE = 300L;
+
+    // ---- 动效几何与按压参数 ----
+    public static final float SCROLL_EDGE_THRESHOLD_DP = 18f;
+    public static final float PRESS_SCALE_BUTTON = 0.92f;
+    public static final float PRESS_SCALE_PILL = 0.95f;
+    public static final float PRESS_SCALE_CARD = 0.975f;
 }
