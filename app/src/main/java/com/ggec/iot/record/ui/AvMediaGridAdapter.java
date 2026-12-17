@@ -19,6 +19,8 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.record.model.PendantMediaItem;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
 
 import java.time.Instant;
 import java.time.ZoneId;
@@ -177,6 +179,9 @@ public final class AvMediaGridAdapter extends RecyclerView.Adapter<RecyclerView.
             setBackgroundColor(ContextCompat.getColor(ctx, R.color.record_overlay));
             setLayoutParams(new RecyclerView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            setClickable(true);
+            setFocusable(true);
+            AppMotion.attachPressFeedback(this, AppTokens.PRESS_SCALE_CARD);
 
             FrameLayout thumb = new FrameLayout(ctx);
             thumb.setLayoutParams(new LayoutParams(

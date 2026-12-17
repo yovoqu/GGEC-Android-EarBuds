@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.EditText;
@@ -27,6 +28,10 @@ import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordObserver;
 import com.ggec.iot.platform.device.RecordWifiPasswordStore;
 import com.ggec.iot.ui.common.WifiSsidScanner;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.ggec.iot.wiring.AppContainer;
 import com.google.android.material.button.MaterialButton;
 import com.yohu.youi.api.feedback.YoToast;
@@ -158,20 +163,35 @@ public final class OtaActivity extends AppCompatActivity {
 
         typeSystemBtn.setOnClickListener(v -> setType(TYPE_SYSTEM));
         typeAppBtn.setOnClickListener(v -> setType(TYPE_APP));
-        findViewById(R.id.ota_scan).setOnClickListener(v -> {
+        AppMotion.attachPressFeedback(typeSystemBtn, AppTokens.PRESS_SCALE_PILL);
+        AppMotion.attachPressFeedback(typeAppBtn, AppTokens.PRESS_SCALE_PILL);
+
+        View scanBtn = findViewById(R.id.ota_scan);
+        AppMotion.attachPressFeedback(scanBtn, AppTokens.PRESS_SCALE_PILL);
+        scanBtn.setOnClickListener(v -> {
             if (ssidScanner != null) {
                 ssidScanner.refresh(true);
             }
         });
 
         // 系统升级
-        findViewById(R.id.ota_system_upgrade).setOnClickListener(v -> startSystemUpgrade());
-        findViewById(R.id.ota_system_stop).setOnClickListener(v -> stopOta());
+        View systemUpgradeBtn = findViewById(R.id.ota_system_upgrade);
+        AppMotion.attachPressFeedback(systemUpgradeBtn, AppTokens.PRESS_SCALE_CARD);
+        systemUpgradeBtn.setOnClickListener(v -> startSystemUpgrade());
+        View systemStopBtn = findViewById(R.id.ota_system_stop);
+        AppMotion.attachPressFeedback(systemStopBtn, AppTokens.PRESS_SCALE_CARD);
+        systemStopBtn.setOnClickListener(v -> stopOta());
 
         // 应用升级
-        findViewById(R.id.ota_app_provision).setOnClickListener(v -> provisionWifiHttp());
-        findViewById(R.id.ota_app_start).setOnClickListener(v -> startAppUpgrade());
-        findViewById(R.id.ota_app_stop).setOnClickListener(v -> stopOta());
+        View appProvisionBtn = findViewById(R.id.ota_app_provision);
+        AppMotion.attachPressFeedback(appProvisionBtn, AppTokens.PRESS_SCALE_CARD);
+        appProvisionBtn.setOnClickListener(v -> provisionWifiHttp());
+        View appStartBtn = findViewById(R.id.ota_app_start);
+        AppMotion.attachPressFeedback(appStartBtn, AppTokens.PRESS_SCALE_CARD);
+        appStartBtn.setOnClickListener(v -> startAppUpgrade());
+        View appStopBtn = findViewById(R.id.ota_app_stop);
+        AppMotion.attachPressFeedback(appStopBtn, AppTokens.PRESS_SCALE_CARD);
+        appStopBtn.setOnClickListener(v -> stopOta());
 
         control.setObserver(new RecordObserver() {
             @Override
@@ -213,10 +233,14 @@ public final class OtaActivity extends AppCompatActivity {
     private void setType(int type) {
         selectedType = type;
         boolean system = type == TYPE_SYSTEM;
+        if (systemActions.getParent() instanceof ViewGroup container
+                && container.isAttachedToWindow() && container.isLaidOut()) {
+            LayoutBoundsChoreographer.beginStateSwitch(container);
+        }
         systemActions.setVisibility(system ? View.VISIBLE : View.GONE);
         appActions.setVisibility(system ? View.GONE : View.VISIBLE);
-        typeSystemBtn.setAlpha(system ? 1f : 0.5f);
-        typeAppBtn.setAlpha(system ? 0.5f : 1f);
+        AppMotion.animateAlpha(typeSystemBtn, system ? 1f : 0.5f, AppTokens.DURATION_EDGE);
+        AppMotion.animateAlpha(typeAppBtn, system ? 0.5f : 1f, AppTokens.DURATION_EDGE);
     }
 
     // ===================== 系统升级 =====================
@@ -486,7 +510,9 @@ public final class OtaActivity extends AppCompatActivity {
         boolean mismatch = !TextUtils.isEmpty(selectedSsid)
                 && !TextUtils.isEmpty(connected)
                 && !selectedSsid.equals(connected);
-        wifiMismatchView.setVisibility(mismatch ? View.VISIBLE : View.GONE);
+        HeightRevealAnimator.setExpanded(wifiMismatchView, mismatch,
+                wifiMismatchView.isAttachedToWindow() && wifiMismatchView.isLaidOut(),
+                AppTokens.DURATION_EDGE);
     }
 
     /** 收起已弹出的输入法。 */

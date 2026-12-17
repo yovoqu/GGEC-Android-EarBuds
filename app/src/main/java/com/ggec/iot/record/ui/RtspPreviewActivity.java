@@ -35,6 +35,9 @@ import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordObserver;
 import com.ggec.iot.platform.device.RecordWifiPasswordStore;
 import com.ggec.iot.ui.common.WifiSsidScanner;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
 import com.ggec.iot.wiring.AppContainer;
 import com.google.android.material.button.MaterialButton;
 import com.yohu.youi.api.feedback.YoToast;
@@ -157,6 +160,7 @@ public final class RtspPreviewActivity extends AppCompatActivity {
         setupWifiProvision();
 
         rtspActionButton = findViewById(R.id.rtsp_action_toggle);
+        AppMotion.attachPressFeedback(rtspActionButton, AppTokens.PRESS_SCALE_CARD);
         rtspActionButton.setOnClickListener(v -> onActionClick());
         updateActionButton();
 
@@ -194,7 +198,8 @@ public final class RtspPreviewActivity extends AppCompatActivity {
                 Log.i(TAG, "onRtspPlaying: hide placeholder");
                 suppressProvisionPlayFailure = false;
                 videoView.setVisibility(View.VISIBLE);
-                videoPlaceholder.setVisibility(View.GONE);
+                AppMotion.setVisibilityFade(videoPlaceholder, false,
+                        videoPlaceholder.isAttachedToWindow() && videoPlaceholder.isLaidOut());
                 if (provisionIpStatus && lastWifiIp != null && !lastWifiIp.isEmpty()) {
                     statusView.setText(deviceIpStatusText(lastWifiIp));
                 } else {
@@ -207,7 +212,8 @@ public final class RtspPreviewActivity extends AppCompatActivity {
                 Log.e(TAG, "onSessionError: " + message);
                 previewStarted = false;
                 videoView.setVisibility(View.INVISIBLE);
-                videoPlaceholder.setVisibility(View.VISIBLE);
+                AppMotion.setVisibilityFade(videoPlaceholder, true,
+                        videoPlaceholder.isAttachedToWindow() && videoPlaceholder.isLaidOut());
                 if (suppressProvisionPlayFailure && message.contains("RTSP 播放失败")) {
                     // 配网成功后设备还没出流，首次起播的「RTSP 播放失败」不提示。
                     suppressProvisionPlayFailure = false;
@@ -275,12 +281,16 @@ public final class RtspPreviewActivity extends AppCompatActivity {
             }
         });
         ssidScanner = new WifiSsidScanner(this, ssidListener);
-        findViewById(R.id.rtsp_scan).setOnClickListener(v -> {
+        View scanBtn = findViewById(R.id.rtsp_scan);
+        AppMotion.attachPressFeedback(scanBtn, AppTokens.PRESS_SCALE_PILL);
+        scanBtn.setOnClickListener(v -> {
             if (ssidScanner != null) {
                 ssidScanner.refresh(true);
             }
         });
-        findViewById(R.id.rtsp_provision).setOnClickListener(v -> provisionWifi());
+        View provisionBtn = findViewById(R.id.rtsp_provision);
+        AppMotion.attachPressFeedback(provisionBtn, AppTokens.PRESS_SCALE_PILL);
+        provisionBtn.setOnClickListener(v -> provisionWifi());
     }
 
     /** 配网：WIFI CmdStart(STA ssid/password)，成功后设备会上报 ip，页面据此自动起播。 */
@@ -356,7 +366,9 @@ public final class RtspPreviewActivity extends AppCompatActivity {
         boolean mismatch = !TextUtils.isEmpty(selectedSsid)
                 && !TextUtils.isEmpty(connected)
                 && !selectedSsid.equals(connected);
-        wifiMismatchView.setVisibility(mismatch ? View.VISIBLE : View.GONE);
+        HeightRevealAnimator.setExpanded(wifiMismatchView, mismatch,
+                wifiMismatchView.isAttachedToWindow() && wifiMismatchView.isLaidOut(),
+                AppTokens.DURATION_EDGE);
     }
 
     private void hideIme() {
@@ -544,12 +556,16 @@ public final class RtspPreviewActivity extends AppCompatActivity {
 
     private void showSwitchWifiHint(@NonNull String deviceSsid) {
         switchWifiHintView.setText(getString(R.string.record_rtsp_switch_wifi_hint, deviceSsid));
-        switchWifiHintView.setVisibility(View.VISIBLE);
+        HeightRevealAnimator.setExpanded(switchWifiHintView, true,
+                switchWifiHintView.isAttachedToWindow() && switchWifiHintView.isLaidOut(),
+                AppTokens.DURATION_EDGE);
     }
 
     private void hideSwitchWifiHint() {
         if (switchWifiHintView != null) {
-            switchWifiHintView.setVisibility(View.GONE);
+            HeightRevealAnimator.setExpanded(switchWifiHintView, false,
+                    switchWifiHintView.isAttachedToWindow() && switchWifiHintView.isLaidOut(),
+                    AppTokens.DURATION_EDGE);
         }
     }
 
@@ -600,7 +616,8 @@ public final class RtspPreviewActivity extends AppCompatActivity {
         provisionIpStatus = false;
         // 清空预览画面显示：隐藏 TextureView（停止后不残留上一帧）。
         videoView.setVisibility(View.INVISIBLE);
-        videoPlaceholder.setVisibility(View.VISIBLE);
+        AppMotion.setVisibilityFade(videoPlaceholder, true,
+                videoPlaceholder.isAttachedToWindow() && videoPlaceholder.isLaidOut());
         statusView.setText(R.string.record_rtsp_stopped);
         hideSwitchWifiHint();
         updateActionButton();

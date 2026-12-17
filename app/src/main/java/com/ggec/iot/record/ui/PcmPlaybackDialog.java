@@ -1,5 +1,6 @@
 package com.ggec.iot.record.ui;
 
+import android.animation.ObjectAnimator;
 import android.app.Activity;
 import android.app.Dialog;
 import android.graphics.Color;
@@ -9,6 +10,7 @@ import android.os.Looper;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.Window;
+import android.view.animation.LinearInterpolator;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
@@ -19,6 +21,8 @@ import androidx.appcompat.app.AlertDialog;
 import com.ggec.iot.R;
 import com.ggec.iot.domain.record.model.PendantMediaItem;
 import com.ggec.iot.platform.device.AndroidPcmPlayback;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
 import com.google.android.material.button.MaterialButton;
 
 import java.util.Locale;
@@ -45,6 +49,8 @@ public final class PcmPlaybackDialog {
     private final MaterialButton actionButton;
     private final Handler timerHandler = new Handler(Looper.getMainLooper());
     private final Runnable timerTick = this::refreshProgress;
+    @Nullable
+    private ObjectAnimator progressAnimator;
 
     private long durationMs;
     private boolean completed;
@@ -91,7 +97,10 @@ public final class PcmPlaybackDialog {
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         }
 
-        content.findViewById(R.id.pcm_playback_close).setOnClickListener(v -> dialog.dismiss());
+        View closeBtn = content.findViewById(R.id.pcm_playback_close);
+        closeBtn.setOnClickListener(v -> dialog.dismiss());
+        AppMotion.attachPressFeedback(closeBtn, AppTokens.PRESS_SCALE_BUTTON);
+        AppMotion.attachPressFeedback(actionButton, AppTokens.PRESS_SCALE_PILL);
         actionButton.setOnClickListener(v -> {
             if (completed) {
                 startPlay();
@@ -108,6 +117,7 @@ public final class PcmPlaybackDialog {
 
     private void startPlay() {
         completed = false;
+        cancelProgressAnimation();
         actionButton.setText(R.string.record_pcm_playback_stop);
         statusView.setText(R.string.record_pcm_playback_playing);
         progressBar.setProgress(0);
@@ -126,7 +136,7 @@ public final class PcmPlaybackDialog {
         }
         long position = Math.min(playback.positionMs(), durationMs);
         if (durationMs > 0) {
-            progressBar.setProgress((int) (position * 100 / durationMs));
+            animateProgressTo((int) (position * 100 / durationMs));
         }
         currentView.setText(formatTime(position));
         timerHandler.removeCallbacks(timerTick);
@@ -139,7 +149,7 @@ public final class PcmPlaybackDialog {
         }
         completed = true;
         timerHandler.removeCallbacks(timerTick);
-        progressBar.setProgress(100);
+        animateProgressTo(100);
         currentView.setText(formatTime(durationMs));
         totalView.setText(formatTime(durationMs));
         statusView.setText(R.string.record_pcm_playback_completed);
@@ -151,10 +161,32 @@ public final class PcmPlaybackDialog {
             return;
         }
         dismissed = true;
+        cancelProgressAnimation();
         timerHandler.removeCallbacks(timerTick);
         playback.stop();
         if (onDismissed != null) {
             onDismissed.run();
+        }
+    }
+
+    private void animateProgressTo(int target) {
+        int clamped = Math.max(0, Math.min(100, target));
+        cancelProgressAnimation();
+        int current = progressBar.getProgress();
+        if (current == clamped) {
+            return;
+        }
+        ObjectAnimator anim = ObjectAnimator.ofInt(progressBar, "progress", current, clamped);
+        anim.setDuration(Math.min(TICK_MS, 240L));
+        anim.setInterpolator(new LinearInterpolator());
+        progressAnimator = anim;
+        anim.start();
+    }
+
+    private void cancelProgressAnimation() {
+        if (progressAnimator != null) {
+            progressAnimator.cancel();
+            progressAnimator = null;
         }
     }
 
