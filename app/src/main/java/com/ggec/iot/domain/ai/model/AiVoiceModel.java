@@ -18,9 +18,9 @@ import java.util.Optional;
  */
 public enum AiVoiceModel {
 
-    /** OpenAI Realtime（GA 稳定别名）。 */
+    /** OpenAI Realtime 默认模型。 */
     CHATGPT("chatgpt", "ChatGPT", "https://api.openai.com",
-            "gpt-realtime"),
+            "live-1.1"),
 
     /** 阿里云百炼的 Qwen Omni 实时模型，走通义 Realtime 方言（/api-ws/v1/realtime）。 */
     QWEN("qwen", "Qwen", "https://dashscope.aliyuncs.com",
