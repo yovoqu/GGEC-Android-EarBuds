@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.model.AiFailure;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
+import com.ggec.iot.domain.ai.port.AiAudioOutputRoute;
 import com.ggec.iot.domain.ai.port.AiAudioSource;
 import com.ggec.iot.domain.ai.voice.AiVoiceSnapshot;
 import com.ggec.iot.domain.ai.voice.VoiceDuplex;
@@ -145,5 +146,20 @@ public class AiCallUiStateTest {
         assertEquals(VoiceDuplex.FULL_DUPLEX, base.duplex());
         assertEquals(mic, base.activeSource());
         assertEquals(1, base.availableSources().size());
+    }
+
+    @Test
+    public void mapsOutputRouteFromSnapshot() {
+        AiCallUiState bt = AiCallUiState.fromSnapshot(new AiVoiceSnapshot(
+                AiVoiceSnapshot.State.SPEAKING, List.of(), 0f, null,
+                VoiceDuplex.HALF_DUPLEX, false, null, List.of(),
+                AiAudioOutputRoute.BLUETOOTH));
+        assertEquals(AiCallUiState.OutputMode.BLUETOOTH, bt.outputMode());
+
+        AiCallUiState earpiece = AiCallUiState.fromSnapshot(new AiVoiceSnapshot(
+                AiVoiceSnapshot.State.LISTENING, List.of(), 0f, null,
+                VoiceDuplex.HALF_DUPLEX, false, null, List.of(),
+                AiAudioOutputRoute.EARPIECE));
+        assertEquals(AiCallUiState.OutputMode.EARPIECE, earpiece.outputMode());
     }
 }

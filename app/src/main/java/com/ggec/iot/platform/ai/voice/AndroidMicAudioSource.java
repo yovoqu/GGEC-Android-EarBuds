@@ -274,13 +274,34 @@ public final class AndroidMicAudioSource implements AiAudioSource {
             record.release();
             return null;
         }
-        if (preferredDevice != null) {
+        AudioDeviceInfo targetDevice = preferredDevice != null
+                ? preferredDevice
+                : (descriptor.kind() == Kind.BUILTIN_MIC ? findBuiltinMicDevice() : null);
+        if (targetDevice != null) {
             try {
-                record.setPreferredDevice(preferredDevice);
+                record.setPreferredDevice(targetDevice);
             } catch (RuntimeException ignored) {
             }
         }
         return record;
+    }
+
+    @Nullable
+    private AudioDeviceInfo findBuiltinMicDevice() {
+        AudioManager manager = audioManager();
+        if (manager == null) {
+            return null;
+        }
+        try {
+            AudioDeviceInfo[] inputs = manager.getDevices(AudioManager.GET_DEVICES_INPUTS);
+            for (AudioDeviceInfo device : inputs) {
+                if (device != null && device.getType() == AudioDeviceInfo.TYPE_BUILTIN_MIC) {
+                    return device;
+                }
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return null;
     }
 
     private boolean startBluetoothSco() {

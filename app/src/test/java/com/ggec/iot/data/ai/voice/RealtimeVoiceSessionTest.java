@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
+import com.ggec.iot.domain.ai.port.AiAudioOutputRoute;
 import com.ggec.iot.domain.ai.port.AiAudioSource;
 import com.ggec.iot.domain.ai.voice.AiVoiceSnapshot;
 import com.ggec.iot.domain.ai.voice.VoiceDuplex;
@@ -653,6 +654,26 @@ public class RealtimeVoiceSessionTest {
         assertEquals("挂断后不许再开链路：终态由显式状态判定", 1, link.opens);
         assertEquals("挂断后不再发布任何快照", afterStop, snapshots.size());
         assertEquals(AiVoiceSnapshot.State.ENDED, last().state());
+    }
+
+    @Test
+    public void startAppliesDefaultSpeakerRouteAndMidCallSwitchUpdatesPlaybackAndSnapshot() {
+        newSession(VoiceDuplex.HALF_DUPLEX);
+        session.start(snapshots::add);
+
+        assertEquals(AiAudioOutputRoute.SPEAKER, playback.outputRoute);
+        assertEquals(1, playback.outputRouteChanges);
+        assertEquals(AiAudioOutputRoute.SPEAKER, last().outputRoute());
+
+        session.setOutputRoute(AiAudioOutputRoute.BLUETOOTH);
+        assertEquals(AiAudioOutputRoute.BLUETOOTH, playback.outputRoute);
+        assertEquals(2, playback.outputRouteChanges);
+        assertEquals(AiAudioOutputRoute.BLUETOOTH, last().outputRoute());
+
+        session.setOutputRoute(AiAudioOutputRoute.SPEAKER);
+        assertEquals(AiAudioOutputRoute.SPEAKER, playback.outputRoute);
+        assertEquals(3, playback.outputRouteChanges);
+        assertEquals(AiAudioOutputRoute.SPEAKER, last().outputRoute());
     }
 
     private static void awaitEnqueued(QueueExecutor actor, long timeoutMs) throws Exception {

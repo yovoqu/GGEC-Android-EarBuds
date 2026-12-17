@@ -4,6 +4,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.ggec.iot.domain.ai.model.AiFailure;
+import com.ggec.iot.domain.ai.port.AiAudioOutputRoute;
 import com.ggec.iot.domain.ai.port.AiAudioSource;
 
 import java.util.List;
@@ -76,6 +77,13 @@ public sealed interface VoiceCallEvent {
 
     /** 用户主动切换双工模式（全双工/半双工）。 */
     record SetDuplex(@NonNull VoiceDuplex duplex) implements VoiceCallEvent {
+    }
+
+    /** 切换下行音频输出路由（蓝牙设备 / 听筒 / 扬声器 / 静音）。 */
+    record SetOutputRoute(@NonNull AiAudioOutputRoute route) implements VoiceCallEvent {
+        public SetOutputRoute {
+            Objects.requireNonNull(route, "route");
+        }
     }
 
     /** 当前活跃输入源发生变化。 */

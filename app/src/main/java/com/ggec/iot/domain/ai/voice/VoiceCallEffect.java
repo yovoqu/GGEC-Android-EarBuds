@@ -3,6 +3,10 @@ package com.ggec.iot.domain.ai.voice;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.ggec.iot.domain.ai.port.AiAudioOutputRoute;
+
+import java.util.Objects;
+
 /** reducer 计算出的副作用。状态机不直接执行 IO，由 actor 按顺序执行。 */
 public sealed interface VoiceCallEffect {
 
@@ -28,6 +32,13 @@ public sealed interface VoiceCallEffect {
     }
 
     record StartPlayback(int sampleRateHz) implements VoiceCallEffect {
+    }
+
+    /** 同步下行音频输出路由（蓝牙设备 / 听筒 / 扬声器 / 静音）。 */
+    record ApplyOutputRoute(@NonNull AiAudioOutputRoute route) implements VoiceCallEffect {
+        public ApplyOutputRoute {
+            Objects.requireNonNull(route, "route");
+        }
     }
 
     /** 写一段音频；带 itemId 才能在打断时截断到正确的条目。 */

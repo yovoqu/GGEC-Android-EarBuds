@@ -4,6 +4,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.ggec.iot.domain.ai.model.AiFailure;
+import com.ggec.iot.domain.ai.port.AiAudioOutputRoute;
 import com.ggec.iot.domain.ai.port.AiAudioSource;
 
 import java.util.List;
@@ -33,19 +34,34 @@ public record AiVoiceSnapshot(
         @NonNull VoiceDuplex duplex,
         boolean micMuted,
         @Nullable AiAudioSource.Descriptor activeSource,
-        @NonNull List<AiAudioSource.Descriptor> availableSources) {
+        @NonNull List<AiAudioSource.Descriptor> availableSources,
+        @NonNull AiAudioOutputRoute outputRoute) {
+
+    public AiVoiceSnapshot(
+            @NonNull State state,
+            @NonNull List<Turn> turns,
+            float inputLevel,
+            @Nullable AiFailure failure,
+            @NonNull VoiceDuplex duplex,
+            boolean micMuted,
+            @Nullable AiAudioSource.Descriptor activeSource,
+            @NonNull List<AiAudioSource.Descriptor> availableSources) {
+        this(state, turns, inputLevel, failure, duplex, micMuted,
+                activeSource, availableSources, AiAudioOutputRoute.SPEAKER);
+    }
 
     public AiVoiceSnapshot {
         turns = List.copyOf(turns);
         inputLevel = Math.max(0f, Math.min(1f, inputLevel));
         duplex = Objects.requireNonNull(duplex, "duplex");
         availableSources = List.copyOf(availableSources);
+        outputRoute = Objects.requireNonNull(outputRoute, "outputRoute");
     }
 
     @NonNull
     public static AiVoiceSnapshot idle() {
         return new AiVoiceSnapshot(State.IDLE, List.of(), 0f, null,
-                VoiceDuplex.defaultMode(), false, null, List.of());
+                VoiceDuplex.defaultMode(), false, null, List.of(), AiAudioOutputRoute.SPEAKER);
     }
 
     /** AI 通话核心阶段枚举。 */

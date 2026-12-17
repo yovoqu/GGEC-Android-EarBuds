@@ -1,32 +1,32 @@
 package com.ggec.iot.platform.ai.voice;
 
 import android.content.Context;
-import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
-import android.media.AudioManager;
 import android.media.AudioTrack;
-import android.os.Build;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.ggec.iot.domain.ai.port.AiAudioOutputRoute;
 import com.ggec.iot.domain.ai.port.AiAudioPlayback;
+import com.ggec.iot.platform.ai.voice.AudioRouteStateMachine.PlaybackProfile;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
-import java.util.List;
 import java.util.Objects;
 
 /**
  * {@link AiAudioPlayback} 的 Android 实现：一条 {@link AudioTrack} 流式写入，加一条排空线程。
  *
- * <p>特性：</p>
+ * <p>音频输出路由（AudioManager 模式、通信设备锁定、蓝牙热插拔重锚定与释放）全部委托给
+ * {@link AndroidAudioRouter} 与 {@link AudioRouteStateMachine}；本类专注轨道生命周期、
+ * 队列排空与已播进度记账：</p>
  * <ul>
- *   <li>支持运行期若服务端变更下行采样率时自动平滑重建 {@link AudioTrack}；</li>
- *   <li>API 31+ 在关闭外放模式时优先路由至已连接的蓝牙（BLE/SCO）或有线/USB 耳机，
- *       无耳机时退回内置听筒。</li>
+ *   <li>构建 {@link AudioTrack} 时严格按当前 {@link PlaybackProfile} 选择
+ *       {@code USAGE_VOICE_COMMUNICATION}（扬声器/听筒）或 {@code USAGE_MEDIA}（蓝牙），
+ *       并在 {@code play()} 之前绑定 {@code setPreferredDevice} 与音量；</li>
+ *   <li>支持运行期采样率变更或跨路由档位切换时平滑重建 {@link AudioTrack}，不丢未播队列与进度。</li>
  * </ul>
  */
 public final class AndroidAudioPlayback implements AiAudioPlayback {
@@ -35,89 +35,45 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
     private static final int MAX_QUEUED_BYTES = 1 << 20;
 
     private static final long STOP_JOIN_MILLIS = 500L;
+    private static final int DEFAULT_SAMPLE_RATE_HZ = 24_000;
 
-    private final Context context;
     private final Object lock = new Object();
     private final Deque<Chunk> queue = new ArrayDeque<>();
+    private final AndroidAudioRouter router;
 
     /** 排队的一段音频：除了字节，还要记住它属于哪一条回答，截断才能落到正确的 item 上。 */
     private record Chunk(byte[] pcm16, String itemId, int contentIndex) {
     }
 
     // 以下字段由 lock 保护。
+    @Nullable
     private AudioTrack track;
+    @Nullable
+    private PlaybackProfile trackProfile;
     /** 播放进度：只记真正写进 AudioTrack 的字节，用来算打断时的截断毫秒。 */
+    @Nullable
     private String playedItemId;
     private int playedContentIndex;
     private long playedBytes;
-    private int playedSampleRateHz = 24_000;
+    private int playedSampleRateHz = DEFAULT_SAMPLE_RATE_HZ;
+    @Nullable
     private Thread writer;
     private int queuedBytes;
+    private boolean playbackOpen;
     private boolean running;
 
-    private AudioManager audioManager;
-    private boolean ownsAudioMode;
-    private volatile AiAudioOutputRoute currentRoute = AiAudioOutputRoute.SPEAKER;
-
     public AndroidAudioPlayback(@NonNull Context context) {
-        this.context = Objects.requireNonNull(context, "context").getApplicationContext();
+        Objects.requireNonNull(context, "context");
+        this.router = new AndroidAudioRouter(context, new RouterBridge());
     }
 
     @Override
     public void start(int sampleRateHz) {
-        int rate = sampleRateHz > 0 ? sampleRateHz : 24_000;
-        AudioTrack previousTrack = null;
-        Thread previousWriter = null;
-        synchronized (lock) {
-            if (track != null) {
-                if (playedSampleRateHz == rate) {
-                    return;
-                }
-                running = false;
-                queue.clear();
-                queuedBytes = 0;
-                previousTrack = track;
-                track = null;
-                previousWriter = writer;
-                writer = null;
-                lock.notifyAll();
-            }
-        }
-        if (previousTrack != null) {
-            releaseTrack(previousTrack, previousWriter);
-        }
-
-        synchronized (lock) {
-            int minBufferBytes = AudioTrack.getMinBufferSize(
-                    rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            int bufferBytes = Math.max(minBufferBytes > 0 ? minBufferBytes : rate, 4096) * 2;
-            AudioTrack created = new AudioTrack.Builder()
-                    .setAudioAttributes(new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build())
-                    .setAudioFormat(new AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(rate)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .build())
-                    .setBufferSizeInBytes(bufferBytes)
-                    .setTransferMode(AudioTrack.MODE_STREAM)
-                    .build();
-            if (created.getState() != AudioTrack.STATE_INITIALIZED) {
-                created.release();
-                throw new IllegalStateException("AudioTrack init failed");
-            }
-            created.setVolume(currentRoute == AiAudioOutputRoute.MUTED ? 0f : 1f);
-            created.play();
-            track = created;
-            playedSampleRateHz = rate;
-            running = true;
-            writer = new Thread(this::drainQueue, "ai-voice-playback");
-            writer.setDaemon(true);
-            writer.start();
-        }
-        setOutputRoute(currentRoute);
+        int rate = sampleRateHz > 0 ? sampleRateHz : DEFAULT_SAMPLE_RATE_HZ;
+        // 确保系统路由已按当前期望档位激活，再按对应 AudioAttributes 创建 AudioTrack。
+        router.activate(router.desiredRoute());
+        PlaybackProfile profile = router.activeProfile();
+        openOrRebuildTrack(rate, profile, true);
     }
 
     @Override
@@ -126,7 +82,7 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
             return;
         }
         synchronized (lock) {
-            if (track == null) {
+            if (!playbackOpen) {
                 return;
             }
             queue.addLast(new Chunk(pcm16.clone(), itemId, contentIndex));
@@ -149,9 +105,12 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
         if (active == null || active.getState() != AudioTrack.STATE_INITIALIZED) {
             return;
         }
-        active.pause();
-        active.flush();
-        active.play();
+        try {
+            active.pause();
+            active.flush();
+            active.play();
+        } catch (RuntimeException ignored) {
+        }
     }
 
     @Override
@@ -174,62 +133,7 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
     @Override
     public void setOutputRoute(@NonNull AiAudioOutputRoute route) {
         Objects.requireNonNull(route, "route");
-        currentRoute = route;
-        AudioTrack active;
-        synchronized (lock) {
-            active = track;
-        }
-        if (active != null && active.getState() == AudioTrack.STATE_INITIALIZED) {
-            try {
-                active.setVolume(route == AiAudioOutputRoute.MUTED ? 0f : 1f);
-            } catch (RuntimeException ignored) {
-            }
-        }
-        if (route == AiAudioOutputRoute.MUTED) {
-            return;
-        }
-        AudioManager manager = manager();
-        if (manager == null) {
-            return;
-        }
-        try {
-            if (route == AiAudioOutputRoute.EARPIECE) {
-                if (!ownsAudioMode) {
-                    manager.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                    ownsAudioMode = true;
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    AudioDeviceInfo target = communicationDevice(manager, route);
-                    if (target != null) {
-                        manager.setCommunicationDevice(target);
-                    }
-                } else {
-                    manager.setSpeakerphoneOn(false);
-                }
-                if (active != null) {
-                    AudioDeviceInfo earpiece = findOutputDevice(manager, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE);
-                    active.setPreferredDevice(earpiece);
-                }
-                return;
-            }
-            // SPEAKER / BLUETOOTH 使用 USAGE_MEDIA + MODE_NORMAL，避免触发经典蓝牙 HFP/SCO 占用导致耳机拒绝 BLE 随录随传。
-            if (ownsAudioMode) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    manager.clearCommunicationDevice();
-                } else {
-                    manager.setSpeakerphoneOn(false);
-                }
-                manager.setMode(AudioManager.MODE_NORMAL);
-                ownsAudioMode = false;
-            }
-            if (active != null) {
-                AudioDeviceInfo preferred = route == AiAudioOutputRoute.SPEAKER
-                        ? findOutputDevice(manager, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
-                        : findBluetoothOutputDevice(manager);
-                active.setPreferredDevice(preferred);
-            }
-        } catch (RuntimeException ignored) {
-        }
+        router.applyRoute(route);
     }
 
     @Override
@@ -237,30 +141,102 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
         AudioTrack stopping;
         Thread working;
         synchronized (lock) {
+            playbackOpen = false;
             running = false;
             queue.clear();
             queuedBytes = 0;
             stopping = track;
             track = null;
+            trackProfile = null;
             working = writer;
             writer = null;
             lock.notifyAll();
         }
         releaseTrack(stopping, working);
+        router.release();
+    }
 
-        AudioManager manager = audioManager;
-        if (ownsAudioMode && manager != null) {
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    manager.clearCommunicationDevice();
-                } else {
-                    manager.setSpeakerphoneOn(false);
-                }
-                manager.setMode(AudioManager.MODE_NORMAL);
-            } catch (RuntimeException ignored) {
+    /**
+     * 打开或重建 {@link AudioTrack}。
+     *
+     * @param clearQueueOnRebuild 采样率变更时清空旧采样率残留队列；仅路由档位切换时保留队列无缝续播。
+     */
+    private void openOrRebuildTrack(int rate, @NonNull PlaybackProfile profile, boolean clearQueueOnRebuild) {
+        AudioTrack previousTrack = null;
+        Thread previousWriter = null;
+        synchronized (lock) {
+            playbackOpen = true;
+            if (track != null && playedSampleRateHz == rate && trackProfile == profile) {
+                return;
             }
-            ownsAudioMode = false;
+            if (track != null) {
+                running = false;
+                if (clearQueueOnRebuild) {
+                    queue.clear();
+                    queuedBytes = 0;
+                }
+                previousTrack = track;
+                track = null;
+                trackProfile = null;
+                previousWriter = writer;
+                writer = null;
+                lock.notifyAll();
+            }
         }
+        if (previousTrack != null) {
+            releaseTrack(previousTrack, previousWriter);
+        }
+
+        AudioDeviceInfo preferredDevice = router.resolvePreferredOutputDevice(profile);
+        float volume = router.currentVolume();
+
+        synchronized (lock) {
+            if (!playbackOpen) {
+                return;
+            }
+            AudioTrack created = buildTrack(rate, profile, preferredDevice, volume);
+            track = created;
+            trackProfile = profile;
+            playedSampleRateHz = rate;
+            running = true;
+            writer = new Thread(this::drainQueue, "ai-voice-playback");
+            writer.setDaemon(true);
+            writer.start();
+            lock.notifyAll();
+        }
+    }
+
+    @NonNull
+    private static AudioTrack buildTrack(
+            int rate,
+            @NonNull PlaybackProfile profile,
+            @Nullable AudioDeviceInfo preferredDevice,
+            float volume) {
+        int minBufferBytes = AudioTrack.getMinBufferSize(
+                rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        int bufferBytes = Math.max(minBufferBytes > 0 ? minBufferBytes : rate, 4096) * 2;
+        AudioTrack created = new AudioTrack.Builder()
+                .setAudioAttributes(AndroidAudioRouter.buildAudioAttributes(profile))
+                .setAudioFormat(new AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(rate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build())
+                .setBufferSizeInBytes(bufferBytes)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build();
+        if (created.getState() != AudioTrack.STATE_INITIALIZED) {
+            created.release();
+            throw new IllegalStateException("AudioTrack init failed");
+        }
+        // 在 play() 之前绑定首选输出设备与音量，避免首帧被系统错误路由到蓝牙。
+        try {
+            created.setPreferredDevice(preferredDevice);
+        } catch (RuntimeException ignored) {
+        }
+        created.setVolume(volume);
+        created.play();
+        return created;
     }
 
     private static void releaseTrack(@Nullable AudioTrack stopping, @Nullable Thread working) {
@@ -272,12 +248,18 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
             }
         }
         if (stopping != null) {
-            if (stopping.getState() == AudioTrack.STATE_INITIALIZED) {
-                stopping.pause();
-                stopping.flush();
+            try {
+                if (stopping.getState() == AudioTrack.STATE_INITIALIZED) {
+                    stopping.pause();
+                    stopping.flush();
+                }
+                stopping.stop();
+            } catch (RuntimeException ignored) {
             }
-            stopping.stop();
-            stopping.release();
+            try {
+                stopping.release();
+            } catch (RuntimeException ignored) {
+            }
         }
     }
 
@@ -323,65 +305,49 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
         }
     }
 
-    private AudioManager manager() {
-        if (audioManager == null) {
-            audioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
-        }
-        return audioManager;
-    }
+    private final class RouterBridge implements AndroidAudioRouter.TrackBridge {
 
-    /** 在可用通信设备里按蓝牙/听筒/扬声器路由查找目标设备；找不到返回 null 退回旧开关。 */
-    @Nullable
-    private static AudioDeviceInfo communicationDevice(@NonNull AudioManager manager,
-                                                         @NonNull AiAudioOutputRoute route) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-            return null;
-        }
-        List<AudioDeviceInfo> devices = manager.getAvailableCommunicationDevices();
-        return switch (route) {
-            case SPEAKER -> findByType(devices, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
-            case EARPIECE -> findByType(devices, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE);
-            case BLUETOOTH -> {
-                AudioDeviceInfo ble = findByType(devices, AudioDeviceInfo.TYPE_BLE_HEADSET);
-                yield ble != null ? ble : findByType(devices, AudioDeviceInfo.TYPE_BLUETOOTH_SCO);
+        @Override
+        public void onUpdatePreferredDevice(@Nullable AudioDeviceInfo device) {
+            AudioTrack active;
+            synchronized (lock) {
+                active = track;
             }
-            case MUTED -> null;
-        };
-    }
-
-    @Nullable
-    private static AudioDeviceInfo findBluetoothOutputDevice(@NonNull AudioManager manager) {
-        AudioDeviceInfo a2dp = findOutputDevice(manager, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP);
-        if (a2dp != null) {
-            return a2dp;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            AudioDeviceInfo ble = findOutputDevice(manager, AudioDeviceInfo.TYPE_BLE_HEADSET);
-            if (ble != null) {
-                return ble;
+            if (active != null && active.getState() == AudioTrack.STATE_INITIALIZED) {
+                try {
+                    active.setPreferredDevice(device);
+                } catch (RuntimeException ignored) {
+                }
             }
         }
-        return findOutputDevice(manager, AudioDeviceInfo.TYPE_BLUETOOTH_SCO);
-    }
 
-    @Nullable
-    private static AudioDeviceInfo findOutputDevice(@NonNull AudioManager manager, int targetType) {
-        AudioDeviceInfo[] outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
-        for (AudioDeviceInfo device : outputs) {
-            if (device.getType() == targetType) {
-                return device;
+        @Override
+        public void onRebuildTrack(@NonNull PlaybackProfile profile) {
+            int rate;
+            synchronized (lock) {
+                if (!playbackOpen || track == null || trackProfile == profile) {
+                    return;
+                }
+                rate = playedSampleRateHz;
+            }
+            try {
+                openOrRebuildTrack(rate, profile, false);
+            } catch (RuntimeException ignored) {
             }
         }
-        return null;
-    }
 
-    @Nullable
-    private static AudioDeviceInfo findByType(@NonNull List<AudioDeviceInfo> devices, int targetType) {
-        for (AudioDeviceInfo device : devices) {
-            if (device.getType() == targetType) {
-                return device;
+        @Override
+        public void onSetVolume(float volume) {
+            AudioTrack active;
+            synchronized (lock) {
+                active = track;
+            }
+            if (active != null && active.getState() == AudioTrack.STATE_INITIALIZED) {
+                try {
+                    active.setVolume(volume);
+                } catch (RuntimeException ignored) {
+                }
             }
         }
-        return null;
     }
 }

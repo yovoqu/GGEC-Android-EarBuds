@@ -5,6 +5,7 @@ import androidx.annotation.Nullable;
 
 import com.ggec.iot.domain.ai.model.AiFailure;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
+import com.ggec.iot.domain.ai.port.AiAudioOutputRoute;
 import com.ggec.iot.domain.ai.port.AiAudioSource;
 
 import java.util.ArrayList;
@@ -41,7 +42,8 @@ public final class VoiceCallReducer {
             boolean uplinkEnabled,
             @Nullable AiAudioSource.Descriptor activeSource,
             @NonNull List<AiAudioSource.Descriptor> availableSources,
-            int pendingUserIndex) {
+            int pendingUserIndex,
+            @NonNull AiAudioOutputRoute outputRoute) {
 
         public Model(
                 @NonNull VoiceCallState state,
@@ -60,7 +62,7 @@ public final class VoiceCallReducer {
                 @NonNull List<AiAudioSource.Descriptor> availableSources) {
             this(state, turns, level, failure, assistantTurnId, audioMicros, playbackSampleRateHz,
                     micMuted, playbackStarted, turnsCreated, duplex, uplinkEnabled, activeSource,
-                    availableSources, -1);
+                    availableSources, -1, AiAudioOutputRoute.SPEAKER);
         }
 
         public Model {
@@ -68,6 +70,7 @@ public final class VoiceCallReducer {
             level = Math.max(0f, Math.min(1f, level));
             duplex = Objects.requireNonNull(duplex, "duplex");
             availableSources = List.copyOf(availableSources);
+            outputRoute = Objects.requireNonNull(outputRoute, "outputRoute");
         }
 
         @NonNull
@@ -78,7 +81,8 @@ public final class VoiceCallReducer {
         @NonNull
         public static Model initial(@NonNull VoiceDuplex duplex) {
             return new Model(VoiceCallState.IDLE, List.of(), 0f, null, null, 0L, 0,
-                    false, false, 0, duplex, false, null, List.of(), -1);
+                    false, false, 0, duplex, false, null, List.of(), -1,
+                    AiAudioOutputRoute.SPEAKER);
         }
 
         public boolean terminal() {
@@ -101,21 +105,32 @@ public final class VoiceCallReducer {
         public Model withDuplex(@NonNull VoiceDuplex nextDuplex) {
             return new Model(state, turns, level, failure, assistantTurnId, audioMicros,
                     playbackSampleRateHz, micMuted, playbackStarted, turnsCreated,
-                    nextDuplex, uplinkEnabled, activeSource, availableSources, pendingUserIndex);
+                    nextDuplex, uplinkEnabled, activeSource, availableSources,
+                    pendingUserIndex, outputRoute);
         }
 
         @NonNull
         public Model withActiveSource(@Nullable AiAudioSource.Descriptor nextSource) {
             return new Model(state, turns, level, failure, assistantTurnId, audioMicros,
                     playbackSampleRateHz, micMuted, playbackStarted, turnsCreated,
-                    duplex, uplinkEnabled, nextSource, availableSources, pendingUserIndex);
+                    duplex, uplinkEnabled, nextSource, availableSources,
+                    pendingUserIndex, outputRoute);
         }
 
         @NonNull
         public Model withAvailableSources(@NonNull List<AiAudioSource.Descriptor> nextSources) {
             return new Model(state, turns, level, failure, assistantTurnId, audioMicros,
                     playbackSampleRateHz, micMuted, playbackStarted, turnsCreated,
-                    duplex, uplinkEnabled, activeSource, nextSources, pendingUserIndex);
+                    duplex, uplinkEnabled, activeSource, nextSources,
+                    pendingUserIndex, outputRoute);
+        }
+
+        @NonNull
+        public Model withOutputRoute(@NonNull AiAudioOutputRoute nextRoute) {
+            return new Model(state, turns, level, failure, assistantTurnId, audioMicros,
+                    playbackSampleRateHz, micMuted, playbackStarted, turnsCreated,
+                    duplex, uplinkEnabled, activeSource, availableSources,
+                    pendingUserIndex, nextRoute);
         }
     }
 
@@ -166,6 +181,18 @@ public final class VoiceCallReducer {
             return new Transition(next, effects);
         }
 
+        if (event instanceof VoiceCallEvent.SetOutputRoute setRoute) {
+            if (model.outputRoute() == setRoute.route()) {
+                return same(model);
+            }
+            Model next = model.withOutputRoute(setRoute.route());
+            if (model.state() != VoiceCallState.IDLE) {
+                effects.add(new VoiceCallEffect.ApplyOutputRoute(setRoute.route()));
+            }
+            effects.add(new VoiceCallEffect.Publish());
+            return new Transition(next, effects);
+        }
+
         if (event instanceof VoiceCallEvent.SetActiveSource setSource) {
             if (Objects.equals(model.activeSource(), setSource.source())) {
                 return same(model);
@@ -191,6 +218,7 @@ public final class VoiceCallReducer {
                 effects.add(new VoiceCallEffect.StopAssistant(model.generating()));
             }
             effects.add(new VoiceCallEffect.StopPlayback());
+            effects.add(new VoiceCallEffect.ApplyOutputRoute(model.outputRoute()));
             Model next = with(model, VoiceCallState.CONNECTING, 0f, null, null, 0L, 0, false, false);
             next = addGateEffect(model, next, effects);
             effects.add(new VoiceCallEffect.Publish());
@@ -237,7 +265,8 @@ public final class VoiceCallReducer {
             Model next = new Model(state, turns, model.level(), model.failure(), turnId,
                     model.audioMicros(), model.playbackSampleRateHz(), model.micMuted(),
                     model.playbackStarted(), created, model.duplex(), model.uplinkEnabled(),
-                    model.activeSource(), model.availableSources(), model.pendingUserIndex());
+                    model.activeSource(), model.availableSources(), model.pendingUserIndex(),
+                    model.outputRoute());
             effects.add(new VoiceCallEffect.Publish());
             next = addGateEffect(model, next, effects);
             return new Transition(next, effects);
@@ -264,7 +293,7 @@ public final class VoiceCallReducer {
                     model.assistantTurnId(), model.audioMicros() + chunkMicros, rate,
                     model.micMuted(), true, model.turnsCreated(), model.duplex(),
                     model.uplinkEnabled(), model.activeSource(), model.availableSources(),
-                    model.pendingUserIndex());
+                    model.pendingUserIndex(), model.outputRoute());
             if (state != model.state()) {
                 effects.add(new VoiceCallEffect.Publish());
             }
@@ -280,7 +309,7 @@ public final class VoiceCallReducer {
                         model.audioMicros(), model.playbackSampleRateHz(), model.micMuted(),
                         model.playbackStarted(), model.turnsCreated(), model.duplex(),
                         model.uplinkEnabled(), model.activeSource(), model.availableSources(),
-                        model.pendingUserIndex());
+                        model.pendingUserIndex(), model.outputRoute());
                 effects.add(new VoiceCallEffect.ScheduleDrain(playbackMillis + DRAIN_TAIL_MS));
                 effects.add(new VoiceCallEffect.Publish());
                 return new Transition(next, effects);
@@ -288,7 +317,8 @@ public final class VoiceCallReducer {
             Model next = new Model(VoiceCallState.LISTENING, turns, 0f, null, null, 0L,
                     model.playbackSampleRateHz(), model.micMuted(), model.playbackStarted(),
                     model.turnsCreated(), model.duplex(), model.uplinkEnabled(),
-                    model.activeSource(), model.availableSources(), model.pendingUserIndex());
+                    model.activeSource(), model.availableSources(), model.pendingUserIndex(),
+                    model.outputRoute());
             effects.add(new VoiceCallEffect.Publish());
             next = addGateEffect(model, next, effects);
             return new Transition(next, effects);
@@ -317,7 +347,7 @@ public final class VoiceCallReducer {
                             model.playbackSampleRateHz(), model.micMuted(),
                             model.playbackStarted(), model.turnsCreated(), model.duplex(),
                             model.uplinkEnabled(), model.activeSource(), model.availableSources(),
-                            model.pendingUserIndex());
+                            model.pendingUserIndex(), model.outputRoute());
                     effects.add(new VoiceCallEffect.Publish());
                     return new Transition(next, effects);
                 }
@@ -346,7 +376,7 @@ public final class VoiceCallReducer {
                     model.assistantTurnId(), model.audioMicros(), model.playbackSampleRateHz(),
                     model.micMuted(), model.playbackStarted(), model.turnsCreated(),
                     model.duplex(), model.uplinkEnabled(),
-                    model.activeSource(), model.availableSources(), anchor);
+                    model.activeSource(), model.availableSources(), anchor, model.outputRoute());
             effects.add(new VoiceCallEffect.Publish());
             next = addGateEffect(model, next, effects);
             return new Transition(next, effects);
@@ -382,7 +412,8 @@ public final class VoiceCallReducer {
             Model next = new Model(model.state(), turns, model.level(), model.failure(),
                     model.assistantTurnId(), model.audioMicros(), model.playbackSampleRateHz(),
                     model.micMuted(), model.playbackStarted(), created, model.duplex(),
-                    model.uplinkEnabled(), model.activeSource(), model.availableSources(), -1);
+                    model.uplinkEnabled(), model.activeSource(), model.availableSources(), -1,
+                    model.outputRoute());
             effects.add(new VoiceCallEffect.Publish());
             return new Transition(next, effects);
         }
@@ -393,7 +424,8 @@ public final class VoiceCallReducer {
                     model.assistantTurnId(), model.audioMicros(), model.playbackSampleRateHz(),
                     muteEvent.micMuted(), model.playbackStarted(), model.turnsCreated(),
                     model.duplex(), model.uplinkEnabled(),
-                    model.activeSource(), model.availableSources(), model.pendingUserIndex());
+                    model.activeSource(), model.availableSources(), model.pendingUserIndex(),
+                    model.outputRoute());
             if (muteEvent.micMuted() != model.micMuted()) {
                 effects.add(new VoiceCallEffect.Publish());
             }
@@ -422,7 +454,7 @@ public final class VoiceCallReducer {
                 null, 0L, model.playbackSampleRateHz(), model.micMuted(),
                 model.playbackStarted(), model.turnsCreated(), model.duplex(),
                 model.uplinkEnabled(), model.activeSource(), model.availableSources(),
-                model.pendingUserIndex());
+                model.pendingUserIndex(), model.outputRoute());
         effects.add(new VoiceCallEffect.Publish());
         next = addGateEffect(model, next, effects);
         return new Transition(next, effects);
@@ -447,7 +479,7 @@ public final class VoiceCallReducer {
                 model.assistantTurnId(), model.audioMicros(), model.playbackSampleRateHz(),
                 model.micMuted(), model.playbackStarted(), model.turnsCreated(),
                 model.duplex(), wanted, model.activeSource(), model.availableSources(),
-                model.pendingUserIndex());
+                model.pendingUserIndex(), model.outputRoute());
     }
 
     /** 该不该允许上行推流。非活跃通话期或本地静音时关闭；其余由双工策略裁决。 */
@@ -469,7 +501,7 @@ public final class VoiceCallReducer {
         return new Model(state, finalizeTurn(base.turns(), base.assistantTurnId()), level,
                 failure, assistantTurnId, audioMicros, playbackSampleRateHz, base.micMuted(),
                 playbackStarted, base.turnsCreated(), base.duplex(), uplinkEnabled,
-                base.activeSource(), base.availableSources());
+                base.activeSource(), base.availableSources(), -1, base.outputRoute());
     }
 
     @NonNull

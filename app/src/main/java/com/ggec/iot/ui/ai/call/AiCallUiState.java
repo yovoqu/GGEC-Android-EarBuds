@@ -6,6 +6,7 @@ import androidx.annotation.StringRes;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.model.AiFailure;
+import com.ggec.iot.domain.ai.port.AiAudioOutputRoute;
 import com.ggec.iot.domain.ai.port.AiAudioSource;
 import com.ggec.iot.domain.ai.voice.AiVoiceSnapshot;
 import com.ggec.iot.domain.ai.voice.VoiceDuplex;
@@ -169,7 +170,7 @@ public record AiCallUiState(
                         : Action.NONE,
                 state == AiVoiceSnapshot.State.THINKING || state == AiVoiceSnapshot.State.SPEAKING,
                 snapshot.micMuted(),
-                OutputMode.SPEAKER,
+                outputMode(snapshot.outputRoute()),
                 0,
                 true,
                 snapshot.duplex(),
@@ -312,6 +313,16 @@ public record AiCallUiState(
         return new AiCallUiState(phase, title, reason, action, interruptible, micMuted, outputMode,
                 durationSeconds, captionsVisible, duplex, activeSource,
                 availableSources, meter, List.copyOf(items));
+    }
+
+    @NonNull
+    private static OutputMode outputMode(@NonNull AiAudioOutputRoute route) {
+        return switch (route) {
+            case BLUETOOTH -> OutputMode.BLUETOOTH;
+            case EARPIECE -> OutputMode.EARPIECE;
+            case SPEAKER -> OutputMode.SPEAKER;
+            case MUTED -> OutputMode.MUTED;
+        };
     }
 
     @NonNull

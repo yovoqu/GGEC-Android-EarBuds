@@ -170,8 +170,8 @@ public final class AiCallViewModel extends ViewModel {
                 case SourceRequest.Custom custom -> created.setAudioSource(custom.source());
             }
         }
-        created.start(this::publishSnapshot);
         created.setOutputRoute(toOutputRoute(current.outputMode()));
+        created.start(this::publishSnapshot);
         startTimer();
     }
 
@@ -455,7 +455,6 @@ public final class AiCallViewModel extends ViewModel {
         float level = snapshot.state() == AiVoiceSnapshot.State.LISTENING
                 ? snapshot.inputLevel() : 0f;
         AiCallUiState mapped = AiCallUiState.fromSnapshot(snapshot)
-                .withOutputMode(previous.outputMode())
                 .withCaptionsVisible(previous.captionsVisible())
                 .withDurationSeconds(previous.durationSeconds())
                 .withMeter(level)

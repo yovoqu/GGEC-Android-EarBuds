@@ -197,7 +197,7 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
     @Override
     public void setOutputRoute(@NonNull AiAudioOutputRoute route) {
         Objects.requireNonNull(route, "route");
-        dispatch(() -> playback.setOutputRoute(route));
+        dispatch(() -> apply(new VoiceCallEvent.SetOutputRoute(route)));
     }
 
     @Override
@@ -402,6 +402,8 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
             } else if (effect instanceof VoiceCallEffect.StartPlayback start) {
                 cancelDrain();
                 playback.start(start.sampleRateHz());
+            } else if (effect instanceof VoiceCallEffect.ApplyOutputRoute applyRoute) {
+                playback.setOutputRoute(applyRoute.route());
             } else if (effect instanceof VoiceCallEffect.PlayAudio audio) {
                 playback.write(audio.pcm16(), audio.itemId(), audio.contentIndex());
             } else if (effect instanceof VoiceCallEffect.StopAssistant stop) {
@@ -525,7 +527,8 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
                 model.duplex(),
                 model.micMuted(),
                 model.activeSource(),
-                model.availableSources()
+                model.availableSources(),
+                model.outputRoute()
         );
         try {
             target.onSnapshot(snapshot);

@@ -7,6 +7,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.ggec.iot.domain.ai.model.AiFailureKind;
+import com.ggec.iot.domain.ai.port.AiAudioOutputRoute;
 import com.ggec.iot.domain.ai.port.AiAudioSource;
 
 import org.junit.Test;
@@ -387,6 +388,42 @@ public class VoiceCallReducerTest {
         assertEquals(AiFailureKind.PROTOCOL, transition.model().failure().kind());
         assertTrue(has(transition, VoiceCallEffect.CloseLink.class));
         assertTrue(has(transition, VoiceCallEffect.Publish.class));
+    }
+
+    @Test
+    public void startAppliesDefaultSpeakerRouteAndMidCallRouteSwitchesPersistAcrossTurns() {
+        VoiceCallReducer.Transition started = send(new VoiceCallEvent.Start(), 1000);
+        assertEquals(AiAudioOutputRoute.SPEAKER, model.outputRoute());
+        assertTrue(started.effects().contains(
+                new VoiceCallEffect.ApplyOutputRoute(AiAudioOutputRoute.SPEAKER)));
+
+        send(new VoiceCallEvent.Opened(24_000), 1000);
+        VoiceCallReducer.Transition toBt = send(
+                new VoiceCallEvent.SetOutputRoute(AiAudioOutputRoute.BLUETOOTH), 1100);
+        assertEquals(AiAudioOutputRoute.BLUETOOTH, model.outputRoute());
+        assertTrue(toBt.effects().contains(
+                new VoiceCallEffect.ApplyOutputRoute(AiAudioOutputRoute.BLUETOOTH)));
+        assertTrue(has(toBt, VoiceCallEffect.Publish.class));
+
+        // 后续音频、文本与回合切换不得冲掉已选路由。
+        send(new VoiceCallEvent.SpeechStopped(), 1200);
+        send(new VoiceCallEvent.AssistantText("你好"), 1300);
+        send(new VoiceCallEvent.AssistantAudio(new byte[480], 24_000, ITEM, 0), 1350);
+        send(new VoiceCallEvent.ResponseDone(), 1400);
+        assertEquals(AiAudioOutputRoute.BLUETOOTH, model.outputRoute());
+    }
+
+    @Test
+    public void preStartOutputRouteStagesInIdleAndAppliesOnStart() {
+        VoiceCallReducer.Transition staged = send(
+                new VoiceCallEvent.SetOutputRoute(AiAudioOutputRoute.EARPIECE), 900);
+        assertEquals(AiAudioOutputRoute.EARPIECE, model.outputRoute());
+        assertFalse("IDLE 阶段预选路由不应提前触发系统路由占用",
+                has(staged, VoiceCallEffect.ApplyOutputRoute.class));
+
+        VoiceCallReducer.Transition started = send(new VoiceCallEvent.Start(), 1000);
+        assertTrue(started.effects().contains(
+                new VoiceCallEffect.ApplyOutputRoute(AiAudioOutputRoute.EARPIECE)));
     }
 
     private static boolean stopAssistantCancels(VoiceCallReducer.Transition transition) {
