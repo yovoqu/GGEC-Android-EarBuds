@@ -11,6 +11,10 @@ import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.widget.AiTypingDotsView;
 import com.ggec.iot.ui.ai.widget.MarkdownView;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
+
+import java.util.Objects;
 
 /**
  * 助手的一条回复：头部（头像和模型名）、可折叠的思考过程、正文（Markdown）、
@@ -31,6 +35,7 @@ final class AiAssistantMessageView extends LinearLayout {
 
     private AiMessageUi message;
     private String shownText = "";
+    private String boundMessageId = "";
 
     AiAssistantMessageView(@NonNull AiTheme theme, @NonNull AiMessageActions actions) {
         super(theme.context);
@@ -141,18 +146,22 @@ final class AiAssistantMessageView extends LinearLayout {
     }
 
     void bind(@NonNull AiMessageUi next) {
+        boolean sameMessage = Objects.equals(next.id(), boundMessageId);
+        boundMessageId = next.id();
+        boolean animate = sameMessage && isAttachedToWindow() && isLaidOut();
+
         message = next;
         name.setText(next.modelLabel().isEmpty() ? theme.context.getString(R.string.ai_assistant_name)
                 : next.modelLabel());
         reasoning.bind(next);
-        typing.setVisibility(next.waitingForFirstToken() ? VISIBLE : GONE);
+        AppMotion.setVisibilityFade(typing, next.waitingForFirstToken(), animate);
         boolean hasText = !next.text().isEmpty();
         markdown.setVisibility(hasText ? VISIBLE : GONE);
         if (hasText && !next.text().equals(shownText)) {
             markdown.setMarkdown(next.text());
         }
         shownText = next.text();
-        notice.bind(next);
-        footer.bind(next);
+        notice.bind(next, animate);
+        footer.bind(next, animate);
     }
 }

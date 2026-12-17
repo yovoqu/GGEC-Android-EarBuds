@@ -22,6 +22,9 @@ import com.ggec.iot.ui.ai.settings.AiSettingsUiState;
 import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.design.AppLayouts;
 import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
 import com.yohu.youi.api.controls.YoSelect;
 
 /**
@@ -176,15 +179,18 @@ final class VoiceHeroCard {
                 : voice.realtimeModelId());
         orbIcon.setImageResource(voice.providerIconRes());
 
-        if (voice.configured()) {
-            status.setText(R.string.ai_settings_voice_status_ready);
-            status.setTextColor(theme.confirm);
-            status.setBackground(theme.rounded(theme.confirmSoft, AppTokens.RADIUS_PILL));
-        } else {
-            status.setText(R.string.ai_settings_voice_status_key_missing);
-            status.setTextColor(theme.warning);
-            status.setBackground(theme.rounded(theme.warningSoft, AppTokens.RADIUS_PILL));
-        }
+        boolean animate = card.isAttachedToWindow() && card.isLaidOut();
+        int statusTextColor = voice.configured() ? theme.confirm : theme.warning;
+        int statusBgColor = voice.configured() ? theme.confirmSoft : theme.warningSoft;
+        status.setText(voice.configured()
+                ? R.string.ai_settings_voice_status_ready
+                : R.string.ai_settings_voice_status_key_missing);
+        AppMotion.animateTextColor(status, statusTextColor,
+                animate ? AppTokens.DURATION_EDGE : 0L);
+        SurfaceEdgeAnimator.apply(status,
+                SurfaceEdgeSpec.rounded(statusBgColor, 0, 0f,
+                        theme.base.dpf(AppTokens.RADIUS_PILL), 0f),
+                animate);
     }
 
     @NonNull
@@ -197,7 +203,10 @@ final class VoiceHeroCard {
             tile.setBackground(theme.pressable(
                     theme.roundedStroke(theme.base.surfaceTile, AppTokens.RADIUS_SM, theme.cardStroke, 1f),
                     AppTokens.RADIUS_SM));
+            tile.setClickable(true);
+            tile.setFocusable(true);
             tile.setOnClickListener(v -> onClick.run());
+            AppMotion.attachPressFeedback(tile, AppTokens.PRESS_SCALE_CARD);
         } else {
             tile.setBackground(theme.rounded(theme.base.surfaceTile, AppTokens.RADIUS_SM));
         }

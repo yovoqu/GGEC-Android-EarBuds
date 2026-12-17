@@ -11,6 +11,9 @@ import androidx.annotation.NonNull;
 
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
 
 /** 平台删除区：只在已有平台时显示。 */
 final class PlatformDangerSection {
@@ -24,7 +27,10 @@ final class PlatformDangerSection {
         delete.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         delete.setMinimumHeight(theme.dp(AiTheme.TOUCH_TARGET + AiTheme.SPACE_M));
         delete.setBackground(theme.pressable(AiTheme.RADIUS_ROW));
+        delete.setClickable(true);
+        delete.setFocusable(true);
         delete.setOnClickListener(view -> onDelete.run());
+        AppMotion.attachPressFeedback(delete, AppTokens.PRESS_SCALE_CARD);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         params.topMargin = theme.dp(AiTheme.SPACE_XL);
@@ -43,6 +49,7 @@ final class PlatformDangerSection {
     }
 
     void setVisible(boolean visible) {
-        view.setVisibility(visible ? View.VISIBLE : View.GONE);
+        HeightRevealAnimator.setExpanded(view, visible,
+                view.isAttachedToWindow() && view.isLaidOut());
     }
 }

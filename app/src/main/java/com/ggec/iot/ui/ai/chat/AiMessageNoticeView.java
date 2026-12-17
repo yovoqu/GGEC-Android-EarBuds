@@ -13,6 +13,9 @@ import androidx.annotation.NonNull;
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.common.AiMessages;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
 
 /** 回复下方的问题说明：停止、截断、过滤、空回复或错误，以及唯一可执行的恢复动作。 */
 final class AiMessageNoticeView extends LinearLayout {
@@ -63,6 +66,9 @@ final class AiMessageNoticeView extends LinearLayout {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         actionParams.topMargin = theme.dp(8);
         addView(action, actionParams);
+        action.setClickable(true);
+        action.setFocusable(true);
+        AppMotion.attachPressFeedback(action, AppTokens.PRESS_SCALE_PILL);
         action.setOnClickListener(view -> {
             if (continueAction) {
                 listener.onContinue();
@@ -73,11 +79,14 @@ final class AiMessageNoticeView extends LinearLayout {
     }
 
     void bind(@NonNull AiMessageUi message) {
+        bind(message, false);
+    }
+
+    void bind(@NonNull AiMessageUi message, boolean animate) {
         if (message.notice() == AiMessageUi.Notice.NONE) {
-            setVisibility(GONE);
+            HeightRevealAnimator.setExpanded(this, false, animate);
             return;
         }
-        setVisibility(VISIBLE);
         NoticeStyle style = styleFor(message);
         setBackground(theme.rounded(style.soft, 12));
         icon.setImageResource(style.icon);
@@ -91,6 +100,7 @@ final class AiMessageNoticeView extends LinearLayout {
             action.setTextColor(style.accent == theme.text3 ? theme.brand : style.accent);
             action.setBackground(theme.pressable(theme.rounded(theme.card, 14), 14));
         }
+        HeightRevealAnimator.setExpanded(this, true, animate);
     }
 
     @NonNull

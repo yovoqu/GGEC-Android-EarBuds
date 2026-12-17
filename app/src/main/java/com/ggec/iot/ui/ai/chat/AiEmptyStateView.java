@@ -1,6 +1,7 @@
 package com.ggec.iot.ui.ai.chat;
 
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -14,6 +15,11 @@ import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.design.AppAmbientEmptyView;
 import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 对话页空状态：极简光感居中视觉 + 就绪态快捷提问胶囊，消除首次进入的“空白页焦虑”。
@@ -35,9 +41,11 @@ public final class AiEmptyStateView extends ScrollView {
     private final Listener listener;
     private final AppAmbientEmptyView ambient;
     private final LinearLayout promptsContainer;
+    private final List<View> starterChips = new ArrayList<>();
 
     private AiChatUiState.Welcome mode;
     private boolean voiceReady;
+    private boolean chipsAnimated;
 
     public AiEmptyStateView(@NonNull AiTheme theme, @NonNull Listener listener) {
         super(theme.context);
@@ -81,7 +89,10 @@ public final class AiEmptyStateView extends ScrollView {
             chip.setBackground(theme.pressable(
                     theme.roundedStroke(theme.cardElevated, AppTokens.RADIUS_MD, theme.cardStroke, 1f),
                     AppTokens.RADIUS_MD));
+            chip.setClickable(true);
+            chip.setFocusable(true);
             chip.setOnClickListener(v -> listener.onSuggestion(theme.context.getString(promptRes)));
+            AppMotion.attachPressFeedback(chip, AppTokens.PRESS_SCALE_CARD);
 
             TextView label = theme.text(AppTokens.TEXT_CALLOUT, theme.text1);
             label.setText(promptRes);
@@ -101,6 +112,7 @@ public final class AiEmptyStateView extends ScrollView {
                 lp.topMargin = theme.dp(AppTokens.SPACE_8);
             }
             promptsContainer.addView(chip, lp);
+            starterChips.add(chip);
         }
     }
 
@@ -119,27 +131,32 @@ public final class AiEmptyStateView extends ScrollView {
     }
 
     private void rebuild(@NonNull AiChatUiState.Welcome next) {
+        boolean animate = isAttachedToWindow() && isLaidOut();
         switch (next) {
             case SUGGESTIONS -> {
                 ambient.setEmblem(R.drawable.ic_ai_bolt, theme.brand, theme.aiGlowMid);
                 ambient.setTitle(R.string.ai_welcome_title);
                 ambient.setAction(0, null);
                 ambient.setFootnote(0);
-                promptsContainer.setVisibility(VISIBLE);
+                HeightRevealAnimator.setExpanded(promptsContainer, true, animate);
+                if (!chipsAnimated) {
+                    chipsAnimated = true;
+                    AppMotion.staggerEntrance(starterChips, 12f, 45L);
+                }
             }
             case NEEDS_PLATFORM -> {
                 ambient.setEmblem(R.drawable.ic_ai_settings, theme.brand, theme.aiGlowStart);
                 ambient.setTitle(R.string.ai_setup_title);
                 ambient.setAction(R.string.ai_call_failed_action, v -> listener.onOpenSettings());
                 ambient.setFootnote(R.string.ai_privacy_hint);
-                promptsContainer.setVisibility(GONE);
+                HeightRevealAnimator.setExpanded(promptsContainer, false, animate);
             }
             case NEEDS_MODEL -> {
                 ambient.setEmblem(R.drawable.ic_ai_bolt, theme.aiGlowMid, theme.aiGlowMid);
                 ambient.setTitle(R.string.ai_pick_model_title);
                 ambient.setAction(R.string.ai_call_failed_action, v -> listener.onOpenSettings());
                 ambient.setFootnote(0);
-                promptsContainer.setVisibility(GONE);
+                HeightRevealAnimator.setExpanded(promptsContainer, false, animate);
             }
             default -> {
             }

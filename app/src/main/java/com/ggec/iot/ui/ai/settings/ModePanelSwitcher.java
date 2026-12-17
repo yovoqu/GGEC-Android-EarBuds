@@ -1,5 +1,8 @@
 package com.ggec.iot.ui.ai.settings;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.util.AttributeSet;
@@ -9,17 +12,26 @@ import android.widget.FrameLayout;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotionSpecs;
+
 /**
- * 两个模式面板的切换宿主：只测量/绘制/触摸"当前那一块"，另一块保持已测量状态并挪到屏外。
+ * 两个模式面板的切换宿主：保留预测量零整树重测优势，同时支持切换时的高度连续插值与轻滑交叉渐变。
  *
- * <p>为什么不用 {@code GONE / VISIBLE}：那会在切换的那一帧触发一次整棵控件树的
- * measure + layout（面板里是 YoList/多层 LinearLayout），在低端机上就是一次几十毫秒的掉帧。
- * 这里两块都保留测量结果，切换只改 {@link #activeIndex}：宿主只重新上报自己的高度、
- * 只绘制当前块，另一块用 translation 挪出可视区，既不计入高度也不接收触摸。</p>
+ * <p>非切换期只测量、绘制与触摸当前块，另一块移出屏外并关闭无障碍可见性；
+ * 切换期在 {@link #onMeasure} 内插值高度，并在 {@link #dispatchDraw} 中同步渲染旧/新面板交叉滑移。</p>
  */
 final class ModePanelSwitcher extends FrameLayout {
 
+    private static final float SLIDE_OFFSET_DP = 18f;
+
     private int activeIndex = -1;
+    private int previousIndex = -1;
+    private float transitionProgress = 1f;
+    private int startHeight;
+    private int targetHeight;
+    @Nullable
+    private ValueAnimator switchAnimator;
 
     public ModePanelSwitcher(@NonNull Context context) {
         super(context);
@@ -36,17 +48,80 @@ final class ModePanelSwitcher extends FrameLayout {
             activeIndex = 0;
             panel.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
         }
-        applyTranslations();
+        applyRestPositions();
     }
 
     void setActive(int index) {
         if (index < 0 || index >= getChildCount() || index == activeIndex) {
             return;
         }
+        if (switchAnimator != null) {
+            switchAnimator.cancel();
+            switchAnimator = null;
+        }
+        int prev = activeIndex;
+        boolean forward = index > prev;
         activeIndex = index;
-        applyTranslations();
-        requestLayout();
-        invalidate();
+
+        if (!isAttachedToWindow() || !isLaidOut() || prev < 0 || getWidth() <= 0) {
+            previousIndex = -1;
+            transitionProgress = 1f;
+            applyRestPositions();
+            requestLayout();
+            invalidate();
+            return;
+        }
+
+        View prevView = getChildAt(prev);
+        View nextView = getChildAt(activeIndex);
+        int widthSpec = MeasureSpec.makeMeasureSpec(getWidth(), MeasureSpec.EXACTLY);
+        int heightSpec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+        nextView.measure(widthSpec, heightSpec);
+
+        startHeight = getHeight() > 0 ? getHeight() : prevView.getMeasuredHeight();
+        targetHeight = nextView.getMeasuredHeight();
+        previousIndex = prev;
+        transitionProgress = 0f;
+
+        float slidePx = SLIDE_OFFSET_DP * getResources().getDisplayMetrics().density;
+        float dir = forward ? 1f : -1f;
+
+        ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+        animator.setDuration(AppTokens.DURATION_PANEL);
+        animator.setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_DECELERATE);
+        final boolean[] cancelled = {false};
+        animator.addUpdateListener(anim -> {
+            transitionProgress = (float) anim.getAnimatedValue();
+            prevView.setAlpha(1f - AppMotionSpecs.clamp01(transitionProgress / 0.7f));
+            prevView.setTranslationX(-dir * slidePx * transitionProgress);
+            nextView.setAlpha(AppMotionSpecs.clamp01(transitionProgress));
+            nextView.setTranslationX(dir * slidePx * (1f - transitionProgress));
+            requestLayout();
+            invalidate();
+        });
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled[0] = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (switchAnimator == animation) {
+                    switchAnimator = null;
+                }
+                if (cancelled[0]) {
+                    return;
+                }
+                previousIndex = -1;
+                transitionProgress = 1f;
+                applyRestPositions();
+                requestLayout();
+                invalidate();
+            }
+        });
+        switchAnimator = animator;
+        animator.start();
     }
 
     void setActiveView(@NonNull View panel) {
@@ -56,13 +131,26 @@ final class ModePanelSwitcher extends FrameLayout {
         }
     }
 
-    private void applyTranslations() {
+    @Override
+    protected void onDetachedFromWindow() {
+        if (switchAnimator != null) {
+            switchAnimator.cancel();
+            switchAnimator = null;
+        }
+        previousIndex = -1;
+        transitionProgress = 1f;
+        applyRestPositions();
+        super.onDetachedFromWindow();
+    }
+
+    private void applyRestPositions() {
         int width = getWidth();
         float offscreen = width > 0 ? -width * 2f : -10000f;
         for (int i = 0; i < getChildCount(); i++) {
             View child = getChildAt(i);
             boolean active = i == activeIndex;
             child.setTranslationX(active ? 0f : offscreen);
+            child.setAlpha(1f);
             child.setImportantForAccessibility(active
                     ? IMPORTANT_FOR_ACCESSIBILITY_YES
                     : IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
@@ -72,7 +160,9 @@ final class ModePanelSwitcher extends FrameLayout {
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        applyTranslations();
+        if (previousIndex < 0) {
+            applyRestPositions();
+        }
     }
 
     @Override
@@ -89,9 +179,13 @@ final class ModePanelSwitcher extends FrameLayout {
                 : MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY);
         int childHeightSpec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
         active.measure(childWidthSpec, childHeightSpec);
+        int desiredHeight = active.getMeasuredHeight();
+        if (previousIndex >= 0 && previousIndex < count && transitionProgress < 1f) {
+            desiredHeight = AppMotionSpecs.lerpInt(startHeight, targetHeight, transitionProgress);
+        }
         setMeasuredDimension(
                 resolveSize(active.getMeasuredWidth(), widthSpec),
-                resolveSize(active.getMeasuredHeight(), heightSpec));
+                resolveSize(desiredHeight, heightSpec));
     }
 
     @Override
@@ -108,6 +202,9 @@ final class ModePanelSwitcher extends FrameLayout {
         if (activeIndex < 0 || activeIndex >= count) {
             super.dispatchDraw(canvas);
             return;
+        }
+        if (previousIndex >= 0 && previousIndex < count && transitionProgress < 1f) {
+            drawChild(canvas, getChildAt(previousIndex), getDrawingTime());
         }
         drawChild(canvas, getChildAt(activeIndex), getDrawingTime());
     }

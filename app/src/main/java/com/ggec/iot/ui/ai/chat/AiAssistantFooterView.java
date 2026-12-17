@@ -15,6 +15,8 @@ import androidx.annotation.StringRes;
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.common.AiFormat;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
 
 /** 助手回复的底部动作与统计：复制、重试、删除和耗时/速率/token。 */
 final class AiAssistantFooterView extends LinearLayout {
@@ -72,14 +74,18 @@ final class AiAssistantFooterView extends LinearLayout {
     }
 
     void bind(@NonNull AiMessageUi next) {
+        bind(next, false);
+    }
+
+    void bind(@NonNull AiMessageUi next, boolean animate) {
         message = next;
         boolean showCopy = !next.text().isEmpty();
         boolean showRegenerate = next.canRegenerate()
                 && next.notice() != AiMessageUi.Notice.ERROR
                 && next.notice() != AiMessageUi.Notice.EMPTY;
         boolean showDelete = next.canDelete();
-        setVisibility(!next.streaming() && (showCopy || showRegenerate || showDelete)
-                ? VISIBLE : GONE);
+        boolean visible = !next.streaming() && (showCopy || showRegenerate || showDelete);
+        AppMotion.setVisibilityFade(this, visible, animate);
         copy.setVisibility(showCopy ? VISIBLE : GONE);
         regenerate.setVisibility(showRegenerate ? VISIBLE : GONE);
         delete.setVisibility(showDelete ? VISIBLE : GONE);
@@ -93,7 +99,11 @@ final class AiAssistantFooterView extends LinearLayout {
 
     @NonNull
     private ImageView button(@DrawableRes int icon, @StringRes int description) {
-        return theme.iconButton(icon, theme.text3, 40, 10,
+        ImageView btn = theme.iconButton(icon, theme.text3, 40, 10,
                 theme.context.getString(description));
+        btn.setClickable(true);
+        btn.setFocusable(true);
+        AppMotion.attachPressFeedback(btn, AppTokens.PRESS_SCALE_BUTTON);
+        return btn;
     }
 }

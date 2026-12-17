@@ -15,6 +15,10 @@ import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.common.AiFormat;
 import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.design.AppSectionHeader;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.yohu.youi.api.containers.YoList;
 import com.yohu.youi.api.containers.list.ListPrefixSpec;
 import com.yohu.youi.api.containers.list.ListSuffixSpec;
@@ -103,18 +107,23 @@ final class PlatformModelsSection {
         action.setText(next.count() == 0
                 ? context.getString(R.string.ai_settings_models_fetch)
                 : next.actionLabel().resolve(context));
-        summary.setVisibility(next.summary() == null ? View.GONE : View.VISIBLE);
+        boolean animate = view.isAttachedToWindow() && view.isLaidOut();
         if (next.summary() != null) {
             summary.setText(next.summary().resolve(context));
         }
+        HeightRevealAnimator.setExpanded(summary, next.summary() != null, animate);
         if (shownQuery == null || !next.query().equals(shownQuery)) {
             shownQuery = next.query();
             search.setText(next.query());
         }
-        search.getView().setVisibility(next.searchable() ? View.VISIBLE : View.GONE);
+        HeightRevealAnimator.setExpanded(search.getView(), next.searchable(), animate);
         String nextSignature = signature(next);
         if (nextSignature.equals(signature)) {
             return;
+        }
+        if (signature != null && animate) {
+            ViewGroup target = view.getParent() instanceof ViewGroup parent ? parent : view;
+            LayoutBoundsChoreographer.beginHeightTransition(target, summary, search.getView());
         }
         signature = nextSignature;
         list.clear();
@@ -165,7 +174,10 @@ final class PlatformModelsSection {
         int padding = theme.dp(AiTheme.SPACE_M);
         button.setPadding(padding, padding, padding, padding);
         button.setBackground(theme.pressable(AiTheme.TOUCH_TARGET / 2f));
+        button.setClickable(true);
+        button.setFocusable(true);
         button.setOnClickListener(anchor -> listener.onModelMenu(anchor, modelId));
+        AppMotion.attachPressFeedback(button, AppTokens.PRESS_SCALE_BUTTON);
         return button;
     }
 

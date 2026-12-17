@@ -19,6 +19,7 @@ import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.call.AiVoiceModelSelectActivity;
 import com.ggec.iot.ui.ai.settings.AiSettingsActivity;
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
 import com.yohu.youi.api.feedback.YoToast;
 
 /**
@@ -115,8 +116,8 @@ public final class AiChatPage implements AiMessageActions {
                     }
 
                     @Override
-                    public void onScrollChanged(boolean canScrollUp) {
-                        header.setRuleVisible(canScrollUp);
+                    public void onScrollEdgeFraction(float fraction) {
+                        header.setScrollEdgeFraction(fraction);
                     }
 
                     @Override
@@ -207,7 +208,8 @@ public final class AiChatPage implements AiMessageActions {
         header.setModelLabel(state.composer().modelChip());
         header.setCallVisible(!setupEmpty);
         content.render(state);
-        composerBlock.setVisibility(setupEmpty ? View.GONE : View.VISIBLE);
+        HeightRevealAnimator.setExpanded(composerBlock, !setupEmpty,
+                root.isAttachedToWindow() && root.isLaidOut());
         if (setupEmpty) {
             composer.hideKeyboard();
         }

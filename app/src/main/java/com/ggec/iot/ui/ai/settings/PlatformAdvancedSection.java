@@ -13,6 +13,7 @@ import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.common.AiFormat;
 import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.design.AppSectionHeader;
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.yohu.youi.api.containers.YoList;
 import com.yohu.youi.api.containers.list.ListPrefixSpec;
 import com.yohu.youi.api.containers.list.ListSuffixSpec;
@@ -60,6 +61,10 @@ final class PlatformAdvancedSection {
                 + "\u0000" + next.protocolRes();
         if (nextSignature.equals(signature)) {
             return;
+        }
+        if (signature != null && view.isAttachedToWindow() && view.isLaidOut()) {
+            ViewGroup target = view.getParent() instanceof ViewGroup parent ? parent : view;
+            LayoutBoundsChoreographer.beginHeightTransition(target);
         }
         signature = nextSignature;
         list.clear();

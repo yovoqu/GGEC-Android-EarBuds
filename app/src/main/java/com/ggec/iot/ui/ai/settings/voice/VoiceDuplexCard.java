@@ -13,6 +13,7 @@ import com.ggec.iot.ui.ai.settings.AiSettingsUiState;
 import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.design.AppLayouts;
 import com.ggec.iot.ui.design.AppSectionHeader;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
 import com.yohu.youi.api.containers.YoList;
 import com.yohu.youi.api.containers.list.ListPrefixSpec;
 import com.yohu.youi.api.containers.list.ListSuffixSpec;
@@ -70,11 +71,11 @@ final class VoiceDuplexCard {
     void bind(@NonNull AiSettingsUiState.Voice voice) {
         List<AiSettingsUiState.DuplexOption> options = voice.duplexOptions();
         currentOptions = options;
+        boolean animate = view.isAttachedToWindow() && view.isLaidOut();
         if (options.isEmpty()) {
-            view.setVisibility(View.GONE);
+            HeightRevealAnimator.setExpanded(view, false, animate);
             return;
         }
-        view.setVisibility(View.VISIBLE);
         int targetIndex = selectedIndex(options);
         if (segment == null) {
             segment = buildSegment(options, targetIndex);
@@ -83,8 +84,10 @@ final class VoiceDuplexCard {
                     ListPrefixSpec.none(),
                     ListTextSpec.of(context.getString(R.string.ai_settings_voice_communication_mode)),
                     ListSuffixSpec.custom(segment.getView()));
+            HeightRevealAnimator.setExpanded(view, true, animate);
             return;
         }
+        HeightRevealAnimator.setExpanded(view, true, animate);
         syncSelection(targetIndex);
     }
 

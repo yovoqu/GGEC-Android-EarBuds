@@ -12,6 +12,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.motion.AppMotion;
 import com.yohu.youi.api.containers.YoSheet;
 import com.yohu.youi.api.feedback.YoToast;
 
@@ -114,10 +115,11 @@ public final class AiHistorySheet {
         clearRow.setVisibility(View.GONE);
 
         headerView = new AiHistoryHeaderView(activity, theme, this::startNewChat, this::dismiss);
+        stateView.setScrollEdgeListener(headerView::setScrollEdgeFraction);
         root.addView(headerView.view(),
                 new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
-                        theme.dp(AiTheme.HEADER_HEIGHT), Gravity.TOP));
+                        ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
         this.content = root;
     }
 
@@ -190,7 +192,8 @@ public final class AiHistorySheet {
             state = AiHistoryUiState.initial();
         }
         headerView.setNewChatVisible(!state.empty());
-        clearRow.setVisibility(state.content() ? View.VISIBLE : View.GONE);
+        AppMotion.setVisibilityFade(clearRow, state.content(),
+                content.isAttachedToWindow() && content.isLaidOut());
         stateView.bind(state);
     }
     // ---- 交互 ----

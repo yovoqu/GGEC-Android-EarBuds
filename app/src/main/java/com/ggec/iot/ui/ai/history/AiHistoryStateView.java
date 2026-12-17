@@ -17,6 +17,8 @@ import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.design.AppAmbientEmptyView;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.ScrollEdgeController;
 
 /** 历史面板的互斥四态：加载、内容、空、失败。 */
 final class AiHistoryStateView {
@@ -96,15 +98,20 @@ final class AiHistoryStateView {
         return view;
     }
 
+    void setScrollEdgeListener(@NonNull ScrollEdgeController.EdgeFractionListener listener) {
+        ScrollEdgeController.attach(scroll, listener);
+    }
+
     void bind(@NonNull AiHistoryUiState state) {
-        loading.setVisibility(state.loading() ? View.VISIBLE : View.GONE);
-        scroll.setVisibility(state.content() ? View.VISIBLE : View.GONE);
-        empty.setVisibility(state.empty() ? View.VISIBLE : View.GONE);
+        boolean animate = view.isAttachedToWindow() && view.isLaidOut();
+        AppMotion.setVisibilityFade(loading, state.loading(), animate);
+        AppMotion.setVisibilityFade(scroll, state.content(), animate);
+        AppMotion.setVisibilityFade(empty, state.empty(), animate);
         if (state.empty()) {
             empty.playEntranceOnce();
         }
         boolean showFailed = state.failed() && !state.content();
-        failed.setVisibility(showFailed ? View.VISIBLE : View.GONE);
+        AppMotion.setVisibilityFade(failed, showFailed, animate);
         if (showFailed) {
             failed.playEntranceOnce();
         }

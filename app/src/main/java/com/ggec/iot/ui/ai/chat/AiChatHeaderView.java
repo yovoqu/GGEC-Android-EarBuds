@@ -15,6 +15,11 @@ import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.design.AppHeaderButton;
 import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.AppMotionSpecs;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
+import com.ggec.iot.ui.design.motion.ScrollEdgeController;
 
 /**
  * 对话页页头：返回、历史、标题与当前模型胶囊、语音通话与更多。
@@ -29,6 +34,7 @@ final class AiChatHeaderView extends LinearLayout {
         void onMore();
     }
 
+    private final LinearLayout titleCol;
     private final AppHeaderButton callButton;
     private final View moreAnchor;
     private final TextView modelPill;
@@ -60,7 +66,7 @@ final class AiChatHeaderView extends LinearLayout {
                 .onClick(v -> listener.onHistory());
         header.addView(history, history.createLinearLayoutParams());
 
-        LinearLayout titleCol = new LinearLayout(activity);
+        titleCol = new LinearLayout(activity);
         titleCol.setOrientation(VERTICAL);
         titleCol.setGravity(Gravity.CENTER_VERTICAL);
         LayoutParams titleColParams = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -101,11 +107,8 @@ final class AiChatHeaderView extends LinearLayout {
         addView(header, new LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        rule = new View(activity);
-        rule.setBackgroundColor(theme.divider);
-        rule.setAlpha(0f);
-        addView(rule, new LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, theme.dp(1))));
+        rule = ScrollEdgeController.createHairline(theme.base);
+        addView(rule);
     }
 
     @NonNull
@@ -114,23 +117,27 @@ final class AiChatHeaderView extends LinearLayout {
     }
 
     void setCallVisible(boolean visible) {
-        int target = visible ? VISIBLE : GONE;
-        if (callButton.getVisibility() != target) {
-            callButton.setVisibility(target);
-        }
+        AppMotion.setVisibilityScaleFade(callButton, visible,
+                isAttachedToWindow() && isLaidOut());
     }
 
     void setModelLabel(@Nullable String label) {
         boolean visible = label != null && !label.isBlank();
-        if (visible) {
-            if (!label.contentEquals(modelPill.getText())) {
-                modelPill.setText(label);
-            }
-            if (modelPill.getVisibility() != VISIBLE) {
-                modelPill.setVisibility(VISIBLE);
-            }
-        } else if (modelPill.getVisibility() != GONE) {
-            modelPill.setVisibility(GONE);
+        if (visible && !label.contentEquals(modelPill.getText())) {
+            modelPill.setText(label);
+        }
+        boolean animate = isAttachedToWindow() && isLaidOut();
+        if (animate && (modelPill.getVisibility() == VISIBLE) != visible) {
+            LayoutBoundsChoreographer.beginBoundsTransition(titleCol, AppTokens.DURATION_EDGE);
+        }
+        HeightRevealAnimator.setExpanded(modelPill, visible, animate, AppTokens.DURATION_EDGE);
+    }
+
+    void setScrollEdgeFraction(float fraction) {
+        float clamped = AppMotionSpecs.clamp01(fraction);
+        if (rule.getAlpha() != clamped) {
+            rule.animate().cancel();
+            rule.setAlpha(clamped);
         }
     }
 

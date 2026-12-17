@@ -14,6 +14,10 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
+import com.ggec.iot.ui.design.motion.ScrollEdgeController;
 import com.yohu.youi.api.controls.YoButton;
 
 import java.util.List;
@@ -26,7 +30,7 @@ final class AiChatContentView extends FrameLayout {
 
     interface Listener {
         void onSuggestion(@NonNull String text);
-        void onScrollChanged(boolean canScrollUp);
+        void onScrollEdgeFraction(float fraction);
         void onOpenSettings();
     }
 
@@ -59,11 +63,11 @@ final class AiChatContentView extends FrameLayout {
         messages.setPadding(0, theme.dp(10), 0, theme.dp(AiTheme.SPACE_S));
         messages.setOverScrollMode(View.OVER_SCROLL_NEVER);
         messages.setItemAnimator(null);
+        ScrollEdgeController.attach(messages, listener::onScrollEdgeFraction);
         messages.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
                 updateToBottom();
-                listener.onScrollChanged(messages.canScrollVertically(-1));
             }
         });
         addView(messages, matchParent());
@@ -99,7 +103,6 @@ final class AiChatContentView extends FrameLayout {
                 .setSize(YoButton.Size.SMALL)
                 .build();
         toBottom.getView().setContentDescription(activity.getString(R.string.ai_scroll_to_bottom));
-        toBottom.getView().setAlpha(0f);
         toBottom.getView().setVisibility(View.GONE);
         LayoutParams toBottomParams = new LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -107,16 +110,21 @@ final class AiChatContentView extends FrameLayout {
         toBottomParams.bottomMargin = theme.dp(AiTheme.SPACE_S);
         addView(toBottom.getView(), toBottomParams);
         toBottom.setOnClickListener(view -> scrollToEnd());
+        AppMotion.attachPressFeedback(toBottom.getView(), AppTokens.PRESS_SCALE_BUTTON);
         components.own(toBottom::destroy);
     }
 
     void render(@NonNull AiChatUiState state) {
         List<AiMessageUi> list = state.messages();
         boolean showEmpty = state.welcome() != AiChatUiState.Welcome.NONE;
+        boolean animate = isAttachedToWindow() && isLaidOut();
         emptyState.setMode(state.welcome(), state.voiceReady());
-        setVisible(emptyState, showEmpty);
-        setVisible(messages, !showEmpty);
-        setVisible(storageBanner, state.storageFailed());
+        if (showEmpty) {
+            AppMotion.crossfadeSwitch(emptyState, messages, animate);
+        } else {
+            AppMotion.crossfadeSwitch(messages, emptyState, animate);
+        }
+        HeightRevealAnimator.setExpanded(storageBanner, state.storageFailed(), animate);
 
         String firstId = list.isEmpty() ? "" : list.get(0).id();
         boolean conversationChanged = !firstId.equals(firstMessageId) || list.size() < shownCount;
@@ -149,32 +157,8 @@ final class AiChatContentView extends FrameLayout {
 
     private void updateToBottom() {
         boolean show = messages.canScrollVertically(1) && adapter.getItemCount() > 0;
-        View button = toBottom.getView();
-        if (show && button.getVisibility() != View.VISIBLE) {
-            button.setVisibility(View.VISIBLE);
-            button.animate().alpha(1f).setDuration(AiTheme.DURATION_S).start();
-        } else if (!show && button.getVisibility() == View.VISIBLE) {
-            button.animate().alpha(0f).setDuration(AiTheme.DURATION_XS)
-                    .withEndAction(() -> button.setVisibility(View.GONE)).start();
-        }
-    }
-
-    private void setVisible(@NonNull View view, boolean visible) {
-        int target = visible ? View.VISIBLE : View.GONE;
-        if (view.getVisibility() == target) {
-            return;
-        }
-        if (visible) {
-            view.animate().cancel();
-            view.setVisibility(View.VISIBLE);
-            if (view.getAlpha() < 1f) {
-                view.animate().alpha(1f).setDuration(AiTheme.DURATION_S).start();
-            }
-        } else {
-            view.animate().cancel();
-            view.setAlpha(0f);
-            view.setVisibility(View.GONE);
-        }
+        AppMotion.setVisibilityScaleFade(toBottom.getView(), show,
+                isAttachedToWindow() && isLaidOut());
     }
 
     @NonNull

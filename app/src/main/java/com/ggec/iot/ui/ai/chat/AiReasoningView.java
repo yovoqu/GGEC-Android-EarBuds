@@ -15,6 +15,12 @@ import androidx.annotation.Nullable;
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotionSpecs;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
+
+import java.util.Objects;
 
 /**
  * 助手回复的思考过程手风琴：思考中显示品牌呼吸脉冲点，展开后带左侧极光时间轴。
@@ -34,6 +40,8 @@ final class AiReasoningView extends LinearLayout {
     private String shown = "";
     @Nullable
     private String messageId;
+    @Nullable
+    private String boundMessageId;
 
     AiReasoningView(@NonNull AiTheme theme, @NonNull AiMessageActions actions) {
         super(theme.context);
@@ -86,6 +94,8 @@ final class AiReasoningView extends LinearLayout {
     }
 
     void bind(@NonNull AiMessageUi message) {
+        boolean sameMessage = Objects.equals(message.id(), boundMessageId);
+        boundMessageId = message.id();
         messageId = message.id();
         String reasoning = message.reasoning();
         if (reasoning == null) {
@@ -97,24 +107,48 @@ final class AiReasoningView extends LinearLayout {
         setVisibility(VISIBLE);
         boolean thinking = message.streaming() && message.text().isEmpty();
         boolean expanded = message.reasoningExpanded();
+        boolean animate = sameMessage && isAttachedToWindow() && isLaidOut();
+
         title.setText(thinking ? R.string.ai_reasoning_thinking : R.string.ai_reasoning_title);
-        statusDot.setBackground(theme.circle(thinking ? theme.brand : theme.text3));
+        SurfaceEdgeAnimator.apply(statusDot,
+                SurfaceEdgeSpec.oval(thinking ? theme.brand : theme.text3, 0, 0f, 0f),
+                animate);
         updatePulse(thinking);
 
-        bodyRow.setVisibility(expanded ? VISIBLE : GONE);
-        chevron.animate().rotation(expanded ? 180f : 0f).setDuration(AiTheme.DURATION_S).start();
-        setBackground(expanded
-                ? theme.roundedStroke(theme.fill, AiTheme.RADIUS_SHEET, theme.cardStroke, 1f)
-                : theme.roundedStroke(theme.cardElevated, AppTokens.RADIUS_PILL, theme.cardStroke, 1f));
-        int insetX = theme.dp(AiTheme.SPACE_M);
-        int insetY = expanded ? theme.dp(AiTheme.SPACE_M) : theme.dp(7f);
-        if (getPaddingLeft() != insetX || getPaddingTop() != insetY) {
-            setPadding(insetX, insetY, insetX, insetY);
-        }
         if (expanded && !reasoning.equals(shown)) {
             body.setText(reasoning.strip());
             shown = reasoning;
         }
+
+        int insetX = theme.dp(AiTheme.SPACE_M);
+        int insetY = expanded ? theme.dp(AiTheme.SPACE_M) : theme.dp(8f);
+        if (getPaddingLeft() != insetX || getPaddingTop() != insetY) {
+            setPadding(insetX, insetY, insetX, insetY);
+        }
+
+        HeightRevealAnimator.setExpanded(bodyRow, expanded, animate, AppTokens.DURATION_EDGE);
+        chevron.animate().cancel();
+        if (animate) {
+            chevron.animate()
+                    .rotation(expanded ? 180f : 0f)
+                    .setDuration(AppTokens.DURATION_EDGE)
+                    .setInterpolator(AppMotionSpecs.Curves.STANDARD)
+                    .start();
+        } else {
+            chevron.setRotation(expanded ? 180f : 0f);
+        }
+
+        int fillColor = expanded ? theme.fill : theme.cardElevated;
+        int strokeColor = (expanded && thinking) ? theme.base.brandBorder : theme.cardStroke;
+        float strokeDp = (expanded && thinking) ? 1.25f : 1f;
+        float radiusDp = expanded ? AiTheme.RADIUS_SHEET : 20f;
+        SurfaceEdgeSpec edgeSpec = SurfaceEdgeSpec.rounded(
+                fillColor,
+                strokeColor,
+                Math.max(1f, theme.base.dpf(strokeDp)),
+                theme.base.dpf(radiusDp),
+                0f);
+        SurfaceEdgeAnimator.apply(this, edgeSpec, animate, AppTokens.DURATION_EDGE);
     }
 
     @Override

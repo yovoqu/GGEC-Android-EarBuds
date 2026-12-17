@@ -12,6 +12,7 @@ import androidx.core.view.ViewCompat;
 
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.motion.ScrollEdgeController;
 import com.yohu.youi.api.platform.YoSystemBar;
 
 /** 平台详情页视图：固定区块、状态绑定、动作转发。 */
@@ -53,8 +54,7 @@ public final class AiPlatformScreen {
         root.addView(outer, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         header = new PlatformHeader(activity, theme, listener::onClose);
-        outer.addView(header.view(), new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, theme.dp(AiTheme.HEADER_HEIGHT)));
+        outer.addView(header.view(), matchWrap());
 
         LinearLayout column = new LinearLayout(activity);
         column.setOrientation(LinearLayout.VERTICAL);
@@ -65,6 +65,7 @@ public final class AiPlatformScreen {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         outer.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        ScrollEdgeController.attach(scroll, header.view(), header.hairline(), 0f);
 
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
             Insets bars = YoSystemBar.systemBarsAndCutout(insets);

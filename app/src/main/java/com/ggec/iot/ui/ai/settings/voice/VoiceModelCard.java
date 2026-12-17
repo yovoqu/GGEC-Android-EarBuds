@@ -18,6 +18,9 @@ import com.ggec.iot.ui.ai.settings.AiSettingsUiState;
 import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.design.AppLayouts;
 import com.ggec.iot.ui.design.AppSectionHeader;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.yohu.youi.api.containers.YoList;
 import com.yohu.youi.api.containers.list.ListTextSpec;
 import com.yohu.youi.api.feedback.YoLoadingProgress;
@@ -91,12 +94,15 @@ final class VoiceModelCard {
         emptyCard.setBackground(theme.pressable(
                 theme.roundedStroke(theme.cardElevated, 20f, theme.cardStroke, 1f), 20f));
         emptyCard.setClipToOutline(true);
+        emptyCard.setClickable(true);
+        emptyCard.setFocusable(true);
         emptyCard.setOnClickListener(v -> {
             AiSettingsUiState.Voice voice = current;
             if (voice != null && !voice.fetching()) {
                 listener.onFetch();
             }
         });
+        AppMotion.attachPressFeedback(emptyCard, AppTokens.PRESS_SCALE_CARD);
 
         FrameLayout iconContainer = new FrameLayout(context);
         emptyIcon = theme.icon(R.drawable.ic_ai_refresh, theme.text3);
@@ -186,13 +192,17 @@ final class VoiceModelCard {
         List<AiSettingsUiState.VoiceModelOption> models = voice.models();
         boolean empty = models.isEmpty();
         boolean fetching = voice.fetching();
+        boolean animate = view.isAttachedToWindow() && view.isLaidOut();
 
         if (empty) {
+            if (animate && emptyCard.getVisibility() != View.VISIBLE) {
+                LayoutBoundsChoreographer.beginHeightTransition(view);
+            }
             list.getView().setVisibility(View.GONE);
             emptyCard.setVisibility(View.VISIBLE);
 
-            emptyIcon.setVisibility(fetching ? View.GONE : View.VISIBLE);
-            loadingProgress.getView().setVisibility(fetching ? View.VISIBLE : View.GONE);
+            AppMotion.setVisibilityScaleFade(emptyIcon, !fetching, animate);
+            AppMotion.setVisibilityScaleFade(loadingProgress.getView(), fetching, animate);
             emptyTitle.setText(fetching
                     ? R.string.ai_settings_voice_models_fetching_title
                     : R.string.ai_settings_voice_models_empty_title);
@@ -200,15 +210,20 @@ final class VoiceModelCard {
                     ? R.string.ai_settings_voice_models_fetching_hint
                     : R.string.ai_settings_voice_models_empty_hint);
             emptyCard.setClickable(!fetching);
+            emptyCard.setEnabled(!fetching);
 
             signature = null;
             list.clear();
         } else {
+            String modelsSig = rowsSignature(models);
+            boolean listChanged = !modelsSig.equals(signature);
+            if (animate && (list.getView().getVisibility() != View.VISIBLE || listChanged)) {
+                LayoutBoundsChoreographer.beginHeightTransition(view);
+            }
             emptyCard.setVisibility(View.GONE);
             list.getView().setVisibility(View.VISIBLE);
 
-            String modelsSig = rowsSignature(models);
-            if (!modelsSig.equals(signature)) {
+            if (listChanged) {
                 signature = modelsSig;
                 list.clear();
                 list.setSelectable(true);

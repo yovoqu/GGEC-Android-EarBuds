@@ -24,6 +24,12 @@ import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiKeyboard;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.AppMotionSpecs;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
 import com.yohu.youi.api.theme.YoFonts;
 
 /**
@@ -57,6 +63,7 @@ public final class AiComposerView extends LinearLayout {
     private boolean focused;
     private int actionLook = -1;
     private int hintRes;
+    private int lastLineCount = 1;
 
     public AiComposerView(@NonNull AiTheme theme) {
         super(theme.context);
@@ -80,11 +87,6 @@ public final class AiComposerView extends LinearLayout {
         field = new LinearLayout(theme.context);
         field.setOrientation(HORIZONTAL);
         field.setGravity(Gravity.BOTTOM);
-        field.setElevation(theme.dp(4f));
-        field.setOutlineSpotShadowColor(ColorUtils.setAlphaComponent(
-                theme.dark ? AiTheme.MEDIA_BLACK : theme.text1, theme.dark ? 0x40 : 0x10));
-        field.setOutlineAmbientShadowColor(ColorUtils.setAlphaComponent(
-                theme.dark ? AiTheme.MEDIA_BLACK : theme.text1, theme.dark ? 0x20 : 0x08));
         addView(field, new LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -117,7 +119,7 @@ public final class AiComposerView extends LinearLayout {
 
         input.setOnFocusChangeListener((v, hasFocus) -> {
             focused = hasFocus;
-            refreshFieldSurface();
+            refreshFieldSurface(true);
         });
         input.addTextChangedListener(new TextWatcher() {
             @Override
@@ -130,12 +132,23 @@ public final class AiComposerView extends LinearLayout {
 
             @Override
             public void afterTextChanged(Editable text) {
+                int lines = Math.min(MAX_LINES, input.getLineCount());
+                if (lines > 0 && lines != lastLineCount) {
+                    lastLineCount = lines;
+                    if (isAttachedToWindow() && isLaidOut()) {
+                        LayoutBoundsChoreographer.beginBoundsTransition(
+                                AiComposerView.this, AppTokens.DURATION_FAST);
+                    }
+                }
                 refreshActionButton();
                 if (!applyingDraft && listener != null) {
                     listener.onDraftChanged(text.toString());
                 }
             }
         });
+        actionButton.setClickable(true);
+        actionButton.setFocusable(true);
+        AppMotion.attachPressFeedback(actionButton, AppTokens.PRESS_SCALE_BUTTON);
         actionButton.setOnClickListener(view -> onActionClick());
         applyState(false, false, null);
     }
@@ -162,12 +175,13 @@ public final class AiComposerView extends LinearLayout {
             meta.setText(text);
         }
         boolean hasModel = modelChip != null && !modelChip.isEmpty();
-        setVisibleState(meta, !hasModel);
+        boolean animate = isAttachedToWindow() && isLaidOut();
+        HeightRevealAnimator.setExpanded(meta, !hasModel, animate, AppTokens.DURATION_EDGE);
         if (wasEnabled && !enabled) {
             input.clearFocus();
             focused = false;
         }
-        refreshFieldSurface();
+        refreshFieldSurface(animate);
         refreshActionButton();
     }
 
@@ -175,11 +189,24 @@ public final class AiComposerView extends LinearLayout {
         applyState(state.enabled(), state.generating(), state.modelChip());
     }
 
-    private void refreshFieldSurface() {
+    private void refreshFieldSurface(boolean animate) {
         int bgColor = enabled ? theme.cardElevated : theme.fill;
         int strokeColor = (enabled && focused) ? theme.brandBorder : theme.cardStroke;
-        float strokeWidth = (enabled && focused) ? 1.3f : 1f;
-        field.setBackground(theme.roundedStroke(bgColor, 26f, strokeColor, strokeWidth));
+        float strokeWidthDp = (enabled && focused) ? 1.4f : 1f;
+        float elevationDp = (enabled && focused) ? 6f : 3f;
+        int spot = ColorUtils.setAlphaComponent(
+                (enabled && focused) ? theme.brand : (theme.dark ? AiTheme.MEDIA_BLACK : theme.text1),
+                theme.dark ? 0x48 : 0x16);
+        int ambient = ColorUtils.setAlphaComponent(
+                theme.dark ? AiTheme.MEDIA_BLACK : theme.text1, theme.dark ? 0x20 : 0x08);
+        SurfaceEdgeSpec spec = SurfaceEdgeSpec.rounded(
+                bgColor,
+                strokeColor,
+                Math.max(1f, theme.base.dpf(strokeWidthDp)),
+                theme.base.dpf(26f),
+                theme.base.dpf(elevationDp))
+                .withShadows(spot, ambient);
+        SurfaceEdgeAnimator.apply(field, spec, animate);
     }
 
     public void setDraft(@NonNull String draft) {
@@ -214,13 +241,6 @@ public final class AiComposerView extends LinearLayout {
         }
     }
 
-    private void setVisibleState(@NonNull View view, boolean visible) {
-        int target = visible ? VISIBLE : GONE;
-        if (view.getVisibility() != target) {
-            view.setVisibility(target);
-        }
-    }
-
     private void refreshActionButton() {
         boolean hasText = !input.getText().toString().isBlank();
         int look = generating ? LOOK_STOP
@@ -230,6 +250,7 @@ public final class AiComposerView extends LinearLayout {
         if (look == actionLook) {
             return;
         }
+        boolean hadLook = actionLook != -1;
         actionLook = look;
         switch (look) {
             case LOOK_SEND -> {
@@ -256,6 +277,17 @@ public final class AiComposerView extends LinearLayout {
             }
             default -> {
             }
+        }
+        if (hadLook && actionButton.isAttachedToWindow() && actionButton.isLaidOut()) {
+            actionButton.animate().cancel();
+            actionButton.setScaleX(0.84f);
+            actionButton.setScaleY(0.84f);
+            actionButton.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(AppTokens.DURATION_FAST)
+                    .setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_DECELERATE)
+                    .start();
         }
     }
 }

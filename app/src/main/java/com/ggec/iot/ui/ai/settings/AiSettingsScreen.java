@@ -19,6 +19,8 @@ import com.ggec.iot.domain.ai.model.AiSettingsPersistenceStatus;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.settings.voice.VoiceSettingsView;
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.ScrollEdgeController;
 import com.yohu.youi.api.controls.YoSegmentButton;
 import com.yohu.youi.api.platform.YoSystemBar;
 
@@ -94,6 +96,7 @@ public final class AiSettingsScreen {
         scroll = new NestedScrollView(context);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
+        ScrollEdgeController.attach(scroll, header.view(), header.hairline(), 0f);
         column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(column, new ViewGroup.LayoutParams(
@@ -112,6 +115,7 @@ public final class AiSettingsScreen {
         // 分段按钮不在这里建：持久化模式要等异步加载才知道，见 ensureModeSegment()。
 
         contentHost = new ModePanelSwitcher(context);
+        contentHost.setVisibility(View.GONE);
         column.addView(contentHost, matchWrap());
 
         loadingHint = theme.text(AiTheme.TEXT_SUBHEAD, theme.text3);
@@ -143,18 +147,19 @@ public final class AiSettingsScreen {
     }
 
     public void render(@NonNull AiSettingsUiState state) {
+        boolean animate = root.isAttachedToWindow() && root.isLaidOut();
         if (state.loadFailed()) {
             loadingHint.setText(R.string.ai_settings_load_failed);
             loadingHint.setTextColor(theme.alert);
-            loadingHint.setVisibility(View.VISIBLE);
+            AppMotion.crossfadeSwitch(loadingHint, contentHost, animate);
             return;
         }
         if (!state.loaded()) {
             return;
         }
         rendered = true;
-        loadingHint.setVisibility(View.GONE);
         loadingHint.setTextColor(theme.text3);
+        AppMotion.crossfadeSwitch(contentHost, loadingHint, animate);
         // 目前隐藏文本模式与分段切换，只保留语音交流模式设置内容。
         VoiceSettingsView voiceContent = voicePanel();
         contentHost.setActiveView(voiceContent.view());

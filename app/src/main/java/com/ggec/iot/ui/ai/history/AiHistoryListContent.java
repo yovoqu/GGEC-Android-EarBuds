@@ -19,6 +19,9 @@ import androidx.appcompat.app.AppCompatActivity;
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.yohu.youi.api.navigation.YoMenu;
 
 import java.util.ArrayList;
@@ -68,6 +71,9 @@ final class AiHistoryListContent {
         List<String> next = signature(items);
         if (next.equals(signature)) {
             return;
+        }
+        if (!signature.isEmpty() && column.isAttachedToWindow() && column.isLaidOut()) {
+            LayoutBoundsChoreographer.beginHeightTransition(column);
         }
         signature = next;
         column.removeAllViews();
@@ -166,7 +172,10 @@ final class AiHistoryListContent {
         row.setMinimumHeight(theme.dp(hasPreview ? DUAL_LINE_HEIGHT : AiTheme.ROW_HEIGHT));
         row.setPadding(theme.dp(ROW_INSET), 0, theme.dp(AiTheme.SPACE_XS), 0);
         row.setBackground(theme.pressable(AiTheme.RADIUS_ROW));
+        row.setClickable(true);
+        row.setFocusable(true);
         row.setOnClickListener(view -> listener.onOpen(item));
+        AppMotion.attachPressFeedback(row, AppTokens.PRESS_SCALE_CARD);
 
         ImageView mark = theme.icon(item.current() ? R.drawable.ic_ai_check : R.drawable.ic_ai_chat,
                 item.current() ? theme.brand : theme.text3);
@@ -236,8 +245,11 @@ final class AiHistoryListContent {
         int pad = theme.dp(8);
         more.setPadding(pad, pad, pad, pad);
         more.setBackground(theme.pressable(AiTheme.TOUCH_TARGET / 2f));
+        more.setClickable(true);
+        more.setFocusable(true);
         more.setContentDescription(activity.getString(R.string.ai_history_row_more));
         more.setOnClickListener(view -> showRowMenu(view, item));
+        AppMotion.attachPressFeedback(more, AppTokens.PRESS_SCALE_BUTTON);
         more.setLayoutParams(new LinearLayout.LayoutParams(
                 theme.dp(AiTheme.TOUCH_TARGET), theme.dp(AiTheme.TOUCH_TARGET)));
         return more;
