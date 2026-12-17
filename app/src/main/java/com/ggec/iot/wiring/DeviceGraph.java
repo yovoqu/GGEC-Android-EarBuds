@@ -16,9 +16,7 @@ import com.ggec.iot.domain.device.center.DeviceManagementCenter;
 import com.ggec.iot.domain.device.center.DeviceScanner;
 import com.ggec.iot.domain.device.center.strategy.DeviceSyncStrategyRegistry;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
-import com.ggec.iot.domain.device.port.DeviceCapabilityCatalog;
 import com.ggec.iot.domain.device.port.DeviceRosterRepository;
-import com.ggec.iot.domain.device.port.RecordPort;
 import com.ggec.iot.domain.device.port.ScanPermissionPort;
 import com.ggec.iot.domain.device.port.ScanPermissionRequest;
 import com.ggec.iot.domain.device.usecase.CloseDevice;
@@ -210,11 +208,6 @@ public final class DeviceGraph {
     }
 
     @NonNull
-    ObserveActiveDevice observeActiveDevice() {
-        return observeActive;
-    }
-
-    @NonNull
     ObserveDeviceInfo observeDeviceInfo() {
         return observeDeviceInfo;
     }
@@ -222,16 +215,6 @@ public final class DeviceGraph {
     @NonNull
     RenameDevice renameDevice() {
         return renameDevice;
-    }
-
-    @NonNull
-    RecordPort recordPort() {
-        return center;
-    }
-
-    @NonNull
-    DeviceCapabilityCatalog capabilityCatalog() {
-        return driverRegistry;
     }
 
     private interface Builder<T extends ViewModel> {

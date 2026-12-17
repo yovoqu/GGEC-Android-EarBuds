@@ -409,16 +409,6 @@ public final class DeviceManagementCenter implements RecordPort {
     }
 
     @Override
-    public void startStreamAudio(@NonNull StreamAudioObserver observer) {
-        RecordPort port = activeRecordPort();
-        if (port == null) {
-            observer.onError(RecordFailure.NOT_CONNECTED);
-            return;
-        }
-        port.startStreamAudio(observer);
-    }
-
-    @Override
     public void stopStreamRecord(@NonNull Consumer<RecordOutcome> onComplete) {
         RecordPort port = activeRecordPort();
         if (port == null) {
