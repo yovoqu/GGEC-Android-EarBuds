@@ -759,6 +759,32 @@ public final class YoRecordClientImpl implements YoRecordClient {
         enqueueProtocol(CameraCommandCodec.avStatus());
     }
 
+    @Override
+    public void startLive() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        RecordLog.i(TAG, "startLive: 下发 Camera CmdLive(4)");
+        enqueueProtocol(CameraCommandCodec.live());
+    }
+
+    @Override
+    public void stopLive() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        RecordLog.i(TAG, "stopLive: 下发 Camera CmdStop(6)");
+        enqueueProtocol(CameraCommandCodec.stop());
+    }
+
+    @Override
+    public void refreshLiveStatus() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        enqueueProtocol(CameraCommandCodec.liveStatus());
+    }
+
     @NonNull
     @Override
     public RecordWifiStatus wifiStatus() {
@@ -1321,12 +1347,12 @@ public final class YoRecordClientImpl implements YoRecordClient {
         notifyPreviewModeChanged(RecordPreviewMode.RTSP, url);
     }
 
-    private void stopRtspPreview() {
+    @Override
+    public void stopRtspPreview() {
         rtspPreview.stop();
         rtspMode = false;
         rtspUrl = "";
     }
-
     private void notifyPreviewModeChanged(
             @NonNull RecordPreviewMode mode, @NonNull String url) {
         for (RecordSessionObserver session : sessionObservers) {
@@ -1759,6 +1785,9 @@ public final class YoRecordClientImpl implements YoRecordClient {
             scheduleAvStopDrain("AVStopACK");
             return;
         }
+        if (cmd == 4) {
+            RecordLog.i(TAG, "Parsed Live ACK");
+        }
         Object parsed = CameraCommandParser.parse(cmd, data);
         if (parsed instanceof RecordCameraModels.AvParams params) {
             RecordAvParams next = new RecordAvParams(params.audioRate(), params.videoFps());
@@ -1779,6 +1808,13 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 mainHandler.post(() -> session.onAvStatusUpdated(next));
             }
             notifyControlEvent(new RecordControl.Event.AvStatusChanged(next));
+            return;
+        }
+        if (parsed instanceof RecordCameraModels.LiveStatus live) {
+            RecordLog.i(TAG, "Parsed LiveStatus: status=" + live.status());
+            for (RecordSessionObserver session : sessionObservers) {
+                mainHandler.post(() -> session.onLiveStatusUpdated(live.status()));
+            }
         }
     }
 

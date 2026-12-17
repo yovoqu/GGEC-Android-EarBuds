@@ -143,6 +143,14 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
         }
 
         @Override
+        public void onLiveStatusUpdated(int status) {
+            RecordObserver target = observer;
+            if (target != null) {
+                target.onLiveStatusUpdated(status);
+            }
+        }
+
+        @Override
         public void onWifiStatusUpdated(
                 @NonNull com.yovo.biz_ggec_record.model.RecordWifiStatus status) {
             RecordObserver target = observer;
@@ -329,6 +337,11 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
     }
 
     @Override
+    public void stopRtspPreview() {
+        client.stopRtspPreview();
+    }
+
+    @Override
     public void startRecording() {
         client.startRecording();
     }
@@ -366,6 +379,21 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
     @Override
     public void refreshAvStatus() {
         client.refreshAvStatus();
+    }
+
+    @Override
+    public void startLive() {
+        client.startLive();
+    }
+
+    @Override
+    public void stopLive() {
+        client.stopLive();
+    }
+
+    @Override
+    public void refreshLiveStatus() {
+        client.refreshLiveStatus();
     }
 
     @Override

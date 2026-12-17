@@ -132,7 +132,7 @@ public final class DeviceHomeUiMapper {
                             DeviceHomeUiState.CardSize.HALF));
                 }
                 if (rtspSupported) {
-                    // 「RTSP 测试」页面卡（单独一行，铺满屏宽）。
+                    // 「Live 模式」页面卡（单独一行，铺满屏宽）。
                     cards.add(new DeviceHomeUiState.PageCard(PAGE_RTSP_PREVIEW,
                             R.string.record_rtsp_test, R.drawable.ic_dev_record,
                             DeviceHomeUiState.CardSize.FULL));

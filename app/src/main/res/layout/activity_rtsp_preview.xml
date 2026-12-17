@@ -53,6 +53,17 @@
                 android:text="@string/record_status_idle"
                 android:textColor="@color/record_text_secondary"
                 android:textSize="13sp" />
+
+            <!-- 设备 ssid 与手机当前 Wi-Fi 不一致时的红色提示 -->
+            <TextView
+                android:id="@+id/rtsp_switch_wifi_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/record_rtsp_switch_wifi_hint"
+                android:textColor="#FFFF4D4F"
+                android:textSize="12sp"
+                android:visibility="gone" />
         </LinearLayout>
     </FrameLayout>
 
@@ -146,26 +157,13 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
-        <LinearLayout
+        <!-- 单一状态切换按钮：未预览=输入 RTSP 地址；已起播/等待中=停止预览 -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/rtsp_action_toggle"
+            style="@style/Widget.Record.Primary"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:orientation="horizontal">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/rtsp_open_input"
-                style="@style/Widget.Record.Primary"
-                android:layout_width="0dp"
-                android:layout_weight="1"
-                android:text="@string/record_rtsp_dialog_title" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/rtsp_stop"
-                style="@style/Widget.Record.Secondary"
-                android:layout_width="0dp"
-                android:layout_marginStart="10dp"
-                android:layout_weight="1"
-                android:text="@string/record_rtsp_stop" />
-        </LinearLayout>
+            android:text="@string/record_rtsp_start_preview" />
     </LinearLayout>
 </FrameLayout>

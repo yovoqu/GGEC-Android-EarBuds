@@ -92,6 +92,10 @@ public interface YoRecordClient {
      */
     void previewRtsp(@NonNull String url);
 
+    /** 停止 RTSP 预览（只停播放，**不断开 BLE 连接**）。 */
+    default void stopRtspPreview() {
+    }
+
     /**
      * 边预览边录制：旁路封装当前压缩码流为 MP4。
      * 默认写入应用专属目录 {@code record/<设备标识>_av_<yyyyMMdd_HHmmss>.mp4}；
@@ -163,6 +167,18 @@ public interface YoRecordClient {
 
     /** 查询 AI 音视频流状态（§3.7.14 CmdAVStatus）。 */
     default void refreshAvStatus() {
+    }
+
+    /** 开启直播模式（§3.7.5 CmdLive 4）。 */
+    default void startLive() {
+    }
+
+    /** 停止直播/录像（§3.7.7 CmdStop 6）。 */
+    default void stopLive() {
+    }
+
+    /** 查询直播状态（§3.7.15 CmdLiveStatus 14）。 */
+    default void refreshLiveStatus() {
     }
 
     /** 最近一次 WIFI CmdStatus（0）快照。 */

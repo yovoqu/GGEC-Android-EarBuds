@@ -4,6 +4,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.SurfaceTexture;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.Surface;
@@ -34,6 +36,7 @@ import com.ggec.iot.domain.record.port.RecordObserver;
 import com.ggec.iot.platform.device.RecordWifiPasswordStore;
 import com.ggec.iot.ui.common.WifiSsidScanner;
 import com.ggec.iot.wiring.AppContainer;
+import com.google.android.material.button.MaterialButton;
 import com.yohu.youi.api.feedback.YoToast;
 
 import java.util.ArrayList;
@@ -53,10 +56,16 @@ public final class RtspPreviewActivity extends AppCompatActivity {
 
     private static final int RTSP_PORT = 554;
     private static final String RTSP_PATH = "/ch0/265";
+    /** 手动输入 URL 后等 CmdLiveStatus==录制中 的超时。 */
+    private static final long LIVE_STATUS_TIMEOUT_MS = 10_000L;
+    /** 自动流程查 CmdLiveStatus 超时后的回退（按原逻辑起播）。 */
+    private static final long AUTO_LIVE_STATUS_TIMEOUT_MS = 3_000L;
 
     private RecordControlPort control;
     private TextView statusView;
+    private TextView switchWifiHintView;
     private TextView videoPlaceholder;
+    private MaterialButton rtspActionButton;
     private TextureView videoView;
     @Nullable
     private Surface videoSurface;
@@ -69,6 +78,27 @@ public final class RtspPreviewActivity extends AppCompatActivity {
     @Nullable
     private String lastWifiIp;
     private boolean ipMissingToastShown;
+    /** 刚下发过 WiFi 配网（wifiStaStart），等 WIFI CmdStatus 回来 → 直接走原逻辑起播，不查 CmdLiveStatus。 */
+    private boolean provisionPending;
+    /** 配网成功后首次起播的「RTSP 播放失败」不提示（设备还没就绪）。 */
+    private boolean suppressProvisionPlayFailure;
+    /** 配网成功后的状态文字显示设备 IP（而不是「RTSP 预览中」）。 */
+    private boolean provisionIpStatus;
+
+    // ===== 直播状态机 =====
+    @NonNull
+    private RecordWifiStatus lastWifiStatus = RecordWifiStatus.empty();
+    /** 同 ssid 后查 CmdLiveStatus 时挂起的 ip（非空表示等待中）。 */
+    @Nullable
+    private String liveCheckIp;
+    /** 手动输入 URL 后等 CmdLiveStatus==1 的 url（非空表示等待中）。 */
+    @Nullable
+    private String manualLiveUrl;
+    /** 已调用 previewRtsp 起播（防止重复自动起播）。 */
+    private boolean previewStarted;
+    private final Handler liveStatusHandler = new Handler(Looper.getMainLooper());
+    private final Runnable manualLiveTimeout = this::onManualLiveTimeout;
+    private final Runnable autoLiveTimeout = this::onAutoLiveTimeout;
 
     // ===== WiFi 配网（与会议录音页同款）=====
     private TextView connectedWifiView;
@@ -116,6 +146,7 @@ public final class RtspPreviewActivity extends AppCompatActivity {
         });
 
         statusView = findViewById(R.id.rtsp_status);
+        switchWifiHintView = findViewById(R.id.rtsp_switch_wifi_hint);
         videoPlaceholder = findViewById(R.id.rtsp_video_placeholder);
         videoView = findViewById(R.id.rtsp_video);
         connectedWifiView = findViewById(R.id.rtsp_connected_wifi);
@@ -125,13 +156,9 @@ public final class RtspPreviewActivity extends AppCompatActivity {
         wifiPasswordStore = new RecordWifiPasswordStore(getApplicationContext());
         setupWifiProvision();
 
-        findViewById(R.id.rtsp_open_input).setOnClickListener(v -> showRtspInputDialog());
-        findViewById(R.id.rtsp_stop).setOnClickListener(v -> {
-            pendingRtspUrl = null;
-            control.disconnect();
-            videoPlaceholder.setVisibility(View.VISIBLE);
-            statusView.setText(R.string.record_status_idle);
-        });
+        rtspActionButton = findViewById(R.id.rtsp_action_toggle);
+        rtspActionButton.setOnClickListener(v -> onActionClick());
+        updateActionButton();
 
         videoView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             @Override
@@ -165,20 +192,41 @@ public final class RtspPreviewActivity extends AppCompatActivity {
             @Override
             public void onRtspPlaying() {
                 Log.i(TAG, "onRtspPlaying: hide placeholder");
+                suppressProvisionPlayFailure = false;
+                videoView.setVisibility(View.VISIBLE);
                 videoPlaceholder.setVisibility(View.GONE);
-                statusView.setText(R.string.record_state_rtsp);
+                if (provisionIpStatus && lastWifiIp != null && !lastWifiIp.isEmpty()) {
+                    statusView.setText(deviceIpStatusText(lastWifiIp));
+                } else {
+                    statusView.setText(R.string.record_state_rtsp);
+                }
             }
 
             @Override
             public void onSessionError(@NonNull String message) {
                 Log.e(TAG, "onSessionError: " + message);
+                previewStarted = false;
+                videoView.setVisibility(View.INVISIBLE);
                 videoPlaceholder.setVisibility(View.VISIBLE);
+                if (suppressProvisionPlayFailure && message.contains("RTSP 播放失败")) {
+                    // 配网成功后设备还没出流，首次起播的「RTSP 播放失败」不提示。
+                    suppressProvisionPlayFailure = false;
+                    updateActionButton();
+                    return;
+                }
+                suppressProvisionPlayFailure = false;
                 statusView.setText(getString(R.string.record_status_failed, message));
+                updateActionButton();
             }
 
             @Override
             public void onWifiStatusUpdated(@NonNull RecordWifiStatus status) {
                 applyWifiStatus(status);
+            }
+
+            @Override
+            public void onLiveStatusUpdated(int status) {
+                handleLiveStatus(status);
             }
 
             @Override
@@ -252,6 +300,7 @@ public final class RtspPreviewActivity extends AppCompatActivity {
         wifiPasswordStore.save(ssid, password);
         hideIme();
         statusView.setText(R.string.record_wifi_provision_sent);
+        provisionPending = true;
         control.wifiStaStart(ssid, password);
         control.refreshWifiStatus();
         YoToast.show(this, getString(R.string.record_rtsp_provisioned));
@@ -379,6 +428,7 @@ public final class RtspPreviewActivity extends AppCompatActivity {
     }
 
     private void applyWifiStatus(@NonNull RecordWifiStatus status) {
+        lastWifiStatus = status;
         String ip = status.ip() == null ? "" : status.ip().trim();
         if (ip.isEmpty()) {
             if (lastRtspUrl.isEmpty()) {
@@ -391,16 +441,196 @@ public final class RtspPreviewActivity extends AppCompatActivity {
             return;
         }
         ipMissingToastShown = false;
-        if (ip.equals(lastWifiIp)) {
+        if (previewStarted || manualLiveUrl != null) {
+            hideSwitchWifiHint();
             return;
         }
-        lastWifiIp = ip;
+        // 刚配网成功：直接按 ip 走原逻辑起播，不查 CmdLiveStatus。
+        if (provisionPending) {
+            provisionPending = false;
+            hideSwitchWifiHint();
+            suppressProvisionPlayFailure = true;
+            provisionIpStatus = true;
+            startPreviewFromIp(ip);
+            // 配网成功后状态文字显示设备 IP + 设备当前连接的 SSID（而不是「RTSP 预览中」）。
+            statusView.setText(deviceIpStatusText(ip));
+            return;
+        }
+
+        String deviceSsid = status.ssid() == null ? "" : status.ssid().trim();
+        String phoneSsid = ssidScanner == null ? null : ssidScanner.connectedSsid();
+        if (phoneSsid == null || phoneSsid.isEmpty()) {
+            // 拿不到手机当前 WiFi：提示 + 按原逻辑起播。
+            hideSwitchWifiHint();
+            YoToast.show(this, getString(R.string.record_rtsp_phone_wifi_unknown));
+            startPreviewFromIp(ip);
+            return;
+        }
+        if (!deviceSsid.isEmpty() && !deviceSsid.equals(phoneSsid)) {
+            // 设备 ssid 与手机当前 WiFi 不一致 → 红色提示，不起播。
+            showSwitchWifiHint(deviceSsid);
+            return;
+        }
+        hideSwitchWifiHint();
+
+        // 同一热点 → 查 CmdLiveStatus：status==1 自动起播；其他情况仍走原逻辑。
+        liveCheckIp = ip;
+        liveStatusHandler.removeCallbacks(autoLiveTimeout);
+        liveStatusHandler.postDelayed(autoLiveTimeout, AUTO_LIVE_STATUS_TIMEOUT_MS);
+        updateActionButton();
+        control.refreshLiveStatus();
+    }
+
+    /** CmdLiveStatus(14) 回调：自动流程 + 手动流程共用。 */
+    private void handleLiveStatus(int status) {
+        if (manualLiveUrl != null) {
+            if (status == 1) {
+                String url = manualLiveUrl;
+                manualLiveUrl = null;
+                liveStatusHandler.removeCallbacks(manualLiveTimeout);
+                statusView.setText(R.string.record_state_rtsp);
+                pendingRtspUrl = url;
+                tryStartPendingRtsp();
+                updateActionButton();
+            }
+            return;
+        }
+        if (liveCheckIp != null) {
+            String ip = liveCheckIp;
+            liveCheckIp = null;
+            liveStatusHandler.removeCallbacks(autoLiveTimeout);
+            if (!previewStarted) {
+                // status==1 → 自动起播；其他 → 原逻辑（同样按 ip 拼 URL 起播）。
+                startPreviewFromIp(ip);
+            }
+        }
+    }
+
+    /** 自动流程查 CmdLiveStatus 超时：按原逻辑起播兜底。 */
+    private void onAutoLiveTimeout() {
+        String ip = liveCheckIp;
+        liveCheckIp = null;
+        if (ip != null && !previewStarted) {
+            startPreviewFromIp(ip);
+        }
+        updateActionButton();
+    }
+
+    /** 手动流程等 CmdLiveStatus==录制中 超时：提示重试。 */
+    private void onManualLiveTimeout() {
+        if (manualLiveUrl == null) {
+            return;
+        }
+        manualLiveUrl = null;
+        statusView.setText(R.string.record_rtsp_live_timeout);
+        YoToast.show(this, getString(R.string.record_rtsp_live_timeout));
+        updateActionButton();
+    }
+
+    /** 用设备 ip 拼 RTSP 地址并起播（原逻辑）。 */
+    private void startPreviewFromIp(@NonNull String ip) {
+        if (previewStarted) {
+            return;
+        }
         String url = "rtsp://" + ip + ":" + RTSP_PORT + RTSP_PATH;
         Log.i(TAG, "WIFI CmdStatus ip=" + ip + " -> " + url);
+        lastWifiIp = ip;
         lastRtspUrl = url;
         pendingRtspUrl = url;
         statusView.setText(R.string.record_state_rtsp);
         tryStartPendingRtsp();
+        updateActionButton();
+    }
+
+    private void showSwitchWifiHint(@NonNull String deviceSsid) {
+        switchWifiHintView.setText(getString(R.string.record_rtsp_switch_wifi_hint, deviceSsid));
+        switchWifiHintView.setVisibility(View.VISIBLE);
+    }
+
+    private void hideSwitchWifiHint() {
+        if (switchWifiHintView != null) {
+            switchWifiHintView.setVisibility(View.GONE);
+        }
+    }
+
+    /** 单按钮点击：预览中/等待中 → 停止；否则 → 弹输入地址框。 */
+    private void onActionClick() {
+        if (isPreviewActive()) {
+            stopPreview();
+        } else {
+            showRtspInputDialog();
+        }
+    }
+
+    /** 是否处于「预览中 / 等待起播」状态（决定单按钮文案）。 */
+    private boolean isPreviewActive() {
+        return previewStarted || pendingRtspUrl != null
+                || manualLiveUrl != null || liveCheckIp != null;
+    }
+
+    private void updateActionButton() {
+        if (rtspActionButton == null) {
+            return;
+        }
+        rtspActionButton.setText(isPreviewActive()
+                ? R.string.record_rtsp_stop : R.string.record_rtsp_start_preview);
+    }
+
+    /** 配网成功后的状态文字：设备 IP + 设备当前连接的 SSID。 */
+    @NonNull
+    private String deviceIpStatusText(@NonNull String ip) {
+        String ssid = lastWifiStatus.ssid() == null ? "" : lastWifiStatus.ssid().trim();
+        if (ssid.isEmpty()) {
+            return getString(R.string.record_rtsp_device_ip, ip);
+        }
+        return getString(R.string.record_rtsp_device_ip_ssid, ip, ssid);
+    }
+
+    /** 「停止预览」：发 Camera CmdStop(6) + 停 RTSP 画面，但不断开 BLE。 */
+    private void stopPreview() {
+        pendingRtspUrl = null;
+        manualLiveUrl = null;
+        liveCheckIp = null;
+        liveStatusHandler.removeCallbacks(manualLiveTimeout);
+        liveStatusHandler.removeCallbacks(autoLiveTimeout);
+        control.stopLive();
+        control.stopRtspPreview();
+        previewStarted = false;
+        suppressProvisionPlayFailure = false;
+        provisionIpStatus = false;
+        // 清空预览画面显示：隐藏 TextureView（停止后不残留上一帧）。
+        videoView.setVisibility(View.INVISIBLE);
+        videoPlaceholder.setVisibility(View.VISIBLE);
+        statusView.setText(R.string.record_rtsp_stopped);
+        hideSwitchWifiHint();
+        updateActionButton();
+    }
+
+    /** 手动输入前校验 WiFi 状态：需有设备 ip 且手机与设备同 ssid。 */
+    private boolean validateWifiForManual() {
+        if (control == null || !control.isReady()) {
+            YoToast.show(this, getString(R.string.record_wifi_provision_need_connect));
+            return false;
+        }
+        RecordWifiStatus status = lastWifiStatus;
+        String ip = status.ip() == null ? "" : status.ip().trim();
+        if (ip.isEmpty()) {
+            YoToast.show(this, getString(R.string.record_rtsp_ip_missing));
+            control.refreshWifiStatus();
+            return false;
+        }
+        String deviceSsid = status.ssid() == null ? "" : status.ssid().trim();
+        String phoneSsid = ssidScanner == null ? null : ssidScanner.connectedSsid();
+        if (phoneSsid == null || phoneSsid.isEmpty()) {
+            YoToast.show(this, getString(R.string.record_rtsp_phone_wifi_unknown));
+            return false;
+        }
+        if (!deviceSsid.isEmpty() && !deviceSsid.equals(phoneSsid)) {
+            showSwitchWifiHint(deviceSsid);
+            return false;
+        }
+        hideSwitchWifiHint();
+        return true;
     }
 
     private void tryStartPendingRtsp() {
@@ -415,7 +645,9 @@ public final class RtspPreviewActivity extends AppCompatActivity {
         pendingRtspUrl = null;
         Log.i(TAG, "tryStartPendingRtsp url=" + url
                 + " surface=" + surfaceWidth + "x" + surfaceHeight);
+        previewStarted = true;
         control.previewRtsp(url);
+        updateActionButton();
     }
 
     private void showRtspInputDialog() {
@@ -439,13 +671,21 @@ public final class RtspPreviewActivity extends AppCompatActivity {
                     if (url.isEmpty()) {
                         return;
                     }
-                    lastRtspUrl = url;
-                    statusView.setText(R.string.record_state_rtsp);
-                    if (videoSurface == null || !videoSurface.isValid()) {
-                        pendingRtspUrl = url;
+                    // 校验 WiFi 状态：有设备 ip 且手机 ssid 与设备一致。
+                    if (!validateWifiForManual()) {
                         return;
                     }
-                    control.previewRtsp(url);
+                    lastRtspUrl = url;
+                    statusView.setText(R.string.record_rtsp_waiting_live);
+                    // 手动输入后：先 Camera CmdLive(4)，设备端后续会自行上报 CmdLiveStatus（等 status==1 再起播）。
+                    provisionIpStatus = false;
+                    liveCheckIp = null;
+                    liveStatusHandler.removeCallbacks(autoLiveTimeout);
+                    manualLiveUrl = url;
+                    control.startLive();
+                    liveStatusHandler.removeCallbacks(manualLiveTimeout);
+                    liveStatusHandler.postDelayed(manualLiveTimeout, LIVE_STATUS_TIMEOUT_MS);
+                    updateActionButton();
                 })
                 .setNegativeButton(R.string.record_rtsp_cancel, null)
                 .show();
@@ -478,6 +718,10 @@ public final class RtspPreviewActivity extends AppCompatActivity {
         super.onResume();
         refreshConnectedWifi();
         updateWifiMismatch();
+        // 用户切 Wi-Fi 回来后重判（同 ssid 会触发自动起播流程）。
+        if (control != null && control.isReady() && !previewStarted) {
+            control.refreshWifiStatus();
+        }
     }
 
     @Override
@@ -499,6 +743,14 @@ public final class RtspPreviewActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        liveStatusHandler.removeCallbacks(manualLiveTimeout);
+        liveStatusHandler.removeCallbacks(autoLiveTimeout);
+        if (control != null) {
+            // 直接退出 Live 模式界面：调 Camera CmdStop(6) 停直播，并停画面。
+            control.stopLive();
+            control.stopRtspPreview();
+        }
+        previewStarted = false;
         bindSurface(null, 0, 0);
         if (control != null) {
             control.setObserver(null);
