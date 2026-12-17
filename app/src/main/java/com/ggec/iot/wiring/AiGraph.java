@@ -21,11 +21,13 @@ import com.ggec.iot.data.ai.settings.AiSettingsRepositoryImpl;
 import com.ggec.iot.data.ai.store.EncryptedCredentialStore;
 import com.ggec.iot.data.ai.store.EncryptedSecretStore;
 import com.ggec.iot.data.ai.store.SecretStore;
+import com.ggec.iot.data.ai.store.SeededSecretStore;
 import com.ggec.iot.data.store.DocumentStore;
 import com.ggec.iot.data.store.FileDocumentStore;
 import com.ggec.iot.provider.lib_ai.realtime.RealtimeLinkAdapter;
 import com.ggec.iot.data.ai.voice.RealtimeVoiceSession;
 import com.ggec.iot.domain.ai.chat.AiChatSession;
+import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.policy.AiApiKeyPolicy;
 import com.ggec.iot.domain.ai.policy.AiBaseUrlPolicy;
 import com.ggec.iot.domain.ai.policy.AiModelIdPolicy;
@@ -54,6 +56,7 @@ import com.ggec.iot.platform.ai.KeystoreSecretCipher;
 import com.ggec.iot.platform.ai.voice.AndroidAudioPlayback;
 import com.ggec.iot.platform.ai.voice.AndroidAudioSourceCatalog;
 import com.ggec.iot.ui.ai.call.AiCallViewModel;
+import com.ggec.iot.ui.ai.call.AiVoiceModelSelectViewModel;
 import com.ggec.iot.ui.ai.call.AiVoiceSessionFactory;
 import com.ggec.iot.ui.ai.chat.AiChatUiMapper;
 import com.ggec.iot.ui.ai.chat.AiChatViewModel;
@@ -65,6 +68,7 @@ import com.ggec.iot.ui.ai.settings.AiSettingsUiMapper;
 import com.ggec.iot.ui.ai.settings.AiSettingsViewModel;
 
 import java.io.File;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
@@ -76,6 +80,10 @@ import java.util.concurrent.ScheduledExecutorService;
  * <p>整个 AI 功能里只有这里知道各层的具体实现：音频输入源目录、播放、实时链路都在此装配并注入端口。</p>
  */
 public final class AiGraph {
+
+    /** 首次运行自动种入的内置 ChatGPT API Key，用户可在 AI 设置页中修改或清除。 */
+    private static final String BUILTIN_CHATGPT_VOICE_API_KEY =
+            "REPLACE_WITH_YOUR_OPENAI_API_KEY";
 
     private final AiSettingsRepository settings;
     private final AiCredentialStore credentials;
@@ -110,8 +118,10 @@ public final class AiGraph {
         // 备份里的密文只会变成解不开的残片。
         DocumentStore secretDocuments =
                 new FileDocumentStore(new File(context.getNoBackupFilesDir(), "ai"));
-        SecretStore secrets = new EncryptedSecretStore(secretDocuments,
-                new KeystoreSecretCipher());
+        SecretStore secrets = new SeededSecretStore(
+                new EncryptedSecretStore(secretDocuments, new KeystoreSecretCipher()),
+                Map.of(EncryptedCredentialStore.voiceAlias(AiVoiceModel.CHATGPT),
+                        BUILTIN_CHATGPT_VOICE_API_KEY));
         this.credentials = new EncryptedCredentialStore(secrets);
         settings = new AiSettingsRepositoryImpl(
                 documents, secrets, new AiSettingsJson(), executors.settingsPersistence());
@@ -186,6 +196,12 @@ public final class AiGraph {
                         new LoadAiSettings(settings),
                         new ObserveAiSettings(settings),
                         audioSourceCatalog));
+            }
+            if (AiVoiceModelSelectViewModel.class.equals(modelClass)) {
+                return modelClass.cast(new AiVoiceModelSelectViewModel(
+                        new LoadAiSettings(settings),
+                        new ObserveAiSettings(settings),
+                        new SaveAiSettings(settings)));
             }
             if (AiSettingsViewModel.class.equals(modelClass)) {
                 return modelClass.cast(new AiSettingsViewModel(

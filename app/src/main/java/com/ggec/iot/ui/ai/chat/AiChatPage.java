@@ -16,7 +16,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiDialogs;
 import com.ggec.iot.ui.ai.AiTheme;
-import com.ggec.iot.ui.ai.call.AiCallActivity;
+import com.ggec.iot.ui.ai.call.AiVoiceModelSelectActivity;
 import com.ggec.iot.ui.ai.settings.AiSettingsActivity;
 import com.ggec.iot.ui.common.YoComponents;
 import com.yohu.youi.api.feedback.YoToast;
@@ -198,7 +198,7 @@ public final class AiChatPage implements AiMessageActions {
      * 没配好语音模型时它会把失败原因和「去设置」摆出来，而不是让用户在对话页找不到入口。
      */
     private void openCall() {
-        activity.startActivity(AiCallActivity.intent(activity));
+        activity.startActivity(AiVoiceModelSelectActivity.intent(activity));
     }
 
     private void render(@NonNull AiChatUiState state) {

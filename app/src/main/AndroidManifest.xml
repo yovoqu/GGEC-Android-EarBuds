@@ -69,6 +69,11 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".ui.ai.call.AiVoiceModelSelectActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+
+        <activity
             android:name=".ui.ai.call.AiCallActivity"
             android:excludeFromRecents="true"
             android:exported="false"

@@ -1,0 +1,171 @@
+package com.ggec.iot.ui.ai.call;
+
+import android.content.Context;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.widget.NestedScrollView;
+
+import com.ggec.iot.R;
+import com.ggec.iot.ui.ai.AiTheme;
+import com.ggec.iot.ui.ai.common.AiFormat;
+import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.AppHeaderButton;
+import com.ggec.iot.ui.design.AppLayouts;
+import com.ggec.iot.ui.design.AppSectionHeader;
+import com.yohu.youi.api.containers.YoList;
+import com.yohu.youi.api.containers.list.ListPrefixSpec;
+import com.yohu.youi.api.containers.list.ListSuffixSpec;
+import com.yohu.youi.api.containers.list.ListTextSpec;
+import com.yohu.youi.api.platform.YoSystemBar;
+
+import java.util.List;
+
+/**
+ * 语音对话模型选择页视图：仅负责展示 ChatGPT / Qwen 两行入口并把点击动作转交给宿主。
+ */
+final class AiVoiceModelSelectScreen {
+
+    interface Listener {
+        void onBack();
+
+        void onOpenSettings();
+
+        void onSelectModel(@NonNull String modelId);
+    }
+
+    private final Context context;
+    private final AiTheme theme;
+    private final LinearLayout root;
+    private final YoList list;
+
+    @Nullable
+    private List<AiVoiceModelSelectUiState.Option> currentOptions;
+    @Nullable
+    private String lastSignature;
+
+    AiVoiceModelSelectScreen(@NonNull Context context,
+                             @NonNull AiTheme theme,
+                             @NonNull YoComponents components,
+                             @NonNull Listener listener) {
+        this.context = context;
+        this.theme = theme;
+
+        root = new LinearLayout(context);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackground(theme.base.gradientVertical(theme.aiAmbientTop, theme.page, 0f));
+
+        root.addView(buildHeader(listener), AppLayouts.matchWrap());
+
+        NestedScrollView scroll = new NestedScrollView(context);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+
+        LinearLayout column = new LinearLayout(context);
+        column.setOrientation(LinearLayout.VERTICAL);
+
+        column.addView(AppSectionHeader.titleOnly(theme.base, context,
+                context.getString(R.string.ai_model_select_section)), AppLayouts.matchWrap());
+
+        list = YoList.create(context)
+                .setOnItemClickListener(position -> {
+                    List<AiVoiceModelSelectUiState.Option> options = currentOptions;
+                    if (options != null && position >= 0 && position < options.size()) {
+                        listener.onSelectModel(options.get(position).id());
+                    }
+                })
+                .build();
+        components.own(list::destroy);
+        column.addView(list.getView(), AppLayouts.matchWrap());
+
+        scroll.addView(column, AppLayouts.matchWrap());
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
+            Insets bars = YoSystemBar.systemBarsAndCutout(insets);
+            view.setPadding(0, bars.top, 0, 0);
+            scroll.setPadding(0, 0, 0, bars.bottom + theme.dp(AiTheme.SPACE_XL));
+            return insets;
+        });
+        ViewCompat.requestApplyInsets(root);
+    }
+
+    @NonNull
+    View view() {
+        return root;
+    }
+
+    void render(@NonNull AiVoiceModelSelectUiState state) {
+        List<AiVoiceModelSelectUiState.Option> options = state.options();
+        currentOptions = options;
+        String signature = signatureOf(options);
+        if (signature.equals(lastSignature)) {
+            return;
+        }
+        lastSignature = signature;
+        list.clear();
+        for (AiVoiceModelSelectUiState.Option option : options) {
+            String statusText = context.getString(option.configured()
+                    ? R.string.ai_model_select_status_configured
+                    : R.string.ai_model_select_status_unconfigured);
+            String subtitle = option.realtimeModel() + AiFormat.SEPARATOR + statusText;
+            list.addItem(
+                    ListPrefixSpec.iconTinted(option.iconRes(), theme.brand),
+                    ListTextSpec.of(option.name(), subtitle),
+                    ListSuffixSpec.arrow());
+        }
+    }
+
+    @NonNull
+    private View buildHeader(@NonNull Listener listener) {
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(theme.dp(AiTheme.HEADER_HEIGHT));
+        row.setPadding(theme.dp(AiTheme.PAGE_INSET), theme.dp(AiTheme.SPACE_XS),
+                theme.dp(AiTheme.PAGE_INSET), 0);
+
+        AppHeaderButton back = new AppHeaderButton(context, theme.base, AppHeaderButton.Style.NEUTRAL)
+                .icon(R.drawable.ic_ai_back)
+                .contentDesc(R.string.ai_call_back)
+                .onClick(v -> listener.onBack());
+        row.addView(back, back.createLinearLayoutParams());
+
+        TextView title = theme.text(AiTheme.TEXT_HEADLINE, theme.text1, AiTheme.Weight.MEDIUM);
+        title.setText(R.string.ai_model_select_title);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        titleParams.setMarginStart(theme.dp(AiTheme.SPACE_M));
+        row.addView(title, titleParams);
+
+        AppHeaderButton settings = new AppHeaderButton(context, theme.base, AppHeaderButton.Style.NEUTRAL)
+                .icon(R.drawable.ic_ai_more)
+                .contentDesc(R.string.ai_model_select_settings)
+                .onClick(v -> listener.onOpenSettings());
+        row.addView(settings, settings.createLinearLayoutParams());
+
+        return row;
+    }
+
+    @NonNull
+    private static String signatureOf(@NonNull List<AiVoiceModelSelectUiState.Option> options) {
+        StringBuilder sb = new StringBuilder();
+        for (AiVoiceModelSelectUiState.Option option : options) {
+            sb.append(option.id()).append('|')
+                    .append(option.name()).append('|')
+                    .append(option.realtimeModel()).append('|')
+                    .append(option.configured()).append('|')
+                    .append(option.selected()).append('|')
+                    .append(option.iconRes()).append('\n');
+        }
+        return sb.toString();
+    }
+}

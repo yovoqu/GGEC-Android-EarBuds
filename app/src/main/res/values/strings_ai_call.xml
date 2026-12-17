@@ -65,4 +65,11 @@
     <string name="ai_call_transcript_empty">开始说话，实时字幕将在此显示</string>
     <string name="ai_call_failure_title">连接遇到问题</string>
     <string name="ai_call_back">返回</string>
+
+    <!-- 语音对话模型选择页 -->
+    <string name="ai_model_select_title">AI 对话</string>
+    <string name="ai_model_select_section">选择对话模型</string>
+    <string name="ai_model_select_settings">AI 设置</string>
+    <string name="ai_model_select_status_configured">已配置 Key</string>
+    <string name="ai_model_select_status_unconfigured">未配置 Key</string>
 </resources>

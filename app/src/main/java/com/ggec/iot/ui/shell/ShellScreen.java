@@ -16,7 +16,7 @@ import com.ggec.iot.record.ui.RecordedAudioActivity;
 import com.ggec.iot.record.ui.OtaActivity;
 import com.ggec.iot.record.ui.WifiProvisionActivity;
 import com.ggec.iot.record.ui.RtspPreviewActivity;
-import com.ggec.iot.ui.ai.call.AiCallActivity;
+import com.ggec.iot.ui.ai.call.AiVoiceModelSelectActivity;
 import com.ggec.iot.ui.ai.chat.AiChatPage;
 import com.ggec.iot.ui.ai.chat.AiChatViewModel;
 import com.ggec.iot.ui.common.YoComponents;
@@ -204,7 +204,7 @@ final class ShellScreen {
         @Override
         public void onOpenPage(@NonNull String pageId) {
             if (DeviceHomeUiMapper.PAGE_AI_CHAT.equals(pageId)) {
-                activity.startActivity(AiCallActivity.intent(activity));
+                activity.startActivity(AiVoiceModelSelectActivity.intent(activity));
                 return;
             }
             if (DeviceHomeUiMapper.PAGE_RTSP_PREVIEW.equals(pageId)) {
