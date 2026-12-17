@@ -28,6 +28,8 @@ import java.util.Set;
 public final class YoModelInference {
 
     private static final Set<String> REALTIME = Set.of("realtime");
+    private static final Set<String> LIVE = Set.of("live");
+    private static final Set<String> GPT = Set.of("gpt");
     private static final Set<String> MODERATION = Set.of("moderation", "moderations");
     private static final Set<String> RECOGNITION = Set.of(
             "whisper", "transcribe", "transcription", "transcriptions", "asr", "stt");
@@ -73,9 +75,6 @@ public final class YoModelInference {
     public static YoModelCategory categoryOf(@NonNull String id) {
         String lower = id.toLowerCase(Locale.ROOT);
         String[] tokens = lower.split("[^a-z0-9]+");
-        if (hasToken(tokens, REALTIME)) {
-            return YoModelCategory.REALTIME;
-        }
         if (hasToken(tokens, MODERATION)) {
             return YoModelCategory.MODERATION;
         }
@@ -86,6 +85,9 @@ public final class YoModelInference {
         }
         if (hasToken(tokens, SYNTHESIS)) {
             return YoModelCategory.SPEECH_SYNTHESIS;
+        }
+        if (hasToken(tokens, REALTIME) || (hasToken(tokens, LIVE) && hasToken(tokens, GPT))) {
+            return YoModelCategory.REALTIME;
         }
         if (hasToken(tokens, RERANK)) {
             return YoModelCategory.RERANK;
@@ -104,6 +106,21 @@ public final class YoModelInference {
             return YoModelCategory.OTHER;
         }
         return YoModelCategory.TEXT;
+    }
+
+    /**
+     * 判断是否为 OpenAI GPT Live 对话语音模型（走 {@code /v1/live/sessions}），
+     * 排除审核、语音识别与语音合成专用变体（例如 {@code gpt-live-transcribe}）。
+     */
+    public static boolean isLiveVoiceModel(@Nullable String id) {
+        if (id == null || id.isBlank()) {
+            return false;
+        }
+        String[] tokens = id.toLowerCase(Locale.ROOT).split("[^a-z0-9]+");
+        if (hasToken(tokens, MODERATION) || hasToken(tokens, RECOGNITION) || hasToken(tokens, SYNTHESIS)) {
+            return false;
+        }
+        return hasToken(tokens, LIVE) && hasToken(tokens, GPT);
     }
 
     /**

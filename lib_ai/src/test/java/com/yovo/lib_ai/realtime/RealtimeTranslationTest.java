@@ -16,7 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * F24 Realtime 扩展：翻译事件直接解析、传输承载抽象。
+ * F24 Realtime 扩展：翻译事件直接解析。
  */
 public final class RealtimeTranslationTest {
 
@@ -33,11 +33,18 @@ public final class RealtimeTranslationTest {
             if (payload.isEmpty()) {
                 continue;
             }
-            RealtimeProtocol.Frame frame = RealtimeProtocol.parse(payload);
-            RealtimeProtocol.Frame.Output output =
-                    assertInstanceOf(RealtimeProtocol.Frame.Output.class, frame);
+            RealtimeWireProtocol.InboundAction action = QwenRealtimeProtocol.INSTANCE.onTextFrame(
+                    payload,
+                    YoRealtimeConfig.builder()
+                            .baseUrl("https://dashscope.aliyuncs.com")
+                            .apiKey("sk-test")
+                            .model("qwen3.8-omni-flash-realtime")
+                            .dialect(YoRealtimeDialect.QWEN)
+                            .build());
+            RealtimeWireProtocol.InboundAction.Emit emit =
+                    assertInstanceOf(RealtimeWireProtocol.InboundAction.Emit.class, action);
             YoRealtimeOutput.TranslationDelta delta =
-                    assertInstanceOf(YoRealtimeOutput.TranslationDelta.class, output.output());
+                    assertInstanceOf(YoRealtimeOutput.TranslationDelta.class, emit.output());
             deltas.add(delta);
         }
 
@@ -52,21 +59,15 @@ public final class RealtimeTranslationTest {
 
     @Test
     public void emptyTranslationDeltaIsDropped() throws Exception {
-        assertNull(RealtimeProtocol.parse(
-                "{\"type\":\"response.translation.delta\",\"delta\":\"\"}"));
-    }
-
-    @Test
-    public void webSocketIsDefaultTransportAndOthersArePlaceholders() {
-        assertTrue(RealtimeTransport.defaultTransport().defaultEnabled());
-        assertEquals("websocket", RealtimeTransport.defaultTransport().id());
-
-        assertTrue(RealtimeTransport.webSocket().defaultEnabled());
-        assertFalse(RealtimeTransport.webRtc().defaultEnabled());
-        assertFalse(RealtimeTransport.aoq().defaultEnabled());
-        assertEquals("webrtc", RealtimeTransport.webRtc().id());
-        assertEquals("aoq", RealtimeTransport.aoq().id());
-        assertEquals(3, RealtimeTransport.all().size());
+        YoRealtimeConfig cfg = YoRealtimeConfig.builder()
+                .baseUrl("https://dashscope.aliyuncs.com")
+                .apiKey("sk-test")
+                .model("qwen3.8-omni-flash-realtime")
+                .dialect(YoRealtimeDialect.QWEN)
+                .build();
+        assertInstanceOf(RealtimeWireProtocol.InboundAction.Ignore.class,
+                QwenRealtimeProtocol.INSTANCE.onTextFrame(
+                        "{\"type\":\"response.translation.delta\",\"delta\":\"\"}", cfg));
     }
 
     @Test
@@ -80,7 +81,8 @@ public final class RealtimeTranslationTest {
                 .build();
         assertEquals("en", withTranslation.translationTarget());
 
-        JSONObject session = RealtimeProtocol.encodeSessionUpdate(withTranslation).getJSONObject("session");
+        JSONObject session = QwenRealtimeProtocol.INSTANCE
+                .encodeSessionUpdate(withTranslation).getJSONObject("session");
         assertTrue(session.has("translation"));
         assertEquals("en", session.getJSONObject("translation").getString("target_language"));
 
@@ -89,7 +91,8 @@ public final class RealtimeTranslationTest {
                 .apiKey("sk-test")
                 .model("gpt-4o-realtime-preview")
                 .build();
-        JSONObject betaSession = RealtimeProtocol.encodeSessionUpdate(plain).getJSONObject("session");
+        JSONObject betaSession = OpenAiRealtimeBetaProtocol.INSTANCE
+                .encodeSessionUpdate(plain).getJSONObject("session");
         assertFalse(betaSession.has("translation"));
         assertNull(plain.translationTarget());
     }

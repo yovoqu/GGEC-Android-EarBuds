@@ -361,7 +361,7 @@ final class ModelReports {
                     YoModelCategory.SPEECH_RECOGNITION;
             case "moderation", "moderations" -> YoModelCategory.MODERATION;
             case "rerank", "reranker" -> YoModelCategory.RERANK;
-            case "realtime" -> YoModelCategory.REALTIME;
+            case "realtime", "live", "live_session", "live_sessions" -> YoModelCategory.REALTIME;
             // chat、model、base 等通用取值不携带分类信息；"audio" 分不清识别还是合成，也交给 id 判断。
             default -> null;
         };

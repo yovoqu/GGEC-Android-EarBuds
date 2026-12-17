@@ -20,7 +20,7 @@ import java.util.Base64;
 import java.util.Map;
 
 /**
- * 协议编解码与配置构建单测：只测 JSON 怎么拼、帧怎么解与默认方言解析。
+ * 协议编解码与配置构建单测：验证 Beta / GA / Qwen 与 OpenAI Live Sessions 的帧编解码与默认解析。
  */
 public final class RealtimeProtocolTest {
 
@@ -28,16 +28,126 @@ public final class RealtimeProtocolTest {
     public void audioAppendUsesBase64OfRawPcm16() throws Exception {
         byte[] pcm = {0x00, 0x01, 0x02, (byte) 0xFF};
 
-        JSONObject frame = RealtimeProtocol.encodeAudioAppend(pcm);
+        JSONObject frame = RealtimeWireProtocol.forDialect(YoRealtimeDialect.OPENAI_BETA)
+                .encodeInput(new YoRealtimeInput.Audio(pcm));
 
+        assertNotNull(frame);
         assertEquals("input_audio_buffer.append", frame.getString("type"));
         assertEquals(Base64.getEncoder().encodeToString(pcm), frame.getString("audio"));
         assertEquals("AAEC/w==", frame.getString("audio"));
     }
 
     @Test
+    public void liveAudioAppendAndMuteUseLiveSessionFrameTypes() throws Exception {
+        byte[] pcm = {0x00, 0x01, 0x02, (byte) 0xFF};
+        RealtimeWireProtocol live = RealtimeWireProtocol.forDialect(YoRealtimeDialect.OPENAI_LIVE);
+
+        JSONObject audio = live.encodeInput(new YoRealtimeInput.Audio(pcm));
+        JSONObject mute = live.encodeInput(new YoRealtimeInput.MuteInput(true));
+        JSONObject unmute = live.encodeInput(new YoRealtimeInput.MuteInput(false));
+        JSONObject close = live.encodeGracefulClose();
+
+        assertNotNull(audio);
+        assertEquals("session.input_audio.append", audio.getString("type"));
+        assertEquals("AAEC/w==", audio.getString("audio"));
+        assertNotNull(mute);
+        assertEquals("session.input_audio.mute", mute.getString("type"));
+        assertNotNull(unmute);
+        assertEquals("session.input_audio.unmute", unmute.getString("type"));
+        assertNotNull(close);
+        assertEquals("session.close", close.getString("type"));
+
+        // 轮次制控制指令在 Live Sessions 下为安全空操作
+        assertNull(live.encodeInput(new YoRealtimeInput.Cancel()));
+        assertNull(live.encodeInput(new YoRealtimeInput.Clear()));
+        assertNull(live.encodeInput(new YoRealtimeInput.Truncate("item_1", 0, 100)));
+    }
+
+    @Test
+    public void liveSessionStartDeclaresModelInstructionsAndAudioFormatWithoutTurnDetection()
+            throws Exception {
+        YoRealtimeConfig config = YoRealtimeConfig.builder()
+                .baseUrl("https://api.openai.com")
+                .apiKey("sk-live")
+                .model("gpt-live-1.1")
+                .instructions("Be concise.")
+                .applyDialectDefaults()
+                .build();
+
+        assertEquals(YoRealtimeDialect.OPENAI_LIVE, config.dialect());
+        assertEquals("marin", config.voice());
+        assertNull(config.transcription());
+        assertNull(config.noiseReduction());
+
+        OpenAiLiveProtocol live = OpenAiLiveProtocol.INSTANCE;
+        assertEquals("wss://api.openai.com/v1/live/sessions", live.webSocketUrl(config));
+        assertEquals("Bearer sk-live", live.handshakeHeaders(config).get("Authorization"));
+        assertFalse(live.handshakeHeaders(config).containsKey("OpenAI-Beta"));
+
+        JSONObject start = live.onTransportOpen(config).get(0);
+        assertEquals("session.start", start.getString("type"));
+        JSONObject session = start.getJSONObject("session");
+        assertEquals("gpt-live-1.1", session.getString("model"));
+        assertEquals("Be concise.", session.getString("instructions"));
+        assertFalse(session.has("turn_detection"));
+        assertFalse(session.has("delegation"));
+        JSONObject audio = session.getJSONObject("audio");
+        assertEquals("audio/pcm", audio.getJSONObject("format").getString("type"));
+        assertEquals(24_000, audio.getJSONObject("format").getInt("rate"));
+        assertEquals("marin", audio.getJSONObject("output").getString("voice"));
+    }
+
+    @Test
+    public void liveServerFramesDecodeAudioTranscriptsErrorsAndClose() throws Exception {
+        YoRealtimeConfig config = YoRealtimeConfig.builder()
+                .baseUrl("https://api.openai.com")
+                .apiKey("sk-live")
+                .model("gpt-live-1.1")
+                .build();
+        OpenAiLiveProtocol live = OpenAiLiveProtocol.INSTANCE;
+
+        RealtimeWireProtocol.InboundAction.Handshake started = assertInstanceOf(
+                RealtimeWireProtocol.InboundAction.Handshake.class,
+                live.onTextFrame("{\"type\":\"session.started\",\"session\":{\"id\":\"live_1\"}}", config));
+        assertTrue(started.markReady());
+        assertTrue(started.emitOpened());
+        assertTrue(started.replyFrames().isEmpty());
+
+        byte[] pcm = {0x11, 0x22, 0x33, 0x44};
+        RealtimeWireProtocol.InboundAction.Emit audioEmit = assertInstanceOf(
+                RealtimeWireProtocol.InboundAction.Emit.class,
+                live.onTextFrame("{\"type\":\"session.output_audio.delta\",\"delta\":\""
+                        + Base64.getEncoder().encodeToString(pcm) + "\"}", config));
+        YoRealtimeOutput.AssistantAudio audio =
+                assertInstanceOf(YoRealtimeOutput.AssistantAudio.class, audioEmit.output());
+        assertArrayEquals(pcm, audio.pcm16());
+
+        RealtimeWireProtocol.InboundAction.Emit outTranscript = assertInstanceOf(
+                RealtimeWireProtocol.InboundAction.Emit.class,
+                live.onTextFrame("{\"type\":\"session.output_transcript.delta\",\"delta\":\"你好\"}", config));
+        assertEquals("你好", assertInstanceOf(YoRealtimeOutput.AssistantText.class, outTranscript.output()).delta());
+
+        RealtimeWireProtocol.InboundAction.Emit inTranscript = assertInstanceOf(
+                RealtimeWireProtocol.InboundAction.Emit.class,
+                live.onTextFrame("{\"type\":\"session.input_transcript.delta\",\"delta\":\"今天天气\"}", config));
+        assertEquals("今天天气",
+                assertInstanceOf(YoRealtimeOutput.UserTranscriptDelta.class, inTranscript.output()).delta());
+
+        RealtimeWireProtocol.InboundAction.ServerClosed closed = assertInstanceOf(
+                RealtimeWireProtocol.InboundAction.ServerClosed.class,
+                live.onTextFrame("{\"type\":\"session.closed\",\"reason\":\"close_requested\"}", config));
+        assertEquals("close_requested", closed.reason());
+
+        RealtimeWireProtocol.InboundAction.Emit error = assertInstanceOf(
+                RealtimeWireProtocol.InboundAction.Emit.class,
+                live.onTextFrame("{\"type\":\"session.error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad audio\"}}", config));
+        assertEquals(YoAiErrorKind.BAD_REQUEST,
+                assertInstanceOf(YoRealtimeOutput.Failed.class, error.output()).kind());
+    }
+
+    @Test
     public void sessionUpdateDeclaresPcm16AndServerVad() throws Exception {
-        JSONObject frame = RealtimeProtocol.encodeSessionUpdate(base().build());
+        JSONObject frame = OpenAiRealtimeBetaProtocol.INSTANCE.encodeSessionUpdate(base().build());
 
         assertEquals("session.update", frame.getString("type"));
         JSONObject session = frame.getJSONObject("session");
@@ -53,7 +163,7 @@ public final class RealtimeProtocolTest {
 
     @Test
     public void sessionUpdateCarriesVoiceAndInstructionsWhenConfigured() throws Exception {
-        JSONObject frame = RealtimeProtocol.encodeSessionUpdate(base()
+        JSONObject frame = OpenAiRealtimeBetaProtocol.INSTANCE.encodeSessionUpdate(base()
                 .voice("alloy")
                 .instructions("用中文，回答短一点。")
                 .build());
@@ -65,28 +175,40 @@ public final class RealtimeProtocolTest {
 
     @Test
     public void blankVoiceIsDropped() throws Exception {
-        JSONObject frame = RealtimeProtocol.encodeSessionUpdate(base().voice("   ").build());
+        JSONObject frame = OpenAiRealtimeBetaProtocol.INSTANCE
+                .encodeSessionUpdate(base().voice("   ").build());
 
         assertFalse(frame.getJSONObject("session").has("voice"));
     }
 
     @Test
     public void cancelResponseIsResponseCancel() throws Exception {
-        JSONObject frame = RealtimeProtocol.encodeResponseCancel();
+        JSONObject frame = OpenAiRealtimeGaProtocol.INSTANCE
+                .encodeInput(new YoRealtimeInput.Cancel());
 
+        assertNotNull(frame);
         assertEquals("response.cancel", frame.getString("type"));
         assertEquals(1, frame.length());
     }
 
     @Test
-    public void sessionCreatedAndUpdatedReturnDirectControlFrames() throws Exception {
-        RealtimeProtocol.Frame created = RealtimeProtocol.parse(
-                "{\"type\":\"session.created\",\"session\":{\"id\":\"sess_1\"}}");
-        RealtimeProtocol.Frame updated = RealtimeProtocol.parse(
-                "{\"type\":\"session.updated\"}");
+    public void sessionCreatedAndUpdatedReturnHandshakeActions() throws Exception {
+        YoRealtimeConfig ga = base().dialect(YoRealtimeDialect.OPENAI_GA).build();
+        RealtimeWireProtocol wire = RealtimeWireProtocol.forDialect(YoRealtimeDialect.OPENAI_GA);
 
-        assertInstanceOf(RealtimeProtocol.Frame.SessionCreated.class, created);
-        assertInstanceOf(RealtimeProtocol.Frame.SessionUpdated.class, updated);
+        RealtimeWireProtocol.InboundAction.Handshake created = assertInstanceOf(
+                RealtimeWireProtocol.InboundAction.Handshake.class,
+                wire.onTextFrame("{\"type\":\"session.created\",\"session\":{\"id\":\"sess_1\"}}", ga));
+        RealtimeWireProtocol.InboundAction.Handshake updated = assertInstanceOf(
+                RealtimeWireProtocol.InboundAction.Handshake.class,
+                wire.onTextFrame("{\"type\":\"session.updated\"}", ga));
+
+        assertEquals(1, created.replyFrames().size());
+        assertFalse(created.markReady());
+        assertTrue(created.emitOpened());
+        assertTrue(updated.replyFrames().isEmpty());
+        assertTrue(updated.markReady());
+        assertFalse(updated.emitOpened());
     }
 
     @Test
@@ -138,16 +260,23 @@ public final class RealtimeProtocolTest {
 
     @Test
     public void unknownAndIrrelevantFramesAreIgnored() throws Exception {
-        assertNull(RealtimeProtocol.parse("{\"type\":\"conversation.item.created\"}"));
-        assertNull(RealtimeProtocol.parse("{\"type\":\"rate_limits.updated\"}"));
-        assertNull(RealtimeProtocol.parse("{\"foo\":1}"));
+        YoRealtimeConfig cfg = base().build();
+        RealtimeWireProtocol wire = RealtimeWireProtocol.forDialect(cfg.dialect());
+        assertInstanceOf(RealtimeWireProtocol.InboundAction.Ignore.class,
+                wire.onTextFrame("{\"type\":\"conversation.item.created\"}", cfg));
+        assertInstanceOf(RealtimeWireProtocol.InboundAction.Ignore.class,
+                wire.onTextFrame("{\"type\":\"rate_limits.updated\"}", cfg));
+        assertInstanceOf(RealtimeWireProtocol.InboundAction.Ignore.class,
+                wire.onTextFrame("{\"foo\":1}", cfg));
     }
 
     @Test
     public void nonJsonFrameIsProtocolError() {
-        assertThrows(YoAiProtocolException.class, () -> RealtimeProtocol.parse("<html>502</html>"));
-        assertThrows(YoAiProtocolException.class, () -> RealtimeProtocol.parse(""));
-        assertThrows(YoAiProtocolException.class, () -> RealtimeProtocol.parse("[1,2,3]"));
+        YoRealtimeConfig cfg = base().build();
+        RealtimeWireProtocol wire = RealtimeWireProtocol.forDialect(cfg.dialect());
+        assertThrows(YoAiProtocolException.class, () -> wire.onTextFrame("<html>502</html>", cfg));
+        assertThrows(YoAiProtocolException.class, () -> wire.onTextFrame("", cfg));
+        assertThrows(YoAiProtocolException.class, () -> wire.onTextFrame("[1,2,3]", cfg));
     }
 
     @Test
@@ -172,12 +301,14 @@ public final class RealtimeProtocolTest {
 
     @Test
     public void malformedAudioDeltaIsProtocolError() {
+        YoRealtimeConfig cfg = base().build();
+        RealtimeWireProtocol wire = RealtimeWireProtocol.forDialect(cfg.dialect());
         assertThrows(YoAiProtocolException.class,
-                () -> RealtimeProtocol.parse("{\"type\":\"response.audio.delta\"}"));
+                () -> wire.onTextFrame("{\"type\":\"response.audio.delta\"}", cfg));
         assertThrows(YoAiProtocolException.class,
-                () -> RealtimeProtocol.parse("{\"type\":\"response.audio.delta\",\"delta\":\"@@@?\"}"));
+                () -> wire.onTextFrame("{\"type\":\"response.audio.delta\",\"delta\":\"@@@?\"}", cfg));
         assertThrows(YoAiProtocolException.class,
-                () -> RealtimeProtocol.parse("{\"type\":\"response.audio.delta\",\"delta\":\"AAA\"}"));
+                () -> wire.onTextFrame("{\"type\":\"response.audio.delta\",\"delta\":\"AAA\"}", cfg));
     }
 
     @Test
@@ -189,9 +320,9 @@ public final class RealtimeProtocolTest {
             }
 
             assertEquals("length=" + length,
-                    Base64.getEncoder().encodeToString(data), RealtimeProtocol.base64(data));
+                    Base64.getEncoder().encodeToString(data), RealtimeWireCodec.base64(data));
             assertArrayEquals("length=" + length, data,
-                    RealtimeProtocol.unbase64(RealtimeProtocol.base64(data)));
+                    RealtimeWireCodec.unbase64(RealtimeWireCodec.base64(data)));
         }
     }
 
@@ -200,31 +331,29 @@ public final class RealtimeProtocolTest {
         byte[] data = "pcm16".getBytes(StandardCharsets.UTF_8);
         String encoded = Base64.getEncoder().encodeToString(data);
 
-        assertArrayEquals(data, RealtimeProtocol.unbase64(" \n" + encoded + "\r\n"));
-        assertThrows(YoAiProtocolException.class, () -> RealtimeProtocol.unbase64("****"));
-        assertThrows(YoAiProtocolException.class, () -> RealtimeProtocol.unbase64("A=AA"));
+        assertArrayEquals(data, RealtimeWireCodec.unbase64(" \n" + encoded + "\r\n"));
+        assertThrows(YoAiProtocolException.class, () -> RealtimeWireCodec.unbase64("****"));
+        assertThrows(YoAiProtocolException.class, () -> RealtimeWireCodec.unbase64("A=AA"));
     }
 
     @Test
     public void buildWebSocketUrlFromPlatformBaseUrl() {
         assertEquals("wss://api.example.com/v1/realtime?model=gpt-4o-realtime-preview",
-                RealtimeProtocol.webSocketUrl(base().build()));
+                urlOf(base().build()));
         assertEquals("wss://api.example.com/v1/realtime?model=m",
-                RealtimeProtocol.webSocketUrl(base().baseUrl("https://api.example.com///").model("m").build()));
+                urlOf(base().baseUrl("https://api.example.com///").model("m").build()));
         assertEquals("ws://127.0.0.1:8080/v1/realtime?model=m",
-                RealtimeProtocol.webSocketUrl(
-                        base().baseUrl("http://127.0.0.1:8080").model("m").build()));
+                urlOf(base().baseUrl("http://127.0.0.1:8080").model("m").build()));
         assertEquals("wss://gw.example.com/v1/realtime?model=org%2Frt",
-                RealtimeProtocol.webSocketUrl(
-                        base().baseUrl("https://gw.example.com").model("org/rt").build()));
+                urlOf(base().baseUrl("https://gw.example.com").model("org/rt").build()));
         assertEquals("wss://api.example.com/v1/realtime?model=m",
-                RealtimeProtocol.webSocketUrl(
-                        base().baseUrl("https://api.example.com/v1").model("m").build()));
+                urlOf(base().baseUrl("https://api.example.com/v1").model("m").build()));
     }
 
     @Test
     public void handshakeHeadersCarryBearerAndBetaChannel() {
-        Map<String, String> headers = RealtimeProtocol.handshakeHeaders(base().build());
+        YoRealtimeConfig cfg = base().build();
+        Map<String, String> headers = RealtimeWireProtocol.forDialect(cfg.dialect()).handshakeHeaders(cfg);
 
         assertEquals("Bearer sk-test", headers.get("Authorization"));
         assertEquals("realtime=v1", headers.get("OpenAI-Beta"));
@@ -247,6 +376,16 @@ public final class RealtimeProtocolTest {
                 .build();
         assertEquals(YoRealtimeDialect.OPENAI_GA, openAiGa.dialect());
         assertEquals(24_000, openAiGa.inputWireFormat().sampleRateHz());
+
+        YoRealtimeConfig openAiLive = YoRealtimeConfig.builder()
+                .baseUrl("https://api.openai.com")
+                .apiKey("sk-live")
+                .model("gpt-live-1.1")
+                .build();
+        assertEquals(YoRealtimeDialect.OPENAI_LIVE, openAiLive.dialect());
+        assertTrue(openAiLive.dialect().nativeFullDuplex());
+        assertTrue(openAiLive.dialect().holdsAudioUntilConfigured());
+        assertEquals(24_000, openAiLive.inputWireFormat().sampleRateHz());
 
         YoRealtimeConfig qwen = YoRealtimeConfig.builder()
                 .baseUrl("https://dashscope.aliyuncs.com")
@@ -282,7 +421,7 @@ public final class RealtimeProtocolTest {
 
     @Test
     public void gaSessionDeclaresNestedRateAndFormat() throws Exception {
-        JSONObject frame = RealtimeProtocol.encodeSessionUpdate(base()
+        JSONObject frame = OpenAiRealtimeGaProtocol.INSTANCE.encodeSessionUpdate(base()
                 .dialect(YoRealtimeDialect.OPENAI_GA)
                 .voice("marin")
                 .build());
@@ -302,8 +441,8 @@ public final class RealtimeProtocolTest {
 
     @Test
     public void gaHandshakeOmitsBetaHeader() {
-        Map<String, String> headers = RealtimeProtocol.handshakeHeaders(
-                base().dialect(YoRealtimeDialect.OPENAI_GA).build());
+        YoRealtimeConfig ga = base().dialect(YoRealtimeDialect.OPENAI_GA).build();
+        Map<String, String> headers = OpenAiRealtimeGaProtocol.INSTANCE.handshakeHeaders(ga);
 
         assertEquals("Bearer sk-test", headers.get("Authorization"));
         assertFalse(headers.containsKey("OpenAI-Beta"));
@@ -313,7 +452,7 @@ public final class RealtimeProtocolTest {
 
     @Test
     public void qwenSessionUsesSampleRateField() throws Exception {
-        JSONObject session = RealtimeProtocol.encodeSessionUpdate(base()
+        JSONObject session = QwenRealtimeProtocol.INSTANCE.encodeSessionUpdate(base()
                 .dialect(YoRealtimeDialect.QWEN)
                 .inputWireFormat(YoRealtimeAudioFormat.pcm16(16_000))
                 .voice("Cherry")
@@ -370,12 +509,16 @@ public final class RealtimeProtocolTest {
 
     @Test
     public void truncateAndToolOutputUseConversationItems() throws Exception {
-        JSONObject truncate = RealtimeProtocol.encodeTruncate("item_1", 0, 250);
+        JSONObject truncate = OpenAiRealtimeGaProtocol.INSTANCE
+                .encodeInput(new YoRealtimeInput.Truncate("item_1", 0, 250));
+        assertNotNull(truncate);
         assertEquals("conversation.item.truncate", truncate.getString("type"));
         assertEquals("item_1", truncate.getString("item_id"));
         assertEquals(250, truncate.getInt("audio_end_ms"));
 
-        JSONObject tool = RealtimeProtocol.encodeToolOutput("call_1", "{\"ok\":true}");
+        JSONObject tool = OpenAiRealtimeGaProtocol.INSTANCE
+                .encodeInput(new YoRealtimeInput.ToolOutput("call_1", "{\"ok\":true}"));
+        assertNotNull(tool);
         assertEquals("conversation.item.create", tool.getString("type"));
         assertEquals("function_call_output", tool.getJSONObject("item").getString("type"));
         assertEquals("call_1", tool.getJSONObject("item").getString("call_id"));
@@ -396,7 +539,7 @@ public final class RealtimeProtocolTest {
                 .noiseReduction(YoRealtimeNoiseReduction.NEAR_FIELD)
                 .build();
 
-        JSONObject req = RealtimeProtocol.encodeClientSecretRequest(config, 600);
+        JSONObject req = OpenAiRealtimeGaProtocol.encodeClientSecretRequest(config, 600);
         assertEquals("created_at", req.getJSONObject("expires_after").getString("anchor"));
         assertEquals(600, req.getJSONObject("expires_after").getInt("seconds"));
         JSONObject session = req.getJSONObject("session");
@@ -407,7 +550,7 @@ public final class RealtimeProtocolTest {
         assertEquals("near_field", session.getJSONObject("audio").getJSONObject("input")
                 .getJSONObject("noise_reduction").getString("type"));
 
-        YoRealtimeClientSecret secret = RealtimeProtocol.parseClientSecret(
+        YoRealtimeClientSecret secret = OpenAiRealtimeGaProtocol.parseClientSecret(
                 "{\"value\":\"ek_test_123\",\"expires_at\":1756310470}");
         assertEquals("ek_test_123", secret.value());
         assertEquals(1756310470L, secret.expiresAtEpochSeconds());
@@ -418,19 +561,21 @@ public final class RealtimeProtocolTest {
                 .model("qwen3.8-omni-flash-realtime")
                 .build();
         assertThrows(IllegalArgumentException.class,
-                () -> RealtimeProtocol.encodeClientSecretRequest(qwen, 600));
+                () -> OpenAiRealtimeGaProtocol.encodeClientSecretRequest(qwen, 600));
     }
 
     @Test
     public void benignBargeInRaceErrorsAreIgnored() throws Exception {
-        assertNull(RealtimeProtocol.parse(
-                "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\","
+        YoRealtimeConfig cfg = base().build();
+        RealtimeWireProtocol wire = RealtimeWireProtocol.forDialect(cfg.dialect());
+        assertInstanceOf(RealtimeWireProtocol.InboundAction.Ignore.class,
+                wire.onTextFrame("{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\","
                         + "\"code\":\"response_cancel_not_active\","
-                        + "\"message\":\"Cancellation failed: no active response found\"}}"));
-        assertNull(RealtimeProtocol.parse(
-                "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\","
+                        + "\"message\":\"Cancellation failed: no active response found\"}}", cfg));
+        assertInstanceOf(RealtimeWireProtocol.InboundAction.Ignore.class,
+                wire.onTextFrame("{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\","
                         + "\"code\":\"invalid_value\","
-                        + "\"message\":\"Invalid audio_end_ms: audio is already shorter than 1500ms\"}}"));
+                        + "\"message\":\"Invalid audio_end_ms: audio is already shorter than 1500ms\"}}", cfg));
     }
 
     @Test
@@ -448,11 +593,17 @@ public final class RealtimeProtocolTest {
         assertEquals(YoRealtimeNoiseReduction.NEAR_FIELD, ga.noiseReduction());
     }
 
-    private static YoRealtimeOutput parseOutput(String raw) throws YoAiProtocolException {
-        RealtimeProtocol.Frame frame = RealtimeProtocol.parse(raw);
-        RealtimeProtocol.Frame.Output output =
-                assertInstanceOf(RealtimeProtocol.Frame.Output.class, frame);
-        return output.output();
+    private static String urlOf(YoRealtimeConfig config) {
+        return RealtimeWireProtocol.forDialect(config.dialect()).webSocketUrl(config);
+    }
+
+    private static YoRealtimeOutput parseOutput(String raw) throws Exception {
+        YoRealtimeConfig cfg = base().build();
+        RealtimeWireProtocol.InboundAction action =
+                RealtimeWireProtocol.forDialect(cfg.dialect()).onTextFrame(raw, cfg);
+        RealtimeWireProtocol.InboundAction.Emit emit =
+                assertInstanceOf(RealtimeWireProtocol.InboundAction.Emit.class, action);
+        return emit.output();
     }
 
     private static <T> T assertInstanceOf(Class<T> type, Object value) {

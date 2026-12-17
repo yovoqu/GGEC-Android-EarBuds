@@ -60,4 +60,8 @@ public sealed interface YoRealtimeInput {
             Objects.requireNonNull(output, "output");
         }
     }
+
+    /** 通知服务端静音或取消静音上行输入（OpenAI Live Sessions 生效，其余方言忽略）。 */
+    record MuteInput(boolean muted) implements YoRealtimeInput {
+    }
 }

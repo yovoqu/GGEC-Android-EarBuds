@@ -1,0 +1,296 @@
+package com.yovo.lib_ai.realtime;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import com.yovo.lib_ai.error.YoAiErrorKind;
+import com.yovo.lib_ai.error.YoAiProtocolException;
+import com.yovo.lib_ai.internal.protocol.UsageFields;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.Locale;
+
+/**
+ * 实时语音与 Live Sessions 共用的包内纯编解码工具：
+ * Base64 编解码、JSON 对象校验、错误分类与用量读取。
+ */
+final class RealtimeWireCodec {
+
+    static final String HEADER_AUTHORIZATION = "Authorization";
+
+    private static final String ALPHABET =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    private RealtimeWireCodec() {
+    }
+
+    @NonNull
+    static JSONObject objectOf(@NonNull String text) throws YoAiProtocolException {
+        if (text.isBlank()) {
+            throw new YoAiProtocolException("WebSocket 帧是空的", text);
+        }
+        try {
+            return new JSONObject(text);
+        } catch (JSONException exception) {
+            throw new YoAiProtocolException("WebSocket 帧不是 JSON 对象", text, exception);
+        }
+    }
+
+    @NonNull
+    static byte[] decodeAudioDelta(
+            @NonNull JSONObject frame,
+            @NonNull String raw,
+            @NonNull String eventName) throws YoAiProtocolException {
+        String delta = frame.optString("delta", "");
+        if (delta.isEmpty()) {
+            throw new YoAiProtocolException(eventName + " 缺少 delta", raw);
+        }
+        return unbase64(delta);
+    }
+
+    @Nullable
+    static String itemIdOf(@NonNull JSONObject frame) {
+        String id = frame.optString("item_id", "");
+        return id.isEmpty() ? null : id;
+    }
+
+    static int contentIndexOf(@NonNull JSONObject frame) {
+        if (!frame.has("content_index") || frame.isNull("content_index")) {
+            return 0;
+        }
+        return Math.max(0, frame.optInt("content_index", 0));
+    }
+
+    /**
+     * 解析服务端错误帧。可选忽略全双工打断时序竞态引发的良性错误（如
+     * {@code response_cancel_not_active} 或截断越界），返回 {@code null} 以免中断当前通话。
+     */
+    @Nullable
+    static YoRealtimeOutput.Failed errorOf(@NonNull JSONObject frame, boolean ignoreBargeInRaces) {
+        JSONObject error = frame.optJSONObject("error");
+        String type = error == null ? "" : error.optString("type", "");
+        String code = error == null ? "" : scalarText(error.opt("code"));
+        String message = error == null ? "" : error.optString("message", "");
+        if (ignoreBargeInRaces && isBenignRaceError(code, message)) {
+            return null;
+        }
+        if (message.isBlank()) {
+            message = frame.optString("message", "");
+        }
+        if (message.isBlank()) {
+            message = code;
+        }
+        if (message.isBlank()) {
+            message = type;
+        }
+        if (message.isBlank()) {
+            message = "服务端返回了未说明的错误";
+        }
+        return new YoRealtimeOutput.Failed(errorKindOf(type, code, message), message);
+    }
+
+    @NonNull
+    static YoAiErrorKind errorKindOf(
+            @Nullable String type,
+            @Nullable String code,
+            @Nullable String message) {
+        String haystack = (nullToEmpty(type) + ' ' + nullToEmpty(code) + ' ' + nullToEmpty(message))
+                .toLowerCase(Locale.ROOT);
+        if (containsAny(haystack, "api_key", "apikey", "authentication", "unauthorized", "invalid_key", "bearer")) {
+            return YoAiErrorKind.AUTHENTICATION;
+        }
+        if (containsAny(haystack, "permission", "forbidden", "not_allowed", "not allowed")) {
+            return YoAiErrorKind.PERMISSION;
+        }
+        if (containsAny(haystack, "quota", "billing", "insufficient")) {
+            return YoAiErrorKind.QUOTA;
+        }
+        if (containsAny(haystack, "rate_limit", "rate limit", "too_many", "too many requests")) {
+            return YoAiErrorKind.RATE_LIMITED;
+        }
+        if (containsAny(haystack, "not_found", "not found", "model_not_found", "unknown_model")) {
+            return YoAiErrorKind.NOT_FOUND;
+        }
+        if (containsAny(haystack, "invalid_request", "invalid_value", "invalid_parameter",
+                "bad_request", "missing_required")) {
+            return YoAiErrorKind.BAD_REQUEST;
+        }
+        if (containsAny(haystack, "server_error", "internal", "overloaded", "unavailable")) {
+            return YoAiErrorKind.SERVER;
+        }
+        return YoAiErrorKind.SERVER;
+    }
+
+    @Nullable
+    static YoRealtimeUsage readUsage(@Nullable JSONObject usage) {
+        if (usage == null) {
+            return null;
+        }
+        int input = UsageFields.intOrZero(usage, "input_tokens", "prompt_tokens");
+        int output = UsageFields.intOrZero(usage, "output_tokens", "completion_tokens");
+        Integer total = UsageFields.firstInt(usage, "total_tokens");
+        return new YoRealtimeUsage(
+                input,
+                output,
+                total == null ? input + output : total,
+                UsageFields.cachedTokens(usage),
+                UsageFields.cost(usage));
+    }
+
+    static void putIfPresent(
+            @NonNull JSONObject json,
+            @NonNull String key,
+            @Nullable String value) throws JSONException {
+        if (value != null) {
+            json.put(key, value);
+        }
+    }
+
+    @NonNull
+    static String scalarText(@Nullable Object value) {
+        if (value == null || value == JSONObject.NULL) {
+            return "";
+        }
+        return String.valueOf(value);
+    }
+
+    @NonNull
+    static String base64(@NonNull byte[] data) {
+        StringBuilder out = new StringBuilder(((data.length + 2) / 3) * 4);
+        int index = 0;
+        while (index + 2 < data.length) {
+            int chunk = ((data[index] & 0xFF) << 16)
+                    | ((data[index + 1] & 0xFF) << 8)
+                    | (data[index + 2] & 0xFF);
+            out.append(ALPHABET.charAt((chunk >> 18) & 0x3F))
+                    .append(ALPHABET.charAt((chunk >> 12) & 0x3F))
+                    .append(ALPHABET.charAt((chunk >> 6) & 0x3F))
+                    .append(ALPHABET.charAt(chunk & 0x3F));
+            index += 3;
+        }
+        int rest = data.length - index;
+        if (rest == 1) {
+            int chunk = (data[index] & 0xFF) << 16;
+            out.append(ALPHABET.charAt((chunk >> 18) & 0x3F))
+                    .append(ALPHABET.charAt((chunk >> 12) & 0x3F))
+                    .append("==");
+        } else if (rest == 2) {
+            int chunk = ((data[index] & 0xFF) << 16) | ((data[index + 1] & 0xFF) << 8);
+            out.append(ALPHABET.charAt((chunk >> 18) & 0x3F))
+                    .append(ALPHABET.charAt((chunk >> 12) & 0x3F))
+                    .append(ALPHABET.charAt((chunk >> 6) & 0x3F))
+                    .append('=');
+        }
+        return out.toString();
+    }
+
+    @NonNull
+    static byte[] unbase64(@NonNull String text) throws YoAiProtocolException {
+        String clean = stripWhitespace(text);
+        if (clean.isEmpty()) {
+            return new byte[0];
+        }
+        if (clean.length() % 4 != 0) {
+            throw new YoAiProtocolException("base64 长度不是 4 的倍数", text);
+        }
+        int padding = 0;
+        if (clean.charAt(clean.length() - 1) == '=') {
+            padding++;
+            if (clean.length() >= 2 && clean.charAt(clean.length() - 2) == '=') {
+                padding++;
+            }
+        }
+        int payloadEnd = clean.length() - padding;
+        byte[] out = new byte[(clean.length() / 4) * 3 - padding];
+        int outIndex = 0;
+        for (int base = 0; base < clean.length(); base += 4) {
+            int chunk = 0;
+            for (int offset = 0; offset < 4; offset++) {
+                int position = base + offset;
+                char symbol = clean.charAt(position);
+                int value;
+                if (position >= payloadEnd) {
+                    if (symbol != '=') {
+                        throw new YoAiProtocolException("base64 的填充字符位置不合法", text);
+                    }
+                    value = 0;
+                } else {
+                    value = alphabetValue(symbol);
+                    if (value < 0) {
+                        throw new YoAiProtocolException("base64 含非法字符 '" + symbol + "'", text);
+                    }
+                }
+                chunk = (chunk << 6) | value;
+            }
+            if (outIndex < out.length) {
+                out[outIndex++] = (byte) ((chunk >> 16) & 0xFF);
+            }
+            if (outIndex < out.length) {
+                out[outIndex++] = (byte) ((chunk >> 8) & 0xFF);
+            }
+            if (outIndex < out.length) {
+                out[outIndex++] = (byte) (chunk & 0xFF);
+            }
+        }
+        return out;
+    }
+
+    private static boolean isBenignRaceError(@NonNull String code, @NonNull String message) {
+        String lowerCode = code.toLowerCase(Locale.ROOT);
+        if ("response_cancel_not_active".equals(lowerCode)) {
+            return true;
+        }
+        if ("invalid_value".equals(lowerCode)) {
+            String lowerMsg = message.toLowerCase(Locale.ROOT);
+            return lowerMsg.contains("audio_end_ms") && lowerMsg.contains("already shorter");
+        }
+        return false;
+    }
+
+    @NonNull
+    private static String stripWhitespace(@NonNull String value) {
+        StringBuilder out = new StringBuilder(value.length());
+        for (int index = 0; index < value.length(); index++) {
+            char symbol = value.charAt(index);
+            if (symbol != ' ' && symbol != '\n' && symbol != '\r' && symbol != '\t') {
+                out.append(symbol);
+            }
+        }
+        return out.toString();
+    }
+
+    private static int alphabetValue(char symbol) {
+        if (symbol >= 'A' && symbol <= 'Z') {
+            return symbol - 'A';
+        }
+        if (symbol >= 'a' && symbol <= 'z') {
+            return symbol - 'a' + 26;
+        }
+        if (symbol >= '0' && symbol <= '9') {
+            return symbol - '0' + 52;
+        }
+        if (symbol == '+') {
+            return 62;
+        }
+        if (symbol == '/') {
+            return 63;
+        }
+        return -1;
+    }
+
+    private static boolean containsAny(@NonNull String haystack, @NonNull String... needles) {
+        for (String needle : needles) {
+            if (haystack.contains(needle)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @NonNull
+    private static String nullToEmpty(@Nullable String value) {
+        return value == null ? "" : value;
+    }
+}

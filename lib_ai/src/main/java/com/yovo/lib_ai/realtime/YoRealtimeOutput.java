@@ -17,10 +17,16 @@ public sealed interface YoRealtimeOutput {
     /**
      * 服务端会话已建立，可以开始按线上声明速率送音频与接收下行音频。
      *
-     * @param inputSampleRateHz 会话上行线格式采样率
+     * @param inputSampleRateHz  会话上行线格式采样率
      * @param outputSampleRateHz 会话下行线格式采样率
+     * @param nativeFullDuplex   是否由模型原生接管连续全双工对话流
      */
-    record Opened(int inputSampleRateHz, int outputSampleRateHz) implements YoRealtimeOutput {
+    record Opened(int inputSampleRateHz, int outputSampleRateHz, boolean nativeFullDuplex)
+            implements YoRealtimeOutput {
+        public Opened(int inputSampleRateHz, int outputSampleRateHz) {
+            this(inputSampleRateHz, outputSampleRateHz, false);
+        }
+
         public Opened {
             if (inputSampleRateHz <= 0 || outputSampleRateHz <= 0) {
                 throw new IllegalArgumentException("Wire sample rates must be positive");
@@ -56,10 +62,17 @@ public sealed interface YoRealtimeOutput {
         }
     }
 
-    /** 用户发言转写结果。 */
+    /** 用户发言转写结果（整句定稿）。 */
     record UserTranscript(@NonNull String transcript, @Nullable String itemId) implements YoRealtimeOutput {
         public UserTranscript {
             Objects.requireNonNull(transcript, "transcript");
+        }
+    }
+
+    /** 用户发言转写流式增量（OpenAI Live Sessions 等支持实时字流式转写的协议使用）。 */
+    record UserTranscriptDelta(@NonNull String delta, @Nullable String itemId) implements YoRealtimeOutput {
+        public UserTranscriptDelta {
+            Objects.requireNonNull(delta, "delta");
         }
     }
 

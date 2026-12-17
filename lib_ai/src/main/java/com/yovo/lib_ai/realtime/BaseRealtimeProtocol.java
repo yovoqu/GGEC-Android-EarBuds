@@ -1,0 +1,306 @@
+package com.yovo.lib_ai.realtime;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import com.yovo.lib_ai.error.YoAiProtocolException;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * {@code /v1/realtime}（及通义 {@code /api-ws/v1/realtime}）共用轮次协议族基类。
+ * 收拢 {@code session.created -> session.update -> session.updated} 握手与公共事件编解码，
+ * 各子类仅定制自己那份 {@code session} schema 与端点/握手头。
+ */
+abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
+        permits OpenAiRealtimeBetaProtocol, OpenAiRealtimeGaProtocol, QwenRealtimeProtocol {
+
+    static final String TYPE_SESSION_UPDATE = "session.update";
+    static final String TYPE_INPUT_APPEND = "input_audio_buffer.append";
+    static final String TYPE_INPUT_COMMIT = "input_audio_buffer.commit";
+    static final String TYPE_INPUT_CLEAR = "input_audio_buffer.clear";
+    static final String TYPE_RESPONSE_CREATE = "response.create";
+    static final String TYPE_RESPONSE_CANCEL = "response.cancel";
+    static final String TYPE_ITEM_TRUNCATE = "conversation.item.truncate";
+    static final String TYPE_ITEM_CREATE = "conversation.item.create";
+
+    static final String TYPE_SESSION_CREATED = "session.created";
+    static final String TYPE_SESSION_UPDATED = "session.updated";
+    static final String TYPE_SPEECH_STARTED = "input_audio_buffer.speech_started";
+    static final String TYPE_SPEECH_STOPPED = "input_audio_buffer.speech_stopped";
+    static final String TYPE_AUDIO_DELTA = "response.audio.delta";
+    static final String TYPE_TRANSCRIPT_DELTA = "response.audio_transcript.delta";
+    static final String TYPE_TEXT_DELTA = "response.text.delta";
+    static final String TYPE_OUTPUT_AUDIO_DELTA = "response.output_audio.delta";
+    static final String TYPE_OUTPUT_AUDIO_TRANSCRIPT_DELTA = "response.output_audio_transcript.delta";
+    static final String TYPE_OUTPUT_TEXT_DELTA = "response.output_text.delta";
+    static final String TYPE_TRANSLATION_DELTA = "response.translation.delta";
+    static final String TYPE_OUTPUT_TRANSLATION_DELTA = "response.output_translation.delta";
+    static final String TYPE_INPUT_TRANSCRIPT = "conversation.item.input_audio_transcription.completed";
+    static final String TYPE_FUNCTION_CALL_DONE = "response.function_call_arguments.done";
+    static final String TYPE_RESPONSE_DONE = "response.done";
+    static final String TYPE_ERROR = "error";
+
+    @NonNull
+    @Override
+    public Map<String, String> handshakeHeaders(@NonNull YoRealtimeConfig config) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put(RealtimeWireCodec.HEADER_AUTHORIZATION, "Bearer " + config.apiKey());
+        return headers;
+    }
+
+    @NonNull
+    @Override
+    public final List<JSONObject> onTransportOpen(@NonNull YoRealtimeConfig config) {
+        // Realtime 协议由服务端主动发 session.created 发起握手
+        return List.of();
+    }
+
+    @NonNull
+    final JSONObject encodeSessionUpdate(@NonNull YoRealtimeConfig config) throws JSONException {
+        return new JSONObject()
+                .put("type", TYPE_SESSION_UPDATE)
+                .put("session", encodeSessionObject(config));
+    }
+
+    @NonNull
+    protected abstract JSONObject encodeSessionObject(@NonNull YoRealtimeConfig config)
+            throws JSONException;
+
+    @NonNull
+    @Override
+    public final InboundAction onTextFrame(@NonNull String text, @NonNull YoRealtimeConfig config)
+            throws YoAiProtocolException, JSONException {
+        JSONObject frame = RealtimeWireCodec.objectOf(text);
+        String type = frame.optString("type", "");
+        return switch (type) {
+            case TYPE_SESSION_CREATED -> new InboundAction.Handshake(
+                    List.of(encodeSessionUpdate(config)),
+                    !config.dialect().holdsAudioUntilConfigured(),
+                    true);
+            case TYPE_SESSION_UPDATED -> new InboundAction.Handshake(List.of(), true, false);
+            case TYPE_SPEECH_STARTED -> new InboundAction.Emit(new YoRealtimeOutput.SpeechStarted());
+            case TYPE_SPEECH_STOPPED -> new InboundAction.Emit(new YoRealtimeOutput.SpeechStopped());
+            case TYPE_AUDIO_DELTA, TYPE_OUTPUT_AUDIO_DELTA ->
+                    new InboundAction.Emit(new YoRealtimeOutput.AssistantAudio(
+                            RealtimeWireCodec.decodeAudioDelta(frame, text, type),
+                            RealtimeWireCodec.itemIdOf(frame),
+                            RealtimeWireCodec.contentIndexOf(frame)));
+            case TYPE_TRANSCRIPT_DELTA, TYPE_TEXT_DELTA,
+                    TYPE_OUTPUT_AUDIO_TRANSCRIPT_DELTA, TYPE_OUTPUT_TEXT_DELTA -> {
+                String delta = frame.optString("delta", "");
+                yield delta.isEmpty()
+                        ? InboundAction.Ignore.INSTANCE
+                        : new InboundAction.Emit(new YoRealtimeOutput.AssistantText(delta));
+            }
+            case TYPE_INPUT_TRANSCRIPT -> {
+                String transcript = frame.optString("transcript", "");
+                yield transcript.isEmpty()
+                        ? InboundAction.Ignore.INSTANCE
+                        : new InboundAction.Emit(new YoRealtimeOutput.UserTranscript(
+                                transcript, RealtimeWireCodec.itemIdOf(frame)));
+            }
+            case TYPE_TRANSLATION_DELTA, TYPE_OUTPUT_TRANSLATION_DELTA -> {
+                String delta = frame.optString("delta", "");
+                if (delta.isEmpty()) {
+                    yield InboundAction.Ignore.INSTANCE;
+                }
+                String target = frame.optString("target_language", "");
+                yield new InboundAction.Emit(new YoRealtimeOutput.TranslationDelta(
+                        delta, target.isEmpty() ? null : target));
+            }
+            case TYPE_FUNCTION_CALL_DONE -> new InboundAction.Emit(toolCallOf(frame));
+            case TYPE_RESPONSE_DONE -> new InboundAction.Emit(responseDoneOf(frame));
+            case TYPE_ERROR -> {
+                YoRealtimeOutput.Failed failed = RealtimeWireCodec.errorOf(frame, true);
+                yield failed == null
+                        ? InboundAction.Ignore.INSTANCE
+                        : new InboundAction.Emit(failed);
+            }
+            default -> InboundAction.Ignore.INSTANCE;
+        };
+    }
+
+    @Nullable
+    @Override
+    public final JSONObject encodeInput(@NonNull YoRealtimeInput input) throws JSONException {
+        return switch (input) {
+            case YoRealtimeInput.Audio audio -> new JSONObject()
+                    .put("type", TYPE_INPUT_APPEND)
+                    .put("audio", RealtimeWireCodec.base64(audio.pcm16()));
+            case YoRealtimeInput.Cancel ignored -> new JSONObject().put("type", TYPE_RESPONSE_CANCEL);
+            case YoRealtimeInput.Truncate truncate -> new JSONObject()
+                    .put("type", TYPE_ITEM_TRUNCATE)
+                    .put("item_id", truncate.itemId())
+                    .put("content_index", Math.max(0, truncate.contentIndex()))
+                    .put("audio_end_ms", Math.max(0, truncate.audioEndMs()));
+            case YoRealtimeInput.Commit ignored -> new JSONObject().put("type", TYPE_INPUT_COMMIT);
+            case YoRealtimeInput.Clear ignored -> new JSONObject().put("type", TYPE_INPUT_CLEAR);
+            case YoRealtimeInput.CreateResponse ignored -> new JSONObject().put("type", TYPE_RESPONSE_CREATE);
+            case YoRealtimeInput.ToolOutput tool -> new JSONObject()
+                    .put("type", TYPE_ITEM_CREATE)
+                    .put("item", new JSONObject()
+                            .put("type", "function_call_output")
+                            .put("call_id", tool.callId())
+                            .put("output", tool.output()));
+            case YoRealtimeInput.MuteInput ignored -> null;
+        };
+    }
+
+    @Nullable
+    @Override
+    public final JSONObject encodeGracefulClose() {
+        return null;
+    }
+
+    // ---------------------------------------------------------------- 共享 session 子结构编码
+
+    @NonNull
+    protected static Object encodeTurn(
+            @Nullable YoRealtimeTurnDetection turn,
+            boolean gaDefaults) throws JSONException {
+        if (turn == null) {
+            return encodeOpenAiTurn(new YoRealtimeTurnDetection.OpenAi(
+                    YoRealtimeTurnDetection.Kind.SERVER_VAD, null, null, null, null, null, null),
+                    gaDefaults);
+        }
+        return switch (turn) {
+            case YoRealtimeTurnDetection.Disabled ignored -> JSONObject.NULL;
+            case YoRealtimeTurnDetection.Native ignored -> JSONObject.NULL;
+            case YoRealtimeTurnDetection.OpenAi openAi -> encodeOpenAiTurn(openAi, gaDefaults);
+            case YoRealtimeTurnDetection.Qwen qwen -> encodeQwenTurn(qwen);
+        };
+    }
+
+    @NonNull
+    private static JSONObject encodeOpenAiTurn(
+            @NonNull YoRealtimeTurnDetection.OpenAi turn,
+            boolean gaDefaults) throws JSONException {
+        YoRealtimeTurnDetection.Kind kind = turn.kind() == null
+                ? YoRealtimeTurnDetection.Kind.SERVER_VAD
+                : turn.kind();
+        JSONObject json = new JSONObject().put("type", kind.wireName());
+        if (turn.threshold() != null) {
+            json.put("threshold", turn.threshold());
+        }
+        if (turn.prefixPaddingMs() != null) {
+            json.put("prefix_padding_ms", turn.prefixPaddingMs());
+        }
+        if (turn.silenceDurationMs() != null) {
+            json.put("silence_duration_ms", turn.silenceDurationMs());
+        }
+        if (turn.eagerness() != null) {
+            json.put("eagerness", turn.eagerness());
+        }
+        if (gaDefaults) {
+            json.put("create_response", turn.createResponse() == null || turn.createResponse());
+            json.put("interrupt_response",
+                    turn.interruptResponse() == null || turn.interruptResponse());
+        } else {
+            if (turn.createResponse() != null) {
+                json.put("create_response", turn.createResponse());
+            }
+            if (turn.interruptResponse() != null) {
+                json.put("interrupt_response", turn.interruptResponse());
+            }
+        }
+        return json;
+    }
+
+    @NonNull
+    private static JSONObject encodeQwenTurn(@NonNull YoRealtimeTurnDetection.Qwen turn)
+            throws JSONException {
+        JSONObject json = new JSONObject().put("type", turn.type());
+        if (turn.threshold() != null) {
+            json.put("threshold", turn.threshold());
+        }
+        if (turn.silenceDurationMs() != null) {
+            json.put("silence_duration_ms", turn.silenceDurationMs());
+        }
+        if (turn.idleTimeoutMs() != null) {
+            json.put("idle_timeout_ms", turn.idleTimeoutMs());
+        }
+        return json;
+    }
+
+    @NonNull
+    protected static JSONObject transcriptionJson(@NonNull YoRealtimeTranscription transcription)
+            throws JSONException {
+        JSONObject json = new JSONObject().put("model", transcription.model());
+        RealtimeWireCodec.putIfPresent(json, "language", transcription.language());
+        RealtimeWireCodec.putIfPresent(json, "prompt", transcription.prompt());
+        return json;
+    }
+
+    protected static void putNoise(
+            @NonNull JSONObject parent,
+            @NonNull String key,
+            @Nullable YoRealtimeNoiseReduction noise) throws JSONException {
+        if (noise == null) {
+            return;
+        }
+        parent.put(key, new JSONObject().put("type", noise.wireName()));
+    }
+
+    @NonNull
+    protected static JSONArray modalityArray(
+            @Nullable List<YoRealtimeOutputModality> modalities,
+            @NonNull YoRealtimeOutputModality... fallback) {
+        JSONArray array = new JSONArray();
+        if (modalities == null || modalities.isEmpty()) {
+            for (YoRealtimeOutputModality modality : fallback) {
+                array.put(modality.wireName());
+            }
+            return array;
+        }
+        for (YoRealtimeOutputModality modality : modalities) {
+            array.put(modality.wireName());
+        }
+        return array;
+    }
+
+    protected static void putTools(@NonNull JSONObject session, @NonNull YoRealtimeConfig config)
+            throws JSONException {
+        if (config.tools().isEmpty()) {
+            return;
+        }
+        JSONArray tools = new JSONArray();
+        for (YoRealtimeTool tool : config.tools()) {
+            JSONObject encoded = new JSONObject().put("type", "function").put("name", tool.name());
+            RealtimeWireCodec.putIfPresent(encoded, "description", tool.description());
+            encoded.put("parameters", tool.parameters());
+            tools.put(encoded);
+        }
+        session.put("tools", tools);
+    }
+
+    @NonNull
+    private static YoRealtimeOutput.ToolCall toolCallOf(@NonNull JSONObject frame) {
+        String callId = frame.optString("call_id", "");
+        if (callId.isEmpty()) {
+            callId = frame.optString("item_id", "");
+        }
+        String name = frame.optString("name", "");
+        String arguments = frame.optString("arguments", "");
+        return new YoRealtimeOutput.ToolCall(callId, name, arguments);
+    }
+
+    @NonNull
+    private static YoRealtimeOutput.ResponseDone responseDoneOf(@NonNull JSONObject frame) {
+        JSONObject response = frame.optJSONObject("response");
+        String status = response == null ? "" : response.optString("status", "");
+        JSONObject usage = response == null ? null : response.optJSONObject("usage");
+        if (usage == null) {
+            usage = frame.optJSONObject("usage");
+        }
+        return new YoRealtimeOutput.ResponseDone(
+                status.isEmpty() ? null : status,
+                RealtimeWireCodec.readUsage(usage));
+    }
+}

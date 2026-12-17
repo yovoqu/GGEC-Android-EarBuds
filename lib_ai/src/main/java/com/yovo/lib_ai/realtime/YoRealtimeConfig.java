@@ -357,14 +357,16 @@ public final class YoRealtimeConfig {
             if (turnDetection == null || turnDetection instanceof YoRealtimeTurnDetection.Disabled) {
                 return;
             }
-            boolean qwenDialect = dialect == YoRealtimeDialect.QWEN;
-            boolean qwenConfig = turnDetection instanceof YoRealtimeTurnDetection.Qwen;
-            if (qwenDialect != qwenConfig) {
+            boolean valid = switch (dialect) {
+                case OPENAI_LIVE -> turnDetection instanceof YoRealtimeTurnDetection.Native;
+                case QWEN -> turnDetection instanceof YoRealtimeTurnDetection.Qwen;
+                case OPENAI_GA, OPENAI_BETA -> turnDetection instanceof YoRealtimeTurnDetection.OpenAi;
+            };
+            if (!valid) {
                 throw new IllegalArgumentException("turnDetection variant "
                         + turnDetection.getClass().getSimpleName()
                         + " does not match dialect " + dialect
-                        + "; use YoRealtimeTurnDetection.Qwen for QWEN and "
-                        + "YoRealtimeTurnDetection.OpenAi otherwise");
+                        + "; use Native for OPENAI_LIVE, Qwen for QWEN, and OpenAi otherwise");
             }
         }
 

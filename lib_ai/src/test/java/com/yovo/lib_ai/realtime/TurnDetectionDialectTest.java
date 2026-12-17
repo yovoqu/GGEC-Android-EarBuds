@@ -17,11 +17,16 @@ import org.junit.Test;
 public final class TurnDetectionDialectTest {
 
     private static YoRealtimeConfig.Builder base(YoRealtimeDialect dialect) {
+        String model = switch (dialect) {
+            case QWEN -> "qwen3.8-omni-flash-realtime";
+            case OPENAI_LIVE -> "gpt-live-1.1";
+            case OPENAI_GA -> "gpt-realtime";
+            case OPENAI_BETA -> "gpt-4o-realtime-preview";
+        };
         return YoRealtimeConfig.builder()
                 .baseUrl("https://api.example.com")
                 .apiKey("sk-test")
-                .model(dialect == YoRealtimeDialect.QWEN
-                        ? "qwen3.8-omni-flash-realtime" : "gpt-4o-realtime-preview")
+                .model(model)
                 .dialect(dialect);
     }
 
@@ -32,7 +37,7 @@ public final class TurnDetectionDialectTest {
                         YoRealtimeTurnDetection.Qwen.SERVER_VAD, 0.5, 800, null))
                 .build();
 
-        JSONObject turn = RealtimeProtocol.encodeSessionUpdate(config)
+        JSONObject turn = QwenRealtimeProtocol.INSTANCE.encodeSessionUpdate(config)
                 .getJSONObject("session")
                 .getJSONObject("audio").getJSONObject("input")
                 .getJSONObject("turn_detection");
@@ -55,7 +60,7 @@ public final class TurnDetectionDialectTest {
                         YoRealtimeTurnDetection.Qwen.SERVER_VAD, -0.4, 600, null))
                 .build();
 
-        JSONObject turn = RealtimeProtocol.encodeSessionUpdate(config)
+        JSONObject turn = QwenRealtimeProtocol.INSTANCE.encodeSessionUpdate(config)
                 .getJSONObject("session").getJSONObject("audio").getJSONObject("input")
                 .getJSONObject("turn_detection");
         assertEquals(-0.4, turn.getDouble("threshold"), 0.0001);
@@ -69,7 +74,7 @@ public final class TurnDetectionDialectTest {
                         0.5, 300, 800, null, Boolean.TRUE, Boolean.FALSE))
                 .build();
 
-        JSONObject turn = RealtimeProtocol.encodeSessionUpdate(config)
+        JSONObject turn = OpenAiRealtimeGaProtocol.INSTANCE.encodeSessionUpdate(config)
                 .getJSONObject("session").getJSONObject("audio").getJSONObject("input")
                 .getJSONObject("turn_detection");
 
@@ -95,6 +100,21 @@ public final class TurnDetectionDialectTest {
                 base(YoRealtimeDialect.OPENAI_GA)
                         .turnDetection(YoRealtimeTurnDetection.Qwen.serverVad())
                         .build());
+    }
+
+    @Test
+    public void nativeAndRealtimeTurnDetectionAreIsolated() {
+        assertThrows(IllegalArgumentException.class, () ->
+                base(YoRealtimeDialect.OPENAI_LIVE)
+                        .turnDetection(YoRealtimeTurnDetection.OpenAi.serverVad())
+                        .build());
+        assertThrows(IllegalArgumentException.class, () ->
+                base(YoRealtimeDialect.OPENAI_GA)
+                        .turnDetection(new YoRealtimeTurnDetection.Native())
+                        .build());
+        assertTrue(base(YoRealtimeDialect.OPENAI_LIVE)
+                .turnDetection(new YoRealtimeTurnDetection.Native())
+                .build().turnDetection() instanceof YoRealtimeTurnDetection.Native);
     }
 
     @Test
@@ -134,14 +154,14 @@ public final class TurnDetectionDialectTest {
         YoRealtimeConfig config = base(YoRealtimeDialect.QWEN)
                 .turnDetection(new YoRealtimeTurnDetection.Disabled())
                 .build();
-        JSONObject input = RealtimeProtocol.encodeSessionUpdate(config)
+        JSONObject input = QwenRealtimeProtocol.INSTANCE.encodeSessionUpdate(config)
                 .getJSONObject("session").getJSONObject("audio").getJSONObject("input");
         assertTrue(input.isNull("turn_detection"));
     }
 
     @Test
     public void unsetTurnDetectionDefaultsToBareServerVad() throws Exception {
-        JSONObject turn = RealtimeProtocol.encodeSessionUpdate(
+        JSONObject turn = OpenAiRealtimeBetaProtocol.INSTANCE.encodeSessionUpdate(
                         base(YoRealtimeDialect.OPENAI_BETA).build())
                 .getJSONObject("session").getJSONObject("turn_detection");
         assertEquals("server_vad", turn.getString("type"));

@@ -31,6 +31,7 @@ public final class YoServiceEndpoints {
     private static final String SPEECH_PATH = "/audio/speech";
     private static final String EMBEDDINGS_PATH = "/embeddings";
     private static final String REALTIME_PATH = "/realtime";
+    private static final String LIVE_SESSIONS_PATH = "/live/sessions";
     private static final String REALTIME_CLIENT_SECRETS_PATH = "/realtime/client_secrets";
 
     private YoServiceEndpoints() {
@@ -52,7 +53,9 @@ public final class YoServiceEndpoints {
             case AUDIO_TRANSCRIBE -> transcriptions(baseUrl);
             case AUDIO_SPEECH -> speech(baseUrl);
             case EMBEDDINGS -> embeddings(baseUrl);
-            case REALTIME -> realtime(baseUrl, modelId);
+            case REALTIME -> modelId != null && YoModelInference.isLiveVoiceModel(modelId)
+                    ? liveSessions(baseUrl)
+                    : realtime(baseUrl, modelId);
         };
     }
 
@@ -142,6 +145,21 @@ public final class YoServiceEndpoints {
             return url;
         }
         return url + "?model=" + encodeQueryValue(modelId.trim());
+    }
+
+    /**
+     * OpenAI Live Sessions WebSocket 地址：{@code wss://host/v1/live/sessions}（模型在 {@code session.start} 中指定）。
+     */
+    @NonNull
+    public static String liveSessions(@NonNull String baseUrl) {
+        String base = webSocketBase(YoServiceTarget.normalizeBaseUrl(baseUrl));
+        if (endsWithIgnoreCase(base, LIVE_SESSIONS_PATH)) {
+            return base;
+        }
+        if (endsWithIgnoreCase(base, VERSION)) {
+            return base + LIVE_SESSIONS_PATH;
+        }
+        return base + VERSION + LIVE_SESSIONS_PATH;
     }
 
     /**

@@ -1,10 +1,9 @@
 package com.yovo.lib_ai.realtime;
 
-import com.yovo.lib_ai.api.YoAiDiagnostics;
-
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.lib_ai.api.YoAiDiagnostics;
 import com.yovo.lib_ai.error.YoAiErrorKind;
 import com.yovo.lib_ai.error.YoAiErrors;
 import com.yovo.lib_ai.error.YoAiHttpException;
@@ -16,6 +15,7 @@ import org.json.JSONObject;
 
 import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
@@ -32,15 +32,9 @@ import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
 
 /**
- * {@link YoRealtime.Connection} 的 WebSocket 实现。
- *
- * <p>特性：</p>
- * <ul>
- *   <li>共享静态基础 {@link OkHttpClient} 连接池与分发器，避免每次通话重复拉起线程池；</li>
- *   <li>保存 {@code newWebSocket()} 返回句柄，握手未完成时调用 {@link #close()} 可立刻取消建连；</li>
- *   <li>解析出的 {@link YoRealtimeOutput} 通过单线程顺序派发给调用方，读循环无阻塞；</li>
- *   <li>配置中的 {@link YoRealtimeDialect#holdsAudioUntilConfigured()} 控制是否在 {@code session.updated} 前暂存音频。</li>
- * </ul>
+ * {@link YoRealtime.Connection} 的纯传输 WebSocket 实现。
+ * 所有方言/协议细节（URL、握手头、建连首包、帧编解码与优雅关闭帧）一律委托给
+ * {@link RealtimeWireProtocol} 策略对象，本类只维护连接生命周期、音频暂存闸门与单线程串行派发。
  */
 final class RealtimeWebSocketLink implements YoRealtime.Connection {
 
@@ -60,7 +54,9 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
 
     private final AtomicBoolean opened = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final AtomicBoolean gracefulClosed = new AtomicBoolean();
     private final AtomicBoolean sessionReady = new AtomicBoolean();
+    private final AtomicBoolean serverErrorSeen = new AtomicBoolean();
     private final AtomicReference<WebSocket> socket = new AtomicReference<>();
 
     private final Object audioLock = new Object();
@@ -76,6 +72,8 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
     @Nullable
     private volatile YoRealtimeConfig config;
     @Nullable
+    private volatile RealtimeWireProtocol protocol;
+    @Nullable
     private volatile YoRealtimeListener listener;
 
     private final WebSocketListener socketListener = new WebSocketListener() {
@@ -85,7 +83,9 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             YoAiDiagnostics.i(TAG, "websocket opened");
             if (closed.get()) {
                 webSocket.close(1000, "bye");
+                return;
             }
+            sendStartupFrames(webSocket);
         }
 
         @Override
@@ -101,6 +101,10 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             if (closed.get()) {
                 return;
             }
+            if (serverErrorSeen.get()) {
+                terminate(false, null, null);
+                return;
+            }
             YoAiDiagnostics.e(TAG, "websocket failure", throwable);
             terminate(false, failureKind(response, throwable), failureMessage(response, throwable));
         }
@@ -109,6 +113,10 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         public void onClosing(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
             webSocket.close(1000, "bye");
             if (closed.get()) {
+                return;
+            }
+            if (serverErrorSeen.get()) {
+                terminate(false, null, null);
                 return;
             }
             YoAiDiagnostics.w(TAG, "websocket closing code=" + code
@@ -120,6 +128,10 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         @Override
         public void onClosed(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
             if (closed.get()) {
+                return;
+            }
+            if (serverErrorSeen.get()) {
+                terminate(false, null, null);
                 return;
             }
             YoAiDiagnostics.i(TAG, "websocket closed code=" + code
@@ -141,12 +153,15 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         if (!opened.compareAndSet(false, true)) {
             throw new IllegalStateException("同一个链接只能 open 一次");
         }
+        RealtimeWireProtocol wire = RealtimeWireProtocol.forDialect(config.dialect());
         this.config = config;
+        this.protocol = wire;
         this.listener = listener;
-        YoAiDiagnostics.i(TAG, "realtime open: " + RealtimeProtocol.webSocketUrl(config));
+        String url = wire.webSocketUrl(config);
+        YoAiDiagnostics.i(TAG, "realtime open: " + url);
         try {
-            Request.Builder builder = new Request.Builder().url(RealtimeProtocol.webSocketUrl(config));
-            for (Map.Entry<String, String> header : RealtimeProtocol.handshakeHeaders(config).entrySet()) {
+            Request.Builder builder = new Request.Builder().url(url);
+            for (Map.Entry<String, String> header : wire.handshakeHeaders(config).entrySet()) {
                 builder.header(header.getKey(), header.getValue());
             }
             WebSocket handle = SHARED_CLIENT.newWebSocket(builder.build(), socketListener);
@@ -166,33 +181,22 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         if (closed.get()) {
             return;
         }
-        switch (input) {
-            case YoRealtimeInput.Audio audio -> appendAudio(audio.pcm16());
-            case YoRealtimeInput.Cancel ignored ->
-                    sendControl(RealtimeProtocol::encodeResponseCancel, "response.cancel");
-            case YoRealtimeInput.Truncate truncate -> {
-                try {
-                    sendFrame(RealtimeProtocol.encodeTruncate(
-                            truncate.itemId(), truncate.contentIndex(), truncate.audioEndMs()));
-                } catch (JSONException exception) {
-                    terminate(false, YoAiErrorKind.PROTOCOL,
-                            "conversation.item.truncate 编码失败：" + messageOf(exception));
-                }
+        if (input instanceof YoRealtimeInput.Audio audio) {
+            appendAudio(audio.pcm16());
+            return;
+        }
+        RealtimeWireProtocol wire = protocol;
+        if (wire == null) {
+            return;
+        }
+        try {
+            JSONObject frame = wire.encodeInput(input);
+            if (frame != null) {
+                sendFrame(frame);
             }
-            case YoRealtimeInput.Commit ignored ->
-                    sendControl(RealtimeProtocol::encodeInputCommit, "input_audio_buffer.commit");
-            case YoRealtimeInput.Clear ignored ->
-                    sendControl(RealtimeProtocol::encodeInputClear, "input_audio_buffer.clear");
-            case YoRealtimeInput.CreateResponse ignored ->
-                    sendControl(RealtimeProtocol::encodeResponseCreate, "response.create");
-            case YoRealtimeInput.ToolOutput tool -> {
-                try {
-                    sendFrame(RealtimeProtocol.encodeToolOutput(tool.callId(), tool.output()));
-                } catch (JSONException exception) {
-                    terminate(false, YoAiErrorKind.PROTOCOL,
-                            "function_call_output 编码失败：" + messageOf(exception));
-                }
-            }
+        } catch (JSONException exception) {
+            terminate(false, YoAiErrorKind.PROTOCOL,
+                    input.getClass().getSimpleName() + " 编码失败：" + messageOf(exception));
         }
     }
 
@@ -203,6 +207,28 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
     }
 
     // ---------------------------------------------------------------- 上行
+
+    private void sendStartupFrames(@NonNull WebSocket webSocket) {
+        YoRealtimeConfig snapshot = config;
+        RealtimeWireProtocol wire = protocol;
+        if (snapshot == null || wire == null) {
+            return;
+        }
+        try {
+            List<JSONObject> startupFrames = wire.onTransportOpen(snapshot);
+            for (JSONObject frame : startupFrames) {
+                if (closed.get()) {
+                    return;
+                }
+                if (!webSocket.send(frame.toString())) {
+                    terminate(false, YoAiErrorKind.NETWORK, "会话启动帧发送失败");
+                    return;
+                }
+            }
+        } catch (JSONException exception) {
+            terminate(false, YoAiErrorKind.PROTOCOL, "会话启动帧编码失败：" + messageOf(exception));
+        }
+    }
 
     private void appendAudio(@NonNull byte[] pcm16) {
         if (pcm16.length < 2) {
@@ -216,21 +242,19 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         sendAudio(frame);
     }
 
-    private void sendControl(ControlEncoder encoder, @NonNull String name) {
-        if (closed.get()) {
+    private void sendAudio(@NonNull byte[] pcm16) {
+        RealtimeWireProtocol wire = protocol;
+        if (wire == null) {
             return;
         }
         try {
-            sendFrame(encoder.encode());
+            JSONObject frame = wire.encodeInput(new YoRealtimeInput.Audio(pcm16));
+            if (frame != null && !sendFrame(frame)) {
+                terminate(false, YoAiErrorKind.NETWORK, "上行音频发送失败");
+            }
         } catch (JSONException exception) {
-            terminate(false, YoAiErrorKind.PROTOCOL, name + " 编码失败：" + messageOf(exception));
+            terminate(false, YoAiErrorKind.PROTOCOL, "上行音频编码失败：" + messageOf(exception));
         }
-    }
-
-    @FunctionalInterface
-    private interface ControlEncoder {
-        @NonNull
-        JSONObject encode() throws JSONException;
     }
 
     // ---------------------------------------------------------------- 收帧
@@ -239,60 +263,60 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         if (closed.get()) {
             return;
         }
-        RealtimeProtocol.Frame parsed;
+        YoRealtimeConfig snapshot = config;
+        RealtimeWireProtocol wire = protocol;
+        if (snapshot == null || wire == null) {
+            return;
+        }
+        RealtimeWireProtocol.InboundAction action;
         try {
-            parsed = RealtimeProtocol.parse(text);
-        } catch (YoAiProtocolException exception) {
+            action = wire.onTextFrame(text, snapshot);
+        } catch (YoAiProtocolException | JSONException exception) {
             terminate(false, YoAiErrorKind.PROTOCOL, messageOf(exception));
             return;
         }
-        if (parsed == null) {
-            return;
-        }
-        switch (parsed) {
-            case RealtimeProtocol.Frame.SessionCreated ignored -> {
-                YoRealtimeConfig snapshot = config;
-                if (snapshot == null) {
-                    return;
+        switch (action) {
+            case RealtimeWireProtocol.InboundAction.Ignore ignored -> {
+            }
+            case RealtimeWireProtocol.InboundAction.Handshake handshake -> {
+                for (JSONObject reply : handshake.replyFrames()) {
+                    if (!sendFrame(reply)) {
+                        terminate(false, YoAiErrorKind.NETWORK, "握手响应帧发送失败");
+                        return;
+                    }
                 }
-                sendSessionUpdate(snapshot);
-                if (!snapshot.dialect().holdsAudioUntilConfigured()
-                        && sessionReady.compareAndSet(false, true)) {
+                if (handshake.markReady() && sessionReady.compareAndSet(false, true)) {
                     flushBufferedAudio();
                 }
-                post(new YoRealtimeOutput.Opened(
-                        snapshot.inputWireFormat().sampleRateHz(),
-                        snapshot.outputWireFormat().sampleRateHz()));
-            }
-            case RealtimeProtocol.Frame.SessionUpdated ignored -> {
-                if (sessionReady.compareAndSet(false, true)) {
-                    flushBufferedAudio();
+                if (handshake.emitOpened()) {
+                    serverErrorSeen.set(false);
+                    post(new YoRealtimeOutput.Opened(
+                            snapshot.inputWireFormat().sampleRateHz(),
+                            snapshot.outputWireFormat().sampleRateHz(),
+                            snapshot.dialect().nativeFullDuplex()));
                 }
             }
-            case RealtimeProtocol.Frame.Output outputFrame -> {
-                if (outputFrame.output() instanceof YoRealtimeOutput.Failed failed) {
+            case RealtimeWireProtocol.InboundAction.Emit emit -> {
+                if (emit.output() instanceof YoRealtimeOutput.Failed failed) {
                     YoAiDiagnostics.e(TAG, "server error [" + failed.kind() + "]: " + failed.message());
+                    serverErrorSeen.set(true);
+                    post(failed);
+                } else {
+                    serverErrorSeen.set(false);
+                    post(emit.output());
                 }
-                post(outputFrame.output());
             }
-        }
-    }
-
-    private void sendSessionUpdate(@NonNull YoRealtimeConfig snapshot) {
-        try {
-            sendFrame(RealtimeProtocol.encodeSessionUpdate(snapshot));
-        } catch (JSONException exception) {
-            terminate(false, YoAiErrorKind.PROTOCOL, "session.update 编码失败：" + messageOf(exception));
-        }
-    }
-
-    private void sendAudio(@NonNull byte[] pcm16) {
-        try {
-            if (!sendFrame(RealtimeProtocol.encodeAudioAppend(pcm16))) {
-                terminate(false, YoAiErrorKind.NETWORK, "上行音频发送失败");
+            case RealtimeWireProtocol.InboundAction.ServerClosed serverClosed -> {
+                String reason = serverClosed.reason();
+                if ("close_requested".equalsIgnoreCase(reason) || serverErrorSeen.get()) {
+                    terminate(false, null, null);
+                } else {
+                    String detail = reason == null || reason.isBlank()
+                            ? "会话已由服务端结束"
+                            : "会话已结束（" + reason + "）";
+                    terminate(false, YoAiErrorKind.NETWORK, detail);
+                }
             }
-        } catch (JSONException exception) {
-            terminate(false, YoAiErrorKind.PROTOCOL, "input_audio_buffer.append 编码失败：" + messageOf(exception));
         }
     }
 
@@ -337,13 +361,26 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
     // ---------------------------------------------------------------- 收尾
 
     private void terminate(boolean graceful, @Nullable YoAiErrorKind kind, @Nullable String message) {
+        if (graceful) {
+            gracefulClosed.set(true);
+            listener = null;
+        }
         if (!closed.compareAndSet(false, true)) {
             return;
         }
-        sessionReady.set(false);
+        boolean wasReady = sessionReady.getAndSet(false);
         WebSocket current = socket.getAndSet(null);
         if (current != null) {
             if (graceful) {
+                if (wasReady && protocol != null) {
+                    try {
+                        JSONObject closeFrame = protocol.encodeGracefulClose();
+                        if (closeFrame != null) {
+                            current.send(closeFrame.toString());
+                        }
+                    } catch (JSONException ignored) {
+                    }
+                }
                 current.close(1000, "bye");
             } else {
                 current.cancel();
@@ -355,31 +392,22 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         }
         if (!graceful) {
             if (kind != null) {
-                postTerminal(new YoRealtimeOutput.Failed(kind, message == null ? "" : message));
+                post(new YoRealtimeOutput.Failed(kind, message == null ? "" : message));
             }
-            postTerminal(new YoRealtimeOutput.Closed());
-        } else {
-            listener = null;
+            post(new YoRealtimeOutput.Closed());
         }
         callbacks.shutdown();
     }
 
     private void post(@NonNull YoRealtimeOutput output) {
         try {
-            callbacks.execute(() -> deliver(output, false));
+            callbacks.execute(() -> deliver(output));
         } catch (RejectedExecutionException ignored) {
         }
     }
 
-    private void postTerminal(@NonNull YoRealtimeOutput output) {
-        try {
-            callbacks.execute(() -> deliver(output, true));
-        } catch (RejectedExecutionException ignored) {
-        }
-    }
-
-    private void deliver(@NonNull YoRealtimeOutput output, boolean terminal) {
-        if (!terminal && closed.get()) {
+    private void deliver(@NonNull YoRealtimeOutput output) {
+        if (gracefulClosed.get()) {
             return;
         }
         YoRealtimeListener target = listener;

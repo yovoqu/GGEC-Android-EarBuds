@@ -1,0 +1,78 @@
+package com.yovo.lib_ai.realtime;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import com.yovo.lib_ai.error.YoAiProtocolException;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * 实时语音与 Live Sessions 的多态线协议策略接口。
+ * 传输层（{@link RealtimeWebSocketLink}）不感知任何方言或帧格式，仅向当前策略委托
+ * URL、握手头、建连首包、上下行帧编解码与优雅关闭帧。
+ */
+sealed interface RealtimeWireProtocol permits BaseRealtimeProtocol, OpenAiLiveProtocol {
+
+    @NonNull
+    static RealtimeWireProtocol forDialect(@NonNull YoRealtimeDialect dialect) {
+        Objects.requireNonNull(dialect, "dialect");
+        return switch (dialect) {
+            case OPENAI_BETA -> OpenAiRealtimeBetaProtocol.INSTANCE;
+            case OPENAI_GA -> OpenAiRealtimeGaProtocol.INSTANCE;
+            case QWEN -> QwenRealtimeProtocol.INSTANCE;
+            case OPENAI_LIVE -> OpenAiLiveProtocol.INSTANCE;
+        };
+    }
+
+    @NonNull
+    String webSocketUrl(@NonNull YoRealtimeConfig config);
+
+    @NonNull
+    Map<String, String> handshakeHeaders(@NonNull YoRealtimeConfig config);
+
+    @NonNull
+    List<JSONObject> onTransportOpen(@NonNull YoRealtimeConfig config) throws JSONException;
+
+    @NonNull
+    InboundAction onTextFrame(@NonNull String text, @NonNull YoRealtimeConfig config)
+            throws YoAiProtocolException, JSONException;
+
+    @Nullable
+    JSONObject encodeInput(@NonNull YoRealtimeInput input) throws JSONException;
+
+    @Nullable
+    JSONObject encodeGracefulClose() throws JSONException;
+
+    /** 服务端下行帧经协议解码后交给传输层执行的动作。 */
+    sealed interface InboundAction {
+
+        record Ignore() implements InboundAction {
+            static final Ignore INSTANCE = new Ignore();
+        }
+
+        record Handshake(
+                @NonNull List<JSONObject> replyFrames,
+                boolean markReady,
+                boolean emitOpened) implements InboundAction {
+            public Handshake {
+                replyFrames = List.copyOf(replyFrames);
+            }
+        }
+
+        record Emit(@NonNull YoRealtimeOutput output) implements InboundAction {
+            public Emit {
+                Objects.requireNonNull(output, "output");
+            }
+        }
+
+        record ServerClosed(@Nullable String reason, @Nullable YoRealtimeUsage usage)
+                implements InboundAction {
+        }
+    }
+}

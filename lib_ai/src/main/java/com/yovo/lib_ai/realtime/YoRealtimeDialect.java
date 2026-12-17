@@ -3,14 +3,15 @@ package com.yovo.lib_ai.realtime;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.lib_ai.models.YoModelInference;
+
 import java.util.Locale;
 
 /**
  * 同一条实时会话在不同厂商线上的写法。
  *
- * <p>传输层不关心这些差别。差别全部收在 {@link RealtimeProtocol}：
- * 握手头、{@code session.update} 的形状、以及要不要等 {@code session.updated}
- * 再放行缓存音频。</p>
+ * <p>传输层不关心这些差别。差别全部收在包内协议策略中：
+ * 握手端点与头、会话初始化形状、以及何时放行缓存音频。</p>
  */
 public enum YoRealtimeDialect {
 
@@ -29,17 +30,28 @@ public enum YoRealtimeDialect {
     OPENAI_GA,
 
     /**
+     * OpenAI Live Sessions（{@code gpt-live-1} / {@code gpt-live-1.1}）：
+     * 端点 {@code /v1/live/sessions}，建连后由客户端首发 {@code session.start} 并等待
+     * {@code session.started} 再放行音频；模型原生全双工运行，不依赖客户端 VAD/turn_detection。
+     */
+    OPENAI_LIVE,
+
+    /**
      * 通义 Omni-Realtime：{@code audio.*.format.sample_rate}，模态字段是 {@code modalities}。
      * 不发送 beta 头。和 beta 一样，连上就放行音频——部分兼容网关不回 {@code session.updated}。
      */
     QWEN;
 
     /**
-     * GA 会在 {@code session.update} 被确认前就收到音频，并按默认 24kHz 解释。
-     * 其它方言的确认帧不稳定，缓存音频不能干等。
+     * GA 会在 {@code session.update} 被确认前就收到音频，而 Live Sessions 必须等待 {@code session.started}。
      */
     public boolean holdsAudioUntilConfigured() {
-        return this == OPENAI_GA;
+        return this == OPENAI_GA || this == OPENAI_LIVE;
+    }
+
+    /** 是否由模型原生接管连续全双工对话流（不发射轮次 ResponseDone / SpeechStarted）。 */
+    public boolean nativeFullDuplex() {
+        return this == OPENAI_LIVE;
     }
 
     /** 该方言默认的上行线速率（Hz）。 */
@@ -61,14 +73,14 @@ public enum YoRealtimeDialect {
         return switch (this) {
             case OPENAI_GA -> YoRealtimeTranscription.of("gpt-4o-mini-transcribe");
             case OPENAI_BETA -> YoRealtimeTranscription.of("whisper-1");
-            case QWEN -> null;
+            case OPENAI_LIVE, QWEN -> null;
         };
     }
 
     /** 该方言推荐的近场降噪配置；不支持时返回 {@code null}。 */
     @Nullable
     public YoRealtimeNoiseReduction defaultNoiseReduction() {
-        return this == QWEN ? null : YoRealtimeNoiseReduction.NEAR_FIELD;
+        return this == QWEN || this == OPENAI_LIVE ? null : YoRealtimeNoiseReduction.NEAR_FIELD;
     }
 
     /**
@@ -76,7 +88,7 @@ public enum YoRealtimeDialect {
      * 避免调用方在业务层编写厂商特定的字符串嗅探逻辑。
      *
      * <p>OpenAI 官方已停用 {@code OpenAI-Beta: realtime=v1}，因此除明确带 {@code preview}
-     * 标记的旧模型外，OpenAI 及兼容端点默认走 {@link #OPENAI_GA}。</p>
+     * 标记的旧模型与 {@code gpt-live*} 原生全双工模型外，OpenAI 及兼容端点默认走 {@link #OPENAI_GA}。</p>
      */
     @NonNull
     public static YoRealtimeDialect infer(@NonNull String baseUrl, @NonNull String model) {
@@ -85,6 +97,9 @@ public enum YoRealtimeDialect {
         if (lowerBase.contains("dashscope") || lowerBase.contains("aliyuncs")
                 || lowerModel.contains("qwen") || lowerModel.contains("omni")) {
             return QWEN;
+        }
+        if (YoModelInference.isLiveVoiceModel(model)) {
+            return OPENAI_LIVE;
         }
         if (lowerModel.contains("preview")) {
             return OPENAI_BETA;

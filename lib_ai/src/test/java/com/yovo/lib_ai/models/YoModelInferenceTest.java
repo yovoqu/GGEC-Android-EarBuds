@@ -37,14 +37,27 @@ public final class YoModelInferenceTest {
         assertCategory(YoModelCategory.VIDEO_GENERATION, "sora-2", "veo-3", "kling-v2");
         assertCategory(YoModelCategory.SPEECH_RECOGNITION,
                 "whisper-1", "gpt-4o-transcribe", "acme-whisper-large", "acme-asr-v1",
-                "speech-to-text", "acme-speech-recognition");
+                "speech-to-text", "acme-speech-recognition",
+                "gpt-live-transcribe", "gpt-realtime-whisper");
         assertCategory(YoModelCategory.SPEECH_SYNTHESIS,
                 "gpt-4o-mini-tts", "tts-1", "acme-speech-synth", "text-to-speech");
         assertCategory(YoModelCategory.TEXT, "face-recognition-v1");
         assertCategory(YoModelCategory.MODERATION, "omni-moderation-latest", "text-moderation-stable");
         assertCategory(YoModelCategory.REALTIME,
-                "gpt-4o-realtime-preview", "gpt-realtime", "gpt-realtime-2.1", "acme-realtime-v2");
+                "gpt-4o-realtime-preview", "gpt-realtime", "gpt-realtime-2.1", "acme-realtime-v2",
+                "gpt-live-1", "gpt-live-1.1");
         assertCategory(YoModelCategory.OTHER, "davinci-002", "gpt-3.5-turbo-instruct");
+    }
+
+    @Test
+    public void liveVoiceModelsRecognisedDistinctlyFromTranscribeVariants() {
+        assertTrue(YoModelInference.isLiveVoiceModel("gpt-live-1"));
+        assertTrue(YoModelInference.isLiveVoiceModel("gpt-live-1.1"));
+        assertTrue(YoModelInference.isLiveVoiceModel("openai/gpt-live-1.1"));
+        assertFalse(YoModelInference.isLiveVoiceModel("gpt-live-transcribe"));
+        assertFalse(YoModelInference.isLiveVoiceModel("gpt-realtime"));
+        assertFalse(YoModelInference.isLiveVoiceModel(" "));
+        assertFalse(YoModelInference.isLiveVoiceModel(null));
     }
 
     @Test

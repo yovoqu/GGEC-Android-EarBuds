@@ -13,6 +13,7 @@ import com.yovo.lib_ai.error.YoAiErrorKind;
 import org.json.JSONObject;
 import org.junit.Test;
 
+import java.util.Base64;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -22,6 +23,7 @@ import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
 
 /**
  * {@link YoRealtime} / {@link RealtimeWebSocketLink} 端到端 MockWebServer 链路测试：
@@ -211,6 +213,181 @@ public final class RealtimeWebSocketLinkTest {
                     maybeEvent instanceof YoRealtimeOutput.Failed);
             assertTrue("主动 close 后不应再上报 Closed",
                     maybeEvent == null);
+        }
+    }
+
+    @Test
+    public void liveSessionsRunsStartHandshakeAudioStreamingMuteAndGracefulClose() throws Exception {
+        BlockingQueue<JSONObject> serverReceived = new LinkedBlockingQueue<>();
+        BlockingQueue<YoRealtimeOutput> outputs = new LinkedBlockingQueue<>();
+
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().withWebSocketUpgrade(new WebSocketListener() {
+                @Override
+                public void onOpen(@NonNull WebSocket webSocket, @NonNull Response response) {
+                }
+
+                @Override
+                public void onMessage(@NonNull WebSocket webSocket, @NonNull String text) {
+                    try {
+                        JSONObject json = new JSONObject(text);
+                        serverReceived.add(json);
+                        if ("session.start".equals(json.getString("type"))) {
+                            webSocket.send("{\"type\":\"session.started\",\"session\":{\"id\":\"live_1\"}}");
+                            webSocket.send("{\"type\":\"session.input_transcript.delta\",\"delta\":\"你好\"}");
+                            webSocket.send("{\"type\":\"session.output_transcript.delta\",\"delta\":\"在呢\"}");
+                            webSocket.send("{\"type\":\"session.output_audio.delta\",\"delta\":\""
+                                    + Base64.getEncoder().encodeToString(new byte[]{5, 6, 7, 8}) + "\"}");
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                @Override
+                public void onClosing(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
+                    webSocket.close(code, reason);
+                }
+            }));
+            server.start();
+
+            YoRealtimeConfig config = YoRealtimeConfig.builder()
+                    .baseUrl(server.url("/").toString())
+                    .apiKey("sk-live")
+                    .model("gpt-live-1.1")
+                    .instructions("Be helpful.")
+                    .applyDialectDefaults()
+                    .build();
+
+            try (YoRealtime.Connection conn = YoRealtime.open(config, outputs::add)) {
+                // 在 session.started 返回之前发送音频，应缓存等待 session.started
+                conn.send(new YoRealtimeInput.Audio(new byte[]{1, 2, 3, 4}));
+
+                RecordedRequest upgrade = server.takeRequest(3, TimeUnit.SECONDS);
+                assertNotNull(upgrade);
+                assertEquals("/v1/live/sessions", upgrade.getPath());
+
+                JSONObject sessionStart = serverReceived.poll(3, TimeUnit.SECONDS);
+                assertNotNull(sessionStart);
+                assertEquals("session.start", sessionStart.getString("type"));
+                assertEquals("gpt-live-1.1", sessionStart.getJSONObject("session").getString("model"));
+
+                YoRealtimeOutput.Opened opened = assertInstanceOf(
+                        YoRealtimeOutput.Opened.class, outputs.poll(3, TimeUnit.SECONDS));
+                assertEquals(24_000, opened.inputSampleRateHz());
+                assertEquals(24_000, opened.outputSampleRateHz());
+                assertTrue(opened.nativeFullDuplex());
+
+                JSONObject flushedAudio = serverReceived.poll(3, TimeUnit.SECONDS);
+                assertNotNull(flushedAudio);
+                assertEquals("session.input_audio.append", flushedAudio.getString("type"));
+
+                YoRealtimeOutput.UserTranscriptDelta userDelta = assertInstanceOf(
+                        YoRealtimeOutput.UserTranscriptDelta.class, outputs.poll(3, TimeUnit.SECONDS));
+                assertEquals("你好", userDelta.delta());
+                YoRealtimeOutput.AssistantText textDelta = assertInstanceOf(
+                        YoRealtimeOutput.AssistantText.class, outputs.poll(3, TimeUnit.SECONDS));
+                assertEquals("在呢", textDelta.delta());
+                YoRealtimeOutput.AssistantAudio audioDelta = assertInstanceOf(
+                        YoRealtimeOutput.AssistantAudio.class, outputs.poll(3, TimeUnit.SECONDS));
+                assertEquals(4, audioDelta.pcm16().length);
+
+                conn.send(new YoRealtimeInput.MuteInput(true));
+                conn.send(new YoRealtimeInput.MuteInput(false));
+                JSONObject mute = serverReceived.poll(3, TimeUnit.SECONDS);
+                JSONObject unmute = serverReceived.poll(3, TimeUnit.SECONDS);
+                assertNotNull(mute);
+                assertNotNull(unmute);
+                assertEquals("session.input_audio.mute", mute.getString("type"));
+                assertEquals("session.input_audio.unmute", unmute.getString("type"));
+            }
+
+            JSONObject closeFrame = serverReceived.poll(3, TimeUnit.SECONDS);
+            assertNotNull(closeFrame);
+            assertEquals("session.close", closeFrame.getString("type"));
+        }
+    }
+
+    @Test
+    public void serverErrorFollowedImmediatelyByClosePreservesRealErrorKind() throws Exception {
+        BlockingQueue<YoRealtimeOutput> outputs = new LinkedBlockingQueue<>();
+
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().withWebSocketUpgrade(new WebSocketListener() {
+                @Override
+                public void onOpen(@NonNull WebSocket webSocket, @NonNull Response response) {
+                    webSocket.send("{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\","
+                            + "\"code\":\"invalid_model\",\"message\":\"bad model\"}}");
+                    webSocket.close(1008, "policy violation");
+                }
+
+                @Override
+                public void onClosing(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
+                    webSocket.close(code, reason);
+                }
+            }));
+            server.start();
+
+            YoRealtimeConfig config = YoRealtimeConfig.builder()
+                    .baseUrl(server.url("/").toString())
+                    .apiKey("sk-live")
+                    .model("gpt-live-1.1")
+                    .applyDialectDefaults()
+                    .build();
+
+            YoRealtime.Connection conn = YoRealtime.open(config, outputs::add);
+            YoRealtimeOutput first = outputs.poll(3, TimeUnit.SECONDS);
+            YoRealtimeOutput second = outputs.poll(3, TimeUnit.SECONDS);
+            YoRealtimeOutput third = outputs.poll(200, TimeUnit.MILLISECONDS);
+
+            YoRealtimeOutput.Failed failed = assertInstanceOf(YoRealtimeOutput.Failed.class, first);
+            assertEquals("服务端错误帧紧接关闭时必须保留真实的 BAD_REQUEST，而不是被 onClosing 覆写成 NETWORK",
+                    YoAiErrorKind.BAD_REQUEST, failed.kind());
+            assertTrue(failed.message().contains("bad model"));
+            assertInstanceOf(YoRealtimeOutput.Closed.class, second);
+            assertEquals(null, third);
+            conn.close();
+        }
+    }
+
+    @Test
+    public void networkDropAfterHealthyFramesStillEmitsNetworkFailure() throws Exception {
+        BlockingQueue<YoRealtimeOutput> outputs = new LinkedBlockingQueue<>();
+
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().withWebSocketUpgrade(new WebSocketListener() {
+                @Override
+                public void onOpen(@NonNull WebSocket webSocket, @NonNull Response response) {
+                }
+
+                @Override
+                public void onMessage(@NonNull WebSocket webSocket, @NonNull String text) {
+                    webSocket.send("{\"type\":\"session.started\",\"session\":{\"id\":\"live_2\"}}");
+                    webSocket.send("{\"type\":\"session.output_transcript.delta\",\"delta\":\"你好\"}");
+                    webSocket.close(1011, "server restart");
+                }
+
+                @Override
+                public void onClosing(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
+                    webSocket.close(code, reason);
+                }
+            }));
+            server.start();
+
+            YoRealtimeConfig config = YoRealtimeConfig.builder()
+                    .baseUrl(server.url("/").toString())
+                    .apiKey("sk-live")
+                    .model("gpt-live-1.1")
+                    .applyDialectDefaults()
+                    .build();
+
+            YoRealtime.Connection conn = YoRealtime.open(config, outputs::add);
+            assertInstanceOf(YoRealtimeOutput.Opened.class, outputs.poll(3, TimeUnit.SECONDS));
+            assertInstanceOf(YoRealtimeOutput.AssistantText.class, outputs.poll(3, TimeUnit.SECONDS));
+            YoRealtimeOutput.Failed failed = assertInstanceOf(
+                    YoRealtimeOutput.Failed.class, outputs.poll(3, TimeUnit.SECONDS));
+            assertEquals(YoAiErrorKind.NETWORK, failed.kind());
+            assertInstanceOf(YoRealtimeOutput.Closed.class, outputs.poll(3, TimeUnit.SECONDS));
+            conn.close();
         }
     }
 

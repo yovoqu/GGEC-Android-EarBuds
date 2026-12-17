@@ -16,7 +16,7 @@ public class QwenRealtimeEndpointTest {
                 .build();
         assertEquals(
                 "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime",
-                RealtimeProtocol.webSocketUrl(config));
+                RealtimeWireProtocol.forDialect(config.dialect()).webSocketUrl(config));
     }
 
     @Test
@@ -29,7 +29,7 @@ public class QwenRealtimeEndpointTest {
                 .build();
         assertEquals(
                 "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime",
-                RealtimeProtocol.webSocketUrl(config));
+                RealtimeWireProtocol.forDialect(config.dialect()).webSocketUrl(config));
     }
 
     @Test
@@ -42,6 +42,6 @@ public class QwenRealtimeEndpointTest {
                 .build();
         assertEquals(
                 "wss://api.openai.com/v1/realtime?model=gpt-4o-realtime-preview",
-                RealtimeProtocol.webSocketUrl(config));
+                RealtimeWireProtocol.forDialect(config.dialect()).webSocketUrl(config));
     }
 }

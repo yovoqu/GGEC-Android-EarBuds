@@ -66,6 +66,22 @@ public final class YoServiceEndpointsTest {
     }
 
     @Test
+    public void liveSessionsUsesWebSocketWithoutQueryModel() {
+        assertEquals("wss://api.openai.com/v1/live/sessions",
+                YoServiceEndpoints.liveSessions("https://api.openai.com"));
+        assertEquals("wss://api.openai.com/v1/live/sessions",
+                YoServiceEndpoints.liveSessions("https://api.openai.com/v1"));
+        assertEquals("wss://api.openai.com/v1/live/sessions",
+                YoServiceEndpoints.liveSessions("https://api.openai.com/v1/live/sessions"));
+        assertEquals("wss://gw.example.com/openai/v1/live/sessions",
+                YoServiceEndpoints.liveSessions("https://gw.example.com/openai/v1"));
+        assertEquals("ws://127.0.0.1:8080/v1/live/sessions",
+                YoServiceEndpoints.liveSessions("http://127.0.0.1:8080"));
+        assertEquals("wss://api.openai.com/v1/live/sessions",
+                YoServiceEndpoints.endpoint("https://api.openai.com", YoServiceKind.REALTIME, "gpt-live-1.1"));
+    }
+
+    @Test
     public void endpointDispatchesOnTheServiceKind() {
         String baseUrl = "https://api.openai.com/v1";
         assertEquals("https://api.openai.com/v1/chat/completions",

@@ -58,16 +58,24 @@ public sealed interface YoRealtimeTurnDetection {
     }
 
     /**
+     * 模型原生全双工接管打断与轮次控制（OpenAI Live Sessions {@code gpt-live-*}），
+     * 不在初始化载荷里下发 {@code turn_detection} 字段。
+     */
+    record Native() implements YoRealtimeTurnDetection {
+    }
+
+    /**
      * 根据方言构建适用的服务端断句配置，避免调用方依赖厂商私有变体类。
      */
     @NonNull
     static YoRealtimeTurnDetection serverVadFor(@NonNull YoRealtimeDialect dialect, boolean allowBargeIn) {
-        if (dialect == YoRealtimeDialect.QWEN) {
-            return new YoRealtimeTurnDetection.Qwen(
+        return switch (dialect) {
+            case QWEN -> new YoRealtimeTurnDetection.Qwen(
                     YoRealtimeTurnDetection.Qwen.SERVER_VAD, 0.5, 800, null);
-        }
-        return new YoRealtimeTurnDetection.OpenAi(
-                Kind.SERVER_VAD, 0.5, 300, 800, null, Boolean.TRUE, allowBargeIn);
+            case OPENAI_LIVE -> new YoRealtimeTurnDetection.Native();
+            case OPENAI_GA, OPENAI_BETA -> new YoRealtimeTurnDetection.OpenAi(
+                    Kind.SERVER_VAD, 0.5, 300, 800, null, Boolean.TRUE, allowBargeIn);
+        };
     }
 
     /**
