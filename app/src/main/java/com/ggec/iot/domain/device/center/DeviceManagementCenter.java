@@ -10,6 +10,7 @@ import com.ggec.iot.domain.device.model.ControlValue;
 import com.ggec.iot.domain.device.model.DeviceAction;
 import com.ggec.iot.domain.device.model.DeviceFailure;
 import com.ggec.iot.domain.device.model.DeviceId;
+import com.ggec.iot.domain.device.model.DeviceIdentity;
 import com.ggec.iot.domain.device.model.DeviceInfoSnapshot;
 import com.ggec.iot.domain.device.model.DeviceProfileView;
 import com.ggec.iot.domain.device.model.DeviceRecord;
@@ -77,6 +78,8 @@ public final class DeviceManagementCenter implements RecordPort {
     private DeviceDriverPort activeDriver;
     @Nullable
     private Consumer<ConnectSettlement> pendingSettlement;
+    @Nullable
+    private DeviceTarget pendingTarget;
 
     private volatile DeviceRosterView currentRosterView = DeviceRosterView.empty();
     private volatile Optional<DeviceInfoSnapshot> currentActiveSnapshot = Optional.empty();
@@ -160,7 +163,7 @@ public final class DeviceManagementCenter implements RecordPort {
     }
 
     /**
-     * 打开并连接一台设备（自动纳入台账并设为活跃设备）。
+     * 打开并连接一台设备（仅在连接成功结算为 {@code READY} 后才纳入台账并设为活跃设备）。
      */
     public void open(@NonNull DeviceTarget target, @NonNull Consumer<ConnectSettlement> onSettled) {
         Objects.requireNonNull(target, "target");
@@ -176,11 +179,10 @@ public final class DeviceManagementCenter implements RecordPort {
         DeviceDriverPort driverToDisconnect = null;
         DeviceInfoCenter previousCenter = null;
         Consumer<ConnectSettlement> superseded = null;
-        DeviceInfoCenter targetCenter;
+        DeviceInfoCenter existingCenter;
         long generation;
         DeviceTarget resolvedTarget;
 
-        DeviceRecord mergedRecord;
         synchronized (lock) {
             // 若已经是当前 READY 设备，直接结算就绪。
             if (target.id().equals(activeSessionId)
@@ -203,10 +205,13 @@ public final class DeviceManagementCenter implements RecordPort {
             }
 
             long now = clock.getAsLong();
-            mergedRecord = upsertRosterRecord(target, now, true);
-            resolvedTarget = mergedRecord.toTarget();
-            targetCenter = ensureCenterLocked(mergedRecord);
+            Optional<DeviceRecord> existingRecord = rosterRepo.current().find(target.id());
+            resolvedTarget = existingRecord
+                    .map(r -> r.withIdentity(target.identity(), now).toTarget())
+                    .orElse(target);
+            existingCenter = centers.get(target.id());
 
+            pendingTarget = resolvedTarget;
             activeSessionId = target.id();
             activeDriver = targetDriver;
         }
@@ -221,8 +226,9 @@ public final class DeviceManagementCenter implements RecordPort {
             previousCenter.onDisconnected();
         }
 
-        targetCenter.updateRecord(mergedRecord);
-        targetCenter.onConnecting();
+        if (existingCenter != null) {
+            existingCenter.onConnecting();
+        }
         publishViews();
 
         final long expectedGen = generation;
@@ -244,6 +250,7 @@ public final class DeviceManagementCenter implements RecordPort {
             activeDriver = null;
             activeSessionId = null;
             pendingSettlement = null;
+            pendingTarget = null;
         }
         if (superseded != null) {
             superseded.accept(new ConnectSettlement.Failed(DeviceFailure.REJECTED));
@@ -275,6 +282,7 @@ public final class DeviceManagementCenter implements RecordPort {
                 activeDriver = null;
                 activeSessionId = null;
                 pendingSettlement = null;
+                pendingTarget = null;
             }
             centers.remove(id);
             removedSub = centerSubscriptions.remove(id);
@@ -535,25 +543,35 @@ public final class DeviceManagementCenter implements RecordPort {
                                   ConnectSettlement settlement) {
         Consumer<ConnectSettlement> callback;
         DeviceInfoCenter center;
+        DeviceRecord mergedRecord = null;
         synchronized (lock) {
             if (expectedGen != sessionGeneration) {
                 return;
             }
             callback = pendingSettlement;
             pendingSettlement = null;
-            center = centers.get(targetId);
-            if (settlement instanceof ConnectSettlement.Failed) {
+            DeviceTarget settledTarget = pendingTarget;
+            pendingTarget = null;
+            if (settlement instanceof ConnectSettlement.Ready) {
+                DeviceTarget commitTarget = settledTarget != null
+                        ? settledTarget
+                        : new DeviceTarget(targetId, DeviceIdentity.unknown());
+                mergedRecord = upsertRosterRecord(commitTarget, clock.getAsLong(), true);
+                center = ensureCenterLocked(mergedRecord);
+            } else {
                 activeDriver = null;
                 activeSessionId = null;
+                center = centers.get(targetId);
             }
         }
 
-        if (center != null) {
-            if (settlement instanceof ConnectSettlement.Ready) {
-                center.onReady(driver);
-            } else {
-                center.onDisconnected();
+        if (settlement instanceof ConnectSettlement.Ready && center != null) {
+            if (mergedRecord != null) {
+                center.updateRecord(mergedRecord);
             }
+            center.onReady(driver);
+        } else if (center != null) {
+            center.onDisconnected();
         }
         publishViews();
         if (callback != null) {
