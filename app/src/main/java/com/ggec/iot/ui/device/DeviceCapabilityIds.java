@@ -53,7 +53,7 @@ public final class DeviceCapabilityIds {
     public static final String RECORD_TRANSFER = "RECORD_TRANSFER";
     /** 设备支持 RTSP 预览能力门控。 */
     public static final String RTSP_PREVIEW = "RTSP_PREVIEW";
-    /** 设备支持 CAMERA AV 协议调试页入口。 */
+    /** 设备支持 CAMERA 音视频页入口。 */
     public static final String AV_PROTOCOL_DEBUG = "AV_PROTOCOL_DEBUG";
     /** 设备支持 WiFi STA 配网页入口。 */
     public static final String WIFI_PROVISION = "WIFI_PROVISION";

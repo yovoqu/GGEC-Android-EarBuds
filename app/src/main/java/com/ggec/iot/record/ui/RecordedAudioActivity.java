@@ -1,5 +1,6 @@
 package com.ggec.iot.record.ui;
 
+import android.animation.ObjectAnimator;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -7,13 +8,15 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.View;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.EditText;
-import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -27,15 +30,19 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.recyclerview.widget.GridLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.record.model.DeviceRecordStatus;
+import com.ggec.iot.domain.record.model.PendantMediaItem;
 import com.ggec.iot.domain.record.model.RecordConnectionState;
 import com.ggec.iot.domain.record.model.RecordWifiStatus;
 import com.ggec.iot.domain.record.model.RecordedAudioFile;
 import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordObserver;
-import com.ggec.iot.platform.device.RecordedAudioPlayer;
+import com.ggec.iot.platform.device.AndroidPcmPlayback;
+import com.ggec.iot.platform.device.RecordWifiPasswordStore;
 import com.ggec.iot.platform.device.RecordedAudioStore;
 import com.ggec.iot.ui.common.WifiSsidScanner;
 import com.ggec.iot.wiring.AppContainer;
@@ -45,21 +52,22 @@ import com.yohu.youi.api.feedback.YoToast;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 /**
- * 「录音」正式页：从设备导入会议录音（.media_manifest.json → audios）+ 已下载列表 + 播放。
+ * 「会议录音」正式页：从设备导入会议录音（.media_manifest.json → audios）+ 会议录音列表 + 播放。
  *
  * <p>导入经领域端口 {@link RecordControlPort#startMediaDownload}；文件列举与播放分别由
- * {@link RecordedAudioStore}/{@link RecordedAudioPlayer}（platform）负责——UI 不做文件 IO。</p>
+ * {@link RecordedAudioStore}（platform）与 {@link PcmPlaybackDialog}（UI + AndroidPcmPlayback）
+ * 负责——UI 不做文件 IO。</p>
  */
 public final class RecordedAudioActivity extends AppCompatActivity {
 
     private RecordControlPort control;
 
-    private EditText ssidInput;
     private EditText passwordInput;
     private TextView importStatusView;
+    private TextView wifiMismatchView;
+    private RecordWifiPasswordStore wifiPasswordStore;
     private Spinner ssidSpinner;
     private ArrayAdapter<String> ssidAdapter;
     private final List<String> ssidItems = new ArrayList<>();
@@ -68,19 +76,43 @@ public final class RecordedAudioActivity extends AppCompatActivity {
     private String selectedSsid;
     @Nullable
     private WifiSsidScanner ssidScanner;
-    private LinearLayout listContainer;
+    private RecyclerView mediaGrid;
+    private TextView mediaGridEmpty;
+    private AvMediaGridAdapter mediaAdapter;
+    @Nullable
+    private PcmPlaybackDialog pcmDialog;
     private TextView dirView;
-    private ProgressBar progressBar;
-    private TextView progressText;
+    private View downloadOverlay;
+    private TextView downloadTitleView;
+    private TextView downloadIpView;
+    private ProgressBar downloadProgressBar;
+    private TextView downloadCountView;
+    private TextView downloadFileView;
+    private TextView downloadStatsView;
+    private final Handler downloadHideHandler = new Handler(Looper.getMainLooper());
+    private final Runnable downloadHideTick = this::hideDownloadOverlay;
     private TextView deviceStatusView;
     private TextView deviceCountView;
+    private TextView connectedWifiView;
+    private MaterialButton recordToggleButton;
+    private View recordingOverlay;
+    private View recordingDot;
+    private TextView recordingStateView;
+    private TextView recordingTimerView;
+    @Nullable
+    private ObjectAnimator recordingDotAnimator;
+    private final Handler recordingTimerHandler = new Handler(Looper.getMainLooper());
+    private final Runnable recordingTimerTick = this::updateRecordingTimer;
+    private long recordingBaseElapsedMs;
+    /** 设备端录音状态：0=未录音，1=录音中（CUSTOM CmdRecordStatus）。 */
+    private int deviceRecordingState;
+    private boolean recordStopPending;
     private int totalFiles;
     private int successFiles;
     private int failedFiles;
 
     @NonNull
     private final List<RecordedAudioFile> files = new ArrayList<>();
-    private RecordedAudioPlayer player;
 
     private static final int REQ_WRITE_STORAGE = 4401;
 
@@ -102,7 +134,7 @@ public final class RecordedAudioActivity extends AppCompatActivity {
         }
         control = container.device().recordControlPort();
         control.setObserver(sessionObserver);
-        player = new RecordedAudioPlayer(this);
+        wifiPasswordStore = new RecordWifiPasswordStore(getApplicationContext());
 
         View root = findViewById(android.R.id.content);
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
@@ -111,15 +143,30 @@ public final class RecordedAudioActivity extends AppCompatActivity {
             return insets;
         });
 
-        ssidInput = findViewById(R.id.recorded_audio_ssid);
         passwordInput = findViewById(R.id.recorded_audio_password);
+        wifiMismatchView = findViewById(R.id.recorded_audio_wifi_mismatch);
         importStatusView = findViewById(R.id.recorded_audio_status);
         dirView = findViewById(R.id.recorded_audio_dir);
-        listContainer = findViewById(R.id.recorded_audio_list);
-        progressBar = findViewById(R.id.recorded_audio_progress);
-        progressText = findViewById(R.id.recorded_audio_progress_text);
+        mediaGrid = findViewById(R.id.recorded_audio_grid);
+        mediaGridEmpty = findViewById(R.id.recorded_audio_grid_empty);
+        mediaAdapter = new AvMediaGridAdapter(this, this::onMediaClick);
+        mediaGrid.setLayoutManager(new GridLayoutManager(this, 3));
+        mediaGrid.setAdapter(mediaAdapter);
+        downloadOverlay = findViewById(R.id.recorded_audio_download_overlay);
+        downloadTitleView = findViewById(R.id.recorded_audio_download_title);
+        downloadIpView = findViewById(R.id.recorded_audio_download_ip);
+        downloadProgressBar = findViewById(R.id.recorded_audio_download_progress);
+        downloadCountView = findViewById(R.id.recorded_audio_download_count);
+        downloadFileView = findViewById(R.id.recorded_audio_download_file);
+        downloadStatsView = findViewById(R.id.recorded_audio_download_stats);
         deviceStatusView = findViewById(R.id.recorded_audio_device_status);
         deviceCountView = findViewById(R.id.recorded_audio_device_count);
+        connectedWifiView = findViewById(R.id.recorded_audio_connected_wifi);
+        recordToggleButton = findViewById(R.id.recorded_audio_record_toggle);
+        recordingOverlay = findViewById(R.id.recorded_audio_recording_overlay);
+        recordingDot = findViewById(R.id.recorded_audio_rec_dot);
+        recordingStateView = findViewById(R.id.recorded_audio_rec_state);
+        recordingTimerView = findViewById(R.id.recorded_audio_rec_timer);
         dirView.setText(getString(R.string.record_audio_list_dir,
                 RecordedAudioStore.downloadDirPath(this)));
 
@@ -136,7 +183,6 @@ public final class RecordedAudioActivity extends AppCompatActivity {
                 }
                 selectSsid(ssidItems.get(position));
             }
-
             @Override
             public void onNothingSelected(AdapterView<?> parent) {
             }
@@ -149,38 +195,141 @@ public final class RecordedAudioActivity extends AppCompatActivity {
             }
         });
         findViewById(R.id.recorded_audio_import).setOnClickListener(v -> startImport());
-        findViewById(R.id.recorded_audio_cancel_import).setOnClickListener(v -> {
-            control.cancelMediaDownload();
-            setImportStatus(getString(R.string.record_audio_import_canceled));
-        });
+        findViewById(R.id.recorded_audio_download_close)
+                .setOnClickListener(v -> cancelImport());
         findViewById(R.id.recorded_audio_refresh).setOnClickListener(v -> reload());
         findViewById(R.id.recorded_audio_clear).setOnClickListener(v -> confirmClearAll());
 
-        findViewById(R.id.recorded_audio_record_start).setOnClickListener(v -> {
-            if (!control.isReady()) {
-                YoToast.show(this, getString(R.string.record_audio_need_connect));
-                return;
-            }
-            control.recordStart();
-        });
-        findViewById(R.id.recorded_audio_record_stop).setOnClickListener(v -> {
-            if (!control.isReady()) {
-                YoToast.show(this, getString(R.string.record_audio_need_connect));
-                return;
-            }
-            control.recordStop();
-        });
-        findViewById(R.id.recorded_audio_record_refresh).setOnClickListener(v -> {
-            if (!control.isReady()) {
-                YoToast.show(this, getString(R.string.record_audio_need_connect));
-                return;
-            }
-            control.refreshRecordStatus();
-            control.refreshRecordCount();
-        });
-
+        recordToggleButton.setOnClickListener(v -> onRecordToggleClick());
+        findViewById(R.id.recorded_audio_rec_stop).setOnClickListener(v -> onRecordToggleClick());
         updateReadyHint();
         reload();
+        // BLE 已连接时，进入页面自动做一次「刷新状态/数量」。
+        refreshDeviceRecordState();
+        updateRecordToggle();
+    }
+
+    /** 参考音视频页：一个按钮按设备端录音状态切换「开始录音 / 停止录音」。 */
+    private void onRecordToggleClick() {
+        if (!control.isReady()) {
+            YoToast.show(this, getString(R.string.record_audio_need_connect));
+            return;
+        }
+        if (deviceRecordingState == 1) {
+            recordStopPending = true;
+            control.recordStop();
+            updateRecordToggle();
+            // 停止录音后自动做一次「刷新状态/数量」。
+            refreshDeviceRecordState();
+            return;
+        }
+        if (recordStopPending) {
+            return;
+        }
+        deviceRecordingState = 1;
+        recordStopPending = false;
+        recordingBaseElapsedMs = SystemClock.elapsedRealtime();
+        control.recordStart();
+        updateRecordToggle();
+    }
+
+    private void updateRecordToggle() {
+        if (recordToggleButton == null) {
+            return;
+        }
+        if (deviceRecordingState == 1) {
+            recordToggleButton.setText(recordStopPending
+                    ? R.string.record_device_stopping : R.string.record_device_stop);
+            recordToggleButton.setEnabled(!recordStopPending);
+        } else {
+            recordToggleButton.setText(R.string.record_device_start);
+            recordToggleButton.setEnabled(true);
+        }
+        updateRecordingOverlay();
+    }
+
+    /** 录音中悬浮胶囊：红点呼吸 + 计时 + 停止按钮。 */
+    private void updateRecordingOverlay() {
+        if (recordingOverlay == null) {
+            return;
+        }
+        if (deviceRecordingState != 1) {
+            recordingTimerHandler.removeCallbacks(recordingTimerTick);
+            stopRecordingPulse();
+            if (recordingOverlay.getVisibility() == View.VISIBLE) {
+                recordingOverlay.animate().alpha(0f).setDuration(200)
+                        .withEndAction(() -> recordingOverlay.setVisibility(View.GONE)).start();
+            }
+            return;
+        }
+        recordingStateView.setText(recordStopPending
+                ? R.string.record_device_stopping : R.string.record_device_recording);
+        if (recordingOverlay.getVisibility() != View.VISIBLE) {
+            recordingOverlay.setVisibility(View.VISIBLE);
+            recordingOverlay.setAlpha(0f);
+            recordingOverlay.setScaleX(0.9f);
+            recordingOverlay.setScaleY(0.9f);
+            recordingOverlay.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(200).start();
+        } else {
+            recordingOverlay.setAlpha(1f);
+        }
+        if (!recordStopPending) {
+            startRecordingPulse();
+        } else {
+            stopRecordingPulse();
+        }
+        recordingTimerHandler.removeCallbacks(recordingTimerTick);
+        updateRecordingTimer();
+    }
+
+    private void startRecordingPulse() {
+        if (recordingDotAnimator != null || recordingDot == null) {
+            return;
+        }
+        recordingDotAnimator = ObjectAnimator.ofFloat(recordingDot, View.ALPHA, 1f, 0.3f, 1f);
+        recordingDotAnimator.setDuration(800L);
+        recordingDotAnimator.setRepeatCount(ObjectAnimator.INFINITE);
+        recordingDotAnimator.setRepeatMode(ObjectAnimator.REVERSE);
+        recordingDotAnimator.start();
+    }
+
+    private void stopRecordingPulse() {
+        if (recordingDotAnimator != null) {
+            recordingDotAnimator.cancel();
+            recordingDotAnimator = null;
+        }
+        if (recordingDot != null) {
+            recordingDot.setAlpha(1f);
+        }
+    }
+
+    private void updateRecordingTimer() {
+        if (recordingTimerView == null || deviceRecordingState != 1) {
+            return;
+        }
+        long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - recordingBaseElapsedMs);
+        int totalSec = (int) (elapsedMs / 1000L);
+        recordingTimerView.setText(String.format(java.util.Locale.US, "%02d:%02d",
+                totalSec / 60, totalSec % 60));
+        recordingTimerHandler.removeCallbacks(recordingTimerTick);
+        recordingTimerHandler.postDelayed(recordingTimerTick, 1000L);
+    }
+
+    /** 同「刷新状态/数量」按钮：查询设备端录音状态 + 数量。未就绪时静默忽略。 */
+    private void refreshDeviceRecordState() {
+        if (control != null && control.isReady()) {
+            control.refreshRecordStatus();
+            control.refreshRecordCount();
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (ssidScanner != null) {
+            ssidScanner.start();
+        }
+        refreshConnectedWifi();
     }
 
     @Override
@@ -191,14 +340,15 @@ public final class RecordedAudioActivity extends AppCompatActivity {
         }
         updateReadyHint();
         reload();
+        updateRecordToggle();
+        refreshConnectedWifi();
     }
 
     @Override
-    protected void onStart() {
-        super.onStart();
-        if (ssidScanner != null) {
-            ssidScanner.start();
-        }
+    protected void onPause() {
+        super.onPause();
+        stopRecordingPulse();
+        recordingTimerHandler.removeCallbacks(recordingTimerTick);
     }
 
     @Override
@@ -229,8 +379,12 @@ public final class RecordedAudioActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
-        if (player != null) {
-            player.release();
+        downloadHideHandler.removeCallbacks(downloadHideTick);
+        stopRecordingPulse();
+        recordingTimerHandler.removeCallbacks(recordingTimerTick);
+        if (pcmDialog != null) {
+            pcmDialog.dismiss();
+            pcmDialog = null;
         }
         if (control != null) {
             control.setObserver(null);
@@ -249,15 +403,36 @@ public final class RecordedAudioActivity extends AppCompatActivity {
         if (!ensureStorageAccess()) {
             return;
         }
+        // 只允许从下拉选择热点，不再手输 SSID。
         String ssid = resolveSsid();
         if (TextUtils.isEmpty(ssid)) {
-            YoToast.show(this, getString(R.string.record_audio_import_ssid_required));
+            YoToast.show(this, getString(R.string.record_audio_ssid_required));
             return;
         }
         String password = passwordInput.getText() == null
                 ? "" : passwordInput.getText().toString();
+        // 记住密码：下次选同一 SSID 自动回填。
+        wifiPasswordStore.save(ssid, password);
+        hideIme();
         setImportStatus(getString(R.string.record_audio_importing));
+        // 先拿一次设备 WiFi 状态（卡片显示设备 ip），再启动下载。
+        control.refreshWifiStatus();
+        startDownloadProgress(0);
         control.startMediaDownload(ssid, password, RecordedAudioStore.downloadDirPath(this));
+    }
+
+    /** 收起已弹出的输入法（点「从设备导入」时调用）。 */
+    private void hideIme() {
+        View focused = getCurrentFocus();
+        if (focused != null) {
+            focused.clearFocus();
+        }
+        android.view.inputmethod.InputMethodManager ime =
+                (android.view.inputmethod.InputMethodManager)
+                        getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (ime != null) {
+            ime.hideSoftInputFromWindow(passwordInput.getWindowToken(), 0);
+        }
     }
 
     private void updateReadyHint() {
@@ -274,36 +449,99 @@ public final class RecordedAudioActivity extends AppCompatActivity {
         importStatusView.setText(text);
     }
 
-    private void updateProgressText() {
-        progressText.setText(getString(R.string.record_audio_progress_count, successFiles, totalFiles));
+    // ===================== 下载悬浮卡片 =====================
+
+    /** 取消导入：下发取消并让卡片显示「已取消」后淡出。 */
+    private void cancelImport() {
+        if (control != null) {
+            control.cancelMediaDownload();
+        }
+        setImportStatus(getString(R.string.record_audio_import_canceled));
+        showDownloadResult(R.string.record_audio_download_canceled_title, 800L);
     }
 
-    private void updateProgress() {
+    /** 显示悬浮卡片（居中），并把设备地址刷新为最新。 */
+    private void showDownloadOverlay() {
+        downloadHideHandler.removeCallbacks(downloadHideTick);
+        if (downloadOverlay.getVisibility() != View.VISIBLE) {
+            downloadOverlay.setVisibility(View.VISIBLE);
+            downloadOverlay.setAlpha(0f);
+            downloadOverlay.setScaleX(0.94f);
+            downloadOverlay.setScaleY(0.94f);
+            downloadOverlay.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(200).start();
+        }
+        downloadTitleView.setText(R.string.record_audio_download_title);
+        refreshDownloadIp();
+    }
+
+    private void hideDownloadOverlay() {
+        downloadHideHandler.removeCallbacks(downloadHideTick);
+        if (downloadOverlay.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        downloadOverlay.animate().alpha(0f).setDuration(200)
+                .withEndAction(() -> downloadOverlay.setVisibility(View.GONE)).start();
+    }
+
+    /** 结束态（完成/失败/取消）：换标题，延迟后淡出。 */
+    private void showDownloadResult(int titleRes, long hideDelayMs) {
+        if (downloadOverlay.getVisibility() != View.VISIBLE) {
+            showDownloadOverlay();
+        }
+        downloadHideHandler.removeCallbacks(downloadHideTick);
+        downloadTitleView.setText(titleRes);
+        downloadHideHandler.postDelayed(downloadHideTick, hideDelayMs);
+    }
+
+    /** 设备地址：优先取 WIFI CmdStatus 上报的 ip，未知时显示占位。 */
+    private void refreshDownloadIp() {
+        String ip = control == null ? null : control.wifiStatusIp();
+        if (ip == null || ip.isEmpty()) {
+            downloadIpView.setText(R.string.record_audio_download_ip_unknown);
+        } else {
+            downloadIpView.setText(getString(R.string.record_audio_download_ip, ip));
+        }
+    }
+
+    /** 刷新卡片进度：计数、当前文件、统计。 */
+    private void refreshDownloadProgress() {
         int done = Math.min(totalFiles, successFiles + failedFiles);
-        progressBar.setProgress(done);
-        updateProgressText();
+        int max = Math.max(totalFiles, 1);
+        downloadProgressBar.setMax(max);
+        downloadProgressBar.setProgress(done);
+        int percent = totalFiles <= 0 ? 0 : (int) (done * 100L / totalFiles);
+        downloadCountView.setText(getString(R.string.record_audio_download_count,
+                done, totalFiles, percent));
+        downloadStatsView.setText(getString(R.string.record_audio_download_stats,
+                successFiles, failedFiles, Math.max(0, totalFiles - done)));
     }
 
-    private void showProgress(int total) {
+    private void setDownloadFile(@Nullable String fileName, int index, int total) {
+        if (fileName == null || fileName.isEmpty()) {
+            downloadFileView.setText("");
+        } else {
+            downloadFileView.setText(getString(R.string.record_audio_download_file,
+                    index, total, fileName));
+        }
+    }
+
+    /** 开始一轮导入：清零计数并显示卡片。 */
+    private void startDownloadProgress(int total) {
         totalFiles = Math.max(total, 0);
         successFiles = 0;
         failedFiles = 0;
-        progressBar.setMax(Math.max(totalFiles, 1));
-        progressBar.setProgress(0);
-        progressBar.setVisibility(View.VISIBLE);
-        progressText.setVisibility(View.VISIBLE);
-        updateProgressText();
-    }
-
-    private void hideProgress() {
-        progressBar.setVisibility(View.GONE);
-        progressText.setVisibility(View.GONE);
+        downloadProgressBar.setMax(Math.max(totalFiles, 1));
+        downloadProgressBar.setProgress(0);
+        downloadFileView.setText("");
+        showDownloadOverlay();
+        refreshDownloadProgress();
     }
 
     private final WifiSsidScanner.Listener ssidListener = new WifiSsidScanner.Listener() {
         @Override
         public void onSsids(List<String> ssids, String connectedSsid) {
             applySsids(ssids, connectedSsid);
+            updateConnectedWifi(connectedSsid);
         }
 
         @Override
@@ -311,6 +549,22 @@ public final class RecordedAudioActivity extends AppCompatActivity {
             YoToast.show(RecordedAudioActivity.this, getString(messageRes));
         }
     };
+
+    /** 显示手机当前连接的 Wi-Fi 热点（未连接/无权限时给出提示文案）。 */
+    private void updateConnectedWifi(@Nullable String connectedSsid) {
+        if (connectedWifiView == null) {
+            return;
+        }
+        if (connectedSsid == null || connectedSsid.isEmpty()) {
+            connectedWifiView.setText(R.string.record_audio_connected_wifi_unknown);
+        } else {
+            connectedWifiView.setText(getString(R.string.record_audio_connected_wifi, connectedSsid));
+        }
+    }
+
+    private void refreshConnectedWifi() {
+        updateConnectedWifi(ssidScanner == null ? null : ssidScanner.connectedSsid());
+    }
 
     private void applySsids(@NonNull List<String> ssids, @Nullable String connected) {
         String previous = selectedSsid;
@@ -326,31 +580,48 @@ public final class RecordedAudioActivity extends AppCompatActivity {
                 selectIndex = found;
             }
         } else if (!TextUtils.isEmpty(connected)) {
+            // 首次进入默认选中手机当前连接的热点。
             int found = ssidItems.indexOf(connected);
             if (found > 0) {
                 selectIndex = found;
                 selectedSsid = connected;
-                if (ssidInput.getText() == null || ssidInput.getText().length() == 0) {
-                    ssidInput.setText(connected);
-                }
+                fillSavedPassword(connected);
             }
         }
         ssidSpinner.setSelection(selectIndex);
         spinnerUpdating = false;
+        updateWifiMismatch(connected);
     }
 
     private void selectSsid(@NonNull String ssid) {
         selectedSsid = ssid;
-        ssidInput.setText(ssid);
+        fillSavedPassword(ssid);
+        updateWifiMismatch(ssidScanner == null ? null : ssidScanner.connectedSsid());
     }
 
+    /** 选中的热点与手机当前 Wi-Fi 不一致时提示「不在同一网络」。 */
+    private void updateWifiMismatch(@Nullable String connectedSsid) {
+        if (wifiMismatchView == null) {
+            return;
+        }
+        boolean mismatch = !TextUtils.isEmpty(selectedSsid)
+                && !TextUtils.isEmpty(connectedSsid)
+                && !selectedSsid.equals(connectedSsid);
+        wifiMismatchView.setVisibility(mismatch ? View.VISIBLE : View.GONE);
+    }
+
+    /** 同一 SSID 有保存过密码就自动回填（不覆盖用户已手动修改的内容）。 */
+    private void fillSavedPassword(@NonNull String ssid) {
+        String saved = wifiPasswordStore.passwordFor(ssid);
+        if (saved != null && !saved.isEmpty()) {
+            passwordInput.setText(saved);
+        }
+    }
+
+    /** 只取下拉选择的热点（不再支持手输 SSID）。 */
     @NonNull
     private String resolveSsid() {
-        CharSequence typed = ssidInput.getText();
-        if (typed != null && !TextUtils.isEmpty(typed.toString().trim())) {
-            return typed.toString().trim();
-        }
-        return selectedSsid == null ? "" : selectedSsid;
+        return selectedSsid == null ? "" : selectedSsid.trim();
     }
 
     private final RecordObserver sessionObserver = new RecordObserver() {
@@ -376,7 +647,7 @@ public final class RecordedAudioActivity extends AppCompatActivity {
                     ? getString(R.string.record_audio_wifi_failed_no_cause)
                     : getString(R.string.record_audio_wifi_failed, cause);
             setImportStatus(message);
-            hideProgress();
+            showDownloadResult(R.string.record_audio_download_error_title, 2000L);
             YoToast.show(RecordedAudioActivity.this, message);
         }
 
@@ -385,9 +656,21 @@ public final class RecordedAudioActivity extends AppCompatActivity {
             if (status != null && status.recording()) {
                 deviceStatusView.setText(getString(R.string.record_device_status_recording,
                         status.durationSec(), status.filename()));
+                if (deviceRecordingState != 1) {
+                    // 设备端已在录音（如按键启动）：以设备上报的时长作为计时起点。
+                    deviceRecordingState = 1;
+                    recordStopPending = false;
+                    recordingBaseElapsedMs = SystemClock.elapsedRealtime()
+                            - Math.round(Math.max(0.0, status.durationSec()) * 1000L);
+                }
             } else {
                 deviceStatusView.setText(R.string.record_device_status_idle);
+                if (deviceRecordingState == 1) {
+                    deviceRecordingState = 0;
+                    recordStopPending = false;
+                }
             }
+            updateRecordToggle();
         }
 
         @Override
@@ -395,6 +678,9 @@ public final class RecordedAudioActivity extends AppCompatActivity {
             deviceStatusView.setText(getString(R.string.record_device_stopped, filename, durationSec));
             YoToast.show(RecordedAudioActivity.this,
                     getString(R.string.record_device_stopped, filename, durationSec));
+            deviceRecordingState = 0;
+            recordStopPending = false;
+            updateRecordToggle();
             control.refreshRecordStatus();
             control.refreshRecordCount();
         }
@@ -407,18 +693,19 @@ public final class RecordedAudioActivity extends AppCompatActivity {
         @Override
         public void onDownloadStarted() {
             setImportStatus(getString(R.string.record_audio_importing));
-            showProgress(0);
+            startDownloadProgress(0);
         }
 
         @Override
         public void onDownloadManifestLoaded(int audioCount) {
             setImportStatus(getString(R.string.record_audio_import_count, audioCount));
-            showProgress(audioCount);
+            startDownloadProgress(audioCount);
         }
 
         @Override
         public void onDownloadFileStarted(int index, int total, String fileName) {
             setImportStatus(getString(R.string.record_audio_import_item, index, total, fileName));
+            setDownloadFile(fileName, index, total);
         }
 
         @Override
@@ -437,14 +724,14 @@ public final class RecordedAudioActivity extends AppCompatActivity {
             setImportStatus(getString(R.string.record_audio_import_item_ok,
                     index, total, fileName));
             successFiles++;
-            updateProgress();
+            refreshDownloadProgress();
         }
 
         @Override
         public void onDownloadFileFailed(int index, int total, String fileName, String reason) {
             setImportStatus(getString(R.string.record_audio_import_item_fail, fileName, reason));
             failedFiles++;
-            updateProgress();
+            refreshDownloadProgress();
         }
 
         @Override
@@ -452,8 +739,10 @@ public final class RecordedAudioActivity extends AppCompatActivity {
             setImportStatus(getString(R.string.record_audio_import_done, successCount, failedCount));
             YoToast.show(RecordedAudioActivity.this,
                     getString(R.string.record_audio_import_done, successCount, failedCount));
-            progressBar.setProgress(Math.max(totalFiles, 1));
-            progressText.setText(getString(R.string.record_audio_import_done, successCount, failedCount));
+            downloadProgressBar.setProgress(Math.max(totalFiles, 1));
+            refreshDownloadProgress();
+            downloadFileView.setText("");
+            showDownloadResult(R.string.record_audio_download_done_title, 1200L);
             reload();
             refreshCountIfReady();
             // 自动删设备是排队执行的，稍后再刷一次数量更准。
@@ -463,7 +752,7 @@ public final class RecordedAudioActivity extends AppCompatActivity {
         @Override
         public void onDownloadError(String message) {
             setImportStatus(getString(R.string.record_audio_import_error, message));
-            hideProgress();
+            showDownloadResult(R.string.record_audio_download_error_title, 2000L);
             YoToast.show(RecordedAudioActivity.this, message);
         }
     };
@@ -497,13 +786,16 @@ public final class RecordedAudioActivity extends AppCompatActivity {
     }
 
     private void clearAllFiles() {
-        player.stop();
+        if (pcmDialog != null) {
+            pcmDialog.dismiss();
+            pcmDialog = null;
+        }
         int deleted = RecordedAudioStore.deleteAll(this);
         reload();
         YoToast.show(this, getString(R.string.record_audio_clear_done, deleted));
     }
 
-    /** 写 /sdcard/GGECRecord 需要「所有文件访问」（R+）或 WRITE_EXTERNAL_STORAGE（<R）。 */
+    /** 写 /sdcard/GGECRecord/audio 需要「所有文件访问」（R+）或 WRITE_EXTERNAL_STORAGE（<R）。 */
     private boolean ensureStorageAccess() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (Environment.isExternalStorageManager()) {
@@ -531,64 +823,28 @@ public final class RecordedAudioActivity extends AppCompatActivity {
     }
 
     private void renderList() {
-        listContainer.removeAllViews();
-        if (files.isEmpty()) {
-            TextView empty = new TextView(this);
-            empty.setText(R.string.record_audio_list_empty);
-            empty.setTextColor(ContextCompat.getColor(this, R.color.record_text_secondary));
-            empty.setTextSize(13f);
-            listContainer.addView(empty);
-            return;
-        }
+        List<PendantMediaItem> items = new ArrayList<>(files.size());
         for (RecordedAudioFile file : files) {
-            listContainer.addView(buildRow(file));
+            items.add(new PendantMediaItem(file.path(), file.name(), file.sizeBytes(),
+                    file.modifiedMs(), PendantMediaItem.Kind.AUDIO));
         }
+        mediaAdapter.submit(items);
+        mediaGridEmpty.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
     }
 
-    @NonNull
-    private View buildRow(@NonNull RecordedAudioFile file) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        int pad = (int) (8 * getResources().getDisplayMetrics().density);
-        row.setPadding(0, pad, 0, pad);
-
-        TextView info = new TextView(this);
-        info.setLayoutParams(new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        info.setTextColor(ContextCompat.getColor(this, R.color.record_text_primary));
-        info.setTextSize(13f);
-        info.setText(getString(R.string.record_audio_item, file.name(), formatSize(file.sizeBytes())));
-
-        boolean playing = player.isPlaying(file.path());
-        MaterialButton button = new MaterialButton(this, null,
-                com.google.android.material.R.attr.materialButtonOutlinedStyle);
-        button.setText(playing ? R.string.record_audio_stop : R.string.record_audio_play);
-        button.setOnClickListener(v -> toggle(file));
-
-        row.addView(info);
-        row.addView(button);
-        return row;
-    }
-
-    private void toggle(@NonNull RecordedAudioFile file) {
-        if (player.isPlaying(file.path())) {
-            player.stop();
-            renderList();
+    /** 会议录音格子点击：复用音视频页的 PCM 播放弹窗。 */
+    private void onMediaClick(@NonNull PendantMediaItem item) {
+        if (item.sizeBytes() <= 0L) {
+            YoToast.show(this, getString(R.string.record_av_debug_pcm_empty));
             return;
         }
-        player.play(file.path(), () -> runOnUiThread(this::renderList));
-        renderList();
-    }
-
-    @NonNull
-    private static String formatSize(long bytes) {
-        if (bytes < 1024) {
-            return bytes + " B";
+        if (pcmDialog != null) {
+            pcmDialog.dismiss();
+            pcmDialog = null;
         }
-        if (bytes < 1024 * 1024) {
-            return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
-        }
-        return String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0));
+        pcmDialog = PcmPlaybackDialog.show(this, item, new AndroidPcmPlayback(this), () -> {
+            pcmDialog = null;
+            renderList();
+        });
     }
 }

@@ -4,11 +4,11 @@
     android:layout_height="match_parent"
     android:background="@color/record_bg">
 
-    <!-- RTSP 视频主舞台 -->
+    <!-- RTSP 视频主舞台（底部让位给 WiFi 配网 + 控制面板） -->
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:layout_marginBottom="132dp"
+        android:layout_marginBottom="272dp"
         android:background="@color/record_video_placeholder">
 
         <TextureView
@@ -62,24 +62,110 @@
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
         android:background="@drawable/record_panel_bg"
-        android:orientation="horizontal"
+        android:orientation="vertical"
         android:paddingHorizontal="16dp"
         android:paddingTop="16dp"
         android:paddingBottom="20dp">
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/rtsp_open_input"
-            style="@style/Widget.Record.Primary"
-            android:layout_width="0dp"
-            android:layout_weight="1"
-            android:text="@string/record_rtsp_dialog_title" />
+        <!-- WiFi 配网（与会议录音同款） -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/rtsp_stop"
-            style="@style/Widget.Record.Secondary"
-            android:layout_width="0dp"
-            android:layout_marginStart="10dp"
-            android:layout_weight="1"
-            android:text="@string/record_rtsp_stop" />
+            <TextView
+                android:id="@+id/rtsp_connected_wifi"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/record_audio_connected_wifi_unknown"
+                android:textColor="@color/record_text_secondary"
+                android:textSize="11sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/rtsp_scan"
+                style="@style/Widget.Record.Secondary"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_marginStart="8dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="10dp"
+                android:text="@string/record_wifi_provision_scan"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <Spinner
+            android:id="@+id/rtsp_ssid_spinner"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:layout_marginTop="6dp"
+            android:background="@color/record_overlay"
+            android:paddingHorizontal="8dp"
+            android:spinnerMode="dropdown" />
+
+        <TextView
+            android:id="@+id/rtsp_wifi_mismatch"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/record_audio_wifi_mismatch"
+            android:textColor="#FFFF9F0A"
+            android:textSize="11sp"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/rtsp_password"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:hint="@string/record_wifi_provision_password_hint"
+                android:imeOptions="actionDone"
+                android:inputType="textVisiblePassword"
+                android:maxLines="1"
+                android:textColor="@color/record_text_primary"
+                android:textColorHint="@color/record_text_secondary"
+                android:textSize="13sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/rtsp_provision"
+                style="@style/Widget.Record.Secondary"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginStart="8dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="12dp"
+                android:text="@string/record_rtsp_provision"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/rtsp_open_input"
+                style="@style/Widget.Record.Primary"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:text="@string/record_rtsp_dialog_title" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/rtsp_stop"
+                style="@style/Widget.Record.Secondary"
+                android:layout_width="0dp"
+                android:layout_marginStart="10dp"
+                android:layout_weight="1"
+                android:text="@string/record_rtsp_stop" />
+        </LinearLayout>
     </LinearLayout>
 </FrameLayout>

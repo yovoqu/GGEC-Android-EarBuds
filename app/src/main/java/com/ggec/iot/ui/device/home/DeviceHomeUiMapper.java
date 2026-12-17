@@ -36,8 +36,16 @@ import java.util.Optional;
  * <p>版块结构（对齐 HarmonyOS 智慧生活）：设备连接中心 / 声音 / 交互 / 佩戴 / 更多。
  * 每个版块是一组卡片：开关卡（整列）+ 入口卡（整列或半列）。版块顺序、分组归属、卡片宽度
  * 都只在这里定义，视图只按 {@code sections} 渲染。</p>
+ *
+ * <p>「佩戴」「更多」两个版块不再显示标题小字（{@link DeviceHomeUiState.Section#titleRes()} 传 0），
+ * 卡片直接接在上一版块之后。</p>
  */
 public final class DeviceHomeUiMapper {
+
+    /** 「WiFi 配网」首页入口：暂时屏蔽（代码保留，改回 true 即恢复）。 */
+    private static final boolean SHOW_WIFI_PROVISION_ENTRY = false;
+    /** 「MTU 设置」首页入口：暂时屏蔽（代码保留，改回 true 即恢复）。 */
+    private static final boolean SHOW_MTU_ENTRY = false;
 
     /** 版块定义：标题 + 归属分区。 */
     private record Spec(@StringRes int titleRes,
@@ -65,6 +73,7 @@ public final class DeviceHomeUiMapper {
     public static final String PAGE_WIFI_PROVISION = "wifi_provision";
     public static final String PAGE_RECORDED_AUDIO = "recorded_audio";
     public static final String PAGE_OTA = "ota";
+    public static final String PAGE_MTU = "mtu_debug";
 
     private final DeviceCapabilityCatalog catalog;
 
@@ -123,30 +132,38 @@ public final class DeviceHomeUiMapper {
                             DeviceHomeUiState.CardSize.HALF));
                 }
                 if (rtspSupported) {
-                    // 「更多」下的「RTSP 测试」页面卡：仅当机型目录声明 RTSP_PREVIEW 时展示。
+                    // 「RTSP 测试」页面卡（单独一行，铺满屏宽）。
                     cards.add(new DeviceHomeUiState.PageCard(PAGE_RTSP_PREVIEW,
                             R.string.record_rtsp_test, R.drawable.ic_dev_record,
-                            DeviceHomeUiState.CardSize.HALF));
+                            DeviceHomeUiState.CardSize.FULL));
                 }
                 if (avDebugSupported) {
-                    // 「更多」下的「AV 协议调试」页面卡。
+                    // 「音视频」页面卡（单独一行）。
                     cards.add(new DeviceHomeUiState.PageCard(PAGE_AV_PROTOCOL_DEBUG,
                             R.string.record_av_debug_title, R.drawable.ic_dev_feature,
-                            DeviceHomeUiState.CardSize.HALF));
+                            DeviceHomeUiState.CardSize.FULL));
                 }
-                if (wifiProvisionSupported) {
-                    // 「更多」下的「WiFi 配网」页面卡。
+                if (wifiProvisionSupported && SHOW_WIFI_PROVISION_ENTRY) {
+                    // 「更多」下的「WiFi 配网」页面卡（当前屏蔽，代码保留）。
                     cards.add(new DeviceHomeUiState.PageCard(PAGE_WIFI_PROVISION,
                             R.string.record_wifi_provision_title, R.drawable.ic_dev_feature,
-                            DeviceHomeUiState.CardSize.HALF));
-                    // 「更多」下的「已下载录音」页面卡（从设备导入 + 列表 + 播放，依赖 WiFi/同设备）。
+                            DeviceHomeUiState.CardSize.FULL));
+                }
+                if (wifiProvisionSupported) {
+                    // 「会议录音」页面卡（从设备导入 + 列表 + 播放，依赖 WiFi/同设备）。
                     cards.add(new DeviceHomeUiState.PageCard(PAGE_RECORDED_AUDIO,
                             R.string.record_audio_list_title, R.drawable.ic_dev_record,
-                            DeviceHomeUiState.CardSize.HALF));
-                    // 「更多」下的「OTA」页面卡（设备 WiFi 配网 + OTA 控制）。
+                            DeviceHomeUiState.CardSize.FULL));
+                    // 「OTA」页面卡（设备 WiFi 配网 + OTA 控制）。
                     cards.add(new DeviceHomeUiState.PageCard(PAGE_OTA,
                             R.string.record_ota_title, R.drawable.ic_dev_feature,
-                            DeviceHomeUiState.CardSize.HALF));
+                            DeviceHomeUiState.CardSize.FULL));
+                }
+                if (wifiProvisionSupported && SHOW_MTU_ENTRY) {
+                    // 「MTU 设置」调试页卡（当前屏蔽，代码保留）。
+                    cards.add(new DeviceHomeUiState.PageCard(PAGE_MTU,
+                            R.string.record_mtu_entry, R.drawable.ic_dev_feature,
+                            DeviceHomeUiState.CardSize.FULL));
                 }
             } else if (spec.titleRes() == R.string.device_section_ai && aiSupported) {
                 // 「AI」版块下的「AI 对话」入口（HS02 / WY01 支持）。
@@ -157,12 +174,20 @@ public final class DeviceHomeUiMapper {
             for (DeviceCapabilityGroup group : spec.groups()) {
                 DeviceEntry entry = entryByGroup.get(group);
                 if (entry != null) {
+                    // 「关于设备」单独一行，其余分组入口保持半列。
+                    DeviceHomeUiState.CardSize size = group == DeviceCapabilityGroup.ABOUT
+                            ? DeviceHomeUiState.CardSize.FULL
+                            : DeviceHomeUiState.CardSize.HALF;
                     cards.add(new DeviceHomeUiState.EntryCard(group,
                             DeviceGroupLabels.title(group), DeviceGroupLabels.icon(group),
-                            DeviceHomeUiState.CardSize.HALF));
+                            size));
                 }
             }
-            sections.add(new DeviceHomeUiState.Section(spec.titleRes(), reflow(cards)));
+            // 「佩戴」「更多」不再显示标题小字（0 = 无标题），卡片直接接在上一版块之后。
+            boolean untitled = spec.titleRes() == R.string.device_section_wear
+                    || spec.titleRes() == R.string.device_section_more;
+            sections.add(new DeviceHomeUiState.Section(untitled ? 0 : spec.titleRes(),
+                    reflow(cards)));
         }
 
         BatterySnapshot battery = active.isLive()
@@ -243,7 +268,7 @@ public final class DeviceHomeUiMapper {
      *   <li>偶数张：全部两列排（一行两张）；</li>
      *   <li>奇数张：最上方单独一张整列卡，其余两列排。</li>
      * </ul>
-     * 尺寸只在这里统一决定，构造期给的大小一律被覆盖。
+     * 已声明 {@link DeviceHomeUiState.CardSize#FULL} 的卡片保持整列（每张单独一行），不再被压缩成半列。
      */
     @NonNull
     private static List<DeviceHomeUiState.Card> reflow(
@@ -251,6 +276,16 @@ public final class DeviceHomeUiMapper {
         int count = cards.size();
         if (count == 0) {
             return cards;
+        }
+        boolean hasFull = cards.stream()
+                .anyMatch(card -> card.size() == DeviceHomeUiState.CardSize.FULL);
+        if (hasFull) {
+            // 有显式整列卡：尊重声明，整列卡一行一张，半列卡仍两列排。
+            List<DeviceHomeUiState.Card> laid = new ArrayList<>(count);
+            for (DeviceHomeUiState.Card card : cards) {
+                laid.add(card);
+            }
+            return laid;
         }
         boolean odd = count % 2 == 1;
         List<DeviceHomeUiState.Card> laid = new ArrayList<>(count);

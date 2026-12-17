@@ -51,6 +51,15 @@ public class BfMediaDemuxerTest {
         assertEquals(248, slice.mediaFrames.get(0).payload.length);
     }
 
+    /** 现固件 audio len 只算 Opus 数据长度（不含 8 字节 ts）：225 → payload 233。 */
+    @Test
+    public void opusLenFieldExcludesTimestamp() {
+        byte[] media = audioFrameWithDeclaredLen(10, 225, 225);
+        BfMediaDemuxer.Slice slice = new BfMediaDemuxer().feed(media);
+        assertEquals(1, slice.mediaFrames.size());
+        assertEquals(8 + 225, slice.mediaFrames.get(0).payload.length);
+    }
+
     private static byte[] audioFrame(int seq, int opusLen) {
         return audioFrameWithDeclaredLen(seq, opusLen, 8 + opusLen);
     }

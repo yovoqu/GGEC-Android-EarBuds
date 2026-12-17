@@ -300,7 +300,7 @@ public final class RecordMainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        // 从「已下载录音」等子页返回时重新接管观察者（端口单观察者，子页会临时替换）。
+        // 从「会议录音」等子页返回时重新接管观察者（端口单观察者，子页会临时替换）。
         if (control != null && sessionObserver != null) {
             control.setObserver(sessionObserver);
         }

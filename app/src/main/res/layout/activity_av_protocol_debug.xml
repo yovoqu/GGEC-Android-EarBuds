@@ -1,12 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/record_bg"
-    android:orientation="vertical"
-    android:paddingHorizontal="16dp"
-    android:paddingTop="16dp"
-    android:paddingBottom="20dp">
+    android:background="@color/record_bg">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="16dp"
+        android:paddingBottom="20dp">
 
     <TextView
         android:id="@+id/av_debug_title"
@@ -58,48 +62,51 @@
             android:minWidth="0dp"
             android:text="@string/record_av_debug_pcm_refresh"
             android:textSize="12sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/av_debug_clear"
+            style="@style/Widget.Record.Secondary"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_marginStart="8dp"
+            android:minWidth="0dp"
+            android:text="@string/record_av_debug_clear"
+            android:textSize="12sp" />
     </LinearLayout>
 
-    <ScrollView
-        android:layout_width="match_parent"
-        android:layout_height="120dp"
-        android:layout_marginTop="6dp"
-        android:background="@color/record_overlay"
-        android:fillViewport="true"
-        android:padding="8dp">
-
-        <LinearLayout
-            android:id="@+id/av_debug_pcm_list"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical" />
-    </ScrollView>
-
-    <ScrollView
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="12dp"
         android:layout_weight="1"
-        android:background="@color/record_overlay"
-        android:fillViewport="true"
-        android:padding="12dp">
+        android:layout_marginTop="6dp"
+        android:layout_marginBottom="12dp"
+        android:background="@color/record_overlay">
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/av_debug_media_grid"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:padding="4dp" />
 
         <TextView
-            android:id="@+id/av_debug_log"
-            android:layout_width="match_parent"
+            android:id="@+id/av_debug_media_empty"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:lineSpacingExtra="2dp"
-            android:textColor="@color/record_text_primary"
-            android:textIsSelectable="true"
+            android:layout_gravity="center"
+            android:text="@string/record_av_debug_pcm_empty"
+            android:textColor="@color/record_text_secondary"
             android:textSize="12sp"
-            android:typeface="monospace" />
-    </ScrollView>
+            android:visibility="gone" />
+    </FrameLayout>
 
+    <!-- 查询参数 / 设置参数：调试入口已屏蔽（代码保留，去掉 visibility 可恢复） -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:orientation="horizontal">
+        android:layout_marginTop="0dp"
+        android:orientation="horizontal"
+        android:visibility="gone">
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/av_debug_get_params"
@@ -117,33 +124,21 @@
             android:text="@string/record_av_debug_set_params" />
     </LinearLayout>
 
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/av_debug_stream_toggle"
+        style="@style/Widget.Record.Primary"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:text="@string/record_av_debug_start" />
+
+    <!-- 查询状态：调试入口已屏蔽（代码保留，去掉 visibility 可恢复） -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp"
-        android:orientation="horizontal">
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/av_debug_start"
-            style="@style/Widget.Record.Primary"
-            android:layout_width="0dp"
-            android:layout_weight="1"
-            android:text="@string/record_av_debug_start" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/av_debug_stop"
-            style="@style/Widget.Record.Secondary"
-            android:layout_width="0dp"
-            android:layout_marginStart="10dp"
-            android:layout_weight="1"
-            android:text="@string/record_av_debug_stop" />
-    </LinearLayout>
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:orientation="horizontal">
+        android:orientation="horizontal"
+        android:visibility="gone">
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/av_debug_get_status"
@@ -152,11 +147,69 @@
             android:layout_weight="1"
             android:text="@string/record_av_debug_get_status" />
     </LinearLayout>
+    </LinearLayout>
 
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/av_debug_send_raw"
-        style="@style/Widget.Record.Secondary"
-        android:layout_width="match_parent"
-        android:layout_marginTop="10dp"
-        android:text="@string/record_av_debug_send_raw" />
-</LinearLayout>
+    <LinearLayout
+        android:id="@+id/av_debug_recording_overlay"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_av_recording_overlay"
+        android:elevation="8dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="6dp"
+        android:paddingBottom="6dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/av_debug_rec_dot"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="●"
+            android:textColor="#FFFF3B30"
+            android:textSize="16sp" />
+
+        <TextView
+            android:id="@+id/av_debug_rec_label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:text="REC"
+            android:textColor="#FFFFFFFF"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/av_debug_rec_state"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:text="@string/record_av_debug_recording"
+            android:textColor="#FFFFFFFF"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/av_debug_rec_timer"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:text="00:00"
+            android:textColor="#FFFFFFFF"
+            android:textSize="12sp"
+            android:typeface="monospace" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/av_debug_rec_stop"
+            style="@style/Widget.Record.Secondary"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginStart="8dp"
+            android:minWidth="0dp"
+            android:paddingHorizontal="10dp"
+            android:text="@string/record_av_debug_stop"
+            android:textSize="11sp" />
+    </LinearLayout>
+</FrameLayout>

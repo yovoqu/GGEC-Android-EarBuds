@@ -269,6 +269,10 @@ public interface YoRecordClient {
         callback.onResult(new RecordControl.Outcome.Err<>(RecordControl.Failure.UNSUPPORTED_CAPABILITY));
     }
 
+    /** 调试：连接后手动请求 MTU（ATT Exchange MTU）。 */
+    default void requestMtu(int mtu) {
+    }
+
     /** 开始 OTA（OTA CmdStart）。 */
     default void otaStart() {
     }
@@ -313,7 +317,7 @@ public interface YoRecordClient {
     default void cancelMediaDownload() {
     }
 
-    /** 挂件 PCM 落盘目录（优先 SD 卡 {@code /GGECRecord}）。 */
+    /** 挂件 PCM 落盘目录（优先 SD 卡 {@code /GGECRecord/audioimg}）。 */
     @NonNull
     default File pendantStorageDirectory() {
         return new File("");
@@ -323,5 +327,16 @@ public interface YoRecordClient {
     @NonNull
     default List<File> listPendantPcmFiles() {
         return Collections.emptyList();
+    }
+
+    /** AV 调试媒体（图片+音频）文件列表，按修改时间新→旧。 */
+    @NonNull
+    default List<File> listPendantMediaFiles() {
+        return Collections.emptyList();
+    }
+
+    /** 清空落盘目录下所有文件，返回删除数量。 */
+    default int clearPendantStorage() {
+        return 0;
     }
 }

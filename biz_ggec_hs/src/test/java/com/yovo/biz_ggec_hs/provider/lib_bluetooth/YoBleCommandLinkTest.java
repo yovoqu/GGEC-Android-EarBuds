@@ -124,7 +124,7 @@ public final class YoBleCommandLinkTest {
     @Test
     public void payloadWithinSnapshotLimitUsesSingleWrite() {
         FakeClient client = new FakeClient();
-        client.mtu = 517;
+        client.mtu = 512;
         YoBleCommandLink link = new YoBleCommandLink(client.proxy());
         connectReady(link, client);
         client.trace.clear();

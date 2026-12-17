@@ -1,16 +1,23 @@
 package com.ggec.iot.record.ui;
 
+import android.animation.ObjectAnimator;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.View;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -24,9 +31,11 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.recyclerview.widget.GridLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 
 import com.ggec.iot.R;
-import com.ggec.iot.domain.record.model.PendantPcmFile;
+import com.ggec.iot.domain.record.model.PendantMediaItem;
 import com.ggec.iot.domain.record.model.RecordAvParams;
 import com.ggec.iot.domain.record.model.RecordAvStatus;
 import com.ggec.iot.domain.record.model.RecordConnectionState;
@@ -37,7 +46,6 @@ import com.ggec.iot.wiring.AppContainer;
 import com.google.android.material.button.MaterialButton;
 import com.yohu.youi.api.feedback.YoToast;
 
-import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
@@ -52,19 +60,30 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
 
     private static final int DEFAULT_AUDIO_RATE = 32;
     private static final double DEFAULT_VIDEO_FPS = 0.5;
-    private static final int RAW_PAYLOAD_BYTES = 500;
-    private static final byte RAW_PAYLOAD_FILL = (byte) '1';
     private static final int REQ_WRITE_STORAGE = 4101;
 
     private RecordControlPort control;
     private TextView statusView;
-    private TextView logView;
     private TextView pcmDirView;
-    private LinearLayout pcmListView;
-    private final StringBuilder logBuffer = new StringBuilder();
+    private RecyclerView mediaGridView;
+    private TextView mediaEmptyView;
+    private AvMediaGridAdapter mediaAdapter;
+    private MaterialButton streamToggleButton;
+    private int avStatusState = RecordAvStatus.UNKNOWN;
+    private int avStatusDurationSec;
+    private View recordingOverlay;
+    private View recordingDot;
+    private TextView recordingStateView;
+    private TextView recordingTimerView;
+    @Nullable
+    private ObjectAnimator recordingDotAnimator;
+    private final Handler recordingTimerHandler = new Handler(Looper.getMainLooper());
+    private final Runnable recordingTimerTick = this::updateRecordingTimer;
+    private long recordingBaseElapsedMs;
+    private int lastRecordingOverlayState = Integer.MIN_VALUE;
     private AndroidPcmPlayback pcmPlayback;
     @Nullable
-    private String playingPath;
+    private PcmPlaybackDialog pcmDialog;
 
     @NonNull
     public static Intent intent(@NonNull Context context) {
@@ -105,16 +124,24 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
         });
 
         statusView = findViewById(R.id.av_debug_status);
-        logView = findViewById(R.id.av_debug_log);
         pcmDirView = findViewById(R.id.av_debug_pcm_dir);
-        pcmListView = findViewById(R.id.av_debug_pcm_list);
+        mediaGridView = findViewById(R.id.av_debug_media_grid);
+        mediaEmptyView = findViewById(R.id.av_debug_media_empty);
+        mediaAdapter = new AvMediaGridAdapter(this, this::onMediaClick);
+        mediaGridView.setLayoutManager(new GridLayoutManager(this, 3));
+        mediaGridView.setAdapter(mediaAdapter);
+        streamToggleButton = findViewById(R.id.av_debug_stream_toggle);
+        recordingOverlay = findViewById(R.id.av_debug_recording_overlay);
+        recordingDot = findViewById(R.id.av_debug_rec_dot);
+        recordingStateView = findViewById(R.id.av_debug_rec_state);
+        recordingTimerView = findViewById(R.id.av_debug_rec_timer);
 
-        findViewById(R.id.av_debug_pcm_refresh).setOnClickListener(v -> refreshPcmList());
+        findViewById(R.id.av_debug_pcm_refresh).setOnClickListener(v -> refreshMediaGrid());
+        findViewById(R.id.av_debug_clear).setOnClickListener(v -> confirmClearAll());
         findViewById(R.id.av_debug_get_params).setOnClickListener(v -> {
             if (!ensureReady()) {
                 return;
             }
-            appendLog("TX refreshAvParams");
             control.refreshAvParams();
         });
         findViewById(R.id.av_debug_set_params).setOnClickListener(v -> {
@@ -123,107 +150,96 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
             }
             showSetParamsDialog();
         });
-        findViewById(R.id.av_debug_start).setOnClickListener(v -> {
-            if (!ensureReady()) {
-                return;
-            }
-            if (!ensureStorageAccess()) {
-                return;
-            }
-            appendLog("TX startAvStream");
-            control.startAvStream();
-            appendLog("PCM dir " + control.pendantStorageDirectory());
-        });
-        findViewById(R.id.av_debug_stop).setOnClickListener(v -> {
-            if (!ensureReady()) {
-                return;
-            }
-            appendLog("TX stopAvStream");
-            control.stopAvStream();
-            pcmListView.postDelayed(this::refreshPcmList, 400);
-        });
+        streamToggleButton.setOnClickListener(v -> onStreamToggleClick());
+        findViewById(R.id.av_debug_rec_stop).setOnClickListener(v -> onStreamToggleClick());
         findViewById(R.id.av_debug_get_status).setOnClickListener(v -> {
             if (!ensureReady()) {
                 return;
             }
-            appendLog("TX refreshAvStatus");
             control.refreshAvStatus();
         });
-        findViewById(R.id.av_debug_send_raw).setOnClickListener(v -> {
-            if (!ensureReady()) {
-                return;
-            }
-            byte[] payload = new byte[RAW_PAYLOAD_BYTES];
-            Arrays.fill(payload, RAW_PAYLOAD_FILL);
-            appendLog("TX raw bytes len=" + payload.length + " fill='"
-                    + (char) (RAW_PAYLOAD_FILL & 0xFF) + "'");
-            control.sendRawBytes(payload);
-        });
-
         control.setObserver(new RecordObserver() {
             @Override
             public void onConnectionStateChanged(RecordConnectionState state) {
                 statusView.setText(labelFor(state));
-                appendLog("state=" + state);
+                if (state == RecordConnectionState.READY) {
+                    control.refreshAvStatus();
+                } else {
+                    avStatusState = RecordAvStatus.UNKNOWN;
+                    avStatusDurationSec = 0;
+                    updateStreamToggle();
+                }
             }
 
             @Override
             public void onConnectionFailed(String message) {
                 statusView.setText(getString(R.string.record_status_failed, message));
-                appendLog("connect failed: " + message);
             }
 
             @Override
             public void onSessionError(String message) {
-                appendLog("session error: " + message);
                 YoToast.show(AvProtocolDebugActivity.this, message);
             }
 
             @Override
             public void onAvParamsUpdated(RecordAvParams params) {
-                appendLog("RX AVParams audio_rate=" + params.audioRate()
-                        + " video_fps=" + params.videoFps());
             }
 
             @Override
             public void onAvStatusUpdated(RecordAvStatus status) {
-                appendLog("RX AVStatus status=" + status.status()
-                        + " av_type=" + status.avType()
-                        + " duration=" + status.duration());
+                avStatusState = status.status();
+                avStatusDurationSec = status.duration();
+                updateStreamToggle();
             }
 
             @Override
             public void onPendantOpusStats(long opusBytes, int frames, int dropped, int seqMissing,
                                           boolean finished) {
-                appendLog((finished ? "Opus 统计结束" : "Opus 统计")
-                        + " packets=" + frames
-                        + " bytes=" + opusBytes
-                        + " frames=" + frames
-                        + " dropped=" + dropped
-                        + " mediaSeqMissing=" + seqMissing
-                        + " (packets/bytes=会话收包总量，对齐设备 CAP)");
+                if (finished) {
+                    refreshMediaGrid();
+                }
+            }
+
+            @Override
+            public void onPendantJpegSaved(@NonNull String absolutePath) {
+                refreshMediaGrid();
             }
         });
 
         if (control.isReady()) {
-            statusView.setText(R.string.record_state_ready);
-            appendLog("session ready");
+            statusView.setText(R.string.record_av_debug_state_ready);
+            control.refreshAvStatus();
         } else {
             statusView.setText(R.string.record_av_debug_need_connect);
             maybeConnectFromIntent();
         }
+        updateStreamToggle();
         ensureStorageAccess();
-        refreshPcmList();
+        refreshMediaGrid();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        refreshPcmList();
+        refreshMediaGrid();
+        updateRecordingOverlay();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        stopRecordingPulse();
+        recordingTimerHandler.removeCallbacks(recordingTimerTick);
     }
 
     @Override
     protected void onDestroy() {
+        stopRecordingPulse();
+        recordingTimerHandler.removeCallbacks(recordingTimerTick);
+        if (pcmDialog != null) {
+            pcmDialog.dismiss();
+            pcmDialog = null;
+        }
         if (pcmPlayback != null) {
             pcmPlayback.stop();
         }
@@ -242,7 +258,7 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
             return;
         }
         if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            refreshPcmList();
+            refreshMediaGrid();
         } else {
             YoToast.show(this, getString(R.string.record_av_debug_storage_permission));
         }
@@ -259,7 +275,6 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
         }
         String name = intent.getStringExtra(EXTRA_NAME);
         statusView.setText(R.string.record_state_connecting);
-        appendLog("connect " + mac.trim());
         control.connect(mac.trim(), name == null ? "" : name);
     }
 
@@ -268,7 +283,6 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
             return true;
         }
         YoToast.show(this, getString(R.string.record_av_debug_need_connect));
-        appendLog("ignored: not ready");
         return false;
     }
 
@@ -298,75 +312,213 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
         return false;
     }
 
-    private void refreshPcmList() {
+    private void refreshMediaGrid() {
         String dir = control.pendantStorageDirectory();
         pcmDirView.setText(getString(R.string.record_av_debug_pcm_dir, dir));
-        pcmListView.removeAllViews();
-        List<PendantPcmFile> files = control.listPendantPcmFiles();
-        if (files.isEmpty()) {
-            TextView empty = new TextView(this);
-            empty.setText(R.string.record_av_debug_pcm_empty);
-            empty.setTextColor(ContextCompat.getColor(this, R.color.record_text_secondary));
-            empty.setTextSize(12f);
-            pcmListView.addView(empty);
-            return;
-        }
-        for (PendantPcmFile file : files) {
-            pcmListView.addView(buildPcmRow(file));
-        }
+        List<PendantMediaItem> items = control.listPendantMediaItems();
+        mediaAdapter.submit(items);
+        mediaEmptyView.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
     }
 
-    @NonNull
-    private View buildPcmRow(@NonNull PendantPcmFile file) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        int pad = (int) (6 * getResources().getDisplayMetrics().density);
-        row.setPadding(0, pad, 0, pad);
-
-        TextView info = new TextView(this);
-        info.setLayoutParams(new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        info.setTextColor(ContextCompat.getColor(this, R.color.record_text_primary));
-        info.setTextSize(12f);
-        info.setText(getString(R.string.record_av_debug_pcm_item,
-                file.fileName(), formatSize(file.sizeBytes())));
-
-        MaterialButton play = new MaterialButton(this, null,
-                com.google.android.material.R.attr.materialButtonOutlinedStyle);
-        boolean playing = file.absolutePath().equals(playingPath);
-        play.setText(playing
-                ? R.string.record_av_debug_pcm_stop_play
-                : R.string.record_av_debug_pcm_play);
-        play.setOnClickListener(v -> togglePlay(file));
-
-        row.addView(info);
-        row.addView(play);
-        return row;
+    private void confirmClearAll() {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.record_av_debug_clear_confirm_title)
+                .setMessage(R.string.record_av_debug_clear_confirm_msg)
+                .setPositiveButton(R.string.record_av_debug_clear_action,
+                        (dialog, which) -> clearAllFiles())
+                .setNegativeButton(R.string.record_audio_cancel, null)
+                .show();
     }
 
-    private void togglePlay(@NonNull PendantPcmFile file) {
-        String path = file.absolutePath();
-        if (path.equals(playingPath)) {
+    private void clearAllFiles() {
+        if (pcmDialog != null) {
+            pcmDialog.dismiss();
+            pcmDialog = null;
+        }
+        if (pcmPlayback != null) {
             pcmPlayback.stop();
-            playingPath = null;
-            refreshPcmList();
-            return;
         }
-        if (path.isEmpty() || file.sizeBytes() <= 0L) {
+        int deleted = control.clearPendantStorage();
+        refreshMediaGrid();
+        YoToast.show(this, getString(R.string.record_av_debug_clear_done, deleted));
+    }
+
+    private void onMediaClick(@NonNull PendantMediaItem item) {
+        if (item.isImage()) {
+            showImagePreview(item);
+        } else {
+            togglePlay(item);
+        }
+    }
+
+    private void showImagePreview(@NonNull PendantMediaItem item) {
+        ImageView view = new ImageView(this);
+        Bitmap bitmap = BitmapFactory.decodeFile(item.absolutePath());
+        if (bitmap != null) {
+            view.setImageBitmap(bitmap);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(item.fileName())
+                .setView(view)
+                .setPositiveButton(android.R.string.ok, null)
+                .show();
+    }
+
+    private void togglePlay(@NonNull PendantMediaItem item) {
+        if (item.absolutePath().isEmpty() || item.sizeBytes() <= 0L) {
             YoToast.show(this, getString(R.string.record_av_debug_pcm_empty));
             return;
         }
-        playingPath = path;
-        appendLog("play " + file.fileName());
-        YoToast.show(this, getString(R.string.record_av_debug_pcm_playing, file.fileName()));
-        refreshPcmList();
-        pcmPlayback.play(path, 16_000, 2, () -> runOnUiThread(() -> {
-            if (path.equals(playingPath)) {
-                playingPath = null;
-                refreshPcmList();
+        if (pcmDialog != null) {
+            pcmDialog.dismiss();
+            pcmDialog = null;
+        }
+        pcmDialog = PcmPlaybackDialog.show(this, item, pcmPlayback, () -> {
+            pcmDialog = null;
+            refreshMediaGrid();
+        });
+    }
+
+    /** 一个按钮按 AVStatus 状态切换：0/未知→启动流，2→停止流，1/3→过渡中禁用。 */
+    private void onStreamToggleClick() {
+        if (!ensureReady()) {
+            return;
+        }
+        if (avStatusState == 2) {
+            control.stopAvStream();
+            avStatusState = 3;
+            updateStreamToggle();
+            control.refreshAvStatus();
+            mediaGridView.postDelayed(this::refreshMediaGrid, 400);
+            return;
+        }
+        if (avStatusState == 1 || avStatusState == 3) {
+            return;
+        }
+        if (!ensureStorageAccess()) {
+            return;
+        }
+        control.startAvStream();
+        avStatusState = 1;
+        updateStreamToggle();
+        control.refreshAvStatus();
+    }
+
+    private void updateStreamToggle() {
+        if (streamToggleButton == null) {
+            return;
+        }
+        switch (avStatusState) {
+            case 1 -> {
+                streamToggleButton.setText(R.string.record_av_debug_stream_starting);
+                streamToggleButton.setEnabled(false);
             }
-        }));
+            case 2 -> {
+                streamToggleButton.setText(R.string.record_av_debug_stop);
+                streamToggleButton.setEnabled(true);
+            }
+            case 3 -> {
+                streamToggleButton.setText(R.string.record_av_debug_stream_stopping);
+                streamToggleButton.setEnabled(false);
+            }
+            default -> {
+                streamToggleButton.setText(R.string.record_av_debug_start);
+                streamToggleButton.setEnabled(true);
+            }
+        }
+        updateRecordingOverlay();
+    }
+
+    private void updateRecordingOverlay() {
+        if (recordingOverlay == null) {
+            return;
+        }
+        int state = avStatusState;
+        if (state != 1 && state != 2 && state != 3) {
+            recordingTimerHandler.removeCallbacks(recordingTimerTick);
+            stopRecordingPulse();
+            if (recordingOverlay.getVisibility() == View.VISIBLE) {
+                recordingOverlay.animate().alpha(0f).translationY(-dpPx(12)).setDuration(200)
+                        .withEndAction(() -> recordingOverlay.setVisibility(View.GONE)).start();
+            }
+            lastRecordingOverlayState = state;
+            return;
+        }
+        boolean entering = recordingOverlay.getVisibility() != View.VISIBLE
+                || lastRecordingOverlayState != state;
+        if (state == 1) {
+            recordingStateView.setText(R.string.record_av_debug_stream_starting);
+        } else if (state == 2) {
+            recordingStateView.setText(R.string.record_av_debug_recording);
+        } else {
+            recordingStateView.setText(R.string.record_av_debug_stream_stopping);
+        }
+        boolean recording = state == 2;
+        recordingDot.setVisibility(recording ? View.VISIBLE : View.INVISIBLE);
+        recordingTimerView.setVisibility(recording ? View.VISIBLE : View.INVISIBLE);
+        if (recording) {
+            if (lastRecordingOverlayState != 2) {
+                recordingBaseElapsedMs = SystemClock.elapsedRealtime()
+                        - Math.max(0, avStatusDurationSec) * 1000L;
+            }
+            startRecordingTimer();
+            startRecordingPulse();
+        } else {
+            recordingTimerHandler.removeCallbacks(recordingTimerTick);
+            stopRecordingPulse();
+        }
+        if (entering) {
+            recordingOverlay.setVisibility(View.VISIBLE);
+            recordingOverlay.setAlpha(0f);
+            recordingOverlay.setTranslationY(-dpPx(12));
+            recordingOverlay.setScaleX(0.9f);
+            recordingOverlay.setScaleY(0.9f);
+            recordingOverlay.animate().alpha(1f).translationY(0f)
+                    .scaleX(1f).scaleY(1f).setDuration(200).start();
+        }
+        lastRecordingOverlayState = state;
+    }
+
+    private void startRecordingPulse() {
+        if (recordingDotAnimator != null || recordingDot == null) {
+            return;
+        }
+        recordingDotAnimator = ObjectAnimator.ofFloat(recordingDot, View.ALPHA, 1f, 0.3f, 1f);
+        recordingDotAnimator.setDuration(800L);
+        recordingDotAnimator.setRepeatCount(ObjectAnimator.INFINITE);
+        recordingDotAnimator.setRepeatMode(ObjectAnimator.REVERSE);
+        recordingDotAnimator.start();
+    }
+
+    private void stopRecordingPulse() {
+        if (recordingDotAnimator != null) {
+            recordingDotAnimator.cancel();
+            recordingDotAnimator = null;
+        }
+        if (recordingDot != null) {
+            recordingDot.setAlpha(1f);
+        }
+    }
+
+    private void startRecordingTimer() {
+        recordingTimerHandler.removeCallbacks(recordingTimerTick);
+        updateRecordingTimer();
+    }
+
+    private void updateRecordingTimer() {
+        if (recordingTimerView == null || avStatusState != 2) {
+            return;
+        }
+        long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - recordingBaseElapsedMs);
+        int totalSec = (int) (elapsedMs / 1000L);
+        recordingTimerView.setText(String.format(Locale.US, "%02d:%02d",
+                totalSec / 60, totalSec % 60));
+        recordingTimerHandler.removeCallbacks(recordingTimerTick);
+        recordingTimerHandler.postDelayed(recordingTimerTick, 1000L);
+    }
+
+    private int dpPx(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
     private void showSetParamsDialog() {
@@ -400,19 +552,10 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
                         YoToast.show(this, getString(R.string.record_av_debug_invalid_params));
                         return;
                     }
-                    appendLog("TX setAvParams audio_rate=" + rate + " video_fps=" + fps);
                     control.setAvParams(rate, fps);
                 })
                 .setNegativeButton(R.string.record_rtsp_cancel, null)
                 .show();
-    }
-
-    private void appendLog(@NonNull String line) {
-        if (logBuffer.length() > 0) {
-            logBuffer.append('\n');
-        }
-        logBuffer.append(line);
-        logView.setText(logBuffer.toString());
     }
 
     @NonNull
@@ -432,7 +575,7 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
             case IDLE -> getString(R.string.record_status_idle);
             case CONNECTING -> getString(R.string.record_state_connecting);
             case CONNECTED -> getString(R.string.record_state_connected);
-            case READY -> getString(R.string.record_state_ready);
+            case READY -> getString(R.string.record_av_debug_state_ready);
             case DISCONNECTED -> getString(R.string.record_state_disconnected);
         };
     }

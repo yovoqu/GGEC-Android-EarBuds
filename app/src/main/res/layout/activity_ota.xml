@@ -55,11 +55,21 @@
                 android:text="@string/record_ota_type_app" />
         </LinearLayout>
 
+        <!-- 当前手机连接的热点 -->
+        <TextView
+            android:id="@+id/ota_connected_wifi"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/record_audio_connected_wifi_unknown"
+            android:textColor="@color/record_text_secondary"
+            android:textSize="12sp" />
+
         <!-- WiFi 配网 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
+            android:layout_marginTop="10dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
@@ -91,26 +101,16 @@
             android:paddingHorizontal="8dp"
             android:spinnerMode="dropdown" />
 
+        <!-- 选中的热点与手机当前 Wi-Fi 不一致时提示 -->
         <TextView
-            android:id="@+id/ota_selected"
+            android:id="@+id/ota_wifi_mismatch"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="@string/record_wifi_provision_selected_none"
-            android:textColor="@color/record_text_secondary"
-            android:textSize="13sp" />
-
-        <EditText
-            android:id="@+id/ota_ssid_input"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:hint="@string/record_wifi_provision_ssid_hint"
-            android:inputType="text"
-            android:maxLines="1"
-            android:textColor="@color/record_text_primary"
-            android:textColorHint="@color/record_text_secondary"
-            android:textSize="14sp" />
+            android:layout_marginTop="4dp"
+            android:text="@string/record_audio_wifi_mismatch"
+            android:textColor="#FFFF9F0A"
+            android:textSize="11sp"
+            android:visibility="gone" />
 
         <EditText
             android:id="@+id/ota_password"
@@ -118,7 +118,8 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:hint="@string/record_wifi_provision_password_hint"
-            android:inputType="textPassword"
+            android:imeOptions="actionDone"
+            android:inputType="textVisiblePassword"
             android:maxLines="1"
             android:textColor="@color/record_text_primary"
             android:textColorHint="@color/record_text_secondary"

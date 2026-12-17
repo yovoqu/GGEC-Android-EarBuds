@@ -39,7 +39,7 @@ public final class PendantMediaRecorder {
     /** HS CBR 常见单帧长度，挂件 240B 也可能是这些长度的拼接。 */
     private static final int[] OPUS_SLICE_CANDIDATES = {40, 80, 160};
     private static final long STOP_POLL_MS = 100L;
-    /** 混流 seq 缺帧明细最多保留条数，避免日志过长。 */
+    /** seq 缺帧明细最多保留条数，避免日志过长。 */
     private static final int MAX_MISSING_SEQ_SAMPLES = 64;
     /** 超过该缺口视为乱序/回绕异常，不记入缺帧列表。 */
     private static final int MAX_SEQ_GAP_TO_COUNT = 64;
@@ -47,6 +47,11 @@ public final class PendantMediaRecorder {
     /** Opus 累计字节统计，方便和设备侧 bytes=/packets= 对比。 */
     public interface OpusStatsListener {
         void onOpusStats(long opusBytes, int frames, int dropped, int seqMissing, boolean finished);
+    }
+
+    /** 一张图片落盘完成（用于 AV 调试页媒体网格实时刷新）。 */
+    public interface MediaSavedListener {
+        void onJpegSaved(@NonNull String absolutePath, long timestampMs, int bytes, boolean crcOk);
     }
 
     private final AudioCodecProviderPort codecs;
@@ -59,6 +64,8 @@ public final class PendantMediaRecorder {
         thread.setDaemon(true);
         return thread;
     });
+    /** JPEG 图片超时定时器：START/DATA 后 10s 无 DATA/END → 到 worker 线程判超时。 */
+    private final Runnable jpegTimeoutTask = () -> worker.execute(this::checkJpegTimeout);
 
     @Nullable
     private AudioDecoder decoder;
@@ -97,15 +104,27 @@ public final class PendantMediaRecorder {
     /** 会话内成功拼完并落盘的图片张数。 */
     private int jpegSavedImages;
     private int jpegDataLogCount;
-    /** 混流公共 seq 上一次收到的值；-1 表示尚未收到。 */
-    private int lastMediaSeq = -1;
-    /** 按混流 seq 推算的缺帧总数。 */
-    private int mediaSeqMissing;
-    /** 缺帧序号样本（u8），供最终汇总打印。 */
-    private final ArrayList<Integer> missingSeqSamples = new ArrayList<>();
-    private int mediaSeqReorder;
+    /** 音频 / 图片各自独立的 seq 缺帧统计（两者 seq 是独立计数器，不能混算）。 */
+    private final SeqStats audioSeq = new SeqStats();
+    private final SeqStats imageSeq = new SeqStats();
+
+    private static final class SeqStats {
+        int last = -1;
+        int missing;
+        int reorder;
+        final ArrayList<Integer> samples = new ArrayList<>();
+
+        void reset() {
+            last = -1;
+            missing = 0;
+            reorder = 0;
+            samples.clear();
+        }
+    }
     @Nullable
     private OpusStatsListener statsListener;
+    @Nullable
+    private MediaSavedListener mediaSavedListener;
 
     public PendantMediaRecorder(@NonNull AudioCodecProviderPort codecs) {
         this.codecs = codecs;
@@ -113,6 +132,10 @@ public final class PendantMediaRecorder {
 
     public void setOpusStatsListener(@Nullable OpusStatsListener listener) {
         this.statsListener = listener;
+    }
+
+    public void setMediaSavedListener(@Nullable MediaSavedListener listener) {
+        this.mediaSavedListener = listener;
     }
 
     public boolean isSessionActive() {
@@ -247,7 +270,7 @@ public final class PendantMediaRecorder {
             decoder = null;
             writer = null;
             // 会话仍保持 active，后续帧计入 beforeOpen/rx，直到 stop 打出总量。
-            RecordLog.i(TAG, "Opus 统计开始(仅收包) packetBytes=" + OPUS_PACKET_BYTES);
+            RecordLog.i(TAG, "Opus 统计开始(仅收包) packetBytes=由帧头len决定");
             return;
         }
         pcmFile = file;
@@ -256,7 +279,7 @@ public final class PendantMediaRecorder {
         jpeg.reset();
         imageIndex = 0;
         RecordLog.i(TAG, "PCM 文件 " + file.getAbsolutePath());
-        RecordLog.i(TAG, "Opus 统计开始 packetBytes=" + OPUS_PACKET_BYTES);
+        RecordLog.i(TAG, "Opus 统计开始 packetBytes=由帧头len决定");
     }
 
     private void ingest(@NonNull byte[] chunk) {
@@ -274,10 +297,10 @@ public final class PendantMediaRecorder {
             int audio = 0;
             int jpeg = 0;
             for (MediaFrame frame : parsed) {
-                noteMediaSeq(frame.seq);
+                noteMediaSeq(frame.seq, frame.type);
                 if (frame.type == MediaFrame.TYPE_OPUS) {
                     audio++;
-                    noteRxPacket();
+                    noteRxPacket(Math.max(0, frame.payload.length - OPUS_TS_BYTES));
                 } else if (frame.type == MediaFrame.TYPE_JPEG) {
                     jpeg++;
                     noteJpegFrame();
@@ -296,8 +319,8 @@ public final class PendantMediaRecorder {
             return;
         }
         for (MediaFrame frame : parsed) {
-            // seq 为 Opus/JPEG 混流公共帧序，在此统一做缺帧统计。
-            noteMediaSeq(frame.seq);
+            // seq 由音频/图片各自独立计数，这里按 type 分别做缺帧统计。
+            noteMediaSeq(frame.seq, frame.type);
             if (frame.type == MediaFrame.TYPE_OPUS) {
                 writeOpus(frame);
             } else if (frame.type == MediaFrame.TYPE_JPEG) {
@@ -308,6 +331,7 @@ public final class PendantMediaRecorder {
                 if (image != null) {
                     saveJpeg(image);
                 }
+                armJpegTimeout();
             } else {
                 RecordLog.w(TAG, "未知媒体类型 type=" + frame.type
                         + " seq=" + frame.seq + " payload=" + frame.payload.length);
@@ -316,50 +340,60 @@ public final class PendantMediaRecorder {
     }
 
     /**
-     * 按混流公共 seq（u8 回绕）统计缺帧。
-     * 缺口内的序号记入 {@link #missingSeqSamples}，关流时一次性打印。
+     * 按本类型独立 seq（u8 回绕）统计缺帧：音频、图片各用一条计数器，互不比较。
      */
-    private void noteMediaSeq(int seq) {
+    private void noteMediaSeq(int seq, int type) {
         if (!sessionActive) {
             return;
         }
+        SeqStats stats;
+        String label;
+        if (type == MediaFrame.TYPE_OPUS) {
+            stats = audioSeq;
+            label = "音频";
+        } else if (type == MediaFrame.TYPE_JPEG) {
+            stats = imageSeq;
+            label = "图片";
+        } else {
+            return;
+        }
         seq &= 0xFF;
-        if (lastMediaSeq < 0) {
-            lastMediaSeq = seq;
+        if (stats.last < 0) {
+            stats.last = seq;
             return;
         }
-        if (seq == lastMediaSeq) {
+        if (seq == stats.last) {
             return;
         }
-        int expect = (lastMediaSeq + 1) & 0xFF;
+        int expect = (stats.last + 1) & 0xFF;
         if (seq == expect) {
-            lastMediaSeq = seq;
+            stats.last = seq;
             return;
         }
         int miss = (seq - expect) & 0xFF;
         if (miss == 0 || miss > MAX_SEQ_GAP_TO_COUNT) {
-            mediaSeqReorder++;
-            RecordLog.w(TAG, "媒体 seq 异常/乱序 seq=" + seq
-                    + " last=" + lastMediaSeq
+            stats.reorder++;
+            RecordLog.w(TAG, label + " seq 异常/乱序 seq=" + seq
+                    + " last=" + stats.last
                     + " expect=" + expect
                     + " gap=" + miss
-                    + " reorder=" + mediaSeqReorder);
-            lastMediaSeq = seq;
+                    + " reorder=" + stats.reorder);
+            stats.last = seq;
             return;
         }
-        mediaSeqMissing += miss;
+        stats.missing += miss;
         for (int i = 0; i < miss; i++) {
             int lost = (expect + i) & 0xFF;
-            if (missingSeqSamples.size() < MAX_MISSING_SEQ_SAMPLES) {
-                missingSeqSamples.add(lost);
+            if (stats.samples.size() < MAX_MISSING_SEQ_SAMPLES) {
+                stats.samples.add(lost);
             }
         }
-        RecordLog.w(TAG, "媒体缺帧 expect=" + expect
+        RecordLog.w(TAG, label + " seq 缺帧 expect=" + expect
                 + " got=" + seq
                 + " miss=" + miss
-                + " missingTotal=" + mediaSeqMissing
+                + " missingTotal=" + stats.missing
                 + " lostSeq=[" + formatSeqRange(expect, miss) + "]");
-        lastMediaSeq = seq;
+        stats.last = seq;
     }
 
     @NonNull
@@ -371,12 +405,12 @@ public final class PendantMediaRecorder {
         return (start & 0xFF) + ".." + end;
     }
 
-    private void noteRxPacket() {
+    private void noteRxPacket(int opusBytes) {
         if (!sessionActive) {
             return;
         }
         rxPackets++;
-        rxBytes += OPUS_PACKET_BYTES;
+        rxBytes += Math.max(0, opusBytes);
         lastOpusRxElapsedMs = SystemClock.elapsedRealtime();
     }
 
@@ -388,15 +422,16 @@ public final class PendantMediaRecorder {
     }
 
     private void writeOpus(@NonNull MediaFrame frame) {
-        noteRxPacket();
         byte[] opus = extractOpus(frame.payload);
         if (opus == null) {
+            noteRxPacket(frame.payload.length);
             opusDropped++;
             RecordLog.w(TAG, "音频帧无法取出 240 字节 Opus payload=" + frame.payload.length
                     + " dropped=" + opusDropped
                     + " rxPackets=" + rxPackets);
             return;
         }
+        noteRxPacket(opus.length);
         opusFrames++;
         logFrameCheck(frame, opus.length);
         writeOpusFile(opus);
@@ -431,37 +466,31 @@ public final class PendantMediaRecorder {
     }
 
     /**
-     * 协议：payload = ts_ms(8) + Opus(240)，落盘/解码只用后 240 字节，不能带时间戳。
+     * 音频 payload（ts_ms(8) + Opus(opusLen)）→ Opus 字节。
+     *
+     * <p>Opus 长度以协议帧头 [6-7] 的 len 为准（可能不是固定的 240，例如 225），
+     * 它不含 8 字节 ts；整段协议 = 8 帧头 + 8 ts + opus。</p>
      */
     @Nullable
     private static byte[] extractOpus(@NonNull byte[] payload) {
-        if (payload.length >= OPUS_TS_BYTES + OPUS_PACKET_BYTES) {
-            return Arrays.copyOfRange(payload, OPUS_TS_BYTES,
-                    OPUS_TS_BYTES + OPUS_PACKET_BYTES);
+        if (payload.length <= OPUS_TS_BYTES) {
+            return null;
         }
-        // 兼容无时间戳的纯 Opus 测试数据。
-        if (payload.length == OPUS_PACKET_BYTES) {
-            return payload;
-        }
-        return null;
+        return Arrays.copyOfRange(payload, OPUS_TS_BYTES, payload.length);
     }
 
     private void logFrameCheck(@NonNull MediaFrame frame, int opusLen) {
-        boolean knownLayout = frame.payload.length == OPUS_TS_BYTES + OPUS_PACKET_BYTES;
-        boolean badOpus = opusLen != OPUS_PACKET_BYTES;
+        boolean badOpus = opusLen <= 0;
         boolean badId = frame.id != 0;
         boolean badFlags = frame.flags != MediaFrame.FLAG_DATA
                 && frame.flags != MediaFrame.FLAG_START
                 && frame.flags != MediaFrame.FLAG_END;
-        if (opusFrames > 3 && knownLayout && !badOpus && !badId && !badFlags) {
+        if (opusFrames > 3 && !badOpus && !badId && !badFlags) {
             return;
         }
         StringBuilder reason = new StringBuilder();
-        if (!knownLayout) {
-            reason.append(" payload应为240或248");
-        }
         if (badOpus) {
-            reason.append(" opus应为240");
+            reason.append(" opus长度非法");
         }
         if (badId) {
             reason.append(" id应为0");
@@ -581,8 +610,17 @@ public final class PendantMediaRecorder {
         return new File(parent, stem + extension);
     }
 
-    private void logJpegFrame(@NonNull MediaFrame frame) {
-        boolean important = frame.flags == MediaFrame.FLAG_START
+    /** 每收到一帧 JPEG（START/DATA）重新武装 10s 超时。 */
+    private void armJpegTimeout() {
+        stopHandler.removeCallbacks(jpegTimeoutTask);
+        stopHandler.postDelayed(jpegTimeoutTask, JpegAssembler.IMAGE_TIMEOUT_MS);
+    }
+
+    private void checkJpegTimeout() {
+        jpeg.checkTimeout();
+    }
+
+    private void logJpegFrame(@NonNull MediaFrame frame) {        boolean important = frame.flags == MediaFrame.FLAG_START
                 || frame.flags == MediaFrame.FLAG_END;
         if (frame.flags == MediaFrame.FLAG_START) {
             jpegDataLogCount = 0;
@@ -621,10 +659,16 @@ public final class PendantMediaRecorder {
                 + " crcOk=" + image.crcOk()
                 + " saved=" + jpegSavedImages
                 + " file=" + out.getAbsolutePath());
+        MediaSavedListener savedListener = mediaSavedListener;
+        if (savedListener != null) {
+            savedListener.onJpegSaved(out.getAbsolutePath(), image.timestampMs(),
+                    image.jpeg().length, image.crcOk());
+        }
     }
 
     private void closeLocked() {
         stopHandler.removeCallbacks(stopPollTask);
+        stopHandler.removeCallbacks(jpegTimeoutTask);
         gracefulStopping = false;
         AudioFileWriter sink = writer;
         AudioDecoder current = decoder;
@@ -674,10 +718,8 @@ public final class PendantMediaRecorder {
         jpegRxFrames = 0;
         jpegSavedImages = 0;
         jpegDataLogCount = 0;
-        lastMediaSeq = -1;
-        mediaSeqMissing = 0;
-        mediaSeqReorder = 0;
-        missingSeqSamples.clear();
+        audioSeq.reset();
+        imageSeq.reset();
     }
 
     private void emitOpusStats(boolean finished) {
@@ -687,7 +729,7 @@ public final class PendantMediaRecorder {
         int written = opusFrames;
         int dropped = opusDropped;
         int beforeOpen = opusBeforeOpen;
-        int missing = mediaSeqMissing;
+        int missing = audioSeq.missing;
         String stage = finished ? "结束" : "进行中";
         RecordLog.i(TAG, "Opus 统计 " + stage
                 + " packets=" + packets
@@ -695,10 +737,10 @@ public final class PendantMediaRecorder {
                 + " frames=" + packets
                 + " written=" + written
                 + " writtenBytes=" + opusBytes
-                + " packetBytes=" + OPUS_PACKET_BYTES
+                + " packetBytes=由帧头len决定"
                 + " dropped=" + dropped
                 + " beforeOpen=" + beforeOpen
-                + " mediaSeqMissing=" + missing
+                + " audioSeqMissing=" + missing
                 + " decodeOk=" + decodeOk
                 + " decodeFail=" + decodeFail);
         OpusStatsListener listener = statsListener;
@@ -707,7 +749,7 @@ public final class PendantMediaRecorder {
         }
     }
 
-    /** 关流最终汇总：音频帧 / 图片帧 / 落盘图片张数 / 混流缺帧。 */
+    /** 关流最终汇总：音频帧 / 图片帧 / 落盘图片张数 / 分类型 seq 缺帧。 */
     private void emitSessionMediaSummary() {
         RecordLog.i(TAG, "媒体统计 结束"
                 + " audioFrames=" + rxPackets
@@ -715,27 +757,30 @@ public final class PendantMediaRecorder {
                 + " jpegImages=" + jpegSavedImages
                 + " opusWritten=" + opusFrames
                 + " opusBytes=" + rxBytes
-                + " mediaSeqMissing=" + mediaSeqMissing
-                + " mediaSeqReorder=" + mediaSeqReorder
-                + " missingSeq=" + formatMissingSeqSamples()
+                + " audioSeqMissing=" + audioSeq.missing
+                + " audioSeqReorder=" + audioSeq.reorder
+                + " audioSeqMissingSamples=" + formatMissingSeqSamples(audioSeq)
+                + " jpegSeqMissing=" + imageSeq.missing
+                + " jpegSeqReorder=" + imageSeq.reorder
+                + " jpegSeqMissingSamples=" + formatMissingSeqSamples(imageSeq)
                 + " | " + jpeg.summary());
     }
 
     @NonNull
-    private String formatMissingSeqSamples() {
-        if (missingSeqSamples.isEmpty()) {
+    private String formatMissingSeqSamples(@NonNull SeqStats stats) {
+        if (stats.samples.isEmpty()) {
             return "[]";
         }
-        StringBuilder sb = new StringBuilder(missingSeqSamples.size() * 4 + 8);
+        StringBuilder sb = new StringBuilder(stats.samples.size() * 4 + 8);
         sb.append('[');
-        for (int i = 0; i < missingSeqSamples.size(); i++) {
+        for (int i = 0; i < stats.samples.size(); i++) {
             if (i > 0) {
                 sb.append(',');
             }
-            sb.append(missingSeqSamples.get(i));
+            sb.append(stats.samples.get(i));
         }
-        if (mediaSeqMissing > missingSeqSamples.size()) {
-            sb.append(",...(+").append(mediaSeqMissing - missingSeqSamples.size()).append(')');
+        if (stats.missing > stats.samples.size()) {
+            sb.append(",...(+").append(stats.missing - stats.samples.size()).append(')');
         }
         sb.append(']');
         return sb.toString();

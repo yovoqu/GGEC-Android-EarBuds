@@ -1,5 +1,6 @@
 package com.ggec.iot.domain.record.port;
 
+import com.ggec.iot.domain.record.model.PendantMediaItem;
 import com.ggec.iot.domain.record.model.PendantPcmFile;
 import com.ggec.iot.domain.record.model.RecordVideoCodec;
 
@@ -108,6 +109,16 @@ public interface RecordControlPort {
     default void deleteRecordFile(String filename) {
     }
 
+    /** 最近一次 WIFI CmdStatus 上报的设备 ip；未知返回 null。 */
+    @androidx.annotation.Nullable
+    default String wifiStatusIp() {
+        return null;
+    }
+
+    /** 调试：连接后手动请求 MTU（ATT Exchange MTU）。 */
+    default void requestMtu(int mtu) {
+    }
+
     /** 开始 OTA（OTA CmdStart）。 */
     default void otaStart() {
     }
@@ -154,6 +165,16 @@ public interface RecordControlPort {
     /** 落盘目录下 PCM 列表（新→旧）。 */
     default List<PendantPcmFile> listPendantPcmFiles() {
         return List.of();
+    }
+
+    /** AV 调试媒体（图片+音频）列表（新→旧）。 */
+    default List<PendantMediaItem> listPendantMediaItems() {
+        return List.of();
+    }
+
+    /** 清空挂件落盘目录下所有文件，返回删除数量。 */
+    default int clearPendantStorage() {
+        return 0;
     }
 
     void setObserver(RecordObserver observer);

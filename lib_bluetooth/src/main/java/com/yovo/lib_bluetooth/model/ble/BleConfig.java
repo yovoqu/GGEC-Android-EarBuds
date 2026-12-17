@@ -71,7 +71,7 @@ public final class BleConfig {
     }
 
     public static final class Builder {
-        private int defaultMtu = 517;
+        private int defaultMtu = 512;
         private long defaultOperationTimeoutMillis = 10_000L;
         private int gattOperationQueueCapacity = 128;
         private boolean callbackOnMainThread = true;
@@ -83,9 +83,9 @@ public final class BleConfig {
 
         @NonNull
         public Builder defaultMtu(int defaultMtu) {
-            if (defaultMtu < 23 || defaultMtu > 517) {
+            if (defaultMtu < 23 || defaultMtu > 512) {
                 throw new IllegalArgumentException(
-                        "defaultMtu must be within [23, 517], but was " + defaultMtu);
+                        "defaultMtu must be within [23, 512], but was " + defaultMtu);
             }
             this.defaultMtu = defaultMtu;
             return this;

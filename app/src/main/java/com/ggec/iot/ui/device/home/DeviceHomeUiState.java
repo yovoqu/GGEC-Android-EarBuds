@@ -138,11 +138,16 @@ public record DeviceHomeUiState(@NonNull String title,
         }
     }
 
-    /** 一个大标题版块：标题 + 卡片序列。 */
+    /** 一个大标题版块：标题 + 卡片序列。{@code titleRes == 0} 表示不显示标题小字。 */
     public record Section(@StringRes int titleRes, @NonNull List<Card> cards) {
 
         public Section {
             cards = cards == null ? List.of() : List.copyOf(cards);
+        }
+
+        /** 是否显示版块标题小字。 */
+        public boolean hasTitle() {
+            return titleRes != 0;
         }
     }
 

@@ -20,6 +20,7 @@ import com.yovo.biz_ggec_record.api.YoRecordClient;
 import com.yovo.biz_ggec_record.internal.audio.AudioStreamDecoder;
 import com.yovo.biz_ggec_record.internal.download.HttpUrlConnectionFetcher;
 import com.yovo.biz_ggec_record.internal.download.MediaDownloadManager;
+import com.yovo.biz_ggec_record.internal.download.OggOpusToPcmConverter;
 import com.yovo.biz_ggec_record.internal.media.MediaFrame;
 import com.yovo.biz_ggec_record.internal.media.PendantMediaProtocol;
 import com.yovo.biz_ggec_record.internal.media.PendantMediaRecorder;
@@ -89,6 +90,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private static final long AV_STOP_MIN_MS = 2_500L;
     /** 停流后最长等待。 */
     private static final long AV_STOP_DRAIN_MAX_MS = 8_000L;
+    /** READY 之后自动协商一次的 MTU（避开连接初始化阶段，那时协商会被拒回 23）。 */
+    private static final int READY_AUTO_MTU = 512;
 
     private final Context appContext;
     private final YoBleRecordLink link;
@@ -120,6 +123,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
     }
 
     private final BfMediaDemuxer sharedNotifyDemuxer = new BfMediaDemuxer();
+    /** BES 服务的 04000400 音视频流专用 demuxer（与 02000200 控制流互不串流）。 */
+    private final BfMediaDemuxer protocolMediaDemuxer = new BfMediaDemuxer();
     private final Object protocolLock = new Object();
     private final ArrayDeque<QueuedProtocol> protocolQueue = new ArrayDeque<>();
     private boolean protocolInFlight;
@@ -144,6 +149,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private static final int MEDIA_DOWNLOAD_PORT = 8080;
     private final MediaDownloadManager mediaDownloadManager =
             new MediaDownloadManager(new HttpUrlConnectionFetcher(), msg -> RecordLog.i(TAG, msg));
+    /** 下载完成的 .opus → .pcm（与音视频页同一套 Opus 解码）。 */
+    private final OggOpusToPcmConverter opusToPcm;
     private final Object downloadLock = new Object();
     @Nullable
     private volatile RecordMediaDownloadObserver mediaDownloadObserver;
@@ -228,11 +235,18 @@ public final class YoRecordClientImpl implements YoRecordClient {
         Context app = context.getApplicationContext();
         this.appContext = app != null ? app : context;
         this.link = Objects.requireNonNull(link, "link");
+        this.opusToPcm = new OggOpusToPcmConverter(Objects.requireNonNull(codecs, "codecs"));
         this.pendantMedia = new PendantMediaRecorder(Objects.requireNonNull(codecs, "codecs"));
         this.pendantMedia.setOpusStatsListener((opusBytes, frames, dropped, seqMissing, finished) ->
                 mainHandler.post(() -> {
                     for (RecordSessionObserver session : sessionObservers) {
                         session.onPendantOpusStats(opusBytes, frames, dropped, seqMissing, finished);
+                    }
+                }));
+        this.pendantMedia.setMediaSavedListener((absolutePath, timestampMs, bytes, crcOk) ->
+                mainHandler.post(() -> {
+                    for (RecordSessionObserver session : sessionObservers) {
+                        session.onPendantJpegSaved(absolutePath);
                     }
                 }));
         this.rtspPreview = new RtspPreview(this.appContext);
@@ -314,9 +328,13 @@ public final class YoRecordClientImpl implements YoRecordClient {
                     // 避免上层收到 READY 后立即调用 fetchDeviceInfo 时被 resetProtocolSession 误清。
                     startProtocolHandshake();
                     setState(RecordConnectionState.READY);
+                    // READY 之后（订阅/初始化都已完成）自动协商一次 MTU；连接初始化阶段已 requestMtu(null) 关闭。
+                    link.requestMtu(READY_AUTO_MTU);
                     return;
                 }
                 setState(RecordConnectionState.READY);
+                // READY 之后（订阅/初始化都已完成）自动协商一次 MTU；连接初始化阶段已 requestMtu(null) 关闭。
+                link.requestMtu(READY_AUTO_MTU);
                 startPipelinesLocked();
                 lastVideoBytes = link.videoRxBytes();
                 lastAudioBytes = link.audioRxBytes();
@@ -386,6 +404,11 @@ public final class YoRecordClientImpl implements YoRecordClient {
             @Override
             public void onProtocolBytes(@NonNull byte[] payload) {
                 handleProtocolBytes(payload);
+            }
+
+            @Override
+            public void onProtocolMediaBytes(@NonNull byte[] payload) {
+                handleProtocolMediaBytes(payload);
             }
         });
     }
@@ -825,6 +848,15 @@ public final class YoRecordClientImpl implements YoRecordClient {
     }
 
     @Override
+    public void requestMtu(int mtu) {
+        if (!isReady()) {
+            return;
+        }
+        RecordLog.i(TAG, "requestMtu: " + mtu);
+        link.requestMtu(mtu);
+    }
+
+    @Override
     public void otaStart() {
         otaStart(0);
     }
@@ -972,6 +1004,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
 
             @Override
             public void onFileSuccess(int index, int total, String fileName, File file, long bytes) {
+                // 每成功一个就转成同名 .pcm（与音视频页同一套 Opus 解码）。
+                convertDownloadedOpus(file);
                 postDownload(o -> o.onFileSuccess(index, total, fileName, file, bytes));
                 deleteDeviceFileAfterDownload(fileName);
             }
@@ -993,6 +1027,21 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 autoStopWifiAfterDownload();
             }
         });
+    }
+
+    /** 下载成功的 .opus 立即转成同目录同名 .pcm；失败只记日志，不影响下载结果。 */
+    private void convertDownloadedOpus(@Nullable File file) {
+        if (file == null || !OggOpusToPcmConverter.isOpusName(file.getName())) {
+            return;
+        }
+        try {
+            File pcm = opusToPcm.convert(file);
+            if (pcm == null) {
+                RecordLog.w(TAG, "Opus 转 PCM 失败（保留原文件） " + file.getName());
+            }
+        } catch (RuntimeException e) {
+            RecordLog.w(TAG, "Opus 转 PCM 异常 " + file.getName() + " : " + e.getMessage());
+        }
     }
 
     /** 下载流程结束（成功或失败）后自动下发 CmdHttpStop：关闭 http server 并断开 WiFi。 */
@@ -1195,6 +1244,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private void startPendantCapture() {
         synchronized (protocolLock) {
             sharedNotifyDemuxer.reset();
+            protocolMediaDemuxer.reset();
             mediaFrameLogCount = 0;
         }
         File out = PendantRecordStorage.newPcmFile(appContext, deviceCode);
@@ -1234,6 +1284,17 @@ public final class YoRecordClientImpl implements YoRecordClient {
     @Override
     public List<File> listPendantPcmFiles() {
         return PendantRecordStorage.listPcmFiles(appContext);
+    }
+
+    @NonNull
+    @Override
+    public List<File> listPendantMediaFiles() {
+        return PendantRecordStorage.listMediaFiles(appContext);
+    }
+
+    @Override
+    public int clearPendantStorage() {
+        return PendantRecordStorage.deleteAll(appContext);
     }
 
     private void stopPipelines() {
@@ -1392,6 +1453,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
             protocolInFlight = false;
             protocolInFlightItem = null;
             sharedNotifyDemuxer.reset();
+            protocolMediaDemuxer.reset();
             mediaFrameLogCount = 0;
         }
         deviceInfo = RecordDeviceInfo.empty();
@@ -1504,30 +1566,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
         synchronized (protocolLock) {
             slice = sharedNotifyDemuxer.feed(payload);
         }
-        if (!slice.mediaFrames.isEmpty()) {
-            mediaFrameLogCount += slice.mediaFrames.size();
-            if (mediaFrameLogCount <= 3 || (mediaFrameLogCount % 100) < slice.mediaFrames.size()) {
-                int opus = 0;
-                int jpeg = 0;
-                for (MediaFrame frame : slice.mediaFrames) {
-                    if (frame.type == MediaFrame.TYPE_OPUS) {
-                        opus++;
-                    } else if (frame.type == MediaFrame.TYPE_JPEG) {
-                        jpeg++;
-                    }
-                }
-                MediaFrame first = slice.mediaFrames.get(0);
-                RecordLog.i(TAG, "RX MEDIA frames=" + slice.mediaFrames.size()
-                        + " total=" + mediaFrameLogCount
-                        + " opus=" + opus
-                        + " jpeg=" + jpeg
-                        + " firstType=" + mediaTypeName(first.type)
-                        + " firstFlags=" + PendantMediaProtocol.flagsName(first.flags)
-                        + " firstSeq=" + first.seq
-                        + " firstLen=" + first.payload.length);
-            }
-            pendantMedia.feedFrames(slice.mediaFrames);
-        }
+        consumeMediaFrames(slice.mediaFrames);
         for (byte[] raw : slice.bfFrames) {
             BfDecoded decoded = BfCodec.decode(raw);
             if (!decoded.headOk || !decoded.csOk || !decoded.complete) {
@@ -1563,6 +1602,47 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 drainProtocolQueue();
             }
         }
+    }
+
+    /** BES 04000400 专属音视频流通道：独立 demux 后只消费媒体帧。 */
+    private void handleProtocolMediaBytes(@NonNull byte[] payload) {
+        BfMediaDemuxer.Slice slice;
+        synchronized (protocolLock) {
+            slice = protocolMediaDemuxer.feed(payload);
+        }
+        consumeMediaFrames(slice.mediaFrames);
+        if (!slice.bfFrames.isEmpty()) {
+            RecordLog.w(TAG, "RX PROTOCOL MEDIA 含非媒体 BF 帧=" + slice.bfFrames.size());
+        }
+    }
+
+    /** 媒体帧统一消费：统计日志 + 交给 pendantMedia 解码落盘。 */
+    private void consumeMediaFrames(@NonNull List<MediaFrame> mediaFrames) {
+        if (mediaFrames.isEmpty()) {
+            return;
+        }
+        mediaFrameLogCount += mediaFrames.size();
+        if (mediaFrameLogCount <= 3 || (mediaFrameLogCount % 100) < mediaFrames.size()) {
+            int opus = 0;
+            int jpeg = 0;
+            for (MediaFrame frame : mediaFrames) {
+                if (frame.type == MediaFrame.TYPE_OPUS) {
+                    opus++;
+                } else if (frame.type == MediaFrame.TYPE_JPEG) {
+                    jpeg++;
+                }
+            }
+            MediaFrame first = mediaFrames.get(0);
+            RecordLog.i(TAG, "RX MEDIA frames=" + mediaFrames.size()
+                    + " total=" + mediaFrameLogCount
+                    + " opus=" + opus
+                    + " jpeg=" + jpeg
+                    + " firstType=" + mediaTypeName(first.type)
+                    + " firstFlags=" + PendantMediaProtocol.flagsName(first.flags)
+                    + " firstSeq=" + first.seq
+                    + " firstLen=" + first.payload.length);
+        }
+        pendantMedia.feedFrames(mediaFrames);
     }
 
     /**

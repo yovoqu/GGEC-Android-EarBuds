@@ -13,6 +13,7 @@ import androidx.annotation.Nullable;
 import com.yovo.lib_bluetooth.internal.ble.connection.YoBleConnectionPlatform;
 import com.yovo.lib_bluetooth.internal.ble.platform.YoBleAndroidPhyMapper;
 import com.yovo.lib_bluetooth.internal.platform.AndroidPlatform;
+import com.yovo.lib_bluetooth.provider.lib_common.log.YoBtLogger;
 
 /**
  * Android {@link BluetoothGattCallback} → {@link YoBleConnectionPlatform.PlatformListener} 的适配：
@@ -24,6 +25,8 @@ import com.yovo.lib_bluetooth.internal.platform.AndroidPlatform;
  */
 @SuppressLint("MissingPermission")
 public final class YoBleAndroidGattCallback extends BluetoothGattCallback {
+
+    private static final String TAG = "YoBleGattCallback";
 
     private final YoBleConnectionPlatform.PlatformListener listener;
 
@@ -155,6 +158,7 @@ public final class YoBleAndroidGattCallback extends BluetoothGattCallback {
 
     @Override
     public void onMtuChanged(BluetoothGatt gatt, int mtu, int status) {
+        YoBtLogger.i(TAG, "onMtuChanged: mtu=" + mtu + " status=" + status);
         listener.onMtuChanged(mtu, status);
     }
 

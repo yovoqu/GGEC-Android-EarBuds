@@ -25,6 +25,7 @@ import com.ggec.iot.domain.record.model.RecordConnectionState;
 import com.ggec.iot.domain.record.model.RecordWifiStatus;
 import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordObserver;
+import com.ggec.iot.platform.device.RecordWifiPasswordStore;
 import com.ggec.iot.ui.common.WifiSsidScanner;
 import com.ggec.iot.wiring.AppContainer;
 import com.google.android.material.button.MaterialButton;
@@ -54,12 +55,13 @@ public final class OtaActivity extends AppCompatActivity {
     private RecordControlPort control;
 
     private TextView linkStatusView;
-    private TextView selectedView;
+    private TextView connectedWifiView;
+    private TextView wifiMismatchView;
     private TextView deviceStatusView;
     private TextView otaStatusView;
-    private EditText ssidInput;
     private EditText passwordInput;
     private Spinner ssidSpinner;
+    private RecordWifiPasswordStore wifiPasswordStore;
 
     private MaterialButton typeSystemBtn;
     private MaterialButton typeAppBtn;
@@ -118,16 +120,17 @@ public final class OtaActivity extends AppCompatActivity {
         });
 
         linkStatusView = findViewById(R.id.ota_link_status);
-        selectedView = findViewById(R.id.ota_selected);
+        connectedWifiView = findViewById(R.id.ota_connected_wifi);
+        wifiMismatchView = findViewById(R.id.ota_wifi_mismatch);
         deviceStatusView = findViewById(R.id.ota_device_status);
         otaStatusView = findViewById(R.id.ota_status);
-        ssidInput = findViewById(R.id.ota_ssid_input);
         passwordInput = findViewById(R.id.ota_password);
         ssidSpinner = findViewById(R.id.ota_ssid_spinner);
         typeSystemBtn = findViewById(R.id.ota_type_system);
         typeAppBtn = findViewById(R.id.ota_type_app);
         systemActions = findViewById(R.id.ota_system_actions);
         appActions = findViewById(R.id.ota_app_actions);
+        wifiPasswordStore = new RecordWifiPasswordStore(getApplicationContext());
 
         ssidItems.add(getString(R.string.record_wifi_provision_spinner_placeholder));
         ssidAdapter = new ArrayAdapter<>(this,
@@ -139,7 +142,7 @@ public final class OtaActivity extends AppCompatActivity {
                 if (spinnerUpdating || position <= 0 || position >= ssidItems.size()) {
                     if (!spinnerUpdating && position == 0) {
                         selectedSsid = null;
-                        selectedView.setText(R.string.record_wifi_provision_selected_none);
+                        updateWifiMismatch();
                     }
                     return;
                 }
@@ -197,7 +200,7 @@ public final class OtaActivity extends AppCompatActivity {
         setType(TYPE_SYSTEM);
 
         if (control.isReady()) {
-            linkStatusView.setText(R.string.record_state_ready);
+            linkStatusView.setText(R.string.record_link_ready);
             control.refreshWifiStatus();
         } else {
             linkStatusView.setText(R.string.record_wifi_provision_need_connect);
@@ -235,8 +238,12 @@ public final class OtaActivity extends AppCompatActivity {
         }
         pendingSystemOta = true;
         otaStatusView.setText(R.string.record_ota_status_provisioning);
-        control.wifiStaStart(ssid, passwordInput.getText() == null
-                ? "" : passwordInput.getText().toString());
+        String password = passwordInput.getText() == null
+                ? "" : passwordInput.getText().toString();
+        // 记住密码：下次选同一 SSID 自动回填。
+        wifiPasswordStore.save(ssid, password);
+        hideIme();
+        control.wifiStaStart(ssid, password);
         control.refreshWifiStatus();
         YoToast.show(this, getString(R.string.record_wifi_provision_sent));
     }
@@ -273,8 +280,12 @@ public final class OtaActivity extends AppCompatActivity {
             YoToast.show(this, getString(R.string.record_wifi_provision_ssid_required));
             return;
         }
-        control.wifiHttpStart(ssid, passwordInput.getText() == null
-                ? "" : passwordInput.getText().toString());
+        String password = passwordInput.getText() == null
+                ? "" : passwordInput.getText().toString();
+        // 记住密码：下次选同一 SSID 自动回填。
+        wifiPasswordStore.save(ssid, password);
+        hideIme();
+        control.wifiHttpStart(ssid, password);
         control.refreshWifiStatus();
         YoToast.show(this, getString(R.string.record_wifi_provision_sent));
     }
@@ -321,6 +332,7 @@ public final class OtaActivity extends AppCompatActivity {
         if (ssidScanner != null) {
             ssidScanner.start();
         }
+        refreshConnectedWifi();
     }
 
     @Override
@@ -329,6 +341,8 @@ public final class OtaActivity extends AppCompatActivity {
         if (ssidScanner != null) {
             ssidScanner.refreshCache();
         }
+        refreshConnectedWifi();
+        updateWifiMismatch();
     }
 
     @Override
@@ -360,6 +374,7 @@ public final class OtaActivity extends AppCompatActivity {
         @Override
         public void onSsids(List<String> ssids, String connectedSsid) {
             applySsids(ssids, connectedSsid);
+            updateConnectedWifi(connectedSsid);
         }
 
         @Override
@@ -382,20 +397,20 @@ public final class OtaActivity extends AppCompatActivity {
                 selectIndex = found;
             }
         } else if (!TextUtils.isEmpty(connected)) {
+            // 首次进入默认选中手机当前连接的热点。
             int found = ssidItems.indexOf(connected);
             if (found > 0) {
                 selectIndex = found;
                 selectedSsid = connected;
-                ssidInput.setText(connected);
-                selectedView.setText(getString(R.string.record_wifi_provision_selected, connected));
+                fillSavedPassword(connected);
             }
         }
         if (selectIndex == 0) {
             selectedSsid = null;
-            selectedView.setText(R.string.record_wifi_provision_selected_none);
         }
         ssidSpinner.setSelection(selectIndex);
         spinnerUpdating = false;
+        updateWifiMismatch();
     }
 
     private void maybeConnectFromIntent() {
@@ -420,24 +435,71 @@ public final class OtaActivity extends AppCompatActivity {
         return false;
     }
 
+    /** 只取下拉选择的热点（不再支持手输 SSID）。 */
     @NonNull
     private String resolveSsid() {
-        CharSequence typed = ssidInput.getText();
-        if (typed != null && !TextUtils.isEmpty(typed.toString().trim())) {
-            return typed.toString().trim();
-        }
-        return selectedSsid == null ? "" : selectedSsid;
+        return selectedSsid == null ? "" : selectedSsid.trim();
     }
 
     private void selectSsid(@NonNull String ssid) {
         selectedSsid = ssid;
-        ssidInput.setText(ssid);
-        selectedView.setText(getString(R.string.record_wifi_provision_selected, ssid));
+        fillSavedPassword(ssid);
+        updateWifiMismatch();
         int index = ssidItems.indexOf(ssid);
         if (index > 0 && ssidSpinner.getSelectedItemPosition() != index) {
             spinnerUpdating = true;
             ssidSpinner.setSelection(index);
             spinnerUpdating = false;
+        }
+    }
+
+    /** 同一 SSID 有保存过密码就自动回填。 */
+    private void fillSavedPassword(@NonNull String ssid) {
+        String saved = wifiPasswordStore.passwordFor(ssid);
+        if (saved != null && !saved.isEmpty()) {
+            passwordInput.setText(saved);
+        }
+    }
+
+    /** 显示手机当前连接的 Wi-Fi 热点。 */
+    private void updateConnectedWifi(@Nullable String connectedSsid) {
+        if (connectedWifiView == null) {
+            return;
+        }
+        if (connectedSsid == null || connectedSsid.isEmpty()) {
+            connectedWifiView.setText(R.string.record_audio_connected_wifi_unknown);
+        } else {
+            connectedWifiView.setText(getString(R.string.record_audio_connected_wifi, connectedSsid));
+        }
+    }
+
+    private void refreshConnectedWifi() {
+        updateConnectedWifi(ssidScanner == null ? null : ssidScanner.connectedSsid());
+    }
+
+    /** 选中的热点与手机当前 Wi-Fi 不一致时提示「不在同一网络」。 */
+    private void updateWifiMismatch() {
+        if (wifiMismatchView == null) {
+            return;
+        }
+        String connected = ssidScanner == null ? null : ssidScanner.connectedSsid();
+        boolean mismatch = !TextUtils.isEmpty(selectedSsid)
+                && !TextUtils.isEmpty(connected)
+                && !selectedSsid.equals(connected);
+        wifiMismatchView.setVisibility(mismatch ? View.VISIBLE : View.GONE);
+    }
+
+    /** 收起已弹出的输入法。 */
+    private void hideIme() {
+        View focused = getCurrentFocus();
+        if (focused != null) {
+            focused.clearFocus();
+        }
+        android.view.inputmethod.InputMethodManager ime =
+                (android.view.inputmethod.InputMethodManager)
+                        getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (ime != null) {
+            ime.hideSoftInputFromWindow(passwordInput.getWindowToken(), 0);
         }
     }
 
@@ -463,7 +525,7 @@ public final class OtaActivity extends AppCompatActivity {
             case IDLE -> R.string.record_status_idle;
             case CONNECTING -> R.string.record_state_connecting;
             case CONNECTED -> R.string.record_state_connected;
-            case READY -> R.string.record_state_ready;
+            case READY -> R.string.record_link_ready;
             case DISCONNECTED -> R.string.record_state_disconnected;
         };
     }

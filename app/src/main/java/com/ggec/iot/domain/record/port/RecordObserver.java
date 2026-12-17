@@ -77,6 +77,10 @@ public interface RecordObserver {
                                     boolean finished) {
     }
 
+    /** 挂件 JPEG 图片已落盘（AV 调试媒体网格实时刷新）。 */
+    default void onPendantJpegSaved(String absolutePath) {
+    }
+
     // ---- 录音下载（.media_manifest.json → audios）事件 ----
 
     default void onDownloadStarted() {

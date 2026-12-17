@@ -126,7 +126,7 @@ public final class BleConnectionConfig {
         private long bondedDiscoveryDelayMillis = 600L;
         private boolean autoDiscoverServices = true;
         @Nullable
-        private Integer requestMtu = 517;
+        private Integer requestMtu = 512;
         @Nullable
         private BlePhyConfig preferredPhy;
         @Nullable
@@ -191,7 +191,7 @@ public final class BleConnectionConfig {
 
         @NonNull
         public Builder requestMtu(@Nullable Integer requestMtu) {
-            this.requestMtu = requestMtu == null ? null : Math.max(23, Math.min(517, requestMtu));
+            this.requestMtu = requestMtu == null ? null : Math.max(23, Math.min(512, requestMtu));
             return this;
         }
 

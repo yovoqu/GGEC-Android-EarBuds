@@ -12,7 +12,15 @@ public class RecordNearbyScannerTest {
         assertTrue(RecordNearbyScanner.matchesAdvertisingName("bes_ble"));
         assertTrue(RecordNearbyScanner.matchesAdvertisingName("BES_BLE"));
         assertTrue(RecordNearbyScanner.matchesAdvertisingName("bes_ble_01"));
-        assertTrue(RecordNearbyScanner.matchesAdvertisingName("GGEC_bes_ble"));
+        assertTrue(RecordNearbyScanner.matchesAdvertisingName("AI_PENDANT"));
+        assertTrue(RecordNearbyScanner.matchesAdvertisingName("ai_pendant_01"));
+        assertTrue(RecordNearbyScanner.matchesAdvertisingName("Ai_Pendant_Abc"));
+    }
+
+    @Test
+    public void matchesAdvertisingName_requiresPrefix() {
+        assertFalse(RecordNearbyScanner.matchesAdvertisingName("GGEC_bes_ble"));
+        assertFalse(RecordNearbyScanner.matchesAdvertisingName("xxAI_PENDANT"));
     }
 
     @Test
