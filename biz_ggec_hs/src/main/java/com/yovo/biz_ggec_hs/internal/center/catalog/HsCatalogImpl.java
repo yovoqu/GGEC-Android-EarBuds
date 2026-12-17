@@ -318,7 +318,7 @@ public final class HsCatalogImpl {
         return switch (capability) {
             case CONNECTION -> of(capability, "连接状态", HsDevice.Group.ABOUT,
                     HsDevice.Form.GATE, List.of());
-            case DUAL_CONNECTION -> of(capability, "双设备连接", HsDevice.Group.DUAL_CONNECTION,
+            case DUAL_CONNECTION -> of(capability, "双设备连接", HsDevice.Group.FUNCTION,
                     HsDevice.Form.TOGGLE, List.of());
             case DUAL_CONNECTION_DEVICES -> of(capability, "已配对设备",
                     HsDevice.Group.DUAL_CONNECTION, HsDevice.Form.LIST, List.of());
