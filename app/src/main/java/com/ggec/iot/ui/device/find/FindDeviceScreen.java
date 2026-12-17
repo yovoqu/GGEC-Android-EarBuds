@@ -56,6 +56,7 @@ public final class FindDeviceScreen {
     private View heroGlow;
     @Nullable
     private ObjectAnimator glowPulse;
+    private boolean glowActive;
 
     public FindDeviceScreen(@NonNull AppCompatActivity activity, @NonNull Listener listener) {
         this.activity = activity;
@@ -80,6 +81,8 @@ public final class FindDeviceScreen {
         ScrollEdgeController.attach(scroll, headerBlock, headerHairline, 2f);
         LinearLayout content = new LinearLayout(activity);
         content.setOrientation(LinearLayout.VERTICAL);
+        content.setClipChildren(false);
+        content.setClipToPadding(false);
         int side = theme.dp(DeviceTheme.PAGE_INSET);
         content.setPadding(side, theme.dp(DeviceTheme.SPACE_S), side,
                 theme.dp(DeviceTheme.SPACE_XL));
@@ -138,6 +141,9 @@ public final class FindDeviceScreen {
         root.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override
             public void onViewAttachedToWindow(@NonNull View v) {
+                if (glowActive) {
+                    updateGlowPulse(true);
+                }
             }
 
             @Override
@@ -159,7 +165,8 @@ public final class FindDeviceScreen {
         setEnabled(leftCard, state.interactive());
         setEnabled(rightCard, state.interactive());
         setEnabled(stopCard, state.interactive());
-        updateGlowPulse(state.interactive());
+        glowActive = state.interactive();
+        updateGlowPulse(glowActive);
     }
 
     private void setEnabled(@NonNull LinearLayout card, boolean enabled) {
@@ -222,6 +229,8 @@ public final class FindDeviceScreen {
 
     private View buildHero() {
         FrameLayout hero = new FrameLayout(activity);
+        hero.setClipChildren(false);
+        hero.setClipToPadding(false);
         hero.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, theme.dp(200f)));
 

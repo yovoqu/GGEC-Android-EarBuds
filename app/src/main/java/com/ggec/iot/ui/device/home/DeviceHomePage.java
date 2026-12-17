@@ -186,8 +186,11 @@ public final class DeviceHomePage {
             AppMotion.crossfadeSwitch(emptyBox, scroll, animate);
             emptyAmbient.setTitle(state.emptyTitleRes());
             emptyAmbient.playEntranceOnce();
-            dualConnectionView.dispose();
-            sections.dispose();
+            dualConnectionView.dismissMenus();
+            if (!animate) {
+                dualConnectionView.dispose();
+                sections.dispose();
+            }
             return;
         }
         AppMotion.crossfadeSwitch(scroll, emptyBox, animate);
@@ -218,15 +221,12 @@ public final class DeviceHomePage {
             }
             builder.addItem(item);
         }
-        YoMenu menu = builder
-                .setOnItemClickListener(id -> {
+        builder.setOnItemClickListener(id -> {
                     if (id >= 0 && id < choices.size()) {
                         listener.onSelectDevice(choices.get(id).key());
                     }
                 })
-                .build();
-        components.own(menu::destroy);
-        menu.show();
+                .show();
     }
 
     private void rebuild(@NonNull DeviceHomeUiState state) {

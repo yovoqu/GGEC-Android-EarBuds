@@ -19,7 +19,6 @@ import androidx.core.graphics.ColorUtils;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.device.model.PairedDeviceView;
-import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
@@ -68,7 +67,6 @@ public final class DeviceHomeDualConnectionView {
     private final LinearLayout carouselRow;
     private final Map<String, CardHolder> cardHolders = new LinkedHashMap<>();
 
-    private YoComponents components = new YoComponents();
     private Optional<DeviceHomeUiState.DualConnectionPanel> rendered = Optional.empty();
     private List<String> renderedKeys = List.of();
     private int renderedCardWidth = -1;
@@ -190,9 +188,12 @@ public final class DeviceHomeDualConnectionView {
         renderCarousel(panel.devices(), panel.interactive(), animate);
     }
 
+    void dismissMenus() {
+        YoMenu.dismissAll(activity);
+    }
+
     void dispose() {
-        components.close();
-        components = new YoComponents();
+        dismissMenus();
         carouselRow.removeAllViews();
         cardHolders.clear();
         renderedKeys = List.of();
@@ -318,13 +319,13 @@ public final class DeviceHomeDualConnectionView {
         carouselRow.removeAllViews();
 
         Map<String, CardHolder> nextHolders = new LinkedHashMap<>();
+        boolean canAnimateCards = animate && !switchingFromPlaceholder;
         for (int index = 0; index < devices.size(); index++) {
             PairedDeviceView device = devices.get(index);
             String key = device.address();
             CardHolder existing = cardHolders.get(key);
             boolean reused = existing != null;
             CardHolder holder = reused ? existing : new CardHolder();
-            holder.bind(device, interactive, reused && animate && !switchingFromPlaceholder);
             nextHolders.put(key, holder);
 
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(cardWidth, cardHeight);
@@ -332,6 +333,7 @@ public final class DeviceHomeDualConnectionView {
                 lp.setMarginStart(gap);
             }
             carouselRow.addView(holder.card, lp);
+            holder.bind(device, interactive, reused && canAnimateCards);
         }
         cardHolders.clear();
         cardHolders.putAll(nextHolders);
@@ -391,15 +393,12 @@ public final class DeviceHomeDualConnectionView {
         for (int i = 0; i < labels.size(); i++) {
             builder.addItem(i, activity.getString(labels.get(i)));
         }
-        YoMenu menu = builder
-                .setOnItemClickListener(id -> {
+        builder.setOnItemClickListener(id -> {
                     if (id >= 0 && id < actions.size()) {
                         actions.get(id).run();
                     }
                 })
-                .build();
-        components.own(menu::destroy);
-        menu.show();
+                .show();
     }
 
     private void confirmIfCurrent(@NonNull PairedDeviceView device, @NonNull Runnable action) {

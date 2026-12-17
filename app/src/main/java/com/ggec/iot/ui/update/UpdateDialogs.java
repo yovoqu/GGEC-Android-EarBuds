@@ -16,9 +16,13 @@ import androidx.annotation.Nullable;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.update.port.UpdateUiPort;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.AppMotionSpecs;
 import com.yohu.youi.api.feedback.YoDialog;
 import com.yohu.youi.api.feedback.YoLoadingProgress;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -147,16 +151,24 @@ public final class UpdateDialogs {
     private static TextView optionRow(@NonNull Context context, @NonNull String label,
                                       boolean selected) {
         TextView row = new TextView(context);
-        row.setText(selected
-                ? label + "  " + context.getString(R.string.update_selected_mark)
-                : label);
+        updateOptionRow(context, row, label, selected);
         row.setTextSize(DIALOG_DP_OPTION);
         row.setPadding(dp(context, 4), dp(context, 12), dp(context, 4), dp(context, 12));
         row.setClickable(true);
         row.setFocusable(true);
+        AppMotion.attachPressFeedback(row, AppTokens.PRESS_SCALE_CARD);
+        return row;
+    }
+
+    private static void updateOptionRow(@NonNull Context context,
+                                        @NonNull TextView row,
+                                        @NonNull String label,
+                                        boolean selected) {
+        row.setText(selected
+                ? label + "  " + context.getString(R.string.update_selected_mark)
+                : label);
         row.setTypeface(null, selected ? android.graphics.Typeface.BOLD
                 : android.graphics.Typeface.NORMAL);
-        return row;
     }
 
     private static View divider(@NonNull Context context) {
@@ -177,6 +189,7 @@ public final class UpdateDialogs {
         private UpdateUiPort.DownloadChoice selected =
                 UpdateUiPort.DownloadChoice.INTERNAL;
         private LinearLayout rowsContainer;
+        private final List<TextView> rowViews = new ArrayList<>(3);
 
         ModeRows(@NonNull Context context) {
             this.context = context;
@@ -195,7 +208,7 @@ public final class UpdateDialogs {
             column.addView(title, matchWrap());
 
             rowsContainer = column(context);
-            renderRows();
+            buildRows();
             column.addView(rowsContainer, matchWrap());
             return column;
         }
@@ -205,12 +218,13 @@ public final class UpdateDialogs {
             return selected;
         }
 
-        private void renderRows() {
-            rowsContainer.removeAllViews();
+        private void buildRows() {
+            rowViews.clear();
             for (int index = 0; index < modes.size(); index++) {
                 UpdateUiPort.DownloadChoice mode = modes.get(index);
                 TextView row = optionRow(context, labelOf(mode), mode == selected);
                 row.setOnClickListener(v -> select(mode));
+                rowViews.add(row);
                 rowsContainer.addView(row, matchWrap());
                 if (index < modes.size() - 1) {
                     rowsContainer.addView(divider(context));
@@ -219,8 +233,14 @@ public final class UpdateDialogs {
         }
 
         private void select(@NonNull UpdateUiPort.DownloadChoice mode) {
+            if (selected == mode) {
+                return;
+            }
             selected = mode;
-            renderRows();
+            for (int index = 0; index < modes.size() && index < rowViews.size(); index++) {
+                UpdateUiPort.DownloadChoice item = modes.get(index);
+                updateOptionRow(context, rowViews.get(index), labelOf(item), item == selected);
+            }
         }
 
         @NonNull
@@ -239,6 +259,7 @@ public final class UpdateDialogs {
         private final Context context;
         private final List<String> fileNames;
         private final LinearLayout container;
+        private final List<TextView> rowViews = new ArrayList<>();
         private int selectedIndex;
 
         FileRows(@NonNull Context context, @NonNull List<String> fileNames) {
@@ -249,7 +270,9 @@ public final class UpdateDialogs {
 
         @NonNull
         View body() {
-            renderRows();
+            if (rowViews.isEmpty()) {
+                buildRows();
+            }
             return container;
         }
 
@@ -257,19 +280,28 @@ public final class UpdateDialogs {
             return selectedIndex;
         }
 
-        private void renderRows() {
-            container.removeAllViews();
+        private void buildRows() {
+            rowViews.clear();
             for (int index = 0; index < fileNames.size(); index++) {
                 int rowIndex = index;
                 TextView row = optionRow(context, fileNames.get(index), index == selectedIndex);
-                row.setOnClickListener(v -> {
-                    selectedIndex = rowIndex;
-                    renderRows();
-                });
+                row.setOnClickListener(v -> selectIndex(rowIndex));
+                rowViews.add(row);
                 container.addView(row, matchWrap());
                 if (index < fileNames.size() - 1) {
                     container.addView(divider(context));
                 }
+            }
+        }
+
+        private void selectIndex(int nextIndex) {
+            if (selectedIndex == nextIndex) {
+                return;
+            }
+            selectedIndex = nextIndex;
+            for (int index = 0; index < fileNames.size() && index < rowViews.size(); index++) {
+                updateOptionRow(context, rowViews.get(index),
+                        fileNames.get(index), index == selectedIndex);
             }
         }
     }
@@ -309,25 +341,47 @@ public final class UpdateDialogs {
             layer.setClickable(true);
             layer.setFocusable(true);
             layer.setBackgroundColor(0x40000000);
+            layer.setAlpha(0f);
             layer.addView(loading.getView(), new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                     Gravity.CENTER));
             root.addView(layer, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            layer.animate()
+                    .alpha(1f)
+                    .setDuration(AppTokens.DURATION_FAST)
+                    .setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_DECELERATE)
+                    .start();
             this.host = root;
             this.overlay = layer;
         }
 
         public void dismiss() {
-            if (host != null && overlay != null) {
-                host.removeView(overlay);
+            if (destroyed) {
+                return;
             }
+            destroyed = true;
+            ViewGroup targetHost = host;
+            FrameLayout targetOverlay = overlay;
             host = null;
             overlay = null;
-            if (!destroyed) {
-                destroyed = true;
-                loading.destroy();
+            if (targetHost != null && targetOverlay != null) {
+                targetOverlay.animate().cancel();
+                if (targetOverlay.isAttachedToWindow()) {
+                    targetOverlay.animate()
+                            .alpha(0f)
+                            .setDuration(AppTokens.DURATION_XS)
+                            .setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_ACCELERATE)
+                            .withEndAction(() -> {
+                                targetHost.removeView(targetOverlay);
+                                loading.destroy();
+                            })
+                            .start();
+                    return;
+                }
+                targetHost.removeView(targetOverlay);
             }
+            loading.destroy();
         }
 
         @Nullable

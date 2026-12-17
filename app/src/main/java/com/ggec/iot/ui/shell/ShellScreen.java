@@ -134,6 +134,7 @@ final class ShellScreen {
                 AiChatViewModel chat = new ViewModelProvider(activity, aiFactory)
                         .get(AiChatViewModel.class);
                 aiPage = new AiChatPage(activity, chat, () -> {}, listener::onAIHistory);
+                components.own(aiPage::destroy);
                 yield aiPage.view();
             }
             case DEVICE -> {
@@ -147,6 +148,7 @@ final class ShellScreen {
                 });
                 homeViewModel.events().observe(activity, this::onRosterEvent);
                 homeViewModel.start();
+                components.own(devicePage::destroy);
                 yield devicePage.view();
             }
         };

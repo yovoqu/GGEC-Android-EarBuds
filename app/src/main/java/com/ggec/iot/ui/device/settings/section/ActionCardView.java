@@ -6,6 +6,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 import androidx.appcompat.app.AppCompatActivity;
 
@@ -38,6 +39,8 @@ final class ActionCardView {
     private final LinearLayout view;
     private final TextView title;
     private final LinearLayout buttons;
+    @Nullable
+    private String boundSignature;
 
     ActionCardView(@NonNull AppCompatActivity activity, @NonNull DeviceTheme theme,
                    @NonNull SettingsInteractionListener listener,
@@ -67,6 +70,12 @@ final class ActionCardView {
     }
 
     void bind(@NonNull DeviceSettingRow.Action row, boolean interactive) {
+        String sig = row.kind().name() + "|" + interactive + "|" + !recordFiles.isEmpty()
+                + "|" + row.title();
+        if (sig.equals(boundSignature)) {
+            return;
+        }
+        boundSignature = sig;
         title.setText(row.title());
         if (row.kind() == DeviceSettingRow.ActionKind.DEVICE_MANAGEMENT) {
             title.setText(R.string.about_device_management);
@@ -91,6 +100,7 @@ final class ActionCardView {
     }
 
     void destroy() {
+        boundSignature = null;
         releaseButtons();
     }
 

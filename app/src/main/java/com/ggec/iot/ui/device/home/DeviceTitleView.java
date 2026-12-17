@@ -112,9 +112,8 @@ public final class DeviceTitleView {
 
         boolean animate = root.isAttachedToWindow() && root.isLaidOut();
         if (animate && (!nextTitle.contentEquals(titleView.getText())
-                || (subtitleView.getVisibility() == View.VISIBLE) != showSubtitle
                 || menuAvailable != nextMenuAvailable)) {
-            LayoutBoundsChoreographer.beginBoundsTransition(root, AppTokens.DURATION_EDGE);
+            LayoutBoundsChoreographer.beginBoundsTransition(root, AppTokens.DURATION_EDGE, subtitleView);
         }
 
         titleView.setText(nextTitle);

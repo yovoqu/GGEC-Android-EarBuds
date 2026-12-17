@@ -243,9 +243,9 @@ public final class StreamRecordPanel {
             FileCardHolder existing = cardHolders.get(key);
             boolean reused = existing != null;
             FileCardHolder holder = reused ? existing : new FileCardHolder();
-            holder.bind(file, state, reused && animate);
             nextHolders.put(key, holder);
             filesContainer.addView(holder.card);
+            holder.bind(file, state, reused && animate);
         }
         cardHolders.clear();
         cardHolders.putAll(nextHolders);
@@ -279,8 +279,7 @@ public final class StreamRecordPanel {
                     : "";
             builder.addItem(index, outputLabel(output) + mark);
         }
-        YoMenu menu = builder
-                .setOnItemClickListener(id -> {
+        builder.setOnItemClickListener(id -> {
                     if (id < 0 || id >= outputs.size()) {
                         return;
                     }
@@ -289,9 +288,7 @@ public final class StreamRecordPanel {
                         listener.onSelectPlaybackOutput(selected.id());
                     }
                 })
-                .build();
-        components.own(menu::destroy);
-        menu.show();
+                .show();
     }
 
     @DrawableRes

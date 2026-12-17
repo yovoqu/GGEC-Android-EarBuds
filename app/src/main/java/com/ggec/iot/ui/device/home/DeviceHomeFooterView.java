@@ -13,6 +13,8 @@ import androidx.annotation.NonNull;
 
 import com.ggec.iot.R;
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.component.DeviceLayouts;
 import com.yohu.youi.api.controls.YoButton;
@@ -52,6 +54,7 @@ final class DeviceHomeFooterView {
                 .setOnClickListener(v -> onCheckUpdate.run())
                 .build();
         components.own(checkUpdateButton::destroy);
+        AppMotion.attachPressFeedback(checkUpdateButton.getView(), AppTokens.PRESS_SCALE_PILL);
         LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         buttonParams.topMargin = theme.dp(DeviceTheme.SPACE_XS);
