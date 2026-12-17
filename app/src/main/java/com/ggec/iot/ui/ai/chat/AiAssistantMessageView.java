@@ -12,7 +12,6 @@ import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.widget.AiTypingDotsView;
 import com.ggec.iot.ui.ai.widget.MarkdownView;
 import com.ggec.iot.ui.design.motion.AppMotion;
-import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
 
 import java.util.Objects;
 

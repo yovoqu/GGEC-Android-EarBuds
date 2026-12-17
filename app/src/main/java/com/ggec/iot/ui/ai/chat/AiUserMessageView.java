@@ -8,6 +8,9 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 
 import com.ggec.iot.ui.ai.AiTheme;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 
 /**
  * 用户发出的消息：靠右的浅色气泡，和系统消息应用里的灰色气泡一致。
@@ -43,8 +46,12 @@ final class AiUserMessageView extends FrameLayout {
         expand.setText(com.ggec.iot.R.string.ai_message_expand);
         expand.setPadding(0, theme.dp(AiTheme.SPACE_XS), theme.dp(AiTheme.SPACE_S), 0);
         expand.setVisibility(GONE);
+        AppMotion.attachPressFeedback(expand, AppTokens.PRESS_SCALE_PILL);
         expand.setOnClickListener(view -> {
             expanded = !expanded;
+            if (isAttachedToWindow() && isLaidOut()) {
+                LayoutBoundsChoreographer.beginHeightTransition(this);
+            }
             applyFolding();
         });
         FrameLayout.LayoutParams expandParams = new FrameLayout.LayoutParams(

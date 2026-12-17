@@ -18,7 +18,6 @@ import androidx.appcompat.app.AppCompatActivity;
 
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
-import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
@@ -47,16 +46,14 @@ final class AiHistoryListContent {
 
     private final AppCompatActivity activity;
     private final AiTheme theme;
-    private final YoComponents components;
     private final Listener listener;
     private final LinearLayout column;
     private List<String> signature = List.of();
 
     AiHistoryListContent(@NonNull AppCompatActivity activity, @NonNull AiTheme theme,
-                         @NonNull YoComponents components, @NonNull Listener listener) {
+                         @NonNull Listener listener) {
         this.activity = activity;
         this.theme = theme;
-        this.components = components;
         this.listener = listener;
         column = new LinearLayout(activity);
         column.setOrientation(LinearLayout.VERTICAL);
@@ -256,9 +253,10 @@ final class AiHistoryListContent {
     }
 
     private void showRowMenu(@NonNull View anchor, @NonNull AiHistoryItemUi item) {
-        YoMenu menu = YoMenu.create(activity)
+        YoMenu.create(activity)
                 .addItem(ACTION_RENAME, activity.getString(R.string.ai_history_rename),
                         R.drawable.ic_ai_edit)
+                .addDestructiveItem(ACTION_DELETE, activity.getString(R.string.ai_delete))
                 .setAnchorView(anchor)
                 .setPlacement(YoMenu.Placement.BOTTOM_RIGHT)
                 .setOnItemClickListener(id -> {
@@ -268,9 +266,6 @@ final class AiHistoryListContent {
                         listener.onDelete(item);
                     }
                 })
-                .build();
-        menu.addDestructiveItem(ACTION_DELETE, activity.getString(R.string.ai_delete));
-        components.own(menu::destroy);
-        menu.show();
+                .show();
     }
 }

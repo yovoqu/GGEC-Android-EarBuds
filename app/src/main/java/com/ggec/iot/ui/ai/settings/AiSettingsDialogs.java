@@ -50,9 +50,7 @@ final class AiSettingsDialogs {
                 listener.onOpenPlatform(platforms.get(id).platformId());
             }
         });
-        YoMenu menu = builder.build();
-        components.own(menu::destroy);
-        menu.show();
+        builder.show();
     }
 
     void editVoiceKey(@NonNull AiSettingsUiState.Voice voice, @NonNull Listener listener) {

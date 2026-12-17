@@ -16,6 +16,8 @@ import com.ggec.iot.ui.ai.common.AiMessages;
 import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
 
 /** 回复下方的问题说明：停止、截断、过滤、空回复或错误，以及唯一可执行的恢复动作。 */
 final class AiMessageNoticeView extends LinearLayout {
@@ -88,7 +90,9 @@ final class AiMessageNoticeView extends LinearLayout {
             return;
         }
         NoticeStyle style = styleFor(message);
-        setBackground(theme.rounded(style.soft, 12));
+        SurfaceEdgeAnimator.apply(this,
+                SurfaceEdgeSpec.rounded(style.soft, 0, 0f, theme.base.dpf(12f), 0f),
+                animate);
         icon.setImageResource(style.icon);
         icon.setColorFilter(style.accent, PorterDuff.Mode.SRC_IN);
         text.setText(style.text);

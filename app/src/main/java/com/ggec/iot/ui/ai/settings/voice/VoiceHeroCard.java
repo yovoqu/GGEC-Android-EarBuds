@@ -27,6 +27,8 @@ import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
 import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
 import com.yohu.youi.api.controls.YoSelect;
 
+import java.util.List;
+
 /**
  * 语音引擎旗舰概览卡：
  * 顶部服务商极光徽标 + 下拉选择器 + 状态胶囊；
@@ -55,6 +57,11 @@ final class VoiceHeroCard {
 
     @Nullable
     private AiSettingsUiState.Voice current;
+    private String lastOptionsSignature = "";
+    private int lastSelectedId = -1;
+    private String lastValue = "";
+    private boolean lastEnabled = true;
+    private boolean updatingSelect;
 
     VoiceHeroCard(@NonNull Context context, @NonNull AiTheme theme,
                   @NonNull YoComponents components, @NonNull Listener listener) {
@@ -89,6 +96,9 @@ final class VoiceHeroCard {
                 .setArrowPosition(YoSelect.ArrowPosition.END)
                 .setShowDefaultSelectedIcon(true)
                 .setOnSelectListener((id, label, position) -> {
+                    if (updatingSelect) {
+                        return;
+                    }
                     AiSettingsUiState.Voice voice = current;
                     if (voice != null && id >= 0 && id < voice.options().size()) {
                         listener.onSelectProvider(voice.options().get(id).id());
@@ -152,20 +162,44 @@ final class VoiceHeroCard {
 
     void bind(@NonNull AiSettingsUiState.Voice voice) {
         current = voice;
-        providerSelect.clearOptions();
+        String optionsSignature = optionsSignatureOf(voice.options());
+        boolean optionsChanged = !optionsSignature.equals(lastOptionsSignature);
         int selectedId = -1;
         for (int i = 0; i < voice.options().size(); i++) {
-            AiSettingsUiState.VoiceOption option = voice.options().get(i);
-            providerSelect.addOption(i, option.name(), option.iconRes());
-            if (option.current()) {
+            if (voice.options().get(i).current()) {
                 selectedId = i;
+                break;
             }
         }
-        providerSelect.setValue(voice.modelName());
-        if (selectedId >= 0) {
-            providerSelect.setSelectedItemId(selectedId);
+        String nextValue = voice.modelName();
+        boolean nextEnabled = voice.options().size() > 1;
+        updatingSelect = true;
+        try {
+            if (optionsChanged) {
+                lastOptionsSignature = optionsSignature;
+                providerSelect.clearOptions();
+                for (int i = 0; i < voice.options().size(); i++) {
+                    AiSettingsUiState.VoiceOption option = voice.options().get(i);
+                    providerSelect.addOption(i, option.name(), option.iconRes());
+                }
+            }
+            if (optionsChanged || !nextValue.equals(lastValue)) {
+                lastValue = nextValue;
+                providerSelect.setValue(nextValue);
+            }
+            if (optionsChanged || selectedId != lastSelectedId) {
+                lastSelectedId = selectedId;
+                if (selectedId >= 0) {
+                    providerSelect.setSelectedItemId(selectedId);
+                }
+            }
+            if (nextEnabled != lastEnabled) {
+                lastEnabled = nextEnabled;
+                providerSelect.setEnabled(nextEnabled);
+            }
+        } finally {
+            updatingSelect = false;
         }
-        providerSelect.setEnabled(voice.options().size() > 1);
         providerSelect.getView().setContentDescription(
                 context.getString(R.string.ai_settings_voice_section_provider)
                         + " " + voice.modelName());
@@ -191,6 +225,19 @@ final class VoiceHeroCard {
                 SurfaceEdgeSpec.rounded(statusBgColor, 0, 0f,
                         theme.base.dpf(AppTokens.RADIUS_PILL), 0f),
                 animate);
+    }
+
+    @NonNull
+    private static String optionsSignatureOf(@NonNull List<AiSettingsUiState.VoiceOption> options) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < options.size(); i++) {
+            if (i > 0) {
+                sb.append('|');
+            }
+            AiSettingsUiState.VoiceOption option = options.get(i);
+            sb.append(option.id()).append(':').append(option.name()).append(':').append(option.iconRes());
+        }
+        return sb.toString();
     }
 
     @NonNull

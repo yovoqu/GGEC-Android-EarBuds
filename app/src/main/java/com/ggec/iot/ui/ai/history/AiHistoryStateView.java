@@ -9,6 +9,7 @@ import android.widget.TextView;
 import androidx.annotation.ColorInt;
 import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.widget.NestedScrollView;
@@ -39,6 +40,8 @@ final class AiHistoryStateView {
     private final TextView loading;
     private final AppAmbientEmptyView empty;
     private final AppAmbientEmptyView failed;
+    @Nullable
+    private ScrollEdgeController.EdgeFractionListener edgeListener;
 
     AiHistoryStateView(@NonNull AppCompatActivity activity, @NonNull AiTheme theme,
                        @NonNull YoComponents components, @NonNull Listener listener) {
@@ -52,7 +55,7 @@ final class AiHistoryStateView {
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         scroll.setPadding(0, 0, 0, theme.dp(AiTheme.SPACE_S));
-        list = new AiHistoryListContent(activity, theme, components,
+        list = new AiHistoryListContent(activity, theme,
                 new AiHistoryListContent.Listener() {
                     @Override
                     public void onOpen(@NonNull AiHistoryItemUi item) {
@@ -99,6 +102,7 @@ final class AiHistoryStateView {
     }
 
     void setScrollEdgeListener(@NonNull ScrollEdgeController.EdgeFractionListener listener) {
+        this.edgeListener = listener;
         ScrollEdgeController.attach(scroll, listener);
     }
 
@@ -106,6 +110,9 @@ final class AiHistoryStateView {
         boolean animate = view.isAttachedToWindow() && view.isLaidOut();
         AppMotion.setVisibilityFade(loading, state.loading(), animate);
         AppMotion.setVisibilityFade(scroll, state.content(), animate);
+        if (!state.content() && edgeListener != null) {
+            edgeListener.onScrollEdgeFraction(0f);
+        }
         AppMotion.setVisibilityFade(empty, state.empty(), animate);
         if (state.empty()) {
             empty.playEntranceOnce();

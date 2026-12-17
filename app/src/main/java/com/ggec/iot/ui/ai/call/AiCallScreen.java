@@ -1,5 +1,7 @@
 package com.ggec.iot.ui.ai.call;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.drawable.GradientDrawable;
@@ -19,7 +21,6 @@ import androidx.core.view.WindowInsetsCompat;
 import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.port.AiAudioRoute;
 import com.ggec.iot.ui.ai.AiTheme;
-import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.ui.design.motion.AppMotionSpecs;
@@ -56,7 +57,6 @@ public final class AiCallScreen {
 
     private final AiTheme theme;
     private final Listener listener;
-    private final YoComponents components = new YoComponents();
     private final ConstraintLayout root;
     private final View ambientBackdrop;
     private final GradientDrawable ambientBg;
@@ -249,6 +249,20 @@ public final class AiCallScreen {
             }
             return insets;
         });
+
+        root.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(@NonNull View v) {
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(@NonNull View v) {
+                if (ambientAnimator != null) {
+                    ambientAnimator.cancel();
+                    ambientAnimator = null;
+                }
+            }
+        });
     }
 
     @NonNull
@@ -285,69 +299,24 @@ public final class AiCallScreen {
 
         if (hasError) {
             setVisualizerVisible(false, animate);
-            hintView.setVisibility(View.INVISIBLE);
+            updateInterruptHint(false, animate);
             subtitleView.setVisibility(View.GONE);
         } else {
             setVisualizerVisible(true, animate);
             subtitleView.renderItems(state.subtitleItems(), state.captionsVisible());
             boolean showHint = state.phase() == AiCallUiState.Phase.SPEAKING && state.interruptible();
-            updateInterruptHint(showHint);
+            updateInterruptHint(showHint, animate);
         }
     }
 
     private void setVisualizerVisible(boolean visible, boolean animate) {
-        if (visible) {
-            if (visualizerView.getVisibility() != View.VISIBLE) {
-                visualizerView.setVisibility(View.VISIBLE);
-                if (animate) {
-                    visualizerView.setAlpha(0f);
-                    visualizerView.setScaleX(0.92f);
-                    visualizerView.setScaleY(0.92f);
-                    visualizerView.animate()
-                            .alpha(1f)
-                            .scaleX(1f)
-                            .scaleY(1f)
-                            .setDuration(AppTokens.DURATION_NORMAL)
-                            .setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_DECELERATE)
-                            .start();
-                } else {
-                    visualizerView.setAlpha(1f);
-                    visualizerView.setScaleX(1f);
-                    visualizerView.setScaleY(1f);
-                }
-            }
-        } else if (visualizerView.getVisibility() == View.VISIBLE) {
-            if (animate) {
-                visualizerView.animate()
-                        .alpha(0f)
-                        .scaleX(0.92f)
-                        .scaleY(0.92f)
-                        .setDuration(AppTokens.DURATION_FAST)
-                        .setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_ACCELERATE)
-                        .withEndAction(() -> visualizerView.setVisibility(View.INVISIBLE))
-                        .start();
-            } else {
-                visualizerView.setVisibility(View.INVISIBLE);
-            }
-        }
+        AppMotion.setVisibilityFadeInvisible(visualizerView, visible, animate, true);
     }
 
-    private void updateInterruptHint(boolean show) {
+    private void updateInterruptHint(boolean show, boolean animate) {
+        AppMotion.setVisibilityFadeInvisible(hintView, show, animate, false);
         if (show) {
-            if (hintView.getVisibility() != View.VISIBLE) {
-                hintView.setVisibility(View.VISIBLE);
-                hintView.setAlpha(0f);
-                hintView.animate()
-                        .alpha(0.92f)
-                        .setDuration(AiTheme.DURATION_M)
-                        .setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_DECELERATE)
-                        .start();
-            }
-        } else if (hintView.getVisibility() == View.VISIBLE) {
-            hintView.animate().alpha(0f).setDuration(AiTheme.DURATION_S)
-                    .setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_ACCELERATE)
-                    .withEndAction(() -> hintView.setVisibility(View.INVISIBLE))
-                    .start();
+            hintView.setAlpha(0.92f);
         }
     }
 
@@ -383,12 +352,32 @@ public final class AiCallScreen {
         ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
         animator.setDuration(AppTokens.DURATION_EMPHASIS);
         animator.setInterpolator(AppMotionSpecs.Curves.STANDARD);
+        final boolean[] cancelled = {false};
         animator.addUpdateListener(anim -> {
             float f = (float) anim.getAnimatedValue();
             currentGlowColor = AppMotionSpecs.lerpColor(startColor, targetColor, f);
             currentGlowAlpha = AppMotionSpecs.lerpInt(startAlpha, targetAlpha, f);
             int center = ColorUtils.setAlphaComponent(currentGlowColor, currentGlowAlpha);
             ambientBg.setColors(new int[]{center, center & 0x00FFFFFF});
+        });
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled[0] = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (ambientAnimator == animation) {
+                    ambientAnimator = null;
+                }
+                if (!cancelled[0]) {
+                    currentGlowColor = targetColor;
+                    currentGlowAlpha = targetAlpha;
+                    int center = ColorUtils.setAlphaComponent(targetColor, targetAlpha);
+                    ambientBg.setColors(new int[]{center, center & 0x00FFFFFF});
+                }
+            }
         });
         ambientAnimator = animator;
         animator.start();
@@ -399,7 +388,6 @@ public final class AiCallScreen {
             ambientAnimator.cancel();
             ambientAnimator = null;
         }
-        components.close();
     }
 
     private void showSpeakerMenu(@NonNull View anchor) {
@@ -441,7 +429,7 @@ public final class AiCallScreen {
                 .selected(route == AiAudioRoute.MUTED)
                 .selectIcon(route == AiAudioRoute.MUTED);
 
-        YoMenu menu = YoMenu.create(context)
+        YoMenu.create(context)
                 .addItem(bluetoothItem)
                 .addItem(earpieceItem)
                 .addItem(speakerItem)
@@ -459,9 +447,7 @@ public final class AiCallScreen {
                         listener.onSelectAudioRoute(AiAudioRoute.MUTED);
                     }
                 })
-                .build();
-        components.own(menu::destroy);
-        menu.show();
+                .show();
     }
 
     private void showMoreMenu(@NonNull View anchor) {
@@ -485,7 +471,7 @@ public final class AiCallScreen {
                 .selectIcon(captionsVisible);
 
         final boolean[] openSettingsAfterDismiss = { false };
-        YoMenu menu = YoMenu.create(context)
+        YoMenu.create(context)
                 .addItem(settingsItem)
                 .addItem(subtitleItem)
                 .setAnchorView(anchor)
@@ -497,13 +483,11 @@ public final class AiCallScreen {
                         listener.onToggleSubtitles();
                     }
                 })
-                .build();
-        menu.setOnDismissListener(() -> {
-            if (openSettingsAfterDismiss[0]) {
-                listener.onOpenSettings();
-            }
-        });
-        components.own(menu::destroy);
-        menu.show();
+                .setOnDismissListener(() -> {
+                    if (openSettingsAfterDismiss[0]) {
+                        listener.onOpenSettings();
+                    }
+                })
+                .show();
     }
 }
