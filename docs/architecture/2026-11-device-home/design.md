@@ -23,7 +23,7 @@ ui/device/home             // 定制组件：设备首页专用
   DeviceHeroSectionView    // 概览：状态胶囊 + 产品主图 + 三段电量
   DeviceBatteryStrip       // 三段电量（复用 BatteryGlyphView）
   DeviceHomeSectionView    // 一个版块：标题 + 卡片排布（复用公共组件）
-  DeviceHomeSectionsView   // 五个版块槽位
+  DeviceHomeSectionsView   // 动态版块列表（体验设置 / AI / 录音与媒体 / 更多）
   DeviceHomePage           // 装配：标题栏 + 概览 + 版块 / 空态
   DeviceHomeUiState/Mapper/ViewModel, DeviceTitleView
 ```
@@ -39,36 +39,51 @@ ui/device/home             // 定制组件：设备首页专用
 问题：版块行全部用 YoList，无法表达「一行两列」卡片；标题与行文字靠硬编码 dp 猜对齐（表面对齐）；组件混职责。
 
 ### 设计后（新）
-`ShellScreen → DeviceHomeViewModel(ObserveDeviceRoster + WriteDeviceControl) → DeviceHomeUiMapper(roster,entries,writes) → DeviceHomeUiState(sections{cards}) → DeviceHomePage.rebuild → DeviceHeroSectionView + DeviceHomeSectionsView(5×DeviceHomeSectionView→DeviceCardRow→DeviceCardView) → 屏幕`。
-开关写入：`DeviceCardView(switch) → onToggle → ViewModel.toggle → WriteDeviceControl → 端口`，结果回写 UiState。
+`ShellScreen → DeviceHomeViewModel(ObserveDeviceRoster + WriteDeviceControl) → DeviceHomeUiMapper(roster,entries) → DeviceHomeUiState(dualConnection, sections{cards}) → DeviceHomePage.rebuild → DeviceHeroSectionView + DeviceHomeDualConnectionView + DeviceHomeSectionsView(4×DeviceHomeSectionView→DeviceCardRow→DeviceCardView) → 屏幕`。
 
-## 4. 卡片尺寸
+## 4. 首页信息架构（四模块 + 独立设备连接中心）
+
+1. **顶部栏（`DeviceTitleView` + `+`）**：设备名称 + `MAC · 型号` + 下拉菜单（仅收录连接成功进入过首页的设备）+ 添加设备按钮。
+2. **概览区（`DeviceHeroSectionView`）**：连接状态胶囊 + 产品主图 + 电量槽位（+ 温度状态徽标）。
+3. **设备连接中心（`DeviceHomeDualConnectionView`）**：仅在机型支持 `DUAL_CONNECTION_DEVICES` 时显示，采用统一版块标题字阶（`TEXT_SUBHEAD` Medium）与节间距（`SPACE_XL`）。
+4. **正文四大语义版块（`DeviceHomeSectionsView`）**：空版块自动省略，**每个可见版块均强制显示标题**：
+   - **体验设置（`OddAnchor.FIRST`）**：音效设置（`MUSIC`）、控制设置（`CONTROL`）、佩戴设置（`WEAR`）。
+   - **AI（`OddAnchor.FIRST`）**：AI 对话（`PAGE_AI_CHAT`）。
+   - **录音与媒体（`OddAnchor.FIRST`）**：录音（`RECORD`）、会议录音（`PAGE_RECORDED_AUDIO`）、音视频（`PAGE_AV_PROTOCOL_DEBUG`）、RTSP 测试（`PAGE_RTSP_PREVIEW`）。
+   - **更多（`OddAnchor.LAST`）**：查找设备（`PAGE_FIND_DEVICE`）、本机设置（`FUNCTION`）、OTA（`PAGE_OTA`）、关于设备（`ABOUT`）。
+
+## 5. 卡片尺寸与零孤立半列排布
 
 `DeviceCardView` 由 `DeviceCardRow` 按 `CardSize` 排布：
 - `FULL`：整行一张卡（一行一列）。
-- `HALF`：两两并排（一行两列），单张可占半列；奇数尾张占半列、右侧留白。
+- `HALF`：两两并排（一行两列）。
 
-版块内容示例：`更多` = 「功能设置」整列 + 「录音 | 关于设备」两列。
+`DeviceHomeUiMapper.reflow(cards, oddAnchor)` 对连续 `HALF` 序列自动对称排布（彻底消灭孤立半列卡）：
+- 偶数张：全部保持 `HALF`，两两成对；
+- 奇数张：按版块 `OddAnchor` 将首张（`FIRST`）或末张（`LAST`）升格为 `FULL`，其余两两配对。
 
-## 5. 统一内边距（对齐口径，非表面猜测）
+各机型渲染矩阵：
+- **HS02**：`体验设置`（音效设置[FULL]、控制设置 | 佩戴设置）→ `AI`（AI 对话[FULL]）→ `录音与媒体`（录音[FULL]）→ `更多`（查找设备 | 本机设置、关于设备[FULL]）。
+- **WY01**：`AI`（AI 对话[FULL]）→ `录音与媒体`（录音[FULL]）。
+- **HS01**：`体验设置`（音效设置[FULL]、控制设置 | 佩戴设置）→ `录音与媒体`（录音[FULL]）→ `更多`（查找设备 | 本机设置、关于设备[FULL]）。
+- **AMBIQ (AIRecord)**：`体验设置`（佩戴设置[FULL]）→ `录音与媒体`（会议录音[FULL]、音视频 | RTSP 测试）→ `更多`（OTA | 关于设备）。
+
+## 6. 统一内边距与标题字阶
 
 - 卡片外沿离屏幕 = `LIST_EDGE`(16dp)。所有版块卡片、概览卡左沿同一竖线。
-- 版块标题文字 = 卡片外沿 + 行文字内缩（由 `DeviceCardView` 的卡片内边距决定），标题内边距取同一值 → 标题与所有卡片标题落在同一竖线。
-- 全屏只用这两条竖线；长截图 + 水平/垂直参考线核对。
+- 版块标题文字（`DeviceSectionHeader` 与 `DeviceHomeDualConnectionView`）统一采用 `TEXT_SUBHEAD` + `Weight.MEDIUM` + `text3`，左沿 `LIST_EDGE`(16dp)，与卡片底间距 `SPACE_M`(12dp)，版块之间统一顶间距 `SPACE_XL`(24dp)。
 
-## 6. 不做什么
+## 7. 不做什么
 
-- 不再给首页行套 YoList；不保留旧 `DeviceCardList`/`DeviceHomeSectionsView(YoList版)`/`DeviceHeroView`。
+- 不再给首页行套 YoList；不再使用无标题（`titleRes == 0`）版块吞并下一分组；不保留旧 `DeviceCardList`/`DeviceHeroView`。
 - 不留兼容层/双轨/TODO/半成品；旧文件删除而非注释冻结。
 - 尺寸/颜色/文案只进 `DeviceTheme` 与 `strings.xml`。
 
-## 7. 验收（本轮必须全部通过）
+## 8. 验收（本轮必须全部通过）
 
-1. 存在公共卡片 `DeviceCardView` + `DeviceCardRow`，支持 `FULL`/`HALF`；`更多` 版块出现「录音 | 关于设备」两列。
-2. 首页行全部为卡片（入口卡带右箭头、开关卡带原生开关），无 YoList。
-3. 无「X 项设置」副标题。
-4. 五版块：设备连接中心 / 声音 / 交互 / 佩戴 / 更多。
-5. 长截图叠加两条竖直参考线：所有卡片左沿一条线、所有版块标题与卡片标题一条线。
-6. 每个组件文件单一职责；尺寸常量进 `DeviceTheme`，无散落魔法 dp；无兼容层/TODO/旧路径残留。
-7. `:app:assembleDebug` 与 `:app:testDebugUnitTest` 全绿；moto 实机运行、无崩溃。
+1. 存在公共卡片 `DeviceCardView` + `DeviceCardRow`，支持 `FULL`/`HALF`；`reflow` 保证各机型零孤立半列卡。
+2. 首页功能区收敛为四个独立带标题版块：体验设置 / AI / 录音与媒体 / 更多（外加设备连接中心独立面板）。
+3. 每个可见版块必显示标题，无版块吞并或间距失衡问题。
+4. `DeviceManagementCenter` 仅在 `ConnectSettlement.Ready` 时将新设备写入台账并显示在设备菜单中。
+5. `:app:testDebugUnitTest`、架构门禁（`checkAppDependencyBoundary` / `checkAppLayering` / `checkAppMvvmLayers`）与 `:app:assembleDebug` 全绿。
 ```

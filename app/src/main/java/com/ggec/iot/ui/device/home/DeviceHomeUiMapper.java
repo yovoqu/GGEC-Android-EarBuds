@@ -33,12 +33,9 @@ import java.util.Optional;
 /**
  * 台账 + 能力入口 → 设备首页。纯映射：不碰 View、Context、存储、时钟。
  *
- * <p>版块结构（对齐 HarmonyOS 智慧生活）：设备连接中心 / 声音 / 交互 / 佩戴 / 更多。
- * 每个版块是一组卡片：开关卡（整列）+ 入口卡（整列或半列）。版块顺序、分组归属、卡片宽度
- * 都只在这里定义，视图只按 {@code sections} 渲染。</p>
- *
- * <p>「佩戴」「更多」两个版块不再显示标题小字（{@link DeviceHomeUiState.Section#titleRes()} 传 0），
- * 卡片直接接在上一版块之后。</p>
+ * <p>首页功能区收敛为四个独立带标题版块（体验设置 / AI / 录音与媒体 / 更多），双连接设备面板由
+ * {@link DeviceHomeDualConnectionView} 以「设备连接中心」独立呈现。每个版块按卡片数量自动完成
+ * 1/2 列对称排版（零孤立半列卡），无卡片的版块直接省略。</p>
  */
 public final class DeviceHomeUiMapper {
 
@@ -47,23 +44,32 @@ public final class DeviceHomeUiMapper {
     /** 「MTU 设置」首页入口：暂时屏蔽（代码保留，改回 true 即恢复）。 */
     private static final boolean SHOW_MTU_ENTRY = false;
 
-    /** 版块定义：标题 + 归属分区。 */
+    /** 奇数张半列卡时的整列锚位：首位（如首张核心入口）或末位（如底部的「关于设备」）。 */
+    private enum OddAnchor {
+        FIRST,
+        LAST
+    }
+
+    /** 版块定义：标题 + 归属分组 + 奇数排版锚位。 */
     private record Spec(@StringRes int titleRes,
-                        List<DeviceCapabilityGroup> groups) {
+                        List<DeviceCapabilityGroup> groups,
+                        OddAnchor oddAnchor) {
     }
 
     private static final List<Spec> SPECS = List.of(
-            new Spec(R.string.device_section_sound,
-                    List.of(DeviceCapabilityGroup.MUSIC)),
-            new Spec(R.string.device_section_interaction,
-                    List.of(DeviceCapabilityGroup.CONTROL)),
-            new Spec(R.string.device_section_wear,
-                    List.of(DeviceCapabilityGroup.WEAR)),
+            new Spec(R.string.device_section_experience,
+                    List.of(DeviceCapabilityGroup.MUSIC, DeviceCapabilityGroup.CONTROL,
+                            DeviceCapabilityGroup.WEAR),
+                    OddAnchor.FIRST),
             new Spec(R.string.device_section_ai,
-                    List.of()),
+                    List.of(),
+                    OddAnchor.FIRST),
+            new Spec(R.string.device_section_media,
+                    List.of(DeviceCapabilityGroup.RECORD),
+                    OddAnchor.FIRST),
             new Spec(R.string.device_section_more,
-                    List.of(DeviceCapabilityGroup.FUNCTION, DeviceCapabilityGroup.RECORD,
-                            DeviceCapabilityGroup.ABOUT)));
+                    List.of(DeviceCapabilityGroup.FUNCTION, DeviceCapabilityGroup.ABOUT),
+                    OddAnchor.LAST));
 
     /** 独立页 id：首页「页面卡」据此路由到对应 Activity。 */
     public static final String PAGE_FIND_DEVICE = "find_device";
@@ -123,71 +129,13 @@ public final class DeviceHomeUiMapper {
 
         List<DeviceHomeUiState.Section> sections = new ArrayList<>(SPECS.size());
         for (Spec spec : SPECS) {
-            List<DeviceHomeUiState.Card> cards = new ArrayList<>();
-            if (spec.titleRes() == R.string.device_section_more) {
-                if (findEarSupported) {
-                    // 「更多」下的「查找设备」页面卡：仅当机型目录声明 FIND_EAR 时展示。
-                    cards.add(new DeviceHomeUiState.PageCard(PAGE_FIND_DEVICE,
-                            R.string.find_device_title, R.drawable.ic_hw_find,
-                            DeviceHomeUiState.CardSize.HALF));
-                }
-                if (rtspSupported) {
-                    // 「RTSP 测试」页面卡（单独一行，铺满屏宽）。
-                    cards.add(new DeviceHomeUiState.PageCard(PAGE_RTSP_PREVIEW,
-                            R.string.record_rtsp_test, R.drawable.ic_dev_record,
-                            DeviceHomeUiState.CardSize.FULL));
-                }
-                if (avDebugSupported) {
-                    // 「音视频」页面卡（单独一行）。
-                    cards.add(new DeviceHomeUiState.PageCard(PAGE_AV_PROTOCOL_DEBUG,
-                            R.string.record_av_debug_title, R.drawable.ic_dev_feature,
-                            DeviceHomeUiState.CardSize.FULL));
-                }
-                if (wifiProvisionSupported && SHOW_WIFI_PROVISION_ENTRY) {
-                    // 「更多」下的「WiFi 配网」页面卡（当前屏蔽，代码保留）。
-                    cards.add(new DeviceHomeUiState.PageCard(PAGE_WIFI_PROVISION,
-                            R.string.record_wifi_provision_title, R.drawable.ic_dev_feature,
-                            DeviceHomeUiState.CardSize.FULL));
-                }
-                if (wifiProvisionSupported) {
-                    // 「会议录音」页面卡（从设备导入 + 列表 + 播放，依赖 WiFi/同设备）。
-                    cards.add(new DeviceHomeUiState.PageCard(PAGE_RECORDED_AUDIO,
-                            R.string.record_audio_list_title, R.drawable.ic_dev_record,
-                            DeviceHomeUiState.CardSize.FULL));
-                    // 「OTA」页面卡（设备 WiFi 配网 + OTA 控制）。
-                    cards.add(new DeviceHomeUiState.PageCard(PAGE_OTA,
-                            R.string.record_ota_title, R.drawable.ic_dev_feature,
-                            DeviceHomeUiState.CardSize.FULL));
-                }
-                if (wifiProvisionSupported && SHOW_MTU_ENTRY) {
-                    // 「MTU 设置」调试页卡（当前屏蔽，代码保留）。
-                    cards.add(new DeviceHomeUiState.PageCard(PAGE_MTU,
-                            R.string.record_mtu_entry, R.drawable.ic_dev_feature,
-                            DeviceHomeUiState.CardSize.FULL));
-                }
-            } else if (spec.titleRes() == R.string.device_section_ai && aiSupported) {
-                // 「AI」版块下的「AI 对话」入口（HS02 / WY01 支持）。
-                cards.add(new DeviceHomeUiState.PageCard(PAGE_AI_CHAT,
-                        R.string.device_entry_ai_chat, R.drawable.ic_ai_chat,
-                        DeviceHomeUiState.CardSize.HALF));
+            List<DeviceHomeUiState.Card> cards = buildSectionCards(
+                    spec, entryByGroup, findEarSupported, aiSupported,
+                    rtspSupported, avDebugSupported, wifiProvisionSupported);
+            if (!cards.isEmpty()) {
+                sections.add(new DeviceHomeUiState.Section(
+                        spec.titleRes(), reflow(cards, spec.oddAnchor())));
             }
-            for (DeviceCapabilityGroup group : spec.groups()) {
-                DeviceEntry entry = entryByGroup.get(group);
-                if (entry != null) {
-                    // 「关于设备」单独一行，其余分组入口保持半列。
-                    DeviceHomeUiState.CardSize size = group == DeviceCapabilityGroup.ABOUT
-                            ? DeviceHomeUiState.CardSize.FULL
-                            : DeviceHomeUiState.CardSize.HALF;
-                    cards.add(new DeviceHomeUiState.EntryCard(group,
-                            DeviceGroupLabels.title(group), DeviceGroupLabels.icon(group),
-                            size));
-                }
-            }
-            // 「佩戴」「更多」不再显示标题小字（0 = 无标题），卡片直接接在上一版块之后。
-            boolean untitled = spec.titleRes() == R.string.device_section_wear
-                    || spec.titleRes() == R.string.device_section_more;
-            sections.add(new DeviceHomeUiState.Section(untitled ? 0 : spec.titleRes(),
-                    reflow(cards)));
         }
 
         BatterySnapshot battery = active.isLive()
@@ -262,40 +210,133 @@ public final class DeviceHomeUiMapper {
         };
     }
 
+    @NonNull
+    private static List<DeviceHomeUiState.Card> buildSectionCards(
+            @NonNull Spec spec,
+            @NonNull Map<DeviceCapabilityGroup, DeviceEntry> entryByGroup,
+            boolean findEarSupported,
+            boolean aiSupported,
+            boolean rtspSupported,
+            boolean avDebugSupported,
+            boolean wifiProvisionSupported) {
+        List<DeviceHomeUiState.Card> cards = new ArrayList<>();
+        if (spec.titleRes() == R.string.device_section_ai) {
+            if (aiSupported) {
+                cards.add(halfPage(PAGE_AI_CHAT, R.string.device_entry_ai_chat, R.drawable.ic_ai_chat));
+            }
+            return cards;
+        }
+        if (spec.titleRes() == R.string.device_section_media) {
+            addEntryIfPresent(cards, entryByGroup, DeviceCapabilityGroup.RECORD);
+            if (wifiProvisionSupported) {
+                cards.add(halfPage(PAGE_RECORDED_AUDIO,
+                        R.string.record_audio_list_title, R.drawable.ic_dev_record));
+            }
+            if (avDebugSupported) {
+                cards.add(halfPage(PAGE_AV_PROTOCOL_DEBUG,
+                        R.string.record_av_debug_title, R.drawable.ic_dev_feature));
+            }
+            if (rtspSupported) {
+                cards.add(halfPage(PAGE_RTSP_PREVIEW,
+                        R.string.record_rtsp_test, R.drawable.ic_dev_record));
+            }
+            return cards;
+        }
+        if (spec.titleRes() == R.string.device_section_more) {
+            if (findEarSupported) {
+                cards.add(halfPage(PAGE_FIND_DEVICE,
+                        R.string.find_device_title, R.drawable.ic_hw_find));
+            }
+            addEntryIfPresent(cards, entryByGroup, DeviceCapabilityGroup.FUNCTION);
+            if (wifiProvisionSupported) {
+                cards.add(halfPage(PAGE_OTA,
+                        R.string.record_ota_title, R.drawable.ic_dev_feature));
+            }
+            if (wifiProvisionSupported && SHOW_WIFI_PROVISION_ENTRY) {
+                cards.add(halfPage(PAGE_WIFI_PROVISION,
+                        R.string.record_wifi_provision_title, R.drawable.ic_dev_feature));
+            }
+            if (wifiProvisionSupported && SHOW_MTU_ENTRY) {
+                cards.add(halfPage(PAGE_MTU,
+                        R.string.record_mtu_entry, R.drawable.ic_dev_feature));
+            }
+            addEntryIfPresent(cards, entryByGroup, DeviceCapabilityGroup.ABOUT);
+            return cards;
+        }
+        for (DeviceCapabilityGroup group : spec.groups()) {
+            addEntryIfPresent(cards, entryByGroup, group);
+        }
+        return cards;
+    }
+
+    private static void addEntryIfPresent(
+            @NonNull List<DeviceHomeUiState.Card> cards,
+            @NonNull Map<DeviceCapabilityGroup, DeviceEntry> entryByGroup,
+            @NonNull DeviceCapabilityGroup group) {
+        DeviceEntry entry = entryByGroup.get(group);
+        if (entry != null) {
+            cards.add(new DeviceHomeUiState.EntryCard(group,
+                    DeviceGroupLabels.title(group), DeviceGroupLabels.icon(group),
+                    DeviceHomeUiState.CardSize.HALF));
+        }
+    }
+
+    @NonNull
+    private static DeviceHomeUiState.PageCard halfPage(
+            @NonNull String pageId,
+            @StringRes int titleRes,
+            int iconRes) {
+        return new DeviceHomeUiState.PageCard(pageId, titleRes, iconRes,
+                DeviceHomeUiState.CardSize.HALF);
+    }
+
     /**
-     * 版块卡片排布（单双数策略）：
+     * 版块卡片对称排布（零孤立半列卡）：
      * <ul>
-     *   <li>偶数张：全部两列排（一行两张）；</li>
-     *   <li>奇数张：最上方单独一张整列卡，其余两列排。</li>
+     *   <li>逐段扫描连续的 {@link DeviceHomeUiState.CardSize#HALF} 卡片序列；</li>
+     *   <li>偶数张：全部保持半列（两列成对对齐）；</li>
+     *   <li>奇数张：按 {@link OddAnchor} 将首张（{@code FIRST}）或末张（{@code LAST}）升为整列，
+     *       其余两两配对。</li>
      * </ul>
-     * 已声明 {@link DeviceHomeUiState.CardSize#FULL} 的卡片保持整列（每张单独一行），不再被压缩成半列。
      */
     @NonNull
     private static List<DeviceHomeUiState.Card> reflow(
-            @NonNull List<DeviceHomeUiState.Card> cards) {
+            @NonNull List<DeviceHomeUiState.Card> cards,
+            @NonNull OddAnchor oddAnchor) {
         int count = cards.size();
         if (count == 0) {
             return cards;
         }
-        boolean hasFull = cards.stream()
-                .anyMatch(card -> card.size() == DeviceHomeUiState.CardSize.FULL);
-        if (hasFull) {
-            // 有显式整列卡：尊重声明，整列卡一行一张，半列卡仍两列排。
-            List<DeviceHomeUiState.Card> laid = new ArrayList<>(count);
-            for (DeviceHomeUiState.Card card : cards) {
-                laid.add(card);
-            }
-            return laid;
-        }
-        boolean odd = count % 2 == 1;
         List<DeviceHomeUiState.Card> laid = new ArrayList<>(count);
-        for (int index = 0; index < count; index++) {
-            DeviceHomeUiState.CardSize size = odd && index == 0
-                    ? DeviceHomeUiState.CardSize.FULL
-                    : DeviceHomeUiState.CardSize.HALF;
-            laid.add(withSize(cards.get(index), size));
+        int index = 0;
+        while (index < count) {
+            DeviceHomeUiState.Card current = cards.get(index);
+            if (current.size() == DeviceHomeUiState.CardSize.FULL) {
+                laid.add(current);
+                index++;
+                continue;
+            }
+            int runEnd = index;
+            while (runEnd < count && cards.get(runEnd).size() == DeviceHomeUiState.CardSize.HALF) {
+                runEnd++;
+            }
+            int runLen = runEnd - index;
+            if (runLen % 2 == 1) {
+                int fullOffset = oddAnchor == OddAnchor.FIRST ? index : runEnd - 1;
+                for (int cursor = index; cursor < runEnd; cursor++) {
+                    DeviceHomeUiState.CardSize size = cursor == fullOffset
+                            ? DeviceHomeUiState.CardSize.FULL
+                            : DeviceHomeUiState.CardSize.HALF;
+                    laid.add(withSize(cards.get(cursor), size));
+                }
+            } else {
+                for (int cursor = index; cursor < runEnd; cursor++) {
+                    laid.add(cards.get(cursor));
+                }
+            }
+            index = runEnd;
         }
-        return laid;
+        return List.copyOf(laid);
     }
 
     @NonNull

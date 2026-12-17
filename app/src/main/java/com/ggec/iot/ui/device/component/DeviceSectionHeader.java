@@ -19,7 +19,7 @@ public final class DeviceSectionHeader {
     @NonNull
     public static TextView create(@NonNull Context context, @NonNull DeviceTheme theme,
                                   @NonNull CharSequence title) {
-        TextView view = theme.text(DeviceTheme.TEXT_SUBHEAD, theme.text3);
+        TextView view = theme.text(DeviceTheme.TEXT_SUBHEAD, theme.text3, DeviceTheme.Weight.MEDIUM);
         view.setText(title);
         int inset = DeviceInsets.page(theme);
         view.setPadding(inset, 0, inset, 0);

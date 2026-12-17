@@ -16,9 +16,9 @@ import java.util.Optional;
 /**
  * 设备首页界面状态（不可变）。
  *
- * <p>正文按 HarmonyOS 智慧生活的大标题版块组织：设备连接中心 / 声音 / 交互 / 佩戴 / 更多。
- * 每个版块是一组 {@link Card}：入口卡（带右箭头，可整列/半列）或开关卡（右侧原生开关）。
- * 版块顺序与内容由 {@link DeviceHomeUiMapper} 决定，视图只按 {@code sections} 渲染。</p>
+ * <p>正文按清晰的功能语义组织为「设备连接中心」+ 四个独立带标题版块（体验设置 / AI / 录音与媒体 / 更多）。
+ * 每个版块是一组 {@link Card}：入口卡或页面卡（整列或半列）。版块顺序与内容由
+ * {@link DeviceHomeUiMapper} 决定，视图只按 {@code sections} 渲染。</p>
  */
 public record DeviceHomeUiState(@NonNull String title,
                                 @NonNull String subtitle,

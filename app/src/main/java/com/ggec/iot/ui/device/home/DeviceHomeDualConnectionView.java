@@ -91,9 +91,9 @@ public final class DeviceHomeDualConnectionView {
         headerRow.setOrientation(LinearLayout.HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
         int side = DeviceInsets.page(theme);
-        headerRow.setPadding(side, theme.dp(AppTokens.SPACE_16), side, theme.dp(AppTokens.SPACE_8));
+        headerRow.setPadding(side, 0, side, theme.dp(DeviceTheme.SPACE_M));
 
-        TextView title = theme.text(AppTokens.TEXT_CAPTION, theme.text3, DeviceTheme.Weight.MEDIUM);
+        TextView title = theme.text(DeviceTheme.TEXT_SUBHEAD, theme.text3, DeviceTheme.Weight.MEDIUM);
         title.setText(R.string.device_section_connection);
         headerRow.addView(title, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));

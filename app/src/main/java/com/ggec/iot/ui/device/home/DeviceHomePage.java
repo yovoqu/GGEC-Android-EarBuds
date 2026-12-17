@@ -32,7 +32,8 @@ import java.util.List;
 
 /**
  * 设备首页页面：只做装配。标题栏（{@link DeviceTitleView}）→ 概览（{@link DeviceHeroSectionView}）
- * → 五个版块（{@link DeviceHomeSectionsView}），或空态。分组策略在 {@link DeviceHomeUiMapper}。
+ * → 双连接中心（{@link DeviceHomeDualConnectionView}）→ 分区版块（{@link DeviceHomeSectionsView}），或空态。
+ * 分组策略在 {@link DeviceHomeUiMapper}。
  */
 public final class DeviceHomePage {
 
@@ -130,7 +131,7 @@ public final class DeviceHomePage {
         contentColumn.addView(heroSection.view(),
                 DeviceLayouts.pageInset(theme, DeviceTheme.SPACE_S, 0f));
         contentColumn.addView(dualConnectionView.view(),
-                DeviceLayouts.verticalOnly(theme, DeviceTheme.SPACE_L, 0f));
+                DeviceLayouts.verticalOnly(theme, DeviceTheme.SPACE_XL, 0f));
         contentColumn.addView(sections.view(),
                 DeviceLayouts.verticalOnly(theme, 0f, DeviceTheme.SPACE_L));
         contentColumn.addView(contentFooter, DeviceLayouts.matchWrap());
