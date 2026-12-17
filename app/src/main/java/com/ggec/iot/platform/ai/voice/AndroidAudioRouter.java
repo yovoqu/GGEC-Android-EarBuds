@@ -1,9 +1,13 @@
 package com.ggec.iot.platform.ai.voice;
 
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
@@ -12,220 +16,312 @@ import android.os.Looper;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.ggec.iot.domain.ai.port.AiAudioOutputRoute;
+import com.ggec.iot.domain.ai.port.AiAudioRoute;
+import com.ggec.iot.domain.ai.port.AiAudioRoutePort;
+import com.ggec.iot.domain.ai.port.AiAudioRouteSnapshot;
 import com.ggec.iot.platform.ai.voice.AudioRouteStateMachine.Action;
+import com.ggec.iot.platform.ai.voice.AudioRouteStateMachine.CommunicationDevice;
 import com.ggec.iot.platform.ai.voice.AudioRouteStateMachine.Event;
+import com.ggec.iot.platform.ai.voice.AudioRouteStateMachine.FocusState;
 import com.ggec.iot.platform.ai.voice.AudioRouteStateMachine.Lifecycle;
 import com.ggec.iot.platform.ai.voice.AudioRouteStateMachine.Model;
-import com.ggec.iot.platform.ai.voice.AudioRouteStateMachine.PlaybackProfile;
 import com.ggec.iot.platform.ai.voice.AudioRouteStateMachine.Transition;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.Executor;
 
 /**
- * Android 音频输出路由器：执行 {@link AudioRouteStateMachine} 计算出的动作，
- * 负责 {@link AudioManager} 模式/通信设备锁定、系统设备热插拔重锚定与通话结束后的彻底释放。
- *
- * <p>严格单一职责：不管理 {@link android.media.AudioTrack} 队列与播放线程，
- * 仅通过 {@link TrackBridge} 向播放器下发「更新设备 / 重建轨道 / 调音量」指令。</p>
+ * Android 双向语音通信音频路由器（进程内唯一持有 {@link AudioManager} 通信模式的组件）：
+ * <ul>
+ *   <li>同一把 {@link #routerLock} 串行执行状态归约与系统 {@link AudioManager} 副作用，
+ *       消除“状态更新后释放锁再改系统状态”造成的跨线程乱序与模式泄漏；</li>
+ *   <li>{@link #snapshot()} 与 {@link #currentVolume()} 通过 {@code volatile} 快照无锁读取，
+ *       观察者通知在释放 {@link #routerLock} 后按单调递增版本号 {@link #notifyLock} 串行派发；</li>
+ *   <li>监听系统音频焦点变化（{@link AudioManager.OnAudioFocusChangeListener}），来电或闹钟抢占
+ *       焦点时主动静音并在重新获焦后恢复双向通信路由；</li>
+ *   <li>Android 12+（API 31+）使用 {@link AudioManager#setCommunicationDevice(AudioDeviceInfo)}，
+ *       优先选择 {@code TYPE_BLE_HEADSET}（LE Audio），回退到 {@code TYPE_BLUETOOTH_SCO}；</li>
+ *   <li>Android 10–11（API 29–30）兼容使用 {@code startBluetoothSco / setSpeakerphoneOn} 并监听 SCO 状态。</li>
+ * </ul>
  */
-final class AndroidAudioRouter {
+public final class AndroidAudioRouter implements AiAudioRoutePort {
 
-    /** 路由器对播放器的最小回调接口。 */
-    interface TrackBridge {
-        void onUpdatePreferredDevice(@Nullable AudioDeviceInfo device);
-
-        void onRebuildTrack(@NonNull PlaybackProfile profile);
-
-        void onSetVolume(float volume);
+    interface VolumeListener {
+        void onVolumeChanged(float volume);
     }
 
+    private static final int MAX_DRIFT_RETRIES = 2;
+
     private final Context context;
-    private final TrackBridge trackBridge;
-    private final Object lock = new Object();
+    /** 串行保护状态归约与全部 AudioManager / VolumeListener 副作用，绝不持此锁回调外部观察者。 */
+    private final Object routerLock = new Object();
+    /** 释放 routerLock 后按版本号顺序串行派发观察者快照，避免旧快照反超新快照或死锁。 */
+    private final Object notifyLock = new Object();
+    private final CopyOnWriteArraySet<Observer> observers = new CopyOnWriteArraySet<>();
+
+    private volatile AiAudioRouteSnapshot latestSnapshot = AiAudioRouteSnapshot.speaker();
+    private volatile float latestVolume = 1f;
 
     private Model model = Model.initial();
+    private long snapshotVersion;
+    private long notifiedVersion;
+    private int driftRetries;
+    @Nullable
+    private VolumeListener volumeListener;
     @Nullable
     private Handler mainHandler;
     @Nullable
     private AudioManager audioManager;
-    private boolean listenersRegistered;
+    @Nullable
+    private AudioFocusRequest audioFocusRequest;
+    private boolean deviceCallbackRegistered;
+    private boolean activeListenersRegistered;
     @Nullable
     private Object commDeviceListener;
+    @Nullable
+    private BroadcastReceiver scoStateReceiver;
+
+    private final AudioManager.OnAudioFocusChangeListener focusChangeListener =
+            this::onAudioFocusChange;
 
     private final AudioDeviceCallback deviceCallback = new AudioDeviceCallback() {
         @Override
         public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
-            onSystemDevicesChanged();
+            refreshBluetoothAvailability();
         }
 
         @Override
         public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
-            onSystemDevicesChanged();
+            refreshBluetoothAvailability();
         }
     };
 
-    AndroidAudioRouter(@NonNull Context context, @NonNull TrackBridge trackBridge) {
+    public AndroidAudioRouter(@NonNull Context context) {
         this.context = Objects.requireNonNull(context, "context").getApplicationContext();
-        this.trackBridge = Objects.requireNonNull(trackBridge, "trackBridge");
     }
 
-    /** 激活路由并同步系统音频模式（可在通话开始或播放启动时调用，幂等）。 */
-    void activate(@NonNull AiAudioOutputRoute route) {
-        Objects.requireNonNull(route, "route");
-        applyEvent(new Event.Activate(route));
+    @NonNull
+    @Override
+    public AiAudioRouteSnapshot snapshot() {
+        return latestSnapshot;
     }
 
-    /**
-     * 按当前生命周期统一下发路由意图：
-     * 未激活时触发 {@link Event.Activate}，已激活时触发 {@link Event.SelectRoute}。
-     */
-    void applyRoute(@NonNull AiAudioOutputRoute route) {
-        Objects.requireNonNull(route, "route");
-        boolean isActive;
-        synchronized (lock) {
-            isActive = model.lifecycle() == Lifecycle.ACTIVE;
+    @Override
+    public void activate() {
+        long versionToNotify = -1L;
+        AiAudioRouteSnapshot snapshotToNotify = null;
+        synchronized (routerLock) {
+            ensureDeviceCallbackRegisteredLocked();
+            boolean changed = applyEventLocked(queryBluetoothEvent());
+            changed |= applyEventLocked(new Event.Activate());
+            if (changed) {
+                versionToNotify = snapshotVersion;
+                snapshotToNotify = latestSnapshot;
+            }
         }
-        applyEvent(isActive ? new Event.SelectRoute(route) : new Event.Activate(route));
+        if (versionToNotify >= 0L) {
+            notifyObserversIfNewer(versionToNotify, snapshotToNotify);
+        }
     }
 
-    /** 切换期望输出路由；若尚未激活仅记录意图，若已激活则立即驱动系统与轨道迁移。 */
-    void selectRoute(@NonNull AiAudioOutputRoute route) {
+    @Override
+    public void selectRoute(@NonNull AiAudioRoute route) {
         Objects.requireNonNull(route, "route");
-        applyEvent(new Event.SelectRoute(route));
+        long versionToNotify = -1L;
+        AiAudioRouteSnapshot snapshotToNotify = null;
+        synchronized (routerLock) {
+            boolean changed = applyEventLocked(queryBluetoothEvent());
+            changed |= applyEventLocked(new Event.SelectRoute(route));
+            if (changed) {
+                versionToNotify = snapshotVersion;
+                snapshotToNotify = latestSnapshot;
+            }
+        }
+        if (versionToNotify >= 0L) {
+            notifyObserversIfNewer(versionToNotify, snapshotToNotify);
+        }
     }
 
-    /** 释放系统音频模式与设备监听器，恢复系统默认路由。 */
-    void release() {
+    @Override
+    public void release() {
         applyEvent(new Event.Release());
     }
 
-    @NonNull
-    PlaybackProfile activeProfile() {
-        synchronized (lock) {
-            return model.activeProfile();
+    @Override
+    public void addObserver(@NonNull Observer observer) {
+        Objects.requireNonNull(observer, "observer");
+        observers.add(observer);
+        long versionToNotify = -1L;
+        AiAudioRouteSnapshot snapshotToNotify = null;
+        synchronized (routerLock) {
+            ensureDeviceCallbackRegisteredLocked();
+            if (applyEventLocked(queryBluetoothEvent())) {
+                versionToNotify = snapshotVersion;
+                snapshotToNotify = latestSnapshot;
+            }
+        }
+        if (versionToNotify >= 0L) {
+            notifyObserversIfNewer(versionToNotify, snapshotToNotify);
         }
     }
 
-    @NonNull
-    AiAudioOutputRoute desiredRoute() {
-        synchronized (lock) {
-            return model.desiredRoute();
+    @Override
+    public void removeObserver(@NonNull Observer observer) {
+        Objects.requireNonNull(observer, "observer");
+        observers.remove(observer);
+        synchronized (routerLock) {
+            if (observers.isEmpty() && model.lifecycle() == Lifecycle.RELEASED) {
+                unregisterDeviceCallbackLocked();
+            }
+        }
+    }
+
+    void setVolumeListener(@Nullable VolumeListener listener) {
+        synchronized (routerLock) {
+            this.volumeListener = listener;
         }
     }
 
     float currentVolume() {
-        synchronized (lock) {
-            return model.volume();
-        }
+        return latestVolume;
     }
 
-    /** 根据当前档位构造匹配路由策略的 {@link AudioAttributes}。 */
     @NonNull
-    static AudioAttributes buildAudioAttributes(@NonNull PlaybackProfile profile) {
-        int usage = profile.usesCommunicationMode()
-                ? AudioAttributes.USAGE_VOICE_COMMUNICATION
-                : AudioAttributes.USAGE_MEDIA;
+    static AudioAttributes buildVoiceAudioAttributes() {
         return new AudioAttributes.Builder()
-                .setUsage(usage)
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build();
     }
 
-    /** 为指定档位解析当前最优的系统输出设备（供 AudioTrack 在 play() 前绑定）。 */
-    @Nullable
-    AudioDeviceInfo resolvePreferredOutputDevice(@NonNull PlaybackProfile profile) {
-        AudioManager manager = manager();
-        if (manager == null) {
-            return null;
-        }
-        try {
-            return switch (profile) {
-                case COMMUNICATION_SPEAKER ->
-                        findOutputDevice(manager, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
-                case COMMUNICATION_EARPIECE ->
-                        findOutputDevice(manager, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE);
-                case MEDIA_BLUETOOTH -> findBluetoothOutputDevice(manager);
-            };
-        } catch (RuntimeException ignored) {
-            return null;
-        }
+    private void refreshBluetoothAvailability() {
+        applyEvent(queryBluetoothEvent());
     }
 
-    private void onSystemDevicesChanged() {
-        applyEvent(new Event.SystemDevicesChanged());
+    @NonNull
+    private Event.BluetoothAvailabilityChanged queryBluetoothEvent() {
+        BluetoothHeadsetInfo info = queryBluetoothHeadset();
+        return new Event.BluetoothAvailabilityChanged(info.available(), info.name());
     }
 
     private void applyEvent(@NonNull Event event) {
-        Transition transition;
-        synchronized (lock) {
-            transition = AudioRouteStateMachine.reduce(model, event);
-            model = transition.model();
+        long versionToNotify = -1L;
+        AiAudioRouteSnapshot snapshotToNotify = null;
+        synchronized (routerLock) {
+            if (applyEventLocked(event)) {
+                versionToNotify = snapshotVersion;
+                snapshotToNotify = latestSnapshot;
+            }
         }
+        if (versionToNotify >= 0L) {
+            notifyObserversIfNewer(versionToNotify, snapshotToNotify);
+        }
+    }
+
+    /** 必须在 {@link #routerLock} 内调用：同步归约并按序执行系统副作用。 */
+    private boolean applyEventLocked(@NonNull Event event) {
+        AiAudioRouteSnapshot beforeSnapshot = model.toSnapshot();
+        if (event instanceof Event.Activate
+                || event instanceof Event.SelectRoute
+                || event instanceof Event.BluetoothAvailabilityChanged) {
+            driftRetries = 0;
+        }
+        Transition transition = AudioRouteStateMachine.reduce(model, event);
+        model = transition.model();
+        AiAudioRouteSnapshot afterSnapshot = model.toSnapshot();
+        latestSnapshot = afterSnapshot;
+        latestVolume = model.volume();
         for (Action action : transition.actions()) {
-            executeAction(action);
+            executeActionLocked(action);
         }
+        if (!Objects.equals(beforeSnapshot, afterSnapshot)) {
+            snapshotVersion++;
+            return true;
+        }
+        return false;
     }
 
-    private void executeAction(@NonNull Action action) {
+    private void executeActionLocked(@NonNull Action action) {
         if (action instanceof Action.ApplySystemRoute apply) {
-            ensureListenersRegistered();
-            applySystemRoute(apply.profile());
-        } else if (action instanceof Action.UpdateTrackDevice update) {
-            trackBridge.onUpdatePreferredDevice(resolvePreferredOutputDevice(update.profile()));
-        } else if (action instanceof Action.RebuildTrack rebuild) {
-            trackBridge.onRebuildTrack(rebuild.profile());
+            ensureDeviceCallbackRegisteredLocked();
+            ensureActiveListenersRegisteredLocked();
+            requestVoiceAudioFocusLocked();
+            applySystemRouteLocked(apply.device());
         } else if (action instanceof Action.SetVolume volume) {
-            trackBridge.onSetVolume(volume.volume());
+            if (volumeListener != null) {
+                volumeListener.onVolumeChanged(volume.volume());
+            }
         } else if (action instanceof Action.RestoreSystemRoute) {
-            unregisterListeners();
-            restoreSystemAudio();
+            unregisterActiveListenersLocked();
+            restoreSystemAudioLocked();
+            abandonVoiceAudioFocusLocked();
+            if (observers.isEmpty()) {
+                unregisterDeviceCallbackLocked();
+            }
         }
     }
 
-    private void applySystemRoute(@NonNull PlaybackProfile profile) {
+    private void applySystemRouteLocked(@NonNull CommunicationDevice device) {
         AudioManager manager = manager();
         if (manager == null) {
             return;
         }
         try {
-            if (profile.usesCommunicationMode()) {
-                if (manager.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
-                    manager.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    int targetType = expectedCommunicationDeviceType(profile);
-                    AudioDeviceInfo current = manager.getCommunicationDevice();
-                    if (current == null || current.getType() != targetType) {
-                        AudioDeviceInfo target = findCommunicationDevice(manager, targetType);
-                        if (target != null) {
-                            manager.setCommunicationDevice(target);
-                        }
+            if (manager.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
+                manager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                AudioDeviceInfo current = manager.getCommunicationDevice();
+                if (!matchesCommunicationDevice(current, device)) {
+                    AudioDeviceInfo target = findCommunicationDevice(manager, device);
+                    if (target != null) {
+                        manager.setCommunicationDevice(target);
                     }
-                } else {
-                    disableLegacyBluetoothSco(manager);
-                    manager.setSpeakerphoneOn(profile == PlaybackProfile.COMMUNICATION_SPEAKER);
                 }
             } else {
-                // MEDIA_BLUETOOTH：退出通信模式，释放通信设备，避免触发经典蓝牙 HFP/SCO 占用。
-                clearCommunicationRouting(manager);
-                if (manager.getMode() != AudioManager.MODE_NORMAL) {
-                    manager.setMode(AudioManager.MODE_NORMAL);
-                }
+                applyLegacyRoute(manager, device);
             }
         } catch (RuntimeException ignored) {
         }
     }
 
-    private void restoreSystemAudio() {
+    @SuppressWarnings("deprecation")
+    private static void applyLegacyRoute(
+            @NonNull AudioManager manager,
+            @NonNull CommunicationDevice device) {
+        switch (device) {
+            case BLUETOOTH -> {
+                manager.setSpeakerphoneOn(false);
+                if (!manager.isBluetoothScoOn()) {
+                    manager.startBluetoothSco();
+                }
+                manager.setBluetoothScoOn(true);
+            }
+            case SPEAKER -> {
+                stopLegacyScoIfOn(manager);
+                manager.setSpeakerphoneOn(true);
+            }
+            case EARPIECE -> {
+                stopLegacyScoIfOn(manager);
+                manager.setSpeakerphoneOn(false);
+            }
+        }
+    }
+
+    private void restoreSystemAudioLocked() {
         AudioManager manager = manager();
         if (manager == null) {
             return;
         }
         try {
-            clearCommunicationRouting(manager);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                manager.clearCommunicationDevice();
+            } else {
+                stopLegacyScoIfOn(manager);
+                manager.setSpeakerphoneOn(false);
+            }
             if (manager.getMode() != AudioManager.MODE_NORMAL) {
                 manager.setMode(AudioManager.MODE_NORMAL);
             }
@@ -233,99 +329,306 @@ final class AndroidAudioRouter {
         }
     }
 
-    private void clearCommunicationRouting(@NonNull AudioManager manager) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            manager.clearCommunicationDevice();
-        } else {
-            disableLegacyBluetoothSco(manager);
-            manager.setSpeakerphoneOn(false);
-        }
-    }
-
     @SuppressWarnings("deprecation")
-    private static void disableLegacyBluetoothSco(@NonNull AudioManager manager) {
+    private static void stopLegacyScoIfOn(@NonNull AudioManager manager) {
         if (manager.isBluetoothScoOn()) {
             manager.setBluetoothScoOn(false);
             manager.stopBluetoothSco();
         }
     }
 
-    private void ensureListenersRegistered() {
+    private void requestVoiceAudioFocusLocked() {
         AudioManager manager = manager();
-        if (manager == null) {
+        if (manager == null || audioFocusRequest != null) {
             return;
         }
-        synchronized (lock) {
-            if (listenersRegistered || model.lifecycle() != Lifecycle.ACTIVE) {
-                return;
-            }
-            listenersRegistered = true;
+        audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(buildVoiceAudioAttributes())
+                .setOnAudioFocusChangeListener(focusChangeListener, mainHandler())
+                .build();
+        try {
+            manager.requestAudioFocus(audioFocusRequest);
+        } catch (RuntimeException ignored) {
         }
+    }
+
+    private void abandonVoiceAudioFocusLocked() {
+        AudioFocusRequest request = audioFocusRequest;
+        audioFocusRequest = null;
+        AudioManager manager = manager();
+        if (manager != null && request != null) {
+            try {
+                manager.abandonAudioFocusRequest(request);
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    private void ensureDeviceCallbackRegisteredLocked() {
+        AudioManager manager = manager();
+        if (manager == null || deviceCallbackRegistered) {
+            return;
+        }
+        deviceCallbackRegistered = true;
+        try {
+            manager.registerAudioDeviceCallback(deviceCallback, mainHandler());
+        } catch (RuntimeException ignored) {
+            deviceCallbackRegistered = false;
+        }
+    }
+
+    private void unregisterDeviceCallbackLocked() {
+        if (!deviceCallbackRegistered) {
+            return;
+        }
+        deviceCallbackRegistered = false;
+        AudioManager manager = manager();
+        if (manager != null) {
+            try {
+                manager.unregisterAudioDeviceCallback(deviceCallback);
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    private void ensureActiveListenersRegisteredLocked() {
+        AudioManager manager = manager();
+        if (manager == null || activeListenersRegistered || model.lifecycle() != Lifecycle.ACTIVE) {
+            return;
+        }
+        activeListenersRegistered = true;
         try {
             Handler handler = mainHandler();
-            manager.registerAudioDeviceCallback(deviceCallback, handler);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 AudioManager.OnCommunicationDeviceChangedListener listener =
                         this::onCommunicationDeviceChanged;
                 commDeviceListener = listener;
                 Executor executor = handler::post;
                 manager.addOnCommunicationDeviceChangedListener(executor, listener);
+            } else {
+                BroadcastReceiver receiver = new BroadcastReceiver() {
+                    @Override
+                    public void onReceive(Context ctx, Intent intent) {
+                        onLegacyScoStateChanged(intent);
+                    }
+                };
+                scoStateReceiver = receiver;
+                IntentFilter filter = new IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED);
+                registerInternalReceiver(receiver, filter);
             }
         } catch (RuntimeException ignored) {
+            activeListenersRegistered = false;
         }
     }
 
-    private void unregisterListeners() {
-        Object activeCommListener;
-        synchronized (lock) {
-            if (!listenersRegistered) {
-                return;
-            }
-            listenersRegistered = false;
-            activeCommListener = commDeviceListener;
-            commDeviceListener = null;
+    private void registerInternalReceiver(
+            @NonNull BroadcastReceiver receiver,
+            @NonNull IntentFilter filter) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            context.registerReceiver(receiver, filter);
         }
-        AudioManager manager = manager();
-        if (manager == null) {
+    }
+
+    private void unregisterActiveListenersLocked() {
+        if (!activeListenersRegistered) {
             return;
         }
-        try {
-            manager.unregisterAudioDeviceCallback(deviceCallback);
-        } catch (RuntimeException ignored) {
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        activeListenersRegistered = false;
+        Object activeCommListener = commDeviceListener;
+        commDeviceListener = null;
+        BroadcastReceiver receiver = scoStateReceiver;
+        scoStateReceiver = null;
+        AudioManager manager = manager();
+        if (manager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                 && activeCommListener instanceof AudioManager.OnCommunicationDeviceChangedListener listener) {
             try {
                 manager.removeOnCommunicationDeviceChangedListener(listener);
             } catch (RuntimeException ignored) {
             }
         }
+        if (receiver != null) {
+            try {
+                context.unregisterReceiver(receiver);
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    private void onAudioFocusChange(int focusChange) {
+        FocusState next = switch (focusChange) {
+            case AudioManager.AUDIOFOCUS_GAIN,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE -> FocusState.GAINED;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> FocusState.DUCKED;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> FocusState.TRANSIENT_LOSS;
+            case AudioManager.AUDIOFOCUS_LOSS -> FocusState.LOST;
+            default -> null;
+        };
+        if (next != null) {
+            applyEvent(new Event.AudioFocusChanged(next));
+        }
     }
 
     private void onCommunicationDeviceChanged(@Nullable AudioDeviceInfo device) {
-        PlaybackProfile profile;
-        synchronized (lock) {
+        long versionToNotify = -1L;
+        AiAudioRouteSnapshot snapshotToNotify = null;
+        synchronized (routerLock) {
             if (model.lifecycle() != Lifecycle.ACTIVE) {
                 return;
             }
-            profile = model.activeProfile();
+            BluetoothHeadsetInfo info = queryBluetoothHeadset();
+            if (info.available() != model.bluetoothAvailable()) {
+                if (applyEventLocked(
+                        new Event.BluetoothAvailabilityChanged(info.available(), info.name()))) {
+                    versionToNotify = snapshotVersion;
+                    snapshotToNotify = latestSnapshot;
+                }
+            } else if (matchesCommunicationDevice(device, model.activeDevice())) {
+                driftRetries = 0;
+            } else if (driftRetries < MAX_DRIFT_RETRIES) {
+                driftRetries++;
+                applyEventLocked(new Event.CommunicationDeviceDrifted());
+            }
         }
-        if (!profile.usesCommunicationMode()) {
-            return;
+        if (versionToNotify >= 0L) {
+            notifyObserversIfNewer(versionToNotify, snapshotToNotify);
         }
-        int expectedType = expectedCommunicationDeviceType(profile);
-        if (device != null && device.getType() == expectedType) {
-            return;
-        }
-        onSystemDevicesChanged();
     }
 
-    private static int expectedCommunicationDeviceType(@NonNull PlaybackProfile profile) {
-        return switch (profile) {
-            case COMMUNICATION_SPEAKER -> AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
-            case COMMUNICATION_EARPIECE -> AudioDeviceInfo.TYPE_BUILTIN_EARPIECE;
-            case MEDIA_BLUETOOTH -> AudioDeviceInfo.TYPE_UNKNOWN;
+    @SuppressWarnings("deprecation")
+    private void onLegacyScoStateChanged(@Nullable Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        int scoState = intent.getIntExtra(
+                AudioManager.EXTRA_SCO_AUDIO_STATE, AudioManager.SCO_AUDIO_STATE_ERROR);
+        if (scoState == AudioManager.SCO_AUDIO_STATE_CONNECTED) {
+            synchronized (routerLock) {
+                AudioManager manager = manager();
+                boolean wantBt = model.lifecycle() == Lifecycle.ACTIVE
+                        && model.activeDevice() == CommunicationDevice.BLUETOOTH;
+                if (manager != null && wantBt) {
+                    try {
+                        manager.setBluetoothScoOn(true);
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+            }
+        } else if (scoState == AudioManager.SCO_AUDIO_STATE_DISCONNECTED) {
+            refreshBluetoothAvailability();
+        }
+    }
+
+    @NonNull
+    private BluetoothHeadsetInfo queryBluetoothHeadset() {
+        AudioManager manager = manager();
+        if (manager == null) {
+            return new BluetoothHeadsetInfo(false, null);
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                AudioDeviceInfo ble = findAvailableCommunicationDevice(
+                        manager, AudioDeviceInfo.TYPE_BLE_HEADSET);
+                if (ble != null) {
+                    return new BluetoothHeadsetInfo(true, productNameOf(ble));
+                }
+                AudioDeviceInfo sco = findAvailableCommunicationDevice(
+                        manager, AudioDeviceInfo.TYPE_BLUETOOTH_SCO);
+                if (sco != null) {
+                    return new BluetoothHeadsetInfo(true, productNameOf(sco));
+                }
+                return new BluetoothHeadsetInfo(false, null);
+            }
+            AudioDeviceInfo[] outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+            for (AudioDeviceInfo device : outputs) {
+                if (device != null && device.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                    return new BluetoothHeadsetInfo(true, productNameOf(device));
+                }
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return new BluetoothHeadsetInfo(false, null);
+    }
+
+    private static boolean matchesCommunicationDevice(
+            @Nullable AudioDeviceInfo device,
+            @NonNull CommunicationDevice expected) {
+        if (device == null) {
+            return false;
+        }
+        int type = device.getType();
+        return switch (expected) {
+            case BLUETOOTH -> type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                    && type == AudioDeviceInfo.TYPE_BLE_HEADSET);
+            case SPEAKER -> type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
+            case EARPIECE -> type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE;
         };
+    }
+
+    @Nullable
+    private static AudioDeviceInfo findCommunicationDevice(
+            @NonNull AudioManager manager,
+            @NonNull CommunicationDevice target) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return null;
+        }
+        return switch (target) {
+            case BLUETOOTH -> {
+                AudioDeviceInfo ble = findAvailableCommunicationDevice(
+                        manager, AudioDeviceInfo.TYPE_BLE_HEADSET);
+                yield ble != null ? ble : findAvailableCommunicationDevice(
+                        manager, AudioDeviceInfo.TYPE_BLUETOOTH_SCO);
+            }
+            case SPEAKER -> findAvailableCommunicationDevice(
+                    manager, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
+            case EARPIECE -> findAvailableCommunicationDevice(
+                    manager, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE);
+        };
+    }
+
+    @Nullable
+    private static AudioDeviceInfo findAvailableCommunicationDevice(
+            @NonNull AudioManager manager,
+            int targetType) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return null;
+        }
+        List<AudioDeviceInfo> devices = manager.getAvailableCommunicationDevices();
+        for (AudioDeviceInfo device : devices) {
+            if (device != null && device.getType() == targetType) {
+                return device;
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    private static String productNameOf(@NonNull AudioDeviceInfo device) {
+        CharSequence name = device.getProductName();
+        if (name == null) {
+            return null;
+        }
+        String trimmed = name.toString().strip();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private void notifyObserversIfNewer(long version, @NonNull AiAudioRouteSnapshot snapshot) {
+        synchronized (notifyLock) {
+            if (version <= notifiedVersion) {
+                return;
+            }
+            notifiedVersion = version;
+            for (Observer observer : observers) {
+                try {
+                    observer.onRouteChanged(snapshot);
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
     }
 
     @NonNull
@@ -344,48 +647,6 @@ final class AndroidAudioRouter {
         return audioManager;
     }
 
-    @Nullable
-    private static AudioDeviceInfo findCommunicationDevice(
-            @NonNull AudioManager manager, int targetType) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-            return null;
-        }
-        List<AudioDeviceInfo> devices = manager.getAvailableCommunicationDevices();
-        for (AudioDeviceInfo device : devices) {
-            if (device.getType() == targetType) {
-                return device;
-            }
-        }
-        return null;
-    }
-
-    @Nullable
-    private static AudioDeviceInfo findBluetoothOutputDevice(@NonNull AudioManager manager) {
-        AudioDeviceInfo a2dp = findOutputDevice(manager, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP);
-        if (a2dp != null) {
-            return a2dp;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            AudioDeviceInfo bleHeadset = findOutputDevice(manager, AudioDeviceInfo.TYPE_BLE_HEADSET);
-            if (bleHeadset != null) {
-                return bleHeadset;
-            }
-            AudioDeviceInfo bleSpeaker = findOutputDevice(manager, AudioDeviceInfo.TYPE_BLE_SPEAKER);
-            if (bleSpeaker != null) {
-                return bleSpeaker;
-            }
-        }
-        return findOutputDevice(manager, AudioDeviceInfo.TYPE_BLUETOOTH_SCO);
-    }
-
-    @Nullable
-    private static AudioDeviceInfo findOutputDevice(@NonNull AudioManager manager, int targetType) {
-        AudioDeviceInfo[] outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
-        for (AudioDeviceInfo device : outputs) {
-            if (device.getType() == targetType) {
-                return device;
-            }
-        }
-        return null;
+    private record BluetoothHeadsetInfo(boolean available, @Nullable String name) {
     }
 }

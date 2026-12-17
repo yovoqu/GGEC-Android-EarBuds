@@ -2,6 +2,7 @@ package com.ggec.iot.domain.ai.model;
 
 import androidx.annotation.NonNull;
 
+import com.ggec.iot.domain.ai.policy.VoiceModelPolicy;
 import com.ggec.iot.domain.ai.voice.VoiceDuplex;
 
 import java.util.Collections;
@@ -92,10 +93,10 @@ public record AiVoiceConfig(
         return provider().realtimeModelId();
     }
 
-    /** 当前这一家已拉到的实时模型。 */
+    /** 当前这一家已拉到的可对话实时模型（自动过滤旧缓存中的非对话专用模型）。 */
     @NonNull
     public List<AiModel> realtimeModels() {
-        return provider().realtimeModels();
+        return VoiceModelPolicy.conversationalRealtime(provider().realtimeModels());
     }
 
     /**
@@ -195,7 +196,8 @@ public record AiVoiceConfig(
     public AiVoiceConfig withRealtimeModelsFor(@NonNull AiVoiceModel owner, @NonNull List<AiModel> models) {
         Objects.requireNonNull(owner, "owner");
         AiVoiceProvider current = providers.getOrDefault(owner, AiVoiceProvider.EMPTY);
-        List<AiModel> cleaned = AiVoiceProvider.cleanModels(models);
+        List<AiModel> cleaned = VoiceModelPolicy.conversationalRealtime(
+                AiVoiceProvider.cleanModels(models));
         String selected = current.realtimeModelId();
         if (!AiVoiceProvider.contains(cleaned, selected)) {
             selected = cleaned.isEmpty() ? "" : cleaned.get(0).id();

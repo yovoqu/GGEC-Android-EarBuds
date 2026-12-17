@@ -43,6 +43,19 @@ public final class RealtimeLinkAdapterTest {
     }
 
     @Test
+    public void liveModelsConfigureLiveDialectAndForwardMuteAndStreamingTranscripts() {
+        YoRealtimeConfig config = RealtimeLinkAdapter.toSdkConfig(new AiRealtimeLink.Config(
+                "https://api.openai.com", "sk-live", "gpt-live-1.1", true));
+
+        assertEquals(YoRealtimeDialect.OPENAI_LIVE, config.dialect());
+        assertEquals("marin", config.voice());
+        assertNotNull(config.instructions());
+        assertNull(config.transcription());
+        assertNull(config.noiseReduction());
+        assertTrue(config.turnDetection() instanceof YoRealtimeTurnDetection.Native);
+    }
+
+    @Test
     public void qwenModelsKeepQwenDialectAndDefaults() {
         YoRealtimeConfig config = RealtimeLinkAdapter.toSdkConfig(new AiRealtimeLink.Config(
                 "https://dashscope.aliyuncs.com", "sk-qwen", "qwen3.8-omni-flash-realtime", true));
@@ -52,5 +65,16 @@ public final class RealtimeLinkAdapterTest {
         assertNotNull(config.instructions());
         assertNull(config.transcription());
         assertNull(config.noiseReduction());
+    }
+
+    @Test
+    public void customInstructionsOverrideDefaultVoiceInstructionsAndBlankFallsBack() {
+        YoRealtimeConfig custom = RealtimeLinkAdapter.toSdkConfig(new AiRealtimeLink.Config(
+                "https://api.openai.com", "sk-live", "gpt-live-1.1", true, "请只用粤语简洁回答。"));
+        assertEquals("请只用粤语简洁回答。", custom.instructions());
+
+        YoRealtimeConfig blank = RealtimeLinkAdapter.toSdkConfig(new AiRealtimeLink.Config(
+                "https://api.openai.com", "sk-live", "gpt-live-1.1", true, "   "));
+        assertTrue(blank.instructions().contains("helpful voice assistant"));
     }
 }

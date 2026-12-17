@@ -130,6 +130,7 @@ public class AiSettingsUiMapperTest {
         AiSettingsUiState.Voice voice = mapper.map(settings, AiInteractionMode.VOICE).voice();
 
         assertEquals("ChatGPT", voice.modelName());
+        assertEquals("未拉取前保留空字符串以便设置页显示未拉取引导", "", voice.realtimeModelId());
         assertFalse("只选了模型、没填 Key 时不算可用", voice.configured());
         assertTrue(voice.options().get(0).current());
         assertEquals("图标由映射层给出，视图不再按厂商 id 自己选",

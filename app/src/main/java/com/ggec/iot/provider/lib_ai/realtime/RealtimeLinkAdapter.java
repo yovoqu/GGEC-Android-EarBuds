@@ -98,13 +98,17 @@ public final class RealtimeLinkAdapter implements AiRealtimeLink {
     @NonNull
     static YoRealtimeConfig toSdkConfig(@NonNull Config config) {
         YoRealtimeDialect dialect = YoRealtimeDialect.infer(config.baseUrl(), config.model());
+        String rawInstructions = config.instructions();
+        String instructions = rawInstructions != null && !rawInstructions.trim().isEmpty()
+                ? rawInstructions.trim()
+                : DEFAULT_VOICE_INSTRUCTIONS;
         return YoRealtimeConfig.builder()
                 .baseUrl(config.baseUrl())
                 .apiKey(config.apiKey())
                 .model(config.model())
                 .dialect(dialect)
                 .turnDetection(YoRealtimeTurnDetection.serverVadFor(dialect, config.allowBargeIn()))
-                .instructions(DEFAULT_VOICE_INSTRUCTIONS)
+                .instructions(instructions)
                 .applyDialectDefaults()
                 .build();
     }
@@ -117,6 +121,7 @@ public final class RealtimeLinkAdapter implements AiRealtimeLink {
             case AiRealtimeInput.Truncate truncate -> new YoRealtimeInput.Truncate(
                     truncate.itemId(), truncate.contentIndex(), truncate.audioEndMs());
             case AiRealtimeInput.Clear ignored -> new YoRealtimeInput.Clear();
+            case AiRealtimeInput.MuteInput mute -> new YoRealtimeInput.MuteInput(mute.muted());
         };
     }
 
@@ -128,7 +133,9 @@ public final class RealtimeLinkAdapter implements AiRealtimeLink {
             case YoRealtimeOutput.Opened opened -> {
                 outputSampleRateHz = opened.outputSampleRateHz();
                 emit(listener, new AiRealtimeOutput.Opened(
-                        opened.inputSampleRateHz(), opened.outputSampleRateHz()));
+                        opened.inputSampleRateHz(),
+                        opened.outputSampleRateHz(),
+                        opened.nativeFullDuplex()));
             }
             case YoRealtimeOutput.SpeechStarted ignored ->
                     emit(listener, new AiRealtimeOutput.UserSpeechStarted());
@@ -151,6 +158,12 @@ public final class RealtimeLinkAdapter implements AiRealtimeLink {
                 if (!user.transcript().isBlank()) {
                     emit(listener, new AiRealtimeOutput.UserTranscript(
                             user.transcript(), user.itemId()));
+                }
+            }
+            case YoRealtimeOutput.UserTranscriptDelta delta -> {
+                if (!delta.delta().isEmpty()) {
+                    emit(listener, new AiRealtimeOutput.UserTranscriptDelta(
+                            delta.delta(), delta.itemId()));
                 }
             }
             case YoRealtimeOutput.ToolCall ignored -> {

@@ -7,8 +7,8 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.ggec.iot.domain.ai.model.AiFailureKind;
-import com.ggec.iot.domain.ai.port.AiAudioOutputRoute;
-import com.ggec.iot.domain.ai.port.AiAudioSource;
+import com.ggec.iot.domain.ai.port.AiAudioRoute;
+import com.ggec.iot.domain.ai.port.AiAudioRouteSnapshot;
 
 import org.junit.Test;
 
@@ -242,22 +242,15 @@ public class VoiceCallReducerTest {
     }
 
     @Test
-    public void audioSourceChangesUpdateModelAndPublishWithoutResettingState() {
-        AiAudioSource.Descriptor mic = new AiAudioSource.Descriptor(
-                "mic", AiAudioSource.Kind.BUILTIN_MIC, "Built-in", 16_000);
-        AiAudioSource.Descriptor bt = new AiAudioSource.Descriptor(
-                "bt", AiAudioSource.Kind.BLUETOOTH_BLE, "Buds", 16_000);
+    public void audioRouteChangesUpdateModelAndPublishWithoutResettingState() {
+        AiAudioRouteSnapshot bt = new AiAudioRouteSnapshot(AiAudioRoute.BLUETOOTH, true, "Buds");
 
         send(new VoiceCallEvent.Start(), 1000);
         send(new VoiceCallEvent.Opened(24_000), 1100);
-        VoiceCallReducer.Transition avail =
-                send(new VoiceCallEvent.AvailableSourcesChanged(List.of(bt, mic)), 1200);
-        assertTrue(has(avail, VoiceCallEffect.Publish.class));
-        assertEquals(2, model.availableSources().size());
-
-        VoiceCallReducer.Transition active = send(new VoiceCallEvent.SetActiveSource(bt), 1300);
-        assertTrue(has(active, VoiceCallEffect.Publish.class));
-        assertEquals(bt, model.activeSource());
+        VoiceCallReducer.Transition changed =
+                send(new VoiceCallEvent.AudioRouteChanged(bt), 1200);
+        assertTrue(has(changed, VoiceCallEffect.Publish.class));
+        assertEquals(bt, model.audioRoute());
         assertEquals(VoiceCallState.LISTENING, model.state());
     }
 
@@ -377,7 +370,8 @@ public class VoiceCallReducerTest {
         // 人为造出"assistantTurnId 指向一条不存在的回合"的错位：正是过去静默丢文本的那种现场。
         VoiceCallReducer.Model mismatched = new VoiceCallReducer.Model(
                 VoiceCallState.THINKING, List.of(), 0f, null, "turn-99", 0L, 24_000,
-                false, true, 99, VoiceDuplex.HALF_DUPLEX, false, null, List.of());
+                false, true, 99, VoiceDuplex.HALF_DUPLEX, false, -1,
+                AiAudioRouteSnapshot.speaker(), false, null);
         model = mismatched;
 
         VoiceCallReducer.Transition transition =
@@ -386,44 +380,138 @@ public class VoiceCallReducerTest {
         assertEquals(VoiceCallState.FAILED, transition.model().state());
         assertNotNull(transition.model().failure());
         assertEquals(AiFailureKind.PROTOCOL, transition.model().failure().kind());
+        assertTrue(has(transition, VoiceCallEffect.ReleaseAudioRoute.class));
         assertTrue(has(transition, VoiceCallEffect.CloseLink.class));
         assertTrue(has(transition, VoiceCallEffect.Publish.class));
     }
 
     @Test
-    public void startAppliesDefaultSpeakerRouteAndMidCallRouteSwitchesPersistAcrossTurns() {
+    public void startActivatesAudioRouteAndStopReleasesIt() {
         VoiceCallReducer.Transition started = send(new VoiceCallEvent.Start(), 1000);
-        assertEquals(AiAudioOutputRoute.SPEAKER, model.outputRoute());
-        assertTrue(started.effects().contains(
-                new VoiceCallEffect.ApplyOutputRoute(AiAudioOutputRoute.SPEAKER)));
+        assertEquals(AiAudioRouteSnapshot.speaker(), model.audioRoute());
+        assertTrue(has(started, VoiceCallEffect.ActivateAudioRoute.class));
 
         send(new VoiceCallEvent.Opened(24_000), 1000);
-        VoiceCallReducer.Transition toBt = send(
-                new VoiceCallEvent.SetOutputRoute(AiAudioOutputRoute.BLUETOOTH), 1100);
-        assertEquals(AiAudioOutputRoute.BLUETOOTH, model.outputRoute());
-        assertTrue(toBt.effects().contains(
-                new VoiceCallEffect.ApplyOutputRoute(AiAudioOutputRoute.BLUETOOTH)));
-        assertTrue(has(toBt, VoiceCallEffect.Publish.class));
+        VoiceCallReducer.Transition selectBt = send(
+                new VoiceCallEvent.SelectAudioRoute(AiAudioRoute.BLUETOOTH), 1100);
+        assertTrue(selectBt.effects().contains(
+                new VoiceCallEffect.SelectAudioRoute(AiAudioRoute.BLUETOOTH)));
 
-        // 后续音频、文本与回合切换不得冲掉已选路由。
+        AiAudioRouteSnapshot btSnapshot = new AiAudioRouteSnapshot(
+                AiAudioRoute.BLUETOOTH, true, "HS02");
+        VoiceCallReducer.Transition changed = send(
+                new VoiceCallEvent.AudioRouteChanged(btSnapshot), 1150);
+        assertEquals(btSnapshot, model.audioRoute());
+        assertTrue(has(changed, VoiceCallEffect.Publish.class));
+
+        // 后续音频、文本与回合切换不得冲掉已同步路由。
         send(new VoiceCallEvent.SpeechStopped(), 1200);
         send(new VoiceCallEvent.AssistantText("你好"), 1300);
         send(new VoiceCallEvent.AssistantAudio(new byte[480], 24_000, ITEM, 0), 1350);
         send(new VoiceCallEvent.ResponseDone(), 1400);
-        assertEquals(AiAudioOutputRoute.BLUETOOTH, model.outputRoute());
+        assertEquals(btSnapshot, model.audioRoute());
+
+        VoiceCallReducer.Transition stopped = send(new VoiceCallEvent.Stop(), 1500);
+        assertTrue(has(stopped, VoiceCallEffect.ReleaseAudioRoute.class));
     }
 
     @Test
-    public void preStartOutputRouteStagesInIdleAndAppliesOnStart() {
-        VoiceCallReducer.Transition staged = send(
-                new VoiceCallEvent.SetOutputRoute(AiAudioOutputRoute.EARPIECE), 900);
-        assertEquals(AiAudioOutputRoute.EARPIECE, model.outputRoute());
-        assertFalse("IDLE 阶段预选路由不应提前触发系统路由占用",
-                has(staged, VoiceCallEffect.ApplyOutputRoute.class));
+    public void nativeFullDuplexAccumulatesUserTranscriptDeltasAndTransitionsOnOutputIdle() {
+        model = VoiceCallReducer.Model.initial(VoiceDuplex.HALF_DUPLEX);
+        send(new VoiceCallEvent.Start(), 1000);
+        send(new VoiceCallEvent.Opened(24_000, true), 1000);
+        assertTrue(model.nativeFullDuplex());
+        assertEquals(VoiceCallState.LISTENING, model.state());
+        assertFalse(model.interruptible());
 
-        VoiceCallReducer.Transition started = send(new VoiceCallEvent.Start(), 1000);
-        assertTrue(started.effects().contains(
-                new VoiceCallEffect.ApplyOutputRoute(AiAudioOutputRoute.EARPIECE)));
+        send(new VoiceCallEvent.UserTranscriptDelta("今天", null), 1050);
+        send(new VoiceCallEvent.UserTranscriptDelta("怎么样", null), 1100);
+        assertEquals(1, model.turns().size());
+        assertTrue(model.turns().get(0).user());
+        assertEquals("今天怎么样", model.turns().get(0).text());
+        assertFalse(model.turns().get(0).finalTranscript());
+
+        // 静音填充只播音频不进 SPEAKING
+        VoiceCallReducer.Transition silence = send(
+                new VoiceCallEvent.AssistantAudio(new byte[480], 24_000, null, 0, false), 1150);
+        assertEquals(VoiceCallState.LISTENING, model.state());
+        assertFalse(has(silence, VoiceCallEffect.ScheduleOutputIdle.class));
+
+        // 助手文本先于音频到达：定稿用户回合，但保持 LISTENING、不进 THINKING 也不触发远端静音/15秒超时
+        VoiceCallReducer.Transition text = send(new VoiceCallEvent.AssistantText("挺好"), 1200);
+        assertEquals(VoiceCallState.LISTENING, model.state());
+        assertTrue(model.turns().get(0).finalTranscript());
+        assertEquals(2, model.turns().size());
+        assertFalse(model.turns().get(1).user());
+        assertFalse(text.effects().contains(new VoiceCallEffect.SyncRemoteMute(true)));
+        assertTrue(model.uplinkEnabled());
+
+        // 可听音频进入 SPEAKING、预约 OutputIdle 并在半双工下同步远端静音
+        VoiceCallReducer.Transition speech = send(
+                new VoiceCallEvent.AssistantAudio(new byte[480], 24_000, null, 0, true), 1250);
+        assertEquals(VoiceCallState.SPEAKING, model.state());
+        assertTrue(has(speech, VoiceCallEffect.ScheduleOutputIdle.class));
+        assertTrue(speech.effects().contains(new VoiceCallEffect.SyncRemoteMute(true)));
+        assertFalse(model.uplinkEnabled());
+        assertFalse("Live 模式不支持本地手动打断指令", model.interruptible());
+
+        // OutputIdle 后定稿助手回合、回到 LISTENING 并解除远端静音
+        VoiceCallReducer.Transition idle = send(new VoiceCallEvent.OutputIdle(), 1900);
+        assertEquals(VoiceCallState.LISTENING, model.state());
+        assertTrue(model.turns().get(1).finalTranscript());
+        assertTrue(idle.effects().contains(new VoiceCallEffect.SyncRemoteMute(false)));
+
+        // OutputIdle 之后才到达的尾部字幕增量：直接拼入上一条助手回合，不进 THINKING 也不锁麦
+        VoiceCallReducer.Transition trailingText = send(new VoiceCallEvent.AssistantText("的。"), 1950);
+        assertEquals(VoiceCallState.LISTENING, model.state());
+        assertEquals(2, model.turns().size());
+        assertEquals("挺好的。", model.turns().get(1).text());
+        assertTrue(model.turns().get(1).finalTranscript());
+        assertTrue(model.uplinkEnabled());
+        assertFalse(trailingText.effects().contains(new VoiceCallEffect.SyncRemoteMute(true)));
+    }
+
+    @Test
+    public void nativeFullDuplexInterruptIsNoOpAndNotInterruptible() {
+        model = VoiceCallReducer.Model.initial(VoiceDuplex.FULL_DUPLEX);
+        send(new VoiceCallEvent.Start(), 1000);
+        send(new VoiceCallEvent.Opened(24_000, true), 1000);
+        send(new VoiceCallEvent.AssistantAudio(new byte[480], 24_000, null, 0, true), 1200);
+        assertEquals(VoiceCallState.SPEAKING, model.state());
+        assertFalse(model.interruptible());
+
+        VoiceCallReducer.Transition interrupt = send(new VoiceCallEvent.Interrupt(), 1300);
+
+        assertEquals(VoiceCallState.SPEAKING, model.state());
+        assertTrue(interrupt.effects().isEmpty());
+    }
+
+    @Test
+    public void connectingTimeoutFailsSessionAndReleasesResources() {
+        send(new VoiceCallEvent.Start(), 1000);
+        assertEquals(VoiceCallState.CONNECTING, model.state());
+
+        VoiceCallReducer.Transition timeout = send(new VoiceCallEvent.Timeout(), 16_000);
+
+        assertEquals(VoiceCallState.FAILED, model.state());
+        assertNotNull(model.failure());
+        assertEquals(AiFailureKind.TIMEOUT, model.failure().kind());
+        assertTrue(has(timeout, VoiceCallEffect.ReleaseAudioRoute.class));
+        assertTrue(has(timeout, VoiceCallEffect.CloseLink.class));
+        assertTrue(has(timeout, VoiceCallEffect.Publish.class));
+    }
+
+    @Test
+    public void nativeFullDuplexSyncsRemoteMuteWhenLocalMicMuted() {
+        model = VoiceCallReducer.Model.initial(VoiceDuplex.FULL_DUPLEX);
+        send(new VoiceCallEvent.Start(), 1000);
+        send(new VoiceCallEvent.Opened(24_000, true), 1000);
+
+        VoiceCallReducer.Transition muted = send(new VoiceCallEvent.SetMicMuted(true), 1100);
+        assertTrue(muted.effects().contains(new VoiceCallEffect.SyncRemoteMute(true)));
+
+        VoiceCallReducer.Transition unmuted = send(new VoiceCallEvent.SetMicMuted(false), 1200);
+        assertTrue(unmuted.effects().contains(new VoiceCallEffect.SyncRemoteMute(false)));
     }
 
     private static boolean stopAssistantCancels(VoiceCallReducer.Transition transition) {

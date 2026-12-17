@@ -28,6 +28,25 @@ public class VoiceModelPolicyTest {
         assertTrue(usable.stream().allMatch(model -> model.category() == AiModelCategory.REALTIME));
     }
 
+    @Test
+    public void excludesNonConversationalRealtimeModelsSuchAsTranscribeTtsAndTranslate() {
+        List<AiModel> raw = List.of(
+                model("gpt-live-1.1", AiModelCategory.REALTIME),
+                model("gpt-live-transcribe", AiModelCategory.REALTIME),
+                model("gpt-realtime-whisper", AiModelCategory.REALTIME),
+                model("gpt-realtime-translate", AiModelCategory.REALTIME),
+                model("gpt-realtime", AiModelCategory.REALTIME),
+                model("qwen3-tts-flash-realtime", AiModelCategory.REALTIME),
+                model("qwen3-asr-flash-realtime", AiModelCategory.REALTIME),
+                model("qwen3.5-livetranslate-flash-realtime", AiModelCategory.REALTIME),
+                model("qwen3.8-omni-flash-realtime", AiModelCategory.REALTIME));
+
+        List<AiModel> usable = new VoiceModelPolicy().realtimeOnly(raw);
+
+        assertEquals(List.of("gpt-live-1.1", "gpt-realtime", "qwen3.8-omni-flash-realtime"),
+                usable.stream().map(AiModel::id).toList());
+    }
+
     private static AiModel model(String id, AiModelCategory category) {
         return new AiModel(id, id, null, null, java.util.Set.of(), false, category);
     }

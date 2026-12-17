@@ -17,6 +17,7 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.lifecycle.ViewModelProvider;
 
+import com.ggec.iot.domain.ai.port.AiAudioRoute;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.settings.AiSettingsActivity;
 import com.ggec.iot.ui.common.YoUi;
@@ -33,8 +34,6 @@ public final class AiCallActivity extends AppCompatActivity {
 
     private AiCallViewModel viewModel;
     private AiCallScreen screen;
-    /** 本实例是否已经弹过系统权限对话框：只用于避免 onStart 反复弹窗，不参与渲染判定。 */
-    private boolean permissionRequested;
     private boolean finishing;
 
     private final ActivityResultLauncher<String> microphone = registerForActivityResult(
@@ -109,7 +108,6 @@ public final class AiCallActivity extends AppCompatActivity {
             startCall();
             return;
         }
-        permissionRequested = true;
         microphone.launch(Manifest.permission.RECORD_AUDIO);
     }
 
@@ -166,23 +164,13 @@ public final class AiCallActivity extends AppCompatActivity {
         }
 
         @Override
-        public void onSelectPhoneMic() {
-            viewModel.selectPhoneMic();
+        public void onToggleMicMute() {
+            viewModel.toggleMicMute();
         }
 
         @Override
-        public void onSelectBluetoothMic() {
-            viewModel.selectBluetoothMic();
-        }
-
-        @Override
-        public void onMuteMic() {
-            viewModel.muteMic();
-        }
-
-        @Override
-        public void onSelectOutputMode(@NonNull AiCallUiState.OutputMode mode) {
-            viewModel.setOutputMode(mode);
+        public void onSelectAudioRoute(@NonNull AiAudioRoute route) {
+            viewModel.setAudioRoute(route);
         }
 
         @Override

@@ -24,16 +24,32 @@ public final class AiSubtitleMapper {
         }
         List<AiSubtitleItem> items = new ArrayList<>(domainTurns.size());
         for (AiVoiceSnapshot.Turn turn : domainTurns) {
-            if (turn.text().isEmpty()) {
+            String normalized = normalizeText(turn.text(), turn.finalTranscript());
+            if (normalized.isEmpty()) {
                 continue;
             }
             items.add(new AiSubtitleItem(
                     turn.id(),
                     turn.user() ? AiSubtitleItem.Speaker.USER : AiSubtitleItem.Speaker.AI,
-                    turn.text(),
+                    normalized,
                     turn.finalTranscript()
             ));
         }
         return List.copyOf(items);
+    }
+
+    @NonNull
+    private static String normalizeText(@NonNull String raw, boolean finalized) {
+        int start = 0;
+        int end = raw.length();
+        while (start < end && Character.isWhitespace(raw.charAt(start))) {
+            start++;
+        }
+        if (finalized) {
+            while (end > start && Character.isWhitespace(raw.charAt(end - 1))) {
+                end--;
+            }
+        }
+        return start == 0 && end == raw.length() ? raw : raw.substring(start, end);
     }
 }

@@ -1,11 +1,9 @@
 package com.ggec.iot.platform.ai.voice;
 
-import android.content.Context;
 import android.Manifest;
+import android.content.Context;
 import android.content.pm.PackageManager;
-import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
-import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.media.audiofx.AcousticEchoCanceler;
@@ -15,60 +13,37 @@ import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 
 import com.ggec.iot.domain.ai.model.AiFailureKind;
-import com.ggec.iot.domain.ai.port.AiAudioSource;
+import com.ggec.iot.domain.ai.port.AiAudioCapture;
 
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Android 系统音频输入源：支持内置麦克风、蓝牙 SCO/BLE 耳机麦、有线耳机与 USB 麦克风。
+ * Android 标准语音通话采集器：使用 {@link MediaRecorder.AudioSource#VOICE_COMMUNICATION}
+ * 与硬件/系统 {@link AcousticEchoCanceler} 采集 PCM16 单声道音频流。
  *
- * <p>严格单一职责：仅按硬件实际支持的最佳采样率采集 PCM16 单声道音频块并随真实采样率
- * {@code actualRateHz} 推送给上行管线；不感知重采样、协议线速率、静音闸门或电平 UI。</p>
+ * <p>严格单一职责：只负责打开录音、按硬件支持的最佳采样率读取 PCM16 帧并回调真实采样率；
+ * 不触碰 {@link android.media.AudioManager}、不调用 SCO API、不绑定固定输入设备——
+ * 蓝牙耳机与手机内置麦之间的输入切换完全由 {@link AndroidAudioRouter} 通过系统通信路由统一驱动。</p>
  */
-public final class AndroidMicAudioSource implements AiAudioSource {
+public final class AndroidVoiceCapture implements AiAudioCapture {
 
-    public static final String DEFAULT_BUILTIN_ID = "android:mic:default";
-
-    private static final int[] FALLBACK_RATES_HZ = {16_000, 48_000, 8_000};
+    private static final int[] CANDIDATE_RATES_HZ = {16_000, 48_000, 8_000};
     private static final int FRAME_MS = 20;
     private static final long STOP_JOIN_MILLIS = 400L;
 
     private final Context context;
-    private final Descriptor descriptor;
-    @Nullable
-    private final AudioDeviceInfo preferredDevice;
-    private final boolean requiresSco;
-
     private final Object lock = new Object();
+
     private volatile boolean running;
     @Nullable
     private AudioRecord activeRecord;
     @Nullable
     private Thread readerThread;
-    private boolean scoStarted;
 
-    public AndroidMicAudioSource(@NonNull Context context) {
-        this(context,
-                new Descriptor(DEFAULT_BUILTIN_ID, Kind.BUILTIN_MIC, "Built-in Mic", 16_000),
-                null);
-    }
-
-    public AndroidMicAudioSource(
-            @NonNull Context context,
-            @NonNull Descriptor descriptor,
-            @Nullable AudioDeviceInfo preferredDevice) {
+    public AndroidVoiceCapture(@NonNull Context context) {
         this.context = Objects.requireNonNull(context, "context").getApplicationContext();
-        this.descriptor = Objects.requireNonNull(descriptor, "descriptor");
-        this.preferredDevice = preferredDevice;
-        this.requiresSco = descriptor.kind() == Kind.BLUETOOTH_SCO;
-    }
-
-    @NonNull
-    @Override
-    public Descriptor descriptor() {
-        return descriptor;
     }
 
     @Override
@@ -76,16 +51,17 @@ public final class AndroidMicAudioSource implements AiAudioSource {
         Objects.requireNonNull(listener, "listener");
         stop();
 
-        AudioRecord created = null;
-        int chosenRate = 0;
-        boolean scoActive = false;
-
-        if (requiresSco) {
-            scoActive = startBluetoothSco();
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            listener.onFailure(AiFailureKind.PERMISSION, "RECORD_AUDIO permission not granted");
+            return;
         }
 
+        AudioRecord created = null;
+        int chosenRate = 0;
+
         try {
-            for (int rate : candidateRates(descriptor.preferredSampleRateHz())) {
+            for (int rate : CANDIDATE_RATES_HZ) {
                 AudioRecord candidate = tryOpenRecord(rate);
                 if (candidate != null) {
                     created = candidate;
@@ -94,39 +70,27 @@ public final class AndroidMicAudioSource implements AiAudioSource {
                 }
             }
         } catch (SecurityException denied) {
-            if (scoActive) {
-                stopBluetoothSco();
-            }
             listener.onFailure(AiFailureKind.PERMISSION, detailOf(denied));
             return;
         } catch (RuntimeException broken) {
-            if (scoActive) {
-                stopBluetoothSco();
-            }
             listener.onFailure(AiFailureKind.UNKNOWN, detailOf(broken));
             return;
         }
 
         if (created == null) {
-            if (scoActive) {
-                stopBluetoothSco();
-            }
-            listener.onFailure(AiFailureKind.UNKNOWN,
-                    "AudioRecord initialization failed for source " + descriptor.id());
+            listener.onFailure(AiFailureKind.UNKNOWN, "AudioRecord initialization failed");
             return;
         }
 
         final AudioRecord recorder = created;
         final int actualRateHz = chosenRate;
-        final boolean ownedSco = scoActive;
 
         synchronized (lock) {
             this.activeRecord = recorder;
-            this.scoStarted = ownedSco;
             this.running = true;
             Thread worker = new Thread(
-                    () -> readLoop(recorder, actualRateHz, ownedSco, listener),
-                    "ai-mic-" + sanitizeThreadName(descriptor.id()));
+                    () -> readLoop(recorder, actualRateHz, listener),
+                    "ai-voice-capture");
             worker.setDaemon(true);
             this.readerThread = worker;
             worker.start();
@@ -137,15 +101,12 @@ public final class AndroidMicAudioSource implements AiAudioSource {
     public void stop() {
         AudioRecord toStop;
         Thread toJoin;
-        boolean toStopSco;
         synchronized (lock) {
             running = false;
             toStop = activeRecord;
             activeRecord = null;
             toJoin = readerThread;
             readerThread = null;
-            toStopSco = scoStarted;
-            scoStarted = false;
         }
         if (toStop != null) {
             try {
@@ -162,15 +123,11 @@ public final class AndroidMicAudioSource implements AiAudioSource {
                 Thread.currentThread().interrupt();
             }
         }
-        if (toStopSco) {
-            stopBluetoothSco();
-        }
     }
 
     private void readLoop(
             @NonNull AudioRecord recorder,
             int sampleRateHz,
-            boolean ownedSco,
             @NonNull Listener listener) {
         AcousticEchoCanceler aec = null;
         AtomicBoolean failureSent = new AtomicBoolean();
@@ -222,11 +179,6 @@ public final class AndroidMicAudioSource implements AiAudioSource {
                 if (readerThread == Thread.currentThread()) {
                     readerThread = null;
                 }
-                if (ownedSco && scoStarted) {
-                    scoStarted = false;
-                } else {
-                    ownedSco = false;
-                }
             }
             if (aec != null) {
                 try {
@@ -244,15 +196,11 @@ public final class AndroidMicAudioSource implements AiAudioSource {
                 recorder.release();
             } catch (RuntimeException ignored) {
             }
-            if (ownedSco) {
-                stopBluetoothSco();
-            }
         }
     }
 
     @Nullable
     private AudioRecord tryOpenRecord(int sampleRateHz) {
-        // 显式权限守卫：未授予 RECORD_AUDIO 时不创建 AudioRecord（避免 SecurityException 与 lint MissingPermission）。
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             return null;
@@ -274,92 +222,7 @@ public final class AndroidMicAudioSource implements AiAudioSource {
             record.release();
             return null;
         }
-        AudioDeviceInfo targetDevice = preferredDevice != null
-                ? preferredDevice
-                : (descriptor.kind() == Kind.BUILTIN_MIC ? findBuiltinMicDevice() : null);
-        if (targetDevice != null) {
-            try {
-                record.setPreferredDevice(targetDevice);
-            } catch (RuntimeException ignored) {
-            }
-        }
         return record;
-    }
-
-    @Nullable
-    private AudioDeviceInfo findBuiltinMicDevice() {
-        AudioManager manager = audioManager();
-        if (manager == null) {
-            return null;
-        }
-        try {
-            AudioDeviceInfo[] inputs = manager.getDevices(AudioManager.GET_DEVICES_INPUTS);
-            for (AudioDeviceInfo device : inputs) {
-                if (device != null && device.getType() == AudioDeviceInfo.TYPE_BUILTIN_MIC) {
-                    return device;
-                }
-            }
-        } catch (RuntimeException ignored) {
-        }
-        return null;
-    }
-
-    private boolean startBluetoothSco() {
-        AudioManager manager = audioManager();
-        if (manager == null) {
-            return false;
-        }
-        try {
-            manager.startBluetoothSco();
-            manager.setBluetoothScoOn(true);
-            return true;
-        } catch (RuntimeException ignored) {
-            return false;
-        }
-    }
-
-    private void stopBluetoothSco() {
-        AudioManager manager = audioManager();
-        if (manager == null) {
-            return;
-        }
-        try {
-            manager.setBluetoothScoOn(false);
-            manager.stopBluetoothSco();
-        } catch (RuntimeException ignored) {
-        }
-    }
-
-    @Nullable
-    private AudioManager audioManager() {
-        return (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
-    }
-
-    private static int[] candidateRates(int preferredRateHz) {
-        int[] raw = new int[1 + FALLBACK_RATES_HZ.length];
-        int count = 0;
-        if (preferredRateHz > 0) {
-            raw[count++] = preferredRateHz;
-        }
-        for (int candidate : FALLBACK_RATES_HZ) {
-            boolean duplicate = false;
-            for (int i = 0; i < count; i++) {
-                if (raw[i] == candidate) {
-                    duplicate = true;
-                    break;
-                }
-            }
-            if (!duplicate) {
-                raw[count++] = candidate;
-            }
-        }
-        return Arrays.copyOf(raw, count);
-    }
-
-    @NonNull
-    private static String sanitizeThreadName(@NonNull String id) {
-        int colon = id.lastIndexOf(':');
-        return colon >= 0 && colon + 1 < id.length() ? id.substring(colon + 1) : id;
     }
 
     @NonNull

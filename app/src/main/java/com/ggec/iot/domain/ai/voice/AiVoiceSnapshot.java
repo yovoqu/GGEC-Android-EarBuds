@@ -4,8 +4,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.ggec.iot.domain.ai.model.AiFailure;
-import com.ggec.iot.domain.ai.port.AiAudioOutputRoute;
-import com.ggec.iot.domain.ai.port.AiAudioSource;
+import com.ggec.iot.domain.ai.port.AiAudioRouteSnapshot;
 
 import java.util.List;
 import java.util.Objects;
@@ -21,8 +20,7 @@ import java.util.Objects;
  *   <li>{@link #failure()}：异常失败原因；</li>
  *   <li>{@link #duplex()}：当前生效的双工模式；</li>
  *   <li>{@link #micMuted()}：本地上行静音开关状态（独立控制，不影响 AI 交流）；</li>
- *   <li>{@link #activeSource()}：当前激活的音频输入源描述；</li>
- *   <li>{@link #availableSources()}：当前系统与扩展注册的可用音频输入源列表。</li>
+ *   <li>{@link #audioRoute()}：当前通信路由与蓝牙通话耳机可用性快照。</li>
  * </ul>
  * </p>
  */
@@ -33,9 +31,18 @@ public record AiVoiceSnapshot(
         @Nullable AiFailure failure,
         @NonNull VoiceDuplex duplex,
         boolean micMuted,
-        @Nullable AiAudioSource.Descriptor activeSource,
-        @NonNull List<AiAudioSource.Descriptor> availableSources,
-        @NonNull AiAudioOutputRoute outputRoute) {
+        @NonNull AiAudioRouteSnapshot audioRoute,
+        boolean interruptible) {
+
+    public AiVoiceSnapshot(
+            @NonNull State state,
+            @NonNull List<Turn> turns,
+            float inputLevel,
+            @Nullable AiFailure failure,
+            @NonNull VoiceDuplex duplex,
+            boolean micMuted) {
+        this(state, turns, inputLevel, failure, duplex, micMuted, AiAudioRouteSnapshot.speaker());
+    }
 
     public AiVoiceSnapshot(
             @NonNull State state,
@@ -44,24 +51,34 @@ public record AiVoiceSnapshot(
             @Nullable AiFailure failure,
             @NonNull VoiceDuplex duplex,
             boolean micMuted,
-            @Nullable AiAudioSource.Descriptor activeSource,
-            @NonNull List<AiAudioSource.Descriptor> availableSources) {
-        this(state, turns, inputLevel, failure, duplex, micMuted,
-                activeSource, availableSources, AiAudioOutputRoute.SPEAKER);
+            @NonNull AiAudioRouteSnapshot audioRoute) {
+        this(state, turns, inputLevel, failure, duplex, micMuted, audioRoute,
+                state == State.THINKING || state == State.SPEAKING);
     }
 
-    public AiVoiceSnapshot {
-        turns = List.copyOf(turns);
-        inputLevel = Math.max(0f, Math.min(1f, inputLevel));
-        duplex = Objects.requireNonNull(duplex, "duplex");
-        availableSources = List.copyOf(availableSources);
-        outputRoute = Objects.requireNonNull(outputRoute, "outputRoute");
+    public AiVoiceSnapshot(
+            @NonNull State state,
+            @NonNull List<Turn> turns,
+            float inputLevel,
+            @Nullable AiFailure failure,
+            @NonNull VoiceDuplex duplex,
+            boolean micMuted,
+            @NonNull AiAudioRouteSnapshot audioRoute,
+            boolean interruptible) {
+        this.state = Objects.requireNonNull(state, "state");
+        this.turns = List.copyOf(turns);
+        this.inputLevel = Math.max(0f, Math.min(1f, inputLevel));
+        this.failure = failure;
+        this.duplex = Objects.requireNonNull(duplex, "duplex");
+        this.micMuted = micMuted;
+        this.audioRoute = Objects.requireNonNull(audioRoute, "audioRoute");
+        this.interruptible = interruptible;
     }
 
     @NonNull
     public static AiVoiceSnapshot idle() {
         return new AiVoiceSnapshot(State.IDLE, List.of(), 0f, null,
-                VoiceDuplex.defaultMode(), false, null, List.of(), AiAudioOutputRoute.SPEAKER);
+                VoiceDuplex.defaultMode(), false, AiAudioRouteSnapshot.speaker(), false);
     }
 
     /** AI 通话核心阶段枚举。 */

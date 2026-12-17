@@ -18,9 +18,9 @@ import java.util.Optional;
  */
 public enum AiVoiceModel {
 
-    /** OpenAI Realtime 默认模型。 */
+    /** OpenAI Live Sessions 默认模型（走 /v1/live/sessions；gpt-realtime* 走 /v1/realtime）。 */
     CHATGPT("chatgpt", "ChatGPT", "https://api.openai.com",
-            "live-1.1"),
+            "gpt-live-1.1"),
 
     /** 阿里云百炼的 Qwen Omni 实时模型，走通义 Realtime 方言（/api-ws/v1/realtime）。 */
     QWEN("qwen", "Qwen", "https://dashscope.aliyuncs.com",
@@ -49,7 +49,7 @@ public enum AiVoiceModel {
         return displayName;
     }
 
-    /** 实时链路的主机基址；{@code /v1/realtime} 由传输层追加。 */
+    /** 实时链路的主机基址；具体路径（{@code /v1/live/sessions} / {@code /v1/realtime}）由传输层按模型方言追加。 */
     @NonNull
     public String baseUrl() {
         return baseUrl;

@@ -16,6 +16,8 @@ import androidx.annotation.StringRes;
 
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
 
 /**
  * 通话异常中断恢复面板 (AiCallErrorView)：
@@ -74,6 +76,9 @@ public final class AiCallErrorView extends LinearLayout {
         GradientDrawable btnBg = theme.rounded(theme.alert, 999f);
         RippleDrawable ripple = new RippleDrawable(ColorStateList.valueOf(theme.base.rippleOnAlert), btnBg, null);
         actionButton.setBackground(ripple);
+        actionButton.setClickable(true);
+        actionButton.setFocusable(true);
+        AppMotion.attachPressFeedback(actionButton, AppTokens.PRESS_SCALE_PILL);
         actionButton.setOnClickListener(v -> {
             if (currentAction != AiCallUiState.Action.NONE) {
                 listener.onErrorAction(currentAction);

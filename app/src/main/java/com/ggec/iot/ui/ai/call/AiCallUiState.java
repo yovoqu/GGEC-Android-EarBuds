@@ -6,8 +6,8 @@ import androidx.annotation.StringRes;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.model.AiFailure;
-import com.ggec.iot.domain.ai.port.AiAudioOutputRoute;
-import com.ggec.iot.domain.ai.port.AiAudioSource;
+import com.ggec.iot.domain.ai.port.AiAudioRoute;
+import com.ggec.iot.domain.ai.port.AiAudioRouteSnapshot;
 import com.ggec.iot.domain.ai.voice.AiVoiceSnapshot;
 import com.ggec.iot.domain.ai.voice.VoiceDuplex;
 import com.ggec.iot.ui.ai.call.subtitle.AiSubtitleItem;
@@ -18,12 +18,11 @@ import java.util.Locale;
 import java.util.Objects;
 
 /**
- * 通话页的完整界面状态：一帧渲染所需的全部数据（阶段、按钮、双工、输入源、电平、字幕）。
+ * 通话页的完整界面状态：一帧渲染所需的全部数据（阶段、按钮、双工、双向音频路由、电平、字幕）。
  *
  * <p>页面只有这一条状态流，它同时也是通话的唯一状态真源：ViewModel 不另存字段副本，
  * 用户意图改的是本记录，渲染读的也是本记录。{@link #live()} 与 {@link #ended()} 由
- * {@link #phase()} 派生，不再作为独立字段——否则「阶段说结束了、ended 说还没结束」这种
- * 自相矛盾的状态是可以在构造期造出来的。</p>
+ * {@link #phase()} 派生，不再作为独立字段。</p>
  */
 public record AiCallUiState(
         @NonNull Phase phase,
@@ -32,21 +31,18 @@ public record AiCallUiState(
         @NonNull Action action,
         boolean interruptible,
         boolean micMuted,
-        @NonNull OutputMode outputMode,
+        @NonNull AiAudioRouteSnapshot audioRoute,
         int durationSeconds,
         boolean captionsVisible,
         @NonNull VoiceDuplex duplex,
-        @Nullable AiAudioSource.Descriptor activeSource,
-        @NonNull List<AiAudioSource.Descriptor> availableSources,
         float meter,
         @NonNull List<AiSubtitleItem> subtitleItems) {
 
     public AiCallUiState {
         Objects.requireNonNull(phase, "phase");
         Objects.requireNonNull(action, "action");
-        Objects.requireNonNull(outputMode, "outputMode");
+        Objects.requireNonNull(audioRoute, "audioRoute");
         Objects.requireNonNull(duplex, "duplex");
-        availableSources = List.copyOf(availableSources);
         subtitleItems = List.copyOf(subtitleItems);
     }
 
@@ -67,19 +63,6 @@ public record AiCallUiState(
         RETRY
     }
 
-    public enum MicMode {
-        PHONE_MIC,
-        BLUETOOTH_MIC,
-        MUTED
-    }
-
-    public enum OutputMode {
-        BLUETOOTH,
-        EARPIECE,
-        SPEAKER,
-        MUTED
-    }
-
     @NonNull
     public static AiCallUiState idle() {
         return idle(VoiceDuplex.defaultMode());
@@ -94,12 +77,10 @@ public record AiCallUiState(
                 Action.NONE,
                 false,
                 false,
-                OutputMode.SPEAKER,
+                AiAudioRouteSnapshot.speaker(),
                 0,
                 true,
                 Objects.requireNonNull(duplex, "duplex"),
-                null,
-                List.of(),
                 0f,
                 List.of()
         );
@@ -119,12 +100,10 @@ public record AiCallUiState(
                 Action.NONE,
                 false,
                 false,
-                OutputMode.SPEAKER,
+                AiAudioRouteSnapshot.speaker(),
                 0,
                 true,
                 Objects.requireNonNull(duplex, "duplex"),
-                null,
-                List.of(),
                 0f,
                 List.of()
         );
@@ -144,12 +123,10 @@ public record AiCallUiState(
                 Action.NONE,
                 false,
                 false,
-                OutputMode.SPEAKER,
+                AiAudioRouteSnapshot.speaker(),
                 0,
                 true,
                 Objects.requireNonNull(duplex, "duplex"),
-                null,
-                List.of(),
                 0f,
                 List.of()
         );
@@ -168,14 +145,12 @@ public record AiCallUiState(
                 failed && failure != null
                         ? (failure.kind().retryable() ? Action.RETRY : Action.SETTINGS)
                         : Action.NONE,
-                state == AiVoiceSnapshot.State.THINKING || state == AiVoiceSnapshot.State.SPEAKING,
+                snapshot.interruptible(),
                 snapshot.micMuted(),
-                outputMode(snapshot.outputRoute()),
+                snapshot.audioRoute(),
                 0,
                 true,
                 snapshot.duplex(),
-                snapshot.activeSource(),
-                snapshot.availableSources(),
                 0f,
                 List.of()
         );
@@ -197,46 +172,18 @@ public record AiCallUiState(
         };
     }
 
-    /** 底部 MIC 按钮当前对应的三态模式（静音优先，其次蓝牙设备 MIC，否则手机 MIC）。 */
     @NonNull
-    public MicMode micMode() {
-        if (micMuted) {
-            return MicMode.MUTED;
-        }
-        if (activeSource != null && AiAudioSource.BLUETOOTH_STREAM_ID.equals(activeSource.id())) {
-            return MicMode.BLUETOOTH_MIC;
-        }
-        return MicMode.PHONE_MIC;
+    public AiAudioRoute route() {
+        return audioRoute.route();
     }
 
-    /** 当前输入源是否已选中蓝牙设备 MIC（含静音状态）。 */
-    public boolean bluetoothMicSelected() {
-        return activeSource != null && AiAudioSource.BLUETOOTH_STREAM_ID.equals(activeSource.id());
-    }
-
-    /** 蓝牙设备播放：未用蓝牙 MIC 时可选，或当前蓝牙 MIC 支持主动上下行（如 WY01）时也可选。 */
-    public boolean bluetoothOutputAvailable() {
-        return !bluetoothMicSelected() || (activeSource != null && activeSource.activeDuplex());
-    }
-
-    /** 当前是否有支持随录随传音频流的蓝牙设备可用。 */
-    public boolean bluetoothMicAvailable() {
-        for (AiAudioSource.Descriptor source : availableSources) {
-            if (AiAudioSource.BLUETOOTH_STREAM_ID.equals(source.id())) {
-                return true;
-            }
-        }
-        return false;
+    public boolean bluetoothAvailable() {
+        return audioRoute.bluetoothAvailable();
     }
 
     @Nullable
-    public String bluetoothMicLabel() {
-        for (AiAudioSource.Descriptor source : availableSources) {
-            if (AiAudioSource.BLUETOOTH_STREAM_ID.equals(source.id())) {
-                return source.label();
-            }
-        }
-        return null;
+    public String bluetoothDeviceName() {
+        return audioRoute.bluetoothDeviceName();
     }
 
     @NonNull
@@ -248,81 +195,54 @@ public record AiCallUiState(
 
     @NonNull
     public AiCallUiState withPhase(@NonNull Phase nextPhase, @StringRes int nextTitle) {
-        return new AiCallUiState(nextPhase, nextTitle, reason, action, interruptible, micMuted, outputMode,
-                durationSeconds, captionsVisible, duplex, activeSource,
-                availableSources, meter, subtitleItems);
+        return new AiCallUiState(nextPhase, nextTitle, reason, action, interruptible, micMuted,
+                audioRoute, durationSeconds, captionsVisible, duplex, meter, subtitleItems);
     }
 
     @NonNull
-    public AiCallUiState withOutputMode(@NonNull OutputMode value) {
+    public AiCallUiState withAudioRoute(@NonNull AiAudioRouteSnapshot value) {
         return new AiCallUiState(phase, title, reason, action, interruptible, micMuted,
-                Objects.requireNonNull(value, "outputMode"),
-                durationSeconds, captionsVisible, duplex, activeSource,
-                availableSources, meter, subtitleItems);
+                Objects.requireNonNull(value, "audioRoute"),
+                durationSeconds, captionsVisible, duplex, meter, subtitleItems);
     }
 
     @NonNull
     public AiCallUiState withDurationSeconds(int value) {
-        return new AiCallUiState(phase, title, reason, action, interruptible, micMuted, outputMode,
-                value, captionsVisible, duplex, activeSource,
-                availableSources, meter, subtitleItems);
+        return new AiCallUiState(phase, title, reason, action, interruptible, micMuted, audioRoute,
+                value, captionsVisible, duplex, meter, subtitleItems);
     }
 
     @NonNull
     public AiCallUiState withCaptionsVisible(boolean value) {
-        return new AiCallUiState(phase, title, reason, action, interruptible, micMuted, outputMode,
-                durationSeconds, value, duplex, activeSource,
-                availableSources, meter, subtitleItems);
+        return new AiCallUiState(phase, title, reason, action, interruptible, micMuted, audioRoute,
+                durationSeconds, value, duplex, meter, subtitleItems);
     }
 
     @NonNull
     public AiCallUiState withMicMuted(boolean value) {
-        return new AiCallUiState(phase, title, reason, action, interruptible, value, outputMode,
-                durationSeconds, captionsVisible, duplex, activeSource,
-                availableSources, meter, subtitleItems);
+        return new AiCallUiState(phase, title, reason, action, interruptible, value, audioRoute,
+                durationSeconds, captionsVisible, duplex, meter, subtitleItems);
     }
 
     /** 写入当前通话的双工模式。 */
     @NonNull
     public AiCallUiState withDuplex(@NonNull VoiceDuplex value) {
-        return new AiCallUiState(phase, title, reason, action, interruptible, micMuted, outputMode,
-                durationSeconds, captionsVisible, value, activeSource,
-                availableSources, meter, subtitleItems);
-    }
-
-    @NonNull
-    public AiCallUiState withSources(
-            @Nullable AiAudioSource.Descriptor nextActiveSource,
-            @NonNull List<AiAudioSource.Descriptor> nextAvailableSources) {
-        return new AiCallUiState(phase, title, reason, action, interruptible, micMuted, outputMode,
-                durationSeconds, captionsVisible, duplex, nextActiveSource,
-                nextAvailableSources, meter, subtitleItems);
+        return new AiCallUiState(phase, title, reason, action, interruptible, micMuted, audioRoute,
+                durationSeconds, captionsVisible, value, meter, subtitleItems);
     }
 
     /** 输入电平（0..1），越界值夹紧，避免视图层再判一次。 */
     @NonNull
     public AiCallUiState withMeter(float value) {
         float clamped = Math.max(0f, Math.min(1f, value));
-        return new AiCallUiState(phase, title, reason, action, interruptible, micMuted, outputMode,
-                durationSeconds, captionsVisible, duplex, activeSource,
-                availableSources, clamped, subtitleItems);
+        return new AiCallUiState(phase, title, reason, action, interruptible, micMuted, audioRoute,
+                durationSeconds, captionsVisible, duplex, clamped, subtitleItems);
     }
 
     @NonNull
     public AiCallUiState withSubtitleItems(@NonNull List<AiSubtitleItem> items) {
-        return new AiCallUiState(phase, title, reason, action, interruptible, micMuted, outputMode,
-                durationSeconds, captionsVisible, duplex, activeSource,
-                availableSources, meter, List.copyOf(items));
-    }
-
-    @NonNull
-    private static OutputMode outputMode(@NonNull AiAudioOutputRoute route) {
-        return switch (route) {
-            case BLUETOOTH -> OutputMode.BLUETOOTH;
-            case EARPIECE -> OutputMode.EARPIECE;
-            case SPEAKER -> OutputMode.SPEAKER;
-            case MUTED -> OutputMode.MUTED;
-        };
+        return new AiCallUiState(phase, title, reason, action, interruptible, micMuted, audioRoute,
+                durationSeconds, captionsVisible, duplex, meter, List.copyOf(items));
     }
 
     @NonNull

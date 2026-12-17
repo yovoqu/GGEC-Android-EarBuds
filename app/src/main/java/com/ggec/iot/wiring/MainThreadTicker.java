@@ -19,6 +19,15 @@ public final class MainThreadTicker implements AiCallViewModel.Ticker, RecordVie
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     @Override
+    public void post(@NonNull Runnable runnable) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runnable.run();
+        } else {
+            handler.post(runnable);
+        }
+    }
+
+    @Override
     public void postDelayed(@NonNull Runnable runnable, long delayMs) {
         handler.postDelayed(runnable, delayMs);
     }

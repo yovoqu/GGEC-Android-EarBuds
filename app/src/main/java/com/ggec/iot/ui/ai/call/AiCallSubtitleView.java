@@ -22,6 +22,9 @@ import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.call.subtitle.AiSubtitleItem;
 import com.ggec.iot.ui.ai.call.subtitle.AiSubtitleItemView;
 import com.ggec.iot.ui.ai.call.subtitle.AiSubtitleScrollEngine;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -175,7 +178,10 @@ public final class AiCallSubtitleView extends FrameLayout {
                 theme.dp(24f)
         );
 
+        scrollPill.setClickable(true);
+        scrollPill.setFocusable(true);
         scrollPill.setOnClickListener(v -> scrollEngine.onScrollToLatestClicked());
+        AppMotion.attachPressFeedback(scrollPill, AppTokens.PRESS_SCALE_PILL);
 
         scrollView.setOnTouchListener((v, event) -> {
             int action = event.getActionMasked();
@@ -236,6 +242,9 @@ public final class AiCallSubtitleView extends FrameLayout {
         lastCaptionsEnabled = visible;
 
         int count = items.size();
+        if (count != itemViews.size() && isAttachedToWindow() && isLaidOut()) {
+            LayoutBoundsChoreographer.beginHeightTransition(this, scrollPill);
+        }
 
         // 保持复用现存 ItemView，增量多退少补
         while (itemViews.size() > count) {
@@ -263,16 +272,7 @@ public final class AiCallSubtitleView extends FrameLayout {
         if (scrollPill == null) {
             return;
         }
-        if (visible && scrollPill.getVisibility() != VISIBLE) {
-            scrollPill.setAlpha(0f);
-            scrollPill.setVisibility(VISIBLE);
-            scrollPill.animate().cancel();
-            scrollPill.animate().alpha(1f).setDuration(AiTheme.DURATION_M).start();
-        } else if (!visible && scrollPill.getVisibility() == VISIBLE) {
-            scrollPill.animate().cancel();
-            scrollPill.animate().alpha(0f).setDuration(AiTheme.DURATION_XS).withEndAction(() -> {
-                scrollPill.setVisibility(GONE);
-            }).start();
-        }
+        AppMotion.setVisibilityScaleFade(scrollPill, visible,
+                isAttachedToWindow() && isLaidOut());
     }
 }

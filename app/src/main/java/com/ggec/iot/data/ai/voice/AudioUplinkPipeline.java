@@ -4,7 +4,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.ggec.iot.domain.ai.model.AiFailureKind;
-import com.ggec.iot.domain.ai.port.AiAudioSource;
+import com.ggec.iot.domain.ai.port.AiAudioCapture;
 import com.ggec.iot.domain.ai.port.AiClock;
 import com.ggec.iot.domain.ai.port.AiRealtimeInput;
 import com.ggec.iot.domain.ai.port.AiRealtimeLink;
@@ -13,17 +13,15 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 音频上行处理管线：连接任意 {@link AiAudioSource} 与 {@link AiRealtimeLink}。
+ * 音频上行处理管线：连接 {@link AiAudioCapture} 与 {@link AiRealtimeLink}。
  *
- * <p>核心职责与架构优势：</p>
+ * <p>核心职责：</p>
  * <ul>
- *   <li><b>原子热切换（Generation Token）</b>：通话中调用 {@link #switchSource(AiAudioSource)}
- *       时先递增代数并停止旧源，新旧线程并发到达的残余旧帧按代数 O(1) 丢弃，实现不断链无缝换源；</li>
+ *   <li><b>代际令牌（Generation Token）</b>：每次启停递增代数，旧采集线程的残余帧按代数 O(1) 丢弃；</li>
  *   <li><b>闸门闭合零开销快路径</b>：静音或半双工助手发言期间 {@code uplinkEnabled == false}，
  *       采集回调直接返回，不做重采样、不做 dBFS 运算、不写网络、不派发电平事件；</li>
- *   <li><b>速率全自动适配</b>：按输入源每帧实际采样率自适应重采样到协商线速率，
- *       切换耳机/外设或外部推流无需任何硬编码假设；</li>
- *   <li><b>电平节流聚合</b>：在音频采集线程算好 dBFS 后仅按节流间隔向状态机通知一次轻量化浮点值。</li>
+ *   <li><b>速率全自动适配</b>：按采集每帧实际采样率自适应重采样到协商线速率；</li>
+ *   <li><b>电平节流聚合</b>：在采集线程算好 dBFS 后仅按节流间隔通知一次浮点值。</li>
  * </ul>
  */
 final class AudioUplinkPipeline {
@@ -41,6 +39,7 @@ final class AudioUplinkPipeline {
         void onFailure(@NonNull AiFailureKind kind, @NonNull String detail);
     }
 
+    private final AiAudioCapture capture;
     private final AiRealtimeLink link;
     private final AiClock clock;
     private final LevelConsumer levelConsumer;
@@ -52,65 +51,47 @@ final class AudioUplinkPipeline {
     private final AtomicLong generation = new AtomicLong();
     private final PcmResampler resampler = new PcmResampler();
 
-    @Nullable
-    private AiAudioSource activeSource;
-    private volatile boolean active;
     private volatile int wireSampleRateHz;
+    private volatile boolean active;
     private volatile boolean uplinkEnabled;
 
     private long lastLevelAtMs;
     private float lastEmittedLevel;
 
     AudioUplinkPipeline(
+            @NonNull AiAudioCapture capture,
             @NonNull AiRealtimeLink link,
             @NonNull AiClock clock,
             @NonNull LevelConsumer levelConsumer,
             @NonNull FailureConsumer failureConsumer) {
+        this.capture = Objects.requireNonNull(capture, "capture");
         this.link = Objects.requireNonNull(link, "link");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.levelConsumer = Objects.requireNonNull(levelConsumer, "levelConsumer");
         this.failureConsumer = Objects.requireNonNull(failureConsumer, "failureConsumer");
     }
 
-    /** 启动上行管线并绑定初始音频输入源与目标协议线速率。 */
-    void start(@NonNull AiAudioSource source, int wireSampleRateHz) {
-        Objects.requireNonNull(source, "source");
+    /** 启动上行管线并绑定目标协议线速率。 */
+    void start(int wireSampleRateHz) {
         if (wireSampleRateHz <= 0) {
             throw new IllegalArgumentException("wireSampleRateHz must be positive");
         }
-        AiAudioSource previous;
+        boolean wasActive;
         long gen;
         synchronized (controlLock) {
+            wasActive = active;
+            active = true;
             this.wireSampleRateHz = wireSampleRateHz;
-            this.active = true;
-            previous = this.activeSource;
-            this.activeSource = source;
             gen = generation.incrementAndGet();
         }
-        stopQuietly(previous);
-        resetProcessingState();
-        startSource(source, gen);
-    }
-
-    /** 热切换到一个新的音频输入源（若管线当前处于活跃状态则立刻无缝换流）。 */
-    void switchSource(@NonNull AiAudioSource nextSource) {
-        Objects.requireNonNull(nextSource, "nextSource");
-        AiAudioSource previous;
-        long gen;
-        synchronized (controlLock) {
-            if (!active) {
-                return;
-            }
-            previous = this.activeSource;
-            this.activeSource = nextSource;
-            gen = generation.incrementAndGet();
+        if (wasActive) {
+            stopQuietly();
         }
-        stopQuietly(previous);
         resetProcessingState();
-        startSource(nextSource, gen);
+        startCapture(gen);
     }
 
-    /** 开关上行闸门；关闭时采集/推流帧在入口直接短路跳过。 */
+    /** 开关上行闸门；关闭时采集帧在入口直接短路跳过。 */
     void setEnabled(boolean enabled) {
         this.uplinkEnabled = enabled;
         if (!enabled) {
@@ -120,30 +101,31 @@ final class AudioUplinkPipeline {
         }
     }
 
-    /** 停止管线与当前活跃输入源并重置处理状态，保证幂等。 */
+    /** 停止管线与采集器并重置处理状态，保证幂等。 */
     void stop() {
-        AiAudioSource previous;
+        boolean wasActive;
         synchronized (controlLock) {
             generation.incrementAndGet();
+            wasActive = active;
             active = false;
             wireSampleRateHz = 0;
             uplinkEnabled = false;
-            previous = activeSource;
-            activeSource = null;
         }
-        stopQuietly(previous);
+        if (wasActive) {
+            stopQuietly();
+        }
         resetProcessingState();
     }
 
-    private void startSource(@NonNull AiAudioSource source, long gen) {
+    private void startCapture(long gen) {
         if (generation.get() != gen) {
             return;
         }
         try {
-            source.start(new AiAudioSource.Listener() {
+            capture.start(new AiAudioCapture.Listener() {
                 @Override
                 public void onPcm(@NonNull byte[] pcm16, int sampleRateHz) {
-                    onSourcePcm(gen, pcm16, sampleRateHz);
+                    onCapturePcm(gen, pcm16, sampleRateHz);
                 }
 
                 @Override
@@ -164,11 +146,11 @@ final class AudioUplinkPipeline {
             return;
         }
         if (generation.get() != gen) {
-            stopQuietly(source);
+            stopQuietly();
         }
     }
 
-    private void onSourcePcm(long gen, @Nullable byte[] pcm16, int sampleRateHz) {
+    private void onCapturePcm(long gen, @Nullable byte[] pcm16, int sampleRateHz) {
         if (generation.get() != gen || !uplinkEnabled) {
             return;
         }
@@ -226,12 +208,9 @@ final class AudioUplinkPipeline {
         }
     }
 
-    private static void stopQuietly(@Nullable AiAudioSource source) {
-        if (source == null) {
-            return;
-        }
+    private void stopQuietly() {
         try {
-            source.stop();
+            capture.stop();
         } catch (RuntimeException ignored) {
         }
     }

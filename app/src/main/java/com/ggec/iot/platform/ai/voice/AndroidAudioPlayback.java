@@ -1,16 +1,12 @@
 package com.ggec.iot.platform.ai.voice;
 
-import android.content.Context;
-import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioTrack;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.ggec.iot.domain.ai.port.AiAudioOutputRoute;
 import com.ggec.iot.domain.ai.port.AiAudioPlayback;
-import com.ggec.iot.platform.ai.voice.AudioRouteStateMachine.PlaybackProfile;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -19,15 +15,8 @@ import java.util.Objects;
 /**
  * {@link AiAudioPlayback} 的 Android 实现：一条 {@link AudioTrack} 流式写入，加一条排空线程。
  *
- * <p>音频输出路由（AudioManager 模式、通信设备锁定、蓝牙热插拔重锚定与释放）全部委托给
- * {@link AndroidAudioRouter} 与 {@link AudioRouteStateMachine}；本类专注轨道生命周期、
- * 队列排空与已播进度记账：</p>
- * <ul>
- *   <li>构建 {@link AudioTrack} 时严格按当前 {@link PlaybackProfile} 选择
- *       {@code USAGE_VOICE_COMMUNICATION}（扬声器/听筒）或 {@code USAGE_MEDIA}（蓝牙），
- *       并在 {@code play()} 之前绑定 {@code setPreferredDevice} 与音量；</li>
- *   <li>支持运行期采样率变更或跨路由档位切换时平滑重建 {@link AudioTrack}，不丢未播队列与进度。</li>
- * </ul>
+ * <p>严格单一职责：仅负责以 {@code USAGE_VOICE_COMMUNICATION} 构建并管理 {@link AudioTrack}、
+ * 队列排空、音量更新与已播进度记账；系统通信设备路由与模式生命周期完全由 {@link AndroidAudioRouter} 持有。</p>
  */
 public final class AndroidAudioPlayback implements AiAudioPlayback {
 
@@ -40,6 +29,7 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
     private final Object lock = new Object();
     private final Deque<Chunk> queue = new ArrayDeque<>();
     private final AndroidAudioRouter router;
+    private final AndroidAudioRouter.VolumeListener volumeListener = this::applyVolume;
 
     /** 排队的一段音频：除了字节，还要记住它属于哪一条回答，截断才能落到正确的 item 上。 */
     private record Chunk(byte[] pcm16, String itemId, int contentIndex) {
@@ -48,8 +38,6 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
     // 以下字段由 lock 保护。
     @Nullable
     private AudioTrack track;
-    @Nullable
-    private PlaybackProfile trackProfile;
     /** 播放进度：只记真正写进 AudioTrack 的字节，用来算打断时的截断毫秒。 */
     @Nullable
     private String playedItemId;
@@ -62,18 +50,15 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
     private boolean playbackOpen;
     private boolean running;
 
-    public AndroidAudioPlayback(@NonNull Context context) {
-        Objects.requireNonNull(context, "context");
-        this.router = new AndroidAudioRouter(context, new RouterBridge());
+    public AndroidAudioPlayback(@NonNull AndroidAudioRouter router) {
+        this.router = Objects.requireNonNull(router, "router");
     }
 
     @Override
     public void start(int sampleRateHz) {
         int rate = sampleRateHz > 0 ? sampleRateHz : DEFAULT_SAMPLE_RATE_HZ;
-        // 确保系统路由已按当前期望档位激活，再按对应 AudioAttributes 创建 AudioTrack。
-        router.activate(router.desiredRoute());
-        PlaybackProfile profile = router.activeProfile();
-        openOrRebuildTrack(rate, profile, true);
+        router.setVolumeListener(volumeListener);
+        openOrRebuildTrack(rate);
     }
 
     @Override
@@ -131,13 +116,8 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
     }
 
     @Override
-    public void setOutputRoute(@NonNull AiAudioOutputRoute route) {
-        Objects.requireNonNull(route, "route");
-        router.applyRoute(route);
-    }
-
-    @Override
     public void stop() {
+        router.setVolumeListener(null);
         AudioTrack stopping;
         Thread working;
         synchronized (lock) {
@@ -147,37 +127,27 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
             queuedBytes = 0;
             stopping = track;
             track = null;
-            trackProfile = null;
             working = writer;
             writer = null;
             lock.notifyAll();
         }
         releaseTrack(stopping, working);
-        router.release();
     }
 
-    /**
-     * 打开或重建 {@link AudioTrack}。
-     *
-     * @param clearQueueOnRebuild 采样率变更时清空旧采样率残留队列；仅路由档位切换时保留队列无缝续播。
-     */
-    private void openOrRebuildTrack(int rate, @NonNull PlaybackProfile profile, boolean clearQueueOnRebuild) {
+    private void openOrRebuildTrack(int rate) {
         AudioTrack previousTrack = null;
         Thread previousWriter = null;
         synchronized (lock) {
             playbackOpen = true;
-            if (track != null && playedSampleRateHz == rate && trackProfile == profile) {
+            if (track != null && playedSampleRateHz == rate) {
                 return;
             }
             if (track != null) {
                 running = false;
-                if (clearQueueOnRebuild) {
-                    queue.clear();
-                    queuedBytes = 0;
-                }
+                queue.clear();
+                queuedBytes = 0;
                 previousTrack = track;
                 track = null;
-                trackProfile = null;
                 previousWriter = writer;
                 writer = null;
                 lock.notifyAll();
@@ -187,16 +157,14 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
             releaseTrack(previousTrack, previousWriter);
         }
 
-        AudioDeviceInfo preferredDevice = router.resolvePreferredOutputDevice(profile);
         float volume = router.currentVolume();
 
         synchronized (lock) {
             if (!playbackOpen) {
                 return;
             }
-            AudioTrack created = buildTrack(rate, profile, preferredDevice, volume);
+            AudioTrack created = buildTrack(rate, volume);
             track = created;
-            trackProfile = profile;
             playedSampleRateHz = rate;
             running = true;
             writer = new Thread(this::drainQueue, "ai-voice-playback");
@@ -207,16 +175,12 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
     }
 
     @NonNull
-    private static AudioTrack buildTrack(
-            int rate,
-            @NonNull PlaybackProfile profile,
-            @Nullable AudioDeviceInfo preferredDevice,
-            float volume) {
+    private static AudioTrack buildTrack(int rate, float volume) {
         int minBufferBytes = AudioTrack.getMinBufferSize(
                 rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
         int bufferBytes = Math.max(minBufferBytes > 0 ? minBufferBytes : rate, 4096) * 2;
         AudioTrack created = new AudioTrack.Builder()
-                .setAudioAttributes(AndroidAudioRouter.buildAudioAttributes(profile))
+                .setAudioAttributes(AndroidAudioRouter.buildVoiceAudioAttributes())
                 .setAudioFormat(new AudioFormat.Builder()
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .setSampleRate(rate)
@@ -229,14 +193,22 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
             created.release();
             throw new IllegalStateException("AudioTrack init failed");
         }
-        // 在 play() 之前绑定首选输出设备与音量，避免首帧被系统错误路由到蓝牙。
-        try {
-            created.setPreferredDevice(preferredDevice);
-        } catch (RuntimeException ignored) {
-        }
         created.setVolume(volume);
         created.play();
         return created;
+    }
+
+    private void applyVolume(float volume) {
+        AudioTrack active;
+        synchronized (lock) {
+            active = track;
+        }
+        if (active != null && active.getState() == AudioTrack.STATE_INITIALIZED) {
+            try {
+                active.setVolume(volume);
+            } catch (RuntimeException ignored) {
+            }
+        }
     }
 
     private static void releaseTrack(@Nullable AudioTrack stopping, @Nullable Thread working) {
@@ -300,52 +272,6 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
                 }
                 if (id != null) {
                     playedBytes += written;
-                }
-            }
-        }
-    }
-
-    private final class RouterBridge implements AndroidAudioRouter.TrackBridge {
-
-        @Override
-        public void onUpdatePreferredDevice(@Nullable AudioDeviceInfo device) {
-            AudioTrack active;
-            synchronized (lock) {
-                active = track;
-            }
-            if (active != null && active.getState() == AudioTrack.STATE_INITIALIZED) {
-                try {
-                    active.setPreferredDevice(device);
-                } catch (RuntimeException ignored) {
-                }
-            }
-        }
-
-        @Override
-        public void onRebuildTrack(@NonNull PlaybackProfile profile) {
-            int rate;
-            synchronized (lock) {
-                if (!playbackOpen || track == null || trackProfile == profile) {
-                    return;
-                }
-                rate = playedSampleRateHz;
-            }
-            try {
-                openOrRebuildTrack(rate, profile, false);
-            } catch (RuntimeException ignored) {
-            }
-        }
-
-        @Override
-        public void onSetVolume(float volume) {
-            AudioTrack active;
-            synchronized (lock) {
-                active = track;
-            }
-            if (active != null && active.getState() == AudioTrack.STATE_INITIALIZED) {
-                try {
-                    active.setVolume(volume);
-                } catch (RuntimeException ignored) {
                 }
             }
         }

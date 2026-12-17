@@ -4,35 +4,26 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.ggec.iot.domain.ai.model.AiFailureKind;
-import com.ggec.iot.domain.ai.port.AiAudioSource;
-
-import java.util.Objects;
+import com.ggec.iot.domain.ai.port.AiAudioCapture;
 
 /**
- * 测试用可控音频输入源：可任意配置采样率与设备类型，人工推动 PCM 帧或故障回调。
+ * 测试用可控音频采集器：人工推动 PCM 帧或故障回调。
  */
-public final class FakeAudioSource implements AiAudioSource {
+public final class FakeAudioCapture implements AiAudioCapture {
 
-    private final Descriptor descriptor;
+    private final int defaultSampleRateHz;
 
     public int starts;
     public int stops;
     @Nullable
     public Listener listener;
 
-    public FakeAudioSource(@NonNull String id, @NonNull Kind kind,
-                           @NonNull String label, int preferredSampleRateHz) {
-        this(new Descriptor(id, kind, label, preferredSampleRateHz));
+    public FakeAudioCapture() {
+        this(16_000);
     }
 
-    public FakeAudioSource(@NonNull Descriptor descriptor) {
-        this.descriptor = Objects.requireNonNull(descriptor, "descriptor");
-    }
-
-    @NonNull
-    @Override
-    public Descriptor descriptor() {
-        return descriptor;
+    public FakeAudioCapture(int defaultSampleRateHz) {
+        this.defaultSampleRateHz = defaultSampleRateHz;
     }
 
     @Override
@@ -51,7 +42,7 @@ public final class FakeAudioSource implements AiAudioSource {
     }
 
     public void emit(@NonNull byte[] pcm16) {
-        emit(pcm16, descriptor.preferredSampleRateHz());
+        emit(pcm16, defaultSampleRateHz);
     }
 
     public void emit(@NonNull byte[] pcm16, int sampleRateHz) {

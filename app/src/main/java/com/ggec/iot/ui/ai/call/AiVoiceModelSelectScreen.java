@@ -20,6 +20,8 @@ import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.design.AppHeaderButton;
 import com.ggec.iot.ui.design.AppLayouts;
 import com.ggec.iot.ui.design.AppSectionHeader;
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
+import com.ggec.iot.ui.design.motion.ScrollEdgeController;
 import com.yohu.youi.api.containers.YoList;
 import com.yohu.youi.api.containers.list.ListPrefixSpec;
 import com.yohu.youi.api.containers.list.ListSuffixSpec;
@@ -44,6 +46,7 @@ final class AiVoiceModelSelectScreen {
     private final Context context;
     private final AiTheme theme;
     private final LinearLayout root;
+    private final LinearLayout column;
     private final YoList list;
 
     @Nullable
@@ -62,14 +65,21 @@ final class AiVoiceModelSelectScreen {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackground(theme.base.gradientVertical(theme.aiAmbientTop, theme.page, 0f));
 
-        root.addView(buildHeader(listener), AppLayouts.matchWrap());
+        LinearLayout headerBlock = new LinearLayout(context);
+        headerBlock.setOrientation(LinearLayout.VERTICAL);
+        headerBlock.addView(buildHeader(listener), AppLayouts.matchWrap());
+        View headerHairline = ScrollEdgeController.createHairline(theme.base);
+        headerBlock.addView(headerHairline);
+        root.addView(headerBlock, AppLayouts.matchWrap());
 
         NestedScrollView scroll = new NestedScrollView(context);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
 
-        LinearLayout column = new LinearLayout(context);
+        column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
+
+        ScrollEdgeController.attach(scroll, headerBlock, headerHairline, 0f);
 
         column.addView(AppSectionHeader.titleOnly(theme.base, context,
                 context.getString(R.string.ai_model_select_section)), AppLayouts.matchWrap());
@@ -109,6 +119,9 @@ final class AiVoiceModelSelectScreen {
         String signature = signatureOf(options);
         if (signature.equals(lastSignature)) {
             return;
+        }
+        if (lastSignature != null && column.isAttachedToWindow() && column.isLaidOut()) {
+            LayoutBoundsChoreographer.beginHeightTransition(column);
         }
         lastSignature = signature;
         list.clear();

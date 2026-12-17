@@ -1,5 +1,6 @@
 package com.ggec.iot.ui.ai.call;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
@@ -16,8 +17,13 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.ai.port.AiAudioRoute;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.AppMotionSpecs;
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.yohu.youi.api.navigation.YoMenu;
 
 /**
@@ -31,19 +37,14 @@ public final class AiCallScreen {
         void onOpenSettings();
         void onToggleSubtitles();
         void onToggleDuplex();
-        void onSelectPhoneMic();
-        void onSelectBluetoothMic();
-        void onMuteMic();
-        void onSelectOutputMode(@NonNull AiCallUiState.OutputMode mode);
+        void onToggleMicMute();
+        void onSelectAudioRoute(@NonNull AiAudioRoute route);
         void onStartCall();
         void onHangUp();
         void onInterrupt();
         void onAction(@NonNull AiCallUiState.Action action);
     }
 
-    private static final int MENU_PHONE_MIC = 1;
-    private static final int MENU_BLUETOOTH_MIC = 2;
-    private static final int MENU_MUTE = 3;
     private static final int MENU_OUTPUT_BLUETOOTH = 11;
     private static final int MENU_OUTPUT_EARPIECE = 12;
     private static final int MENU_OUTPUT_SPEAKER = 13;
@@ -58,6 +59,7 @@ public final class AiCallScreen {
     private final YoComponents components = new YoComponents();
     private final ConstraintLayout root;
     private final View ambientBackdrop;
+    private final GradientDrawable ambientBg;
     private final AiCallHeaderView headerView;
     private final AiFluidVisualizerView visualizerView;
     private final TextView hintView;
@@ -68,6 +70,10 @@ public final class AiCallScreen {
     private AiCallUiState latestState;
     @Nullable
     private AiCallUiState.Phase renderedAmbientPhase;
+    @Nullable
+    private ValueAnimator ambientAnimator;
+    private int currentGlowColor;
+    private int currentGlowAlpha;
 
     public AiCallScreen(@NonNull AiTheme theme, @NonNull Listener listener) {
         this.theme = theme;
@@ -86,6 +92,11 @@ public final class AiCallScreen {
         ambientBackdrop = new View(context);
         ambientBackdrop.setId(View.generateViewId());
         ambientBackdrop.setAlpha(0.75f);
+        currentGlowColor = theme.base.idleAura;
+        currentGlowAlpha = 0x26;
+        ambientBg = theme.radialGlow(
+                ColorUtils.setAlphaComponent(currentGlowColor, currentGlowAlpha), AMBIENT_GLOW_SIZE);
+        ambientBackdrop.setBackground(ambientBg);
         int ambientPx = theme.dp(AMBIENT_GLOW_SIZE);
         ConstraintLayout.LayoutParams ambientParams = new ConstraintLayout.LayoutParams(ambientPx, ambientPx);
         ambientParams.topToTop = ConstraintLayout.LayoutParams.PARENT_ID;
@@ -124,8 +135,8 @@ public final class AiCallScreen {
         // 2. 底部悬浮玻璃胶囊控制舱
         controlsView = new AiCallControlsView(context, theme, new AiCallControlsView.Listener() {
             @Override
-            public void onMicMenuRequested(@NonNull View anchor) {
-                showMicMenu(anchor);
+            public void onToggleMicMute() {
+                listener.onToggleMicMute();
             }
 
             @Override
@@ -171,7 +182,11 @@ public final class AiCallScreen {
         // 4. 中央全息流体声场光球
         visualizerView = new AiFluidVisualizerView(context, theme);
         visualizerView.setId(View.generateViewId());
-        visualizerView.setOnBargeInListener(listener::onInterrupt);
+        visualizerView.setOnBargeInListener(() -> {
+            if (latestState != null && latestState.interruptible()) {
+                listener.onInterrupt();
+            }
+        });
         int orbPx = theme.dp(VISUALIZER_SIZE);
         ConstraintLayout.LayoutParams orbParams = new ConstraintLayout.LayoutParams(orbPx, orbPx);
         orbParams.topToBottom = headerView.getId();
@@ -243,6 +258,9 @@ public final class AiCallScreen {
 
     public void render(@NonNull AiCallUiState state) {
         latestState = state;
+        boolean animate = root.isAttachedToWindow() && root.isLaidOut();
+        boolean hasError = state.action() != AiCallUiState.Action.NONE;
+
         headerView.render(state);
         controlsView.render(state);
         errorView.render(state.reason(), state.action());
@@ -258,15 +276,59 @@ public final class AiCallScreen {
         visualizerView.setPhase(vPhase);
         visualizerView.setAudioLevel(state.meter());
 
-        if (state.action() != AiCallUiState.Action.NONE) {
-            visualizerView.setVisibility(View.INVISIBLE);
+        boolean nextSubVisible = !hasError && state.captionsVisible() && !state.subtitleItems().isEmpty();
+        boolean subVisibilityChanged = (subtitleView.getVisibility() == View.VISIBLE) != nextSubVisible;
+        if (animate && subVisibilityChanged) {
+            LayoutBoundsChoreographer.beginHeightTransition(
+                    root, visualizerView, ambientBackdrop, hintView);
+        }
+
+        if (hasError) {
+            setVisualizerVisible(false, animate);
             hintView.setVisibility(View.INVISIBLE);
             subtitleView.setVisibility(View.GONE);
         } else {
-            visualizerView.setVisibility(View.VISIBLE);
+            setVisualizerVisible(true, animate);
             subtitleView.renderItems(state.subtitleItems(), state.captionsVisible());
-            boolean showHint = state.phase() == AiCallUiState.Phase.SPEAKING;
+            boolean showHint = state.phase() == AiCallUiState.Phase.SPEAKING && state.interruptible();
             updateInterruptHint(showHint);
+        }
+    }
+
+    private void setVisualizerVisible(boolean visible, boolean animate) {
+        if (visible) {
+            if (visualizerView.getVisibility() != View.VISIBLE) {
+                visualizerView.setVisibility(View.VISIBLE);
+                if (animate) {
+                    visualizerView.setAlpha(0f);
+                    visualizerView.setScaleX(0.92f);
+                    visualizerView.setScaleY(0.92f);
+                    visualizerView.animate()
+                            .alpha(1f)
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(AppTokens.DURATION_NORMAL)
+                            .setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_DECELERATE)
+                            .start();
+                } else {
+                    visualizerView.setAlpha(1f);
+                    visualizerView.setScaleX(1f);
+                    visualizerView.setScaleY(1f);
+                }
+            }
+        } else if (visualizerView.getVisibility() == View.VISIBLE) {
+            if (animate) {
+                visualizerView.animate()
+                        .alpha(0f)
+                        .scaleX(0.92f)
+                        .scaleY(0.92f)
+                        .setDuration(AppTokens.DURATION_FAST)
+                        .setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_ACCELERATE)
+                        .withEndAction(() -> visualizerView.setVisibility(View.INVISIBLE))
+                        .start();
+            } else {
+                visualizerView.setVisibility(View.INVISIBLE);
+            }
         }
     }
 
@@ -275,10 +337,15 @@ public final class AiCallScreen {
             if (hintView.getVisibility() != View.VISIBLE) {
                 hintView.setVisibility(View.VISIBLE);
                 hintView.setAlpha(0f);
-                hintView.animate().alpha(0.92f).setDuration(AiTheme.DURATION_M).start();
+                hintView.animate()
+                        .alpha(0.92f)
+                        .setDuration(AiTheme.DURATION_M)
+                        .setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_DECELERATE)
+                        .start();
             }
         } else if (hintView.getVisibility() == View.VISIBLE) {
             hintView.animate().alpha(0f).setDuration(AiTheme.DURATION_S)
+                    .setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_ACCELERATE)
                     .withEndAction(() -> hintView.setVisibility(View.INVISIBLE))
                     .start();
         }
@@ -289,106 +356,90 @@ public final class AiCallScreen {
             return;
         }
         renderedAmbientPhase = phase;
-        int glowColor = switch (phase) {
+        int targetColor = switch (phase) {
             case LISTENING -> theme.callPalette(AiTheme.CallPhase.LISTENING).auraGlow();
             case SPEAKING -> theme.callPalette(AiTheme.CallPhase.SPEAKING).auraGlow();
             case THINKING -> theme.callPalette(AiTheme.CallPhase.THINKING).auraGlow();
             case CONNECTING -> theme.callPalette(AiTheme.CallPhase.CONNECTING).auraGlow();
             case IDLE, OFFLINE, PERMISSION_DENIED -> theme.base.idleAura;
         };
-        int alpha = (phase == AiCallUiState.Phase.IDLE || phase == AiCallUiState.Phase.OFFLINE)
+        int targetAlpha = (phase == AiCallUiState.Phase.IDLE || phase == AiCallUiState.Phase.OFFLINE)
                 ? 0x26 : 0x3D;
-        ambientBackdrop.setBackground(theme.radialGlow(
-                ColorUtils.setAlphaComponent(glowColor, alpha), AMBIENT_GLOW_SIZE));
+
+        if (ambientAnimator != null) {
+            ambientAnimator.cancel();
+            ambientAnimator = null;
+        }
+        if (!root.isAttachedToWindow() || !root.isLaidOut()) {
+            currentGlowColor = targetColor;
+            currentGlowAlpha = targetAlpha;
+            int center = ColorUtils.setAlphaComponent(targetColor, targetAlpha);
+            ambientBg.setColors(new int[]{center, center & 0x00FFFFFF});
+            return;
+        }
+
+        int startColor = currentGlowColor;
+        int startAlpha = currentGlowAlpha;
+        ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+        animator.setDuration(AppTokens.DURATION_EMPHASIS);
+        animator.setInterpolator(AppMotionSpecs.Curves.STANDARD);
+        animator.addUpdateListener(anim -> {
+            float f = (float) anim.getAnimatedValue();
+            currentGlowColor = AppMotionSpecs.lerpColor(startColor, targetColor, f);
+            currentGlowAlpha = AppMotionSpecs.lerpInt(startAlpha, targetAlpha, f);
+            int center = ColorUtils.setAlphaComponent(currentGlowColor, currentGlowAlpha);
+            ambientBg.setColors(new int[]{center, center & 0x00FFFFFF});
+        });
+        ambientAnimator = animator;
+        animator.start();
     }
 
     public void destroy() {
-        components.close();
-    }
-
-    private void showMicMenu(@NonNull View anchor) {
-        Context context = theme.context;
-        AiCallUiState state = latestState;
-        AiCallUiState.MicMode mode = state != null ? state.micMode() : AiCallUiState.MicMode.PHONE_MIC;
-        boolean btAvailable = state != null && state.bluetoothMicAvailable();
-        String btLabel = state != null ? state.bluetoothMicLabel() : null;
-
-        YoMenu.Item phoneItem = YoMenu.Item.of(MENU_PHONE_MIC, context.getString(R.string.ai_call_mic_phone))
-                .startIcon(R.drawable.ic_ai_call_mic)
-                .selected(mode == AiCallUiState.MicMode.PHONE_MIC)
-                .selectIcon(mode == AiCallUiState.MicMode.PHONE_MIC);
-
-        YoMenu.Item bluetoothItem = YoMenu.Item.of(MENU_BLUETOOTH_MIC, context.getString(R.string.ai_call_mic_bluetooth))
-                .startIcon(R.drawable.ic_ai_call_bluetooth)
-                .enabled(btAvailable)
-                .selected(mode == AiCallUiState.MicMode.BLUETOOTH_MIC)
-                .selectIcon(mode == AiCallUiState.MicMode.BLUETOOTH_MIC);
-        if (btLabel != null && !btLabel.isBlank()) {
-            bluetoothItem.subtitle(btLabel);
+        if (ambientAnimator != null) {
+            ambientAnimator.cancel();
+            ambientAnimator = null;
         }
-
-        YoMenu.Item muteItem = YoMenu.Item.of(MENU_MUTE, context.getString(R.string.ai_call_mic_mute))
-                .startIcon(R.drawable.ic_ai_call_mic_off)
-                .selected(mode == AiCallUiState.MicMode.MUTED)
-                .selectIcon(mode == AiCallUiState.MicMode.MUTED);
-
-        YoMenu menu = YoMenu.create(context)
-                .addItem(phoneItem)
-                .addItem(bluetoothItem)
-                .addItem(muteItem)
-                .setAnchorView(anchor)
-                .setPlacement(YoMenu.Placement.TOP_LEFT)
-                .setOnItemClickListener(id -> {
-                    if (id == MENU_PHONE_MIC) {
-                        listener.onSelectPhoneMic();
-                    } else if (id == MENU_BLUETOOTH_MIC) {
-                        listener.onSelectBluetoothMic();
-                    } else if (id == MENU_MUTE) {
-                        listener.onMuteMic();
-                    }
-                })
-                .build();
-        components.own(menu::destroy);
-        menu.show();
+        components.close();
     }
 
     private void showSpeakerMenu(@NonNull View anchor) {
         Context context = theme.context;
         AiCallUiState state = latestState;
-        AiCallUiState.OutputMode mode = state != null
-                ? state.outputMode()
-                : AiCallUiState.OutputMode.SPEAKER;
-
-        boolean btOutputAvailable = state == null || state.bluetoothOutputAvailable();
+        AiAudioRoute route = state != null ? state.route() : AiAudioRoute.SPEAKER;
+        boolean btAvailable = state != null && state.bluetoothAvailable();
+        String btName = state != null ? state.bluetoothDeviceName() : null;
 
         YoMenu.Item bluetoothItem = YoMenu.Item.of(
                         MENU_OUTPUT_BLUETOOTH,
                         context.getString(R.string.ai_call_output_bluetooth))
                 .startIcon(R.drawable.ic_ai_call_bluetooth)
-                .enabled(btOutputAvailable)
-                .selected(mode == AiCallUiState.OutputMode.BLUETOOTH)
-                .selectIcon(mode == AiCallUiState.OutputMode.BLUETOOTH);
+                .enabled(btAvailable)
+                .selected(route == AiAudioRoute.BLUETOOTH)
+                .selectIcon(route == AiAudioRoute.BLUETOOTH);
+        if (btName != null && !btName.isBlank()) {
+            bluetoothItem.subtitle(btName);
+        }
 
         YoMenu.Item earpieceItem = YoMenu.Item.of(
                         MENU_OUTPUT_EARPIECE,
                         context.getString(R.string.ai_call_earpiece_label))
                 .startIcon(R.drawable.ic_ai_call_earpiece)
-                .selected(mode == AiCallUiState.OutputMode.EARPIECE)
-                .selectIcon(mode == AiCallUiState.OutputMode.EARPIECE);
+                .selected(route == AiAudioRoute.EARPIECE)
+                .selectIcon(route == AiAudioRoute.EARPIECE);
 
         YoMenu.Item speakerItem = YoMenu.Item.of(
                         MENU_OUTPUT_SPEAKER,
                         context.getString(R.string.ai_call_speaker_label))
                 .startIcon(R.drawable.ic_ai_call_speaker)
-                .selected(mode == AiCallUiState.OutputMode.SPEAKER)
-                .selectIcon(mode == AiCallUiState.OutputMode.SPEAKER);
+                .selected(route == AiAudioRoute.SPEAKER)
+                .selectIcon(route == AiAudioRoute.SPEAKER);
 
         YoMenu.Item muteItem = YoMenu.Item.of(
                         MENU_OUTPUT_MUTED,
                         context.getString(R.string.ai_call_output_mute))
                 .startIcon(R.drawable.ic_ai_call_speaker_off)
-                .selected(mode == AiCallUiState.OutputMode.MUTED)
-                .selectIcon(mode == AiCallUiState.OutputMode.MUTED);
+                .selected(route == AiAudioRoute.MUTED)
+                .selectIcon(route == AiAudioRoute.MUTED);
 
         YoMenu menu = YoMenu.create(context)
                 .addItem(bluetoothItem)
@@ -399,13 +450,13 @@ public final class AiCallScreen {
                 .setPlacement(YoMenu.Placement.TOP_RIGHT)
                 .setOnItemClickListener(id -> {
                     if (id == MENU_OUTPUT_BLUETOOTH) {
-                        listener.onSelectOutputMode(AiCallUiState.OutputMode.BLUETOOTH);
+                        listener.onSelectAudioRoute(AiAudioRoute.BLUETOOTH);
                     } else if (id == MENU_OUTPUT_EARPIECE) {
-                        listener.onSelectOutputMode(AiCallUiState.OutputMode.EARPIECE);
+                        listener.onSelectAudioRoute(AiAudioRoute.EARPIECE);
                     } else if (id == MENU_OUTPUT_SPEAKER) {
-                        listener.onSelectOutputMode(AiCallUiState.OutputMode.SPEAKER);
+                        listener.onSelectAudioRoute(AiAudioRoute.SPEAKER);
                     } else if (id == MENU_OUTPUT_MUTED) {
-                        listener.onSelectOutputMode(AiCallUiState.OutputMode.MUTED);
+                        listener.onSelectAudioRoute(AiAudioRoute.MUTED);
                     }
                 })
                 .build();

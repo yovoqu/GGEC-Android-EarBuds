@@ -3,7 +3,7 @@ package com.ggec.iot.domain.ai.voice;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.ggec.iot.domain.ai.port.AiAudioOutputRoute;
+import com.ggec.iot.domain.ai.port.AiAudioRoute;
 
 import java.util.Objects;
 
@@ -23,7 +23,7 @@ public sealed interface VoiceCallEffect {
         }
     }
 
-    /** 停止上行音频管线与当前音频输入源。 */
+    /** 停止上行音频管线与采集。 */
     record StopUplink() implements VoiceCallEffect {
     }
 
@@ -34,11 +34,19 @@ public sealed interface VoiceCallEffect {
     record StartPlayback(int sampleRateHz) implements VoiceCallEffect {
     }
 
-    /** 同步下行音频输出路由（蓝牙设备 / 听筒 / 扬声器 / 静音）。 */
-    record ApplyOutputRoute(@NonNull AiAudioOutputRoute route) implements VoiceCallEffect {
-        public ApplyOutputRoute {
+    /** 激活系统双向通信音频路由。 */
+    record ActivateAudioRoute() implements VoiceCallEffect {
+    }
+
+    /** 切换系统双向音频路由（蓝牙耳机 / 听筒 / 扬声器 / 静音）。 */
+    record SelectAudioRoute(@NonNull AiAudioRoute route) implements VoiceCallEffect {
+        public SelectAudioRoute {
             Objects.requireNonNull(route, "route");
         }
+    }
+
+    /** 释放系统双向通信音频路由，恢复系统默认音频模式。 */
+    record ReleaseAudioRoute() implements VoiceCallEffect {
     }
 
     /** 写一段音频；带 itemId 才能在打断时截断到正确的条目。 */
@@ -67,5 +75,13 @@ public sealed interface VoiceCallEffect {
 
     /** 本地播放排空后投递 {@link VoiceCallEvent.PlaybackDrained}。 */
     record ScheduleDrain(long delayMillis) implements VoiceCallEffect {
+    }
+
+    /** 原生全双工下行静音超时后投递 {@link VoiceCallEvent.OutputIdle}。 */
+    record ScheduleOutputIdle(long delayMillis) implements VoiceCallEffect {
+    }
+
+    /** 将本地静音或半双工门禁变化同步给支持远端静音的会话协议。 */
+    record SyncRemoteMute(boolean muted) implements VoiceCallEffect {
     }
 }

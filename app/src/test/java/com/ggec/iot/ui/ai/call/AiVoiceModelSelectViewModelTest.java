@@ -44,7 +44,7 @@ public class AiVoiceModelSelectViewModelTest {
         AiVoiceModelSelectUiState.Option chatgpt = state.options().get(0);
         assertEquals(AiVoiceModel.CHATGPT.id(), chatgpt.id());
         assertEquals("ChatGPT", chatgpt.name());
-        assertEquals("live-1.1", chatgpt.realtimeModel());
+        assertEquals("gpt-live-1.1", chatgpt.realtimeModel());
         assertTrue(chatgpt.configured());
         assertTrue(chatgpt.selected());
 

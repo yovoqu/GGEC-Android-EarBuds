@@ -24,6 +24,7 @@ public final class FakeRealtimeLink implements AiRealtimeLink {
     public int cancels;
     public int clears;
     public int truncates;
+    public final List<Boolean> remoteMutes = new ArrayList<>();
     @Nullable
     public String truncatedItemId;
     public int truncatedContentIndex;
@@ -63,6 +64,7 @@ public final class FakeRealtimeLink implements AiRealtimeLink {
                 truncatedAudioEndMs = truncate.audioEndMs();
             }
             case AiRealtimeInput.Clear ignored -> clears++;
+            case AiRealtimeInput.MuteInput mute -> remoteMutes.add(mute.muted());
         }
     }
 
@@ -74,13 +76,25 @@ public final class FakeRealtimeLink implements AiRealtimeLink {
     // ---- 由测试推事件 ----
 
     public void opened() {
-        opened(24_000, 24_000);
+        opened(24_000, 24_000, false);
     }
 
     public void opened(int inputWireRateHz, int outputWireRateHz) {
+        opened(inputWireRateHz, outputWireRateHz, false);
+    }
+
+    public void opened(int inputWireRateHz, int outputWireRateHz, boolean nativeFullDuplex) {
         Listener target = listener;
         if (target != null) {
-            target.onOutput(new AiRealtimeOutput.Opened(inputWireRateHz, outputWireRateHz));
+            target.onOutput(new AiRealtimeOutput.Opened(
+                    inputWireRateHz, outputWireRateHz, nativeFullDuplex));
+        }
+    }
+
+    public void userTranscriptDelta(@NonNull String delta) {
+        Listener target = listener;
+        if (target != null) {
+            target.onOutput(new AiRealtimeOutput.UserTranscriptDelta(delta, null));
         }
     }
 

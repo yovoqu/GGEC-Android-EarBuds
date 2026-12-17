@@ -1,6 +1,7 @@
 package com.ggec.iot.domain.ai.port;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 /**
  * 实时语音链路。一条长连接同时承担上行音频、控制命令、下行音频与文本增量。
@@ -20,12 +21,18 @@ public interface AiRealtimeLink {
     void close();
 
     /**
-     * 连接参数只表达目标平台端点、密钥、模型与是否允许服务端插话打断；方言细节留在基础设施适配器内部解析。
+     * 连接参数只表达目标平台端点、密钥、模型、是否允许服务端插话打断与系统提示词；
+     * 方言细节留在基础设施适配器内部解析。
      */
     record Config(@NonNull String baseUrl, @NonNull String apiKey, @NonNull String model,
-                  boolean allowBargeIn) {
+                  boolean allowBargeIn, @Nullable String instructions) {
+        public Config(@NonNull String baseUrl, @NonNull String apiKey, @NonNull String model,
+                      boolean allowBargeIn) {
+            this(baseUrl, apiKey, model, allowBargeIn, null);
+        }
+
         public Config(@NonNull String baseUrl, @NonNull String apiKey, @NonNull String model) {
-            this(baseUrl, apiKey, model, true);
+            this(baseUrl, apiKey, model, true, null);
         }
     }
 

@@ -4,10 +4,9 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.ggec.iot.domain.ai.model.AiFailure;
-import com.ggec.iot.domain.ai.port.AiAudioOutputRoute;
-import com.ggec.iot.domain.ai.port.AiAudioSource;
+import com.ggec.iot.domain.ai.port.AiAudioRoute;
+import com.ggec.iot.domain.ai.port.AiAudioRouteSnapshot;
 
-import java.util.List;
 import java.util.Objects;
 
 /**
@@ -20,7 +19,11 @@ public sealed interface VoiceCallEvent {
     }
 
     /** 链路握手完成，并携带协商确定的上行线速率，可以开启上行音频管线。 */
-    record Opened(int inputWireRateHz) implements VoiceCallEvent {
+    record Opened(int inputWireRateHz, boolean nativeFullDuplex) implements VoiceCallEvent {
+        public Opened(int inputWireRateHz) {
+            this(inputWireRateHz, false);
+        }
+
         public Opened {
             if (inputWireRateHz <= 0) {
                 throw new IllegalArgumentException("inputWireRateHz must be positive");
@@ -36,11 +39,19 @@ public sealed interface VoiceCallEvent {
     record SpeechStopped() implements VoiceCallEvent {
     }
 
-    /** 用户发言转写文本。 */
+    /** 用户发言转写文本（整句定稿）。 */
     record UserTranscript(@NonNull String transcript, @Nullable String itemId)
             implements VoiceCallEvent {
         public UserTranscript {
             Objects.requireNonNull(transcript, "transcript");
+        }
+    }
+
+    /** 用户发言转写流式增量。 */
+    record UserTranscriptDelta(@NonNull String delta, @Nullable String itemId)
+            implements VoiceCallEvent {
+        public UserTranscriptDelta {
+            Objects.requireNonNull(delta, "delta");
         }
     }
 
@@ -54,9 +65,19 @@ public sealed interface VoiceCallEvent {
      * @param sampleRateHz 下行 PCM16 采样率
      * @param itemId       服务端给这一条回答的 id，打断时用它定位要截断的条目；老网关可能为空
      * @param contentIndex 同一 item 内的音频序号
+     * @param audible      该块音频是否包含可听语音能量（连续流协议下区分有效说话与静音填充）
      */
     record AssistantAudio(@NonNull byte[] pcm16, int sampleRateHz,
-                          @Nullable String itemId, int contentIndex) implements VoiceCallEvent {
+                          @Nullable String itemId, int contentIndex,
+                          boolean audible) implements VoiceCallEvent {
+        public AssistantAudio(@NonNull byte[] pcm16, int sampleRateHz,
+                              @Nullable String itemId, int contentIndex) {
+            this(pcm16, sampleRateHz, itemId, contentIndex, true);
+        }
+    }
+
+    /** 原生全双工会话下行音频持续静音超时，从 SPEAKING 回到 LISTENING。 */
+    record OutputIdle() implements VoiceCallEvent {
     }
 
     /** 服务端说这一轮生成完了。不代表本地播完了。 */
@@ -79,22 +100,17 @@ public sealed interface VoiceCallEvent {
     record SetDuplex(@NonNull VoiceDuplex duplex) implements VoiceCallEvent {
     }
 
-    /** 切换下行音频输出路由（蓝牙设备 / 听筒 / 扬声器 / 静音）。 */
-    record SetOutputRoute(@NonNull AiAudioOutputRoute route) implements VoiceCallEvent {
-        public SetOutputRoute {
+    /** 切换双向音频路由（蓝牙耳机 / 听筒 / 扬声器 / 静音）。 */
+    record SelectAudioRoute(@NonNull AiAudioRoute route) implements VoiceCallEvent {
+        public SelectAudioRoute {
             Objects.requireNonNull(route, "route");
         }
     }
 
-    /** 当前活跃输入源发生变化。 */
-    record SetActiveSource(@Nullable AiAudioSource.Descriptor source) implements VoiceCallEvent {
-    }
-
-    /** 可用输入源目录变化。 */
-    record AvailableSourcesChanged(@NonNull List<AiAudioSource.Descriptor> sources)
-            implements VoiceCallEvent {
-        public AvailableSourcesChanged {
-            sources = List.copyOf(sources);
+    /** 路由器通知当前路由或蓝牙耳机可用性发生变化。 */
+    record AudioRouteChanged(@NonNull AiAudioRouteSnapshot route) implements VoiceCallEvent {
+        public AudioRouteChanged {
+            Objects.requireNonNull(route, "route");
         }
     }
 

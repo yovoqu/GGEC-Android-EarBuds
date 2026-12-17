@@ -36,9 +36,6 @@ public interface AiAudioPlayback {
      */
     Heard captureHeard();
 
-    /** 切换下行音频输出路由（蓝牙设备 / 听筒 / 扬声器 / 静音）。 */
-    void setOutputRoute(@NonNull AiAudioOutputRoute route);
-
     /** 停止并释放。幂等。 */
     void stop();
 

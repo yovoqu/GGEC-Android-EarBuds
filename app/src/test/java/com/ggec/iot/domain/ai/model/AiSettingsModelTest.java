@@ -100,6 +100,25 @@ public class AiSettingsModelTest {
     }
 
     @Test
+    public void staleCachedNonConversationalModelsAreFilteredAndResolvedToDefault() {
+        AiVoiceProvider staleProvider = new AiVoiceProvider("", "gpt-live-transcribe", List.of(
+                new AiModel("gpt-live-transcribe", "gpt-live-transcribe",
+                        null, null, Set.of(), false, AiModelCategory.REALTIME),
+                new AiModel("gpt-realtime-translate", "gpt-realtime-translate",
+                        null, null, Set.of(), false, AiModelCategory.REALTIME),
+                new AiModel("gpt-live-1.1", "gpt-live-1.1",
+                        null, null, Set.of(), false, AiModelCategory.REALTIME)));
+        AiVoiceConfig config = new AiVoiceConfig(
+                AiVoiceModel.CHATGPT,
+                Set.of(AiVoiceModel.CHATGPT),
+                Map.of(AiVoiceModel.CHATGPT, staleProvider));
+
+        assertEquals(List.of("gpt-live-1.1"),
+                config.realtimeModels().stream().map(AiModel::id).toList());
+        assertEquals("gpt-live-1.1", config.resolvedRealtimeModel());
+    }
+
+    @Test
     public void lateFetchResultsLandOnTheProviderThatStartedTheFetch() {
         AiVoiceConfig config = AiFixtures.voice(AiVoiceModel.CHATGPT, "")
                 .withModel(AiVoiceModel.QWEN);

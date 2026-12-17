@@ -8,8 +8,8 @@ import static org.junit.Assert.assertTrue;
 import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.model.AiFailure;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
-import com.ggec.iot.domain.ai.port.AiAudioOutputRoute;
-import com.ggec.iot.domain.ai.port.AiAudioSource;
+import com.ggec.iot.domain.ai.port.AiAudioRoute;
+import com.ggec.iot.domain.ai.port.AiAudioRouteSnapshot;
 import com.ggec.iot.domain.ai.voice.AiVoiceSnapshot;
 import com.ggec.iot.domain.ai.voice.VoiceDuplex;
 import com.ggec.iot.ui.ai.common.AiMessages;
@@ -19,7 +19,7 @@ import org.junit.Test;
 import java.util.List;
 
 /**
- * {@link AiCallUiState} 直接映射单测（替代已消除的冗余 AiCallUiMapper）。
+ * {@link AiCallUiState} 直接映射单测。
  */
 public class AiCallUiStateTest {
 
@@ -29,7 +29,9 @@ public class AiCallUiStateTest {
         assertEquals(AiCallUiState.Phase.IDLE, idle.phase());
         assertEquals(R.string.ai_call_phase_idle, idle.title());
         assertEquals(VoiceDuplex.FULL_DUPLEX, idle.duplex());
-        assertEquals(AiCallUiState.OutputMode.SPEAKER, idle.outputMode());
+        assertEquals(AiAudioRoute.SPEAKER, idle.route());
+        assertFalse(idle.bluetoothAvailable());
+        assertNull(idle.bluetoothDeviceName());
         assertTrue(idle.captionsVisible());
         assertFalse(idle.live());
         assertFalse(idle.ended());
@@ -41,10 +43,8 @@ public class AiCallUiStateTest {
         assertEquals(AiCallUiState.Phase.CONNECTING, connecting.phase());
         assertEquals(R.string.ai_call_phase_connecting, connecting.title());
         assertEquals(VoiceDuplex.FULL_DUPLEX, connecting.duplex());
-        assertEquals(AiCallUiState.OutputMode.SPEAKER, connecting.outputMode());
+        assertEquals(AiAudioRoute.SPEAKER, connecting.route());
         assertTrue(connecting.captionsVisible());
-        assertNull(connecting.activeSource());
-        assertTrue(connecting.availableSources().isEmpty());
 
         AiCallUiState denied = AiCallUiState.permissionDenied();
         assertEquals(AiCallUiState.Phase.PERMISSION_DENIED, denied.phase());
@@ -54,11 +54,8 @@ public class AiCallUiStateTest {
     }
 
     @Test
-    public void mapsListeningWithAudioSourcesAndMicMute() {
-        AiAudioSource.Descriptor mic = new AiAudioSource.Descriptor(
-                "builtin:1", AiAudioSource.Kind.BUILTIN_MIC, "手机麦克风", 16_000);
-        AiAudioSource.Descriptor ble = new AiAudioSource.Descriptor(
-                "ble:1", AiAudioSource.Kind.BLUETOOTH_BLE, "GGEC Earbuds", 48_000);
+    public void mapsListeningWithBluetoothRouteAndMicMute() {
+        AiAudioRouteSnapshot bt = new AiAudioRouteSnapshot(AiAudioRoute.BLUETOOTH, true, "HS02");
         AiVoiceSnapshot snapshot = new AiVoiceSnapshot(
                 AiVoiceSnapshot.State.LISTENING,
                 List.of(),
@@ -66,8 +63,7 @@ public class AiCallUiStateTest {
                 null,
                 VoiceDuplex.FULL_DUPLEX,
                 true,
-                ble,
-                List.of(ble, mic)
+                bt
         );
 
         AiCallUiState state = AiCallUiState.fromSnapshot(snapshot);
@@ -78,22 +74,23 @@ public class AiCallUiStateTest {
         assertTrue(state.micMuted());
         assertFalse(state.ended());
         assertEquals(VoiceDuplex.FULL_DUPLEX, state.duplex());
-        assertEquals(ble, state.activeSource());
-        assertEquals(List.of(ble, mic), state.availableSources());
+        assertEquals(AiAudioRoute.BLUETOOTH, state.route());
+        assertTrue(state.bluetoothAvailable());
+        assertEquals("HS02", state.bluetoothDeviceName());
     }
 
     @Test
     public void mapsSpeakingAndThinkingAsInterruptible() {
         AiCallUiState thinking = AiCallUiState.fromSnapshot(new AiVoiceSnapshot(
                 AiVoiceSnapshot.State.THINKING, List.of(), 0f, null,
-                VoiceDuplex.HALF_DUPLEX, false, null, List.of()));
+                VoiceDuplex.HALF_DUPLEX, false));
         assertEquals(AiCallUiState.Phase.THINKING, thinking.phase());
         assertTrue(thinking.live());
         assertTrue(thinking.interruptible());
 
         AiCallUiState speaking = AiCallUiState.fromSnapshot(new AiVoiceSnapshot(
                 AiVoiceSnapshot.State.SPEAKING, List.of(), 0f, null,
-                VoiceDuplex.HALF_DUPLEX, false, null, List.of()));
+                VoiceDuplex.HALF_DUPLEX, false));
         assertEquals(AiCallUiState.Phase.SPEAKING, speaking.phase());
         assertTrue(speaking.live());
         assertTrue(speaking.interruptible());
@@ -104,7 +101,7 @@ public class AiCallUiStateTest {
         AiCallUiState retryable = AiCallUiState.fromSnapshot(new AiVoiceSnapshot(
                 AiVoiceSnapshot.State.FAILED, List.of(), 0f,
                 new AiFailure(AiFailureKind.NETWORK, "dropped"),
-                VoiceDuplex.HALF_DUPLEX, false, null, List.of()));
+                VoiceDuplex.HALF_DUPLEX, false));
         assertEquals(AiCallUiState.Phase.OFFLINE, retryable.phase());
         assertEquals(AiCallUiState.Action.RETRY, retryable.action());
         assertEquals(Integer.valueOf(AiMessages.failure(AiFailureKind.NETWORK)), retryable.reason());
@@ -114,13 +111,13 @@ public class AiCallUiStateTest {
         AiCallUiState auth = AiCallUiState.fromSnapshot(new AiVoiceSnapshot(
                 AiVoiceSnapshot.State.FAILED, List.of(), 0f,
                 new AiFailure(AiFailureKind.AUTHENTICATION, "bad key"),
-                VoiceDuplex.HALF_DUPLEX, false, null, List.of()));
+                VoiceDuplex.HALF_DUPLEX, false));
         assertEquals(AiCallUiState.Action.SETTINGS, auth.action());
         assertEquals(Integer.valueOf(AiMessages.failure(AiFailureKind.AUTHENTICATION)), auth.reason());
 
         AiCallUiState ended = AiCallUiState.fromSnapshot(new AiVoiceSnapshot(
                 AiVoiceSnapshot.State.ENDED, List.of(), 0f, null,
-                VoiceDuplex.HALF_DUPLEX, false, null, List.of()));
+                VoiceDuplex.HALF_DUPLEX, false));
         assertEquals(AiCallUiState.Phase.OFFLINE, ended.phase());
         assertEquals(AiCallUiState.Action.NONE, ended.action());
         assertTrue(ended.ended());
@@ -129,37 +126,20 @@ public class AiCallUiStateTest {
 
     @Test
     public void formatsDurationAndAppliesWithersImmutably() {
-        AiAudioSource.Descriptor mic = new AiAudioSource.Descriptor(
-                "builtin:1", AiAudioSource.Kind.BUILTIN_MIC, "手机麦", 16_000);
+        AiAudioRouteSnapshot earpiece = new AiAudioRouteSnapshot(AiAudioRoute.EARPIECE, true, "WY01");
         AiCallUiState base = AiCallUiState.connecting()
                 .withDurationSeconds(125)
-                .withOutputMode(AiCallUiState.OutputMode.EARPIECE)
+                .withAudioRoute(earpiece)
                 .withCaptionsVisible(false)
                 .withMicMuted(true)
-                .withDuplex(VoiceDuplex.FULL_DUPLEX)
-                .withSources(mic, List.of(mic));
+                .withDuplex(VoiceDuplex.FULL_DUPLEX);
 
         assertEquals("02:05", base.formattedDuration());
-        assertEquals(AiCallUiState.OutputMode.EARPIECE, base.outputMode());
+        assertEquals(AiAudioRoute.EARPIECE, base.route());
+        assertTrue(base.bluetoothAvailable());
+        assertEquals("WY01", base.bluetoothDeviceName());
         assertFalse(base.captionsVisible());
         assertTrue(base.micMuted());
         assertEquals(VoiceDuplex.FULL_DUPLEX, base.duplex());
-        assertEquals(mic, base.activeSource());
-        assertEquals(1, base.availableSources().size());
-    }
-
-    @Test
-    public void mapsOutputRouteFromSnapshot() {
-        AiCallUiState bt = AiCallUiState.fromSnapshot(new AiVoiceSnapshot(
-                AiVoiceSnapshot.State.SPEAKING, List.of(), 0f, null,
-                VoiceDuplex.HALF_DUPLEX, false, null, List.of(),
-                AiAudioOutputRoute.BLUETOOTH));
-        assertEquals(AiCallUiState.OutputMode.BLUETOOTH, bt.outputMode());
-
-        AiCallUiState earpiece = AiCallUiState.fromSnapshot(new AiVoiceSnapshot(
-                AiVoiceSnapshot.State.LISTENING, List.of(), 0f, null,
-                VoiceDuplex.HALF_DUPLEX, false, null, List.of(),
-                AiAudioOutputRoute.EARPIECE));
-        assertEquals(AiCallUiState.OutputMode.EARPIECE, earpiece.outputMode());
     }
 }

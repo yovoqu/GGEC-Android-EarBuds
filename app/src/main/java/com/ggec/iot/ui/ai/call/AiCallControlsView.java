@@ -7,7 +7,6 @@ import android.graphics.Outline;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -21,17 +20,22 @@ import androidx.annotation.Nullable;
 import androidx.core.graphics.ColorUtils;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.ai.port.AiAudioRoute;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.AppMotionSpecs;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
 
 /**
  * 通话页底部悬浮磨砂胶囊控制舱：
- * 告别厚重全宽白底条，采用悬浮黑曜石玻璃胶囊 + 触感缩放主操作球，与深空流体光场浑然一体。
+ * 左键为纯本机麦克风静音开关，中键为开始/挂断主操作球，右键为双向音频路由选择菜单。
  */
 public final class AiCallControlsView extends LinearLayout {
 
     public interface Listener {
-        void onMicMenuRequested(@NonNull View anchor);
+        void onToggleMicMute();
         void onSpeakerMenuRequested(@NonNull View anchor);
         void onStartCall();
         void onHangUp();
@@ -49,16 +53,14 @@ public final class AiCallControlsView extends LinearLayout {
     private final ImageView micButton;
     private final ImageView hangUpButton;
     private final ImageView speakerButton;
-    private final GradientDrawable micBg;
-    private final GradientDrawable speakerBg;
     private final GradientDrawable heroBg;
     private final Listener listener;
     private boolean currentLive;
 
     @Nullable
-    private AiCallUiState.MicMode renderedMicMode;
+    private Boolean renderedMicMuted;
     @Nullable
-    private AiCallUiState.OutputMode renderedOutputMode;
+    private AiAudioRoute renderedRoute;
     @Nullable
     private Boolean renderedLive;
 
@@ -101,11 +103,11 @@ public final class AiCallControlsView extends LinearLayout {
         buttonsRow.setClipChildren(false);
         buttonsRow.setClipToPadding(false);
 
-        micBg = new GradientDrawable();
+        GradientDrawable micBg = new GradientDrawable();
         micBg.setShape(GradientDrawable.OVAL);
         micButton = createCircleButton(SIDE_BUTTON_SIZE, 13f);
         micButton.setBackground(new RippleDrawable(ColorStateList.valueOf(theme.brandSoft), micBg, null));
-        FrameLayout micSlot = createControlSlot(micButton, v -> listener.onMicMenuRequested(micButton));
+        FrameLayout micSlot = createControlSlot(micButton, v -> listener.onToggleMicMute());
 
         heroBg = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
@@ -114,7 +116,7 @@ public final class AiCallControlsView extends LinearLayout {
         hangUpButton = createHeroButton(HERO_BUTTON_SIZE, 16f);
         FrameLayout hangUpSlot = createControlSlot(hangUpButton, v -> onHeroButtonClicked());
 
-        speakerBg = new GradientDrawable();
+        GradientDrawable speakerBg = new GradientDrawable();
         speakerBg.setShape(GradientDrawable.OVAL);
         speakerButton = createCircleButton(SIDE_BUTTON_SIZE, 13f);
         speakerButton.setBackground(new RippleDrawable(ColorStateList.valueOf(theme.brandSoft), speakerBg, null));
@@ -127,19 +129,19 @@ public final class AiCallControlsView extends LinearLayout {
         addView(buttonsRow, new LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        applyMicLook(AiCallUiState.MicMode.PHONE_MIC);
-        applySpeakerLook(AiCallUiState.OutputMode.SPEAKER);
+        applyMicLook(false);
+        applySpeakerLook(AiAudioRoute.SPEAKER);
         applyHeroLook(false);
     }
 
     public void render(@NonNull AiCallUiState state) {
-        AiCallUiState.MicMode micMode = state.micMode();
-        if (renderedMicMode != micMode) {
-            applyMicLook(micMode);
+        boolean micMuted = state.micMuted();
+        if (renderedMicMuted == null || renderedMicMuted != micMuted) {
+            applyMicLook(micMuted);
         }
-        AiCallUiState.OutputMode outputMode = state.outputMode();
-        if (renderedOutputMode != outputMode) {
-            applySpeakerLook(outputMode);
+        AiAudioRoute route = state.route();
+        if (renderedRoute != route) {
+            applySpeakerLook(route);
         }
         boolean live = state.live();
         if (renderedLive == null || renderedLive != live) {
@@ -155,85 +157,105 @@ public final class AiCallControlsView extends LinearLayout {
         }
     }
 
-    /** 兼容保留：悬浮胶囊的外边距已由 AiCallScreen 通过 WindowInsets 注入。 */
-    public void setBottomInset(int navBottomPx) {
-        // 悬浮胶囊由父容器的 bottomMargin 避让手势条，内部 padding 保持对称。
-    }
-
-    private void applyMicLook(@NonNull AiCallUiState.MicMode mode) {
-        renderedMicMode = mode;
-        switch (mode) {
-            case MUTED -> {
-                micBg.setColor(theme.warningSoft);
-                micBg.setStroke(Math.max(1, theme.dp(1.2f)), theme.warning);
-                micButton.setImageResource(R.drawable.ic_ai_call_mic_off);
-                micButton.setColorFilter(theme.warning);
-                micButton.setContentDescription(getContext().getString(R.string.ai_call_mic_muted_label));
-            }
-            case BLUETOOTH_MIC -> {
-                micBg.setColor(theme.brandSoft);
-                micBg.setStroke(Math.max(1, theme.dp(1.2f)), theme.brand);
-                micButton.setImageResource(R.drawable.ic_ai_call_bluetooth);
-                micButton.setColorFilter(theme.brand);
-                micButton.setContentDescription(getContext().getString(R.string.ai_call_mic_bluetooth));
-            }
-            case PHONE_MIC -> {
-                micBg.setColor(theme.fill);
-                micBg.setStroke(Math.max(1, theme.dp(1f)), theme.glassStroke);
-                micButton.setImageResource(R.drawable.ic_ai_call_mic);
-                micButton.setColorFilter(theme.text1);
-                micButton.setContentDescription(getContext().getString(R.string.ai_call_mic_label));
-            }
+    private void applyMicLook(boolean muted) {
+        boolean animate = renderedMicMuted != null && isAttachedToWindow() && isLaidOut();
+        renderedMicMuted = muted;
+        int fill = muted ? theme.warningSoft : theme.fill;
+        int stroke = muted ? theme.warning : theme.glassStroke;
+        float strokeDp = muted ? 1.2f : 1f;
+        SurfaceEdgeAnimator.apply(micButton,
+                SurfaceEdgeSpec.oval(fill, stroke, Math.max(1f, theme.base.dpf(strokeDp)), 0f),
+                animate);
+        if (muted) {
+            micButton.setImageResource(R.drawable.ic_ai_call_mic_off);
+            micButton.setColorFilter(theme.warning);
+            micButton.setContentDescription(getContext().getString(R.string.ai_call_unmute));
+        } else {
+            micButton.setImageResource(R.drawable.ic_ai_call_mic);
+            micButton.setColorFilter(theme.text1);
+            micButton.setContentDescription(getContext().getString(R.string.ai_call_mute));
         }
     }
 
-    private void applySpeakerLook(@NonNull AiCallUiState.OutputMode mode) {
-        renderedOutputMode = mode;
-        switch (mode) {
+    private void applySpeakerLook(@NonNull AiAudioRoute route) {
+        boolean animate = renderedRoute != null && isAttachedToWindow() && isLaidOut();
+        renderedRoute = route;
+        int fill;
+        int stroke;
+        float strokeDp;
+        switch (route) {
             case MUTED -> {
-                speakerBg.setColor(theme.warningSoft);
-                speakerBg.setStroke(Math.max(1, theme.dp(1.2f)), theme.warning);
+                fill = theme.warningSoft;
+                stroke = theme.warning;
+                strokeDp = 1.2f;
                 speakerButton.setImageResource(R.drawable.ic_ai_call_speaker_off);
                 speakerButton.setColorFilter(theme.warning);
                 speakerButton.setContentDescription(getContext().getString(R.string.ai_call_output_muted_label));
             }
             case BLUETOOTH -> {
-                speakerBg.setColor(theme.brandSoft);
-                speakerBg.setStroke(Math.max(1, theme.dp(1.2f)), theme.brand);
+                fill = theme.brandSoft;
+                stroke = theme.brand;
+                strokeDp = 1.2f;
                 speakerButton.setImageResource(R.drawable.ic_ai_call_bluetooth);
                 speakerButton.setColorFilter(theme.brand);
                 speakerButton.setContentDescription(getContext().getString(R.string.ai_call_output_bluetooth));
             }
             case SPEAKER -> {
-                speakerBg.setColor(theme.brandSoft);
-                speakerBg.setStroke(Math.max(1, theme.dp(1.2f)), theme.brand);
+                fill = theme.brandSoft;
+                stroke = theme.brand;
+                strokeDp = 1.2f;
                 speakerButton.setImageResource(R.drawable.ic_ai_call_speaker);
                 speakerButton.setColorFilter(theme.brand);
                 speakerButton.setContentDescription(getContext().getString(R.string.ai_call_speaker_label));
             }
             case EARPIECE -> {
-                speakerBg.setColor(theme.fill);
-                speakerBg.setStroke(Math.max(1, theme.dp(1f)), theme.glassStroke);
+                fill = theme.fill;
+                stroke = theme.glassStroke;
+                strokeDp = 1f;
                 speakerButton.setImageResource(R.drawable.ic_ai_call_earpiece);
                 speakerButton.setColorFilter(theme.text1);
                 speakerButton.setContentDescription(getContext().getString(R.string.ai_call_earpiece_label));
             }
+            default -> {
+                fill = theme.fill;
+                stroke = theme.glassStroke;
+                strokeDp = 1f;
+            }
         }
+        SurfaceEdgeAnimator.apply(speakerButton,
+                SurfaceEdgeSpec.oval(fill, stroke, Math.max(1f, theme.base.dpf(strokeDp)), 0f),
+                animate);
     }
 
     private void applyHeroLook(boolean live) {
+        boolean animate = renderedLive != null && isAttachedToWindow() && isLaidOut();
         renderedLive = live;
         currentLive = live;
         if (live) {
-            heroBg.setColors(new int[]{HANGUP_RED, HANGUP_RED_END});
+            SurfaceEdgeAnimator.animateGradientColors(
+                    hangUpButton, heroBg, CALL_GREEN, HANGUP_RED, CALL_GREEN_END, HANGUP_RED_END,
+                    animate ? AppTokens.DURATION_NORMAL : 0L);
             hangUpButton.setImageResource(R.drawable.ic_ai_call_hangup);
             hangUpButton.setContentDescription(getContext().getString(R.string.ai_call_hang_up));
             hangUpButton.setOutlineSpotShadowColor(ColorUtils.setAlphaComponent(HANGUP_RED, 0x80));
         } else {
-            heroBg.setColors(new int[]{CALL_GREEN, CALL_GREEN_END});
+            SurfaceEdgeAnimator.animateGradientColors(
+                    hangUpButton, heroBg, HANGUP_RED, CALL_GREEN, HANGUP_RED_END, CALL_GREEN_END,
+                    animate ? AppTokens.DURATION_NORMAL : 0L);
             hangUpButton.setImageResource(R.drawable.ic_ai_call_start);
             hangUpButton.setContentDescription(getContext().getString(R.string.ai_call_start));
             hangUpButton.setOutlineSpotShadowColor(ColorUtils.setAlphaComponent(CALL_GREEN, 0x80));
+        }
+        if (animate) {
+            hangUpButton.animate().cancel();
+            hangUpButton.setScaleX(0.88f);
+            hangUpButton.setScaleY(0.88f);
+            hangUpButton.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(AppTokens.DURATION_NORMAL)
+                    .setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_DECELERATE)
+                    .start();
         }
     }
 
@@ -244,18 +266,10 @@ public final class AiCallControlsView extends LinearLayout {
         FrameLayout.LayoutParams slotButtonLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         buttonSlot.addView(button, slotButtonLp);
+        buttonSlot.setClickable(true);
+        buttonSlot.setFocusable(true);
         buttonSlot.setOnClickListener(onClick);
-        buttonSlot.setOnTouchListener((v, event) -> {
-            switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN -> button.animate().scaleX(0.92f).scaleY(0.92f)
-                        .setDuration(AppTokens.DURATION_XS).start();
-                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                        button.animate().scaleX(1f).scaleY(1f).setDuration(AppTokens.DURATION_FAST).start();
-                default -> {
-                }
-            }
-            return false;
-        });
+        AppMotion.attachPressFeedback(buttonSlot, button, AppTokens.PRESS_SCALE_BUTTON);
         return buttonSlot;
     }
 

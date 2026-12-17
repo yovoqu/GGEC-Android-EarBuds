@@ -5,17 +5,20 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import com.ggec.iot.domain.ai.model.AiChatPreferences;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
+import com.ggec.iot.domain.ai.model.AiInteractionMode;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
-import com.ggec.iot.domain.ai.port.AiAudioOutputRoute;
-import com.ggec.iot.domain.ai.port.AiAudioSource;
+import com.ggec.iot.domain.ai.port.AiAudioPlayback;
+import com.ggec.iot.domain.ai.port.AiAudioRoute;
+import com.ggec.iot.domain.ai.port.AiAudioRouteSnapshot;
 import com.ggec.iot.domain.ai.voice.AiVoiceSnapshot;
 import com.ggec.iot.domain.ai.voice.VoiceDuplex;
 import com.ggec.iot.testing.ai.AiFixtures;
+import com.ggec.iot.testing.ai.FakeAudioCapture;
 import com.ggec.iot.testing.ai.FakeAudioPlayback;
-import com.ggec.iot.testing.ai.FakeAudioSource;
-import com.ggec.iot.testing.ai.FakeAudioSourceCatalog;
+import com.ggec.iot.testing.ai.FakeAudioRoutePort;
 import com.ggec.iot.testing.ai.FakeCredentialStore;
 import com.ggec.iot.testing.ai.FakeRealtimeLink;
 import com.ggec.iot.testing.ai.ManualClock;
@@ -32,9 +35,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 
 /**
- * 实时语音全链路集成单测：连上 → 开麦/重采样或直通 → 源热切换/断线回退 → 下行文字/音频 → 打断(Truncate) → 挂断。
- *
- * <p>执行器采用 {@code Runnable::run}，所有事件转移确定可执行。</p>
+ * 实时语音全链路集成单测：连上 → 激活通信路由/重采样或直通 → 蓝牙热插拔路由同步 → 下行文字/音频 → 打断(Truncate) → 挂断释放。
  */
 public class RealtimeVoiceSessionTest {
 
@@ -47,9 +48,8 @@ public class RealtimeVoiceSessionTest {
     private final ManualClock clock = new ManualClock();
     private final MemorySettingsRepository settings = new MemorySettingsRepository(
             AiFixtures.settings(null, AiFixtures.voice(VOICE_MODEL, API_KEY)));
-    private final FakeAudioSource builtinMic = new FakeAudioSource(
-            "builtin:mic", AiAudioSource.Kind.BUILTIN_MIC, "手机麦克风", 16_000);
-    private final FakeAudioSourceCatalog catalog = new FakeAudioSourceCatalog();
+    private final FakeAudioCapture capture = new FakeAudioCapture(16_000);
+    private final FakeAudioRoutePort routePort = new FakeAudioRoutePort();
     private final FakeAudioPlayback playback = new FakeAudioPlayback();
     private final FakeRealtimeLink link = new FakeRealtimeLink();
     private final List<AiVoiceSnapshot> snapshots = new ArrayList<>();
@@ -61,7 +61,6 @@ public class RealtimeVoiceSessionTest {
 
     @Before
     public void setUp() {
-        catalog.withSource(builtinMic);
         timer = Executors.newSingleThreadScheduledExecutor(task -> {
             Thread thread = new Thread(task, "ai-voice-timer-test");
             thread.setDaemon(true);
@@ -77,7 +76,7 @@ public class RealtimeVoiceSessionTest {
     private void newSession(VoiceDuplex duplex) {
         session = new RealtimeVoiceSession(settings,
                 new FakeCredentialStore().withVoiceKey(VOICE_MODEL, API_KEY),
-                catalog, playback, link, clock, Runnable::run, timer, duplex);
+                capture, routePort, playback, link, clock, Runnable::run, timer, duplex);
     }
 
     @Test
@@ -103,7 +102,6 @@ public class RealtimeVoiceSessionTest {
         session.start(snapshots::add);
         link.opened();
 
-        // 模拟真机时序：用户说完 -> 助手首帧字幕先到并结束 -> 异步转写结果最后到达
         link.speechStopped();
         link.text("I am ChatGPT.");
         link.responseDone();
@@ -122,22 +120,22 @@ public class RealtimeVoiceSessionTest {
         session.start(snapshots::add);
 
         assertEquals("start 之后先是连接中", AiVoiceSnapshot.State.CONNECTING, last().state());
+        assertEquals(1, routePort.activates);
+        assertEquals(1, routePort.observerCount());
         assertEquals(1, link.opens);
         assertNotNull(link.lastConfig);
         assertEquals(VOICE_MODEL.baseUrl(), link.lastConfig.baseUrl());
         assertEquals(API_KEY, link.lastConfig.apiKey());
         assertEquals(VOICE_MODEL.realtimeModel(), link.lastConfig.model());
-        assertEquals(1, catalog.observerCount());
 
         // 服务端会话建好，才开始采：否则握手失败时麦克风已经开着。
-        assertFalse("连上之前不该开麦", builtinMic.started());
+        assertFalse("连上之前不该开麦", capture.started());
         link.opened(24_000, 24_000);
 
         assertEquals(AiVoiceSnapshot.State.LISTENING, last().state());
-        assertTrue("连上后才启动默认输入源", builtinMic.started());
-        assertEquals(builtinMic.descriptor(), last().activeSource());
+        assertTrue("连上后才启动采集", capture.started());
 
-        builtinMic.emit(FakeAudioSource.pcm(FRAME_BYTES));
+        capture.emit(FakeAudioCapture.pcm(FRAME_BYTES));
 
         assertEquals(1, link.appended.size());
         assertEquals("16k→24k 之后字节数是 1.5 倍", FRAME_BYTES * 3 / 2, link.appended.get(0).length);
@@ -150,8 +148,8 @@ public class RealtimeVoiceSessionTest {
         session.start(snapshots::add);
         link.opened(16_000, 24_000);
 
-        byte[] frame = FakeAudioSource.pcm(FRAME_BYTES);
-        builtinMic.emit(frame, 16_000);
+        byte[] frame = FakeAudioCapture.pcm(FRAME_BYTES);
+        capture.emit(frame, 16_000);
 
         assertEquals(1, link.appended.size());
         assertEquals("16k 源直通 16k 线速率无缩放", FRAME_BYTES, link.appended.get(0).length);
@@ -164,17 +162,17 @@ public class RealtimeVoiceSessionTest {
         session.start(snapshots::add);
         link.opened();
 
-        link.audio(FakeAudioSource.pcm(480));
+        link.audio(FakeAudioCapture.pcm(480));
 
         assertEquals(AiVoiceSnapshot.State.SPEAKING, last().state());
         assertEquals("下行按 24k 打开播放", 24_000, playback.sampleRateHz);
         assertEquals(1, playback.written.size());
 
         // 半双工：助手说话时上行闸门闭合
-        builtinMic.emit(FakeAudioSource.pcm(FRAME_BYTES));
+        capture.emit(FakeAudioCapture.pcm(FRAME_BYTES));
         assertEquals("半双工：助手说话时不得推流上行", 0, link.appended.size());
 
-        link.audio(FakeAudioSource.pcm(480));
+        link.audio(FakeAudioCapture.pcm(480));
         assertEquals("后续同采样率音频块直接写，不再重开通道", 2, playback.written.size());
         assertEquals(1, playback.starts);
     }
@@ -184,10 +182,9 @@ public class RealtimeVoiceSessionTest {
         newSession(VoiceDuplex.HALF_DUPLEX);
         session.start(snapshots::add);
         link.opened();
-        link.audio(FakeAudioSource.pcm(480));
+        link.audio(FakeAudioCapture.pcm(480));
         assertEquals(AiVoiceSnapshot.State.SPEAKING, last().state());
 
-        // 上行是关的，这条 speech_started 只可能是服务端对残余音频的误判（回声）。
         link.speechStarted();
 
         assertEquals("回声称不上插话，不许打断", AiVoiceSnapshot.State.SPEAKING, last().state());
@@ -202,18 +199,18 @@ public class RealtimeVoiceSessionTest {
         newSession(VoiceDuplex.FULL_DUPLEX);
         session.start(snapshots::add);
         link.opened();
-        link.audio(FakeAudioSource.pcm(480), "item-ai-42");
+        link.audio(FakeAudioCapture.pcm(480), "item-ai-42");
         assertEquals(AiVoiceSnapshot.State.SPEAKING, last().state());
 
         // 全双工播放期间上行保持开启
-        builtinMic.emit(FakeAudioSource.pcm(FRAME_BYTES));
+        capture.emit(FakeAudioCapture.pcm(FRAME_BYTES));
         assertEquals(1, link.appended.size());
 
         link.speechStarted();
 
         assertEquals("插话时先丢掉没播完的旧回答", 1, playback.flushes);
         assertEquals("同时让服务端停止生成", 1, link.cancels);
-        assertEquals("服务端 VAD 检测到用户开口插话时，不可清空上行缓冲（否则会切掉插话前半句）", 0, link.clears);
+        assertEquals("服务端 VAD 检测到用户开口插话时，不可清空上行缓冲", 0, link.clears);
         assertEquals("通知服务端截断到实际已播放进度", 1, link.truncates);
         assertEquals("item-ai-42", link.truncatedItemId);
         assertEquals(10, link.truncatedAudioEndMs);
@@ -225,7 +222,7 @@ public class RealtimeVoiceSessionTest {
         newSession(VoiceDuplex.HALF_DUPLEX);
         session.start(snapshots::add);
         link.opened();
-        link.audio(FakeAudioSource.pcm(480), "item-ai-99");
+        link.audio(FakeAudioCapture.pcm(480), "item-ai-99");
 
         session.interrupt();
 
@@ -236,7 +233,7 @@ public class RealtimeVoiceSessionTest {
         assertEquals(1, playback.flushes);
         assertEquals(AiVoiceSnapshot.State.LISTENING, last().state());
 
-        builtinMic.emit(FakeAudioSource.pcm(FRAME_BYTES));
+        capture.emit(FakeAudioCapture.pcm(FRAME_BYTES));
         assertEquals("打断后上行要重新打开", 1, link.appended.size());
     }
 
@@ -250,119 +247,62 @@ public class RealtimeVoiceSessionTest {
 
         assertEquals("静音麦克风绝不影响AI会话的LISTENING状态", AiVoiceSnapshot.State.LISTENING, last().state());
         assertTrue("快照反映真实的micMuted状态", last().micMuted());
-        builtinMic.emit(FakeAudioSource.pcm(FRAME_BYTES));
+        capture.emit(FakeAudioCapture.pcm(FRAME_BYTES));
         assertEquals("静音时一帧都不该上行", 0, link.appended.size());
 
         session.setMicMuted(false);
         assertFalse(last().micMuted());
-        builtinMic.emit(FakeAudioSource.pcm(FRAME_BYTES));
+        capture.emit(FakeAudioCapture.pcm(FRAME_BYTES));
         assertEquals(1, link.appended.size());
         assertEquals(AiVoiceSnapshot.State.LISTENING, last().state());
     }
 
     @Test
-    public void preStartMuteAndSourceSelectionSurviveOpened() {
-        FakeAudioSource usbMic = new FakeAudioSource(
-                "usb:1", AiAudioSource.Kind.USB_AUDIO, "USB 麦克风", 48_000);
-        catalog.withSource(usbMic);
-
+    public void preStartMuteSurvivesOpened() {
         newSession(VoiceDuplex.HALF_DUPLEX);
-        session.selectAudioSource("usb:1");
         session.setMicMuted(true);
         session.start(snapshots::add);
         link.opened(16_000, 24_000);
 
         assertTrue(last().micMuted());
-        assertEquals(usbMic.descriptor(), last().activeSource());
-        assertTrue(usbMic.started());
-        assertFalse(builtinMic.started());
+        assertTrue(capture.started());
 
-        usbMic.emit(FakeAudioSource.pcm(1920), 48_000);
+        capture.emit(FakeAudioCapture.pcm(1920), 48_000);
         assertEquals("预置静音必须在连接成功后依然拦截上行", 0, link.appended.size());
 
         session.setMicMuted(false);
-        usbMic.emit(FakeAudioSource.pcm(1920), 48_000);
+        capture.emit(FakeAudioCapture.pcm(1920), 48_000);
         assertEquals(1, link.appended.size());
         assertEquals(FRAME_BYTES, link.appended.get(0).length);
     }
 
     @Test
-    public void midCallSelectAudioSourceHotSwapsWithoutReopeningLink() {
-        FakeAudioSource usbMic = new FakeAudioSource(
-                "usb:1", AiAudioSource.Kind.USB_AUDIO, "USB 麦克风", 48_000);
-        catalog.withSource(usbMic);
-
+    public void bluetoothHotPlugDuringCallUpdatesRouteAndSnapshotWithoutReopeningLink() {
         newSession(VoiceDuplex.HALF_DUPLEX);
         session.start(snapshots::add);
         link.opened(24_000, 24_000);
-        assertEquals(builtinMic.descriptor(), last().activeSource());
+        assertEquals(AiAudioRouteSnapshot.speaker(), last().audioRoute());
 
-        builtinMic.emit(FakeAudioSource.pcm(FRAME_BYTES));
-        assertEquals(1, link.appended.size());
-
-        // 通话中热切换到 48k USB 麦
-        session.selectAudioSource("usb:1");
-
-        assertEquals("切源绝不重连 WebSocket 链路", 1, link.opens);
+        // 通话途中连上 HS02：路由自动切到蓝牙双向通道，WebSocket 与采集管线不断链
+        routePort.setBluetoothAvailable(true, "HS02");
+        assertEquals(new AiAudioRouteSnapshot(AiAudioRoute.BLUETOOTH, true, "HS02"),
+                last().audioRoute());
+        assertEquals(1, link.opens);
         assertEquals(0, link.closes);
-        assertFalse("旧麦必须立即停采", builtinMic.started());
-        assertEquals(1, builtinMic.stops);
-        assertTrue("新麦必须立即启动", usbMic.started());
-        assertEquals(usbMic.descriptor(), last().activeSource());
 
-        // 48k -> 24k 自动重采样上行
-        usbMic.emit(FakeAudioSource.pcm(1920), 48_000);
-        assertEquals(2, link.appended.size());
-        assertEquals(FRAME_BYTES * 3 / 2, link.appended.get(1).length);
+        // 用户手动切换到听筒、再切回蓝牙
+        session.setAudioRoute(AiAudioRoute.EARPIECE);
+        assertEquals(new AiAudioRouteSnapshot(AiAudioRoute.EARPIECE, true, "HS02"),
+                last().audioRoute());
+
+        // 蓝牙断开：自动回退到扬声器
+        session.setAudioRoute(AiAudioRoute.BLUETOOTH);
+        routePort.setBluetoothAvailable(false, null);
+        assertEquals(AiAudioRouteSnapshot.speaker(), last().audioRoute());
     }
 
     @Test
-    public void setAudioSourceSupportsExternalPcmPushMidCall() {
-        ExternalPcmAudioSource external = new ExternalPcmAudioSource(
-                "ble-gatt:1", "耳机自定义 PCM 通道", 16_000);
-        newSession(VoiceDuplex.HALF_DUPLEX);
-        session.start(snapshots::add);
-        link.opened(24_000, 24_000);
-
-        session.setAudioSource(external);
-        assertEquals(external.descriptor(), last().activeSource());
-        assertFalse(builtinMic.started());
-
-        external.pushPcm(FakeAudioSource.pcm(FRAME_BYTES));
-        external.pushPcm(FakeAudioSource.pcm(1920), 48_000);
-        assertEquals(2, link.appended.size());
-        assertEquals(FRAME_BYTES * 3 / 2, link.appended.get(0).length);
-        assertEquals(FRAME_BYTES * 3 / 2, link.appended.get(1).length);
-    }
-
-    @Test
-    public void removingActiveCatalogSourceAutoFallsBackToDefaultSource() {
-        FakeAudioSource btSco = new FakeAudioSource(
-                "bt:sco:1", AiAudioSource.Kind.BLUETOOTH_SCO, "Earbuds SCO", 16_000);
-        catalog.withSource(btSco);
-
-        newSession(VoiceDuplex.HALF_DUPLEX);
-        session.selectAudioSource("bt:sco:1");
-        session.start(snapshots::add);
-        link.opened(16_000, 24_000);
-        assertEquals(btSco.descriptor(), last().activeSource());
-        assertTrue(btSco.started());
-
-        // 模拟蓝牙耳机断连：目录移除 btSco
-        catalog.removeSource("bt:sco:1");
-
-        assertFalse(btSco.started());
-        assertEquals(1, btSco.stops);
-        assertTrue("自动回退到手机内置麦续传", builtinMic.started());
-        assertEquals(builtinMic.descriptor(), last().activeSource());
-        assertEquals(AiVoiceSnapshot.State.LISTENING, last().state());
-
-        builtinMic.emit(FakeAudioSource.pcm(FRAME_BYTES));
-        assertEquals(1, link.appended.size());
-    }
-
-    @Test
-    public void failureIsReportedWithReasonAndReleasesDevices() {
+    public void failureIsReportedWithReasonAndReleasesRouteAndDevices() {
         newSession(VoiceDuplex.HALF_DUPLEX);
         session.start(snapshots::add);
         link.opened();
@@ -373,10 +313,11 @@ public class RealtimeVoiceSessionTest {
         assertNotNull(last().failure());
         assertEquals(AiFailureKind.AUTHENTICATION, last().failure().kind());
         assertEquals("Incorrect API key provided.", last().failure().getMessage());
-        assertTrue("失败后要停用输入源", builtinMic.stops > 0);
+        assertTrue("失败后要停用采集", capture.stops > 0);
         assertTrue("失败后要放开播放通道", playback.stops > 0);
+        assertEquals("失败后要释放通信音频路由", 1, routePort.releases);
+        assertEquals("失败后要注销路由观察者", 0, routePort.observerCount());
         assertEquals("失败后要关掉长连接", 1, link.closes);
-        assertEquals("失败后要注销目录观察者", 0, catalog.observerCount());
     }
 
     @Test
@@ -390,14 +331,15 @@ public class RealtimeVoiceSessionTest {
 
         assertEquals(AiVoiceSnapshot.State.ENDED, last().state());
         assertEquals("挂断只多出这一条快照", before + 1, snapshots.size());
-        assertTrue(builtinMic.stops > 0);
+        assertTrue(capture.stops > 0);
         assertTrue(playback.stops > 0);
+        assertEquals(1, routePort.releases);
+        assertEquals(0, routePort.observerCount());
         assertEquals(1, link.closes);
-        assertEquals(0, catalog.observerCount());
 
         int ended = snapshots.size();
         session.stop();
-        link.audio(FakeAudioSource.pcm(480));
+        link.audio(FakeAudioCapture.pcm(480));
         link.text("迟到的增量");
         link.speechStarted();
         link.fail(AiFailureKind.NETWORK, "连接断了");
@@ -421,14 +363,14 @@ public class RealtimeVoiceSessionTest {
         assertFalse("没收到 response.done 之前不是定稿", turn.finalTranscript());
         assertEquals(AiVoiceSnapshot.State.THINKING, last().state());
 
-        builtinMic.emit(FakeAudioSource.pcm(FRAME_BYTES));
+        capture.emit(FakeAudioCapture.pcm(FRAME_BYTES));
         assertEquals("思考时上行也应关闭（半双工）", 0, link.appended.size());
 
         link.responseDone();
 
         assertTrue("response.done 才定稿", last().turns().get(0).finalTranscript());
         assertEquals(AiVoiceSnapshot.State.LISTENING, last().state());
-        builtinMic.emit(FakeAudioSource.pcm(FRAME_BYTES));
+        capture.emit(FakeAudioCapture.pcm(FRAME_BYTES));
         assertEquals("回答结束、没有音频要播，应立刻开麦", 1, link.appended.size());
     }
 
@@ -437,22 +379,21 @@ public class RealtimeVoiceSessionTest {
         newSession(VoiceDuplex.HALF_DUPLEX);
         session.start(snapshots::add);
         link.opened();
-        link.audio(FakeAudioSource.pcm(24_000));   // 24k 单声道 16bit = 500ms
+        link.audio(FakeAudioCapture.pcm(24_000));   // 24k 单声道 16bit = 500ms
         assertEquals(AiVoiceSnapshot.State.SPEAKING, last().state());
 
         link.responseDone();
 
         assertEquals("生成完但还没播完，对外仍是 SPEAKING", AiVoiceSnapshot.State.SPEAKING,
                 last().state());
-        builtinMic.emit(FakeAudioSource.pcm(FRAME_BYTES));
+        capture.emit(FakeAudioCapture.pcm(FRAME_BYTES));
         assertEquals("正在播，不能开麦", 0, link.appended.size());
 
         clock.advance(700);
-        // 真实调度器按墙钟投递 PlaybackDrained；这里等它到点（620ms）。
         Thread.sleep(900);
 
         assertEquals(AiVoiceSnapshot.State.LISTENING, last().state());
-        builtinMic.emit(FakeAudioSource.pcm(FRAME_BYTES));
+        capture.emit(FakeAudioCapture.pcm(FRAME_BYTES));
         assertEquals("播完了才开麦", 1, link.appended.size());
     }
 
@@ -463,7 +404,7 @@ public class RealtimeVoiceSessionTest {
         MemorySettingsRepository noKey = new MemorySettingsRepository(AiSettings.EMPTY);
 
         new RealtimeVoiceSession(noKey, new FakeCredentialStore(),
-                catalog, new FakeAudioPlayback(), untouched,
+                capture, routePort, new FakeAudioPlayback(), untouched,
                 clock, Runnable::run, timer, VoiceDuplex.HALF_DUPLEX)
                 .start(events::add);
 
@@ -472,6 +413,7 @@ public class RealtimeVoiceSessionTest {
         assertNotNull(last.failure());
         assertEquals(AiFailureKind.VOICE_NOT_CONFIGURED, last.failure().kind());
         assertEquals("缺 Key 就不该去连一条注定被拒的连接", 0, untouched.opens);
+        assertEquals(0, routePort.observerCount());
     }
 
     @Test
@@ -483,7 +425,7 @@ public class RealtimeVoiceSessionTest {
 
         new RealtimeVoiceSession(gpt, new FakeCredentialStore()
                 .withVoiceKey(AiVoiceModel.CHATGPT, "sk-gpt"),
-                catalog, new FakeAudioPlayback(), other,
+                capture, routePort, new FakeAudioPlayback(), other,
                 clock, Runnable::run, timer, VoiceDuplex.HALF_DUPLEX)
                 .start(events::add);
 
@@ -519,9 +461,30 @@ public class RealtimeVoiceSessionTest {
         link.opened();
         assertEquals("连线打开不得覆盖用户在 CONNECTING 期间切好的模式",
                 VoiceDuplex.FULL_DUPLEX, last().duplex());
-        link.audio(FakeAudioSource.pcm(480));
-        builtinMic.emit(FakeAudioSource.pcm(FRAME_BYTES));
+        link.audio(FakeAudioCapture.pcm(480));
+        capture.emit(FakeAudioCapture.pcm(FRAME_BYTES));
         assertEquals(1, link.appended.size());
+    }
+
+    @Test
+    public void nativeFullDuplexOutputIdleTimerReturnsFromSpeakingToListening() throws Exception {
+        newSession(VoiceDuplex.FULL_DUPLEX);
+        session.start(snapshots::add);
+        link.opened(24_000, 24_000, true);
+        assertEquals(AiVoiceSnapshot.State.LISTENING, last().state());
+
+        link.userTranscriptDelta("你好");
+        link.userTranscriptDelta("啊");
+        assertEquals("你好啊", last().turns().get(0).text());
+
+        link.audio(FakeAudioCapture.pcmTone(480, (short) 2000));
+        assertEquals(AiVoiceSnapshot.State.SPEAKING, last().state());
+
+        Thread.sleep(750);
+        assertEquals(AiVoiceSnapshot.State.LISTENING, last().state());
+
+        session.setMicMuted(true);
+        assertEquals(List.of(Boolean.TRUE), link.remoteMutes);
     }
 
     @Test
@@ -530,10 +493,9 @@ public class RealtimeVoiceSessionTest {
         session.start(snapshots::add);
         link.opened();
 
-        // 1. 全双工切到半双工：立即闭麦上行并忽略后续回声 SpeechStarted
         session.setDuplex(VoiceDuplex.HALF_DUPLEX);
-        link.audio(FakeAudioSource.pcm(480));
-        builtinMic.emit(FakeAudioSource.pcm(FRAME_BYTES));
+        link.audio(FakeAudioCapture.pcm(480));
+        capture.emit(FakeAudioCapture.pcm(FRAME_BYTES));
         assertEquals(0, link.appended.size());
 
         link.speechStarted();
@@ -541,9 +503,8 @@ public class RealtimeVoiceSessionTest {
         assertEquals(0, playback.flushes);
         assertEquals(0, link.cancels);
 
-        // 2. 半双工再切回全双工：同一轮回答中立即重新开闸，并且 SpeechStarted 生效
         session.setDuplex(VoiceDuplex.FULL_DUPLEX);
-        builtinMic.emit(FakeAudioSource.pcm(FRAME_BYTES));
+        capture.emit(FakeAudioCapture.pcm(FRAME_BYTES));
         assertEquals(1, link.appended.size());
 
         link.speechStarted();
@@ -557,7 +518,7 @@ public class RealtimeVoiceSessionTest {
         QueueExecutor actor = new QueueExecutor();
         session = new RealtimeVoiceSession(settings,
                 new FakeCredentialStore().withVoiceKey(VOICE_MODEL, API_KEY),
-                catalog, playback, link, clock, actor, timer, VoiceDuplex.HALF_DUPLEX, 40L);
+                capture, routePort, playback, link, clock, actor, timer, VoiceDuplex.HALF_DUPLEX, 40L);
         session.start(snapshots::add);
         actor.drain();
         link.opened();
@@ -566,7 +527,6 @@ public class RealtimeVoiceSessionTest {
         actor.drain();
         assertEquals(AiVoiceSnapshot.State.THINKING, last().state());
 
-        // 服务端一直不回答：超时由本类调度器投递，测试只在队列上等它入队。
         awaitEnqueued(actor, 2_000);
         actor.drain();
 
@@ -580,7 +540,7 @@ public class RealtimeVoiceSessionTest {
                 session.trace().entries().stream().anyMatch(entry -> "Timeout".equals(entry.event())));
         assertTrue("正常处理掉的超时不是遥测失败", session.trace().failures().isEmpty());
 
-        builtinMic.emit(FakeAudioSource.pcm(FRAME_BYTES));
+        capture.emit(FakeAudioCapture.pcm(FRAME_BYTES));
         assertEquals("超时后必须重新开麦", 1, link.appended.size());
     }
 
@@ -589,7 +549,7 @@ public class RealtimeVoiceSessionTest {
         QueueExecutor actor = new QueueExecutor();
         session = new RealtimeVoiceSession(settings,
                 new FakeCredentialStore().withVoiceKey(VOICE_MODEL, API_KEY),
-                catalog, playback, link, clock, actor, timer, VoiceDuplex.HALF_DUPLEX, 150L);
+                capture, routePort, playback, link, clock, actor, timer, VoiceDuplex.HALF_DUPLEX, 150L);
         session.start(snapshots::add);
         actor.drain();
         link.opened();
@@ -611,33 +571,62 @@ public class RealtimeVoiceSessionTest {
     @Test
     public void effectFailureIsReQueuedAndTheRestOfTheBatchIsDropped() {
         QueueExecutor actor = new QueueExecutor();
-        // 目录为空：Opened 之后的 StartUplink 必然失败，用来演练 effect 批次里的失败收口。
+        List<byte[]> written = new ArrayList<>();
+        AiAudioPlayback failingPlayback = new AiAudioPlayback() {
+            @Override
+            public void start(int sampleRateHz) {
+                throw new IllegalStateException("AudioTrack init failed");
+            }
+
+            @Override
+            public void write(byte[] pcm16, String itemId, int contentIndex) {
+                written.add(pcm16);
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public Heard captureHeard() {
+                return null;
+            }
+
+            @Override
+            public void stop() {
+            }
+        };
         session = new RealtimeVoiceSession(settings,
                 new FakeCredentialStore().withVoiceKey(VOICE_MODEL, API_KEY),
-                new FakeAudioSourceCatalog(), playback, link, clock, actor, timer,
+                capture, routePort, failingPlayback, link, clock, actor, timer,
                 VoiceDuplex.HALF_DUPLEX);
 
         session.start(snapshots::add);
         actor.drain();
-        assertEquals(AiVoiceSnapshot.State.CONNECTING, last().state());
-
         link.opened();
+        actor.drain();
+        assertEquals(AiVoiceSnapshot.State.LISTENING, last().state());
+
+        link.audio(FakeAudioCapture.pcm(480));
         assertEquals(1, actor.pending());
         actor.runNext();
 
         assertEquals("失败事件必须重新入队，不能在 effect 循环里就地重入", 1, actor.pending());
-        assertEquals("本批剩余的 SET_UPLINK/PUBLISH 已被丢弃，此刻不该有新快照",
-                AiVoiceSnapshot.State.CONNECTING, last().state());
+        assertEquals("本批剩余的 PlayAudio/Publish/SetUplinkEnabled 已被丢弃，此刻不该切到 SPEAKING",
+                AiVoiceSnapshot.State.LISTENING, last().state());
+        assertTrue("同批后续 PlayAudio 不得执行", written.isEmpty());
         assertEquals(1, session.trace().failures().size());
-        assertEquals("StartUplink", session.trace().failures().get(0).site());
+        assertEquals("StartPlayback", session.trace().failures().get(0).site());
         assertEquals(AiFailureKind.UNKNOWN, session.trace().failures().get(0).failure().kind());
 
         actor.runNext();
         assertEquals(AiVoiceSnapshot.State.FAILED, last().state());
         assertEquals("一处失败只允许发布一次 FAILED", 1, countState(AiVoiceSnapshot.State.FAILED));
-        assertEquals("失败批次里的 LISTENING 快照必须被丢弃",
-                0, countState(AiVoiceSnapshot.State.LISTENING));
-        assertEquals("失败后要关掉长连接", 1, link.closes);        assertEquals("没有输入源就不该开播放", 0, playback.starts);
+        assertEquals("失败批次里的 SPEAKING 快照必须被丢弃",
+                0, countState(AiVoiceSnapshot.State.SPEAKING));
+        assertEquals("失败后要关掉长连接", 1, link.closes);
+        assertEquals("失败后要释放通信音频路由", 1, routePort.releases);
+        assertTrue("失败后要停止采集", capture.stops > 0);
     }
 
     @Test
@@ -657,23 +646,51 @@ public class RealtimeVoiceSessionTest {
     }
 
     @Test
-    public void startAppliesDefaultSpeakerRouteAndMidCallSwitchUpdatesPlaybackAndSnapshot() {
-        newSession(VoiceDuplex.HALF_DUPLEX);
+    public void systemPromptIsForwardedAsRealtimeInstructions() {
+        MemorySettingsRepository customRepo = new MemorySettingsRepository(new AiSettings(
+                List.of(), null, AiFixtures.voice(VOICE_MODEL, API_KEY),
+                new AiChatPreferences("请用简短的中文回答问题。", true, AiInteractionMode.VOICE)));
+        session = new RealtimeVoiceSession(customRepo,
+                new FakeCredentialStore().withVoiceKey(VOICE_MODEL, API_KEY),
+                capture, routePort, playback, link, clock, Runnable::run, timer, VoiceDuplex.HALF_DUPLEX);
+
         session.start(snapshots::add);
 
-        assertEquals(AiAudioOutputRoute.SPEAKER, playback.outputRoute);
-        assertEquals(1, playback.outputRouteChanges);
-        assertEquals(AiAudioOutputRoute.SPEAKER, last().outputRoute());
+        assertNotNull(link.lastConfig);
+        assertEquals("请用简短的中文回答问题。", link.lastConfig.instructions());
+    }
 
-        session.setOutputRoute(AiAudioOutputRoute.BLUETOOTH);
-        assertEquals(AiAudioOutputRoute.BLUETOOTH, playback.outputRoute);
-        assertEquals(2, playback.outputRouteChanges);
-        assertEquals(AiAudioOutputRoute.BLUETOOTH, last().outputRoute());
+    @Test
+    public void connectingTimeoutFailsSessionAndReleasesAudioRoute() throws Exception {
+        QueueExecutor actor = new QueueExecutor();
+        session = new RealtimeVoiceSession(settings,
+                new FakeCredentialStore().withVoiceKey(VOICE_MODEL, API_KEY),
+                capture, routePort, playback, link, clock, actor, timer,
+                VoiceDuplex.HALF_DUPLEX, 40L, 15_000L);
+        session.start(snapshots::add);
+        actor.drain();
+        assertEquals(AiVoiceSnapshot.State.CONNECTING, last().state());
 
-        session.setOutputRoute(AiAudioOutputRoute.SPEAKER);
-        assertEquals(AiAudioOutputRoute.SPEAKER, playback.outputRoute);
-        assertEquals(3, playback.outputRouteChanges);
-        assertEquals(AiAudioOutputRoute.SPEAKER, last().outputRoute());
+        awaitEnqueued(actor, 2_000);
+        actor.drain();
+
+        assertEquals(AiVoiceSnapshot.State.FAILED, last().state());
+        assertNotNull(last().failure());
+        assertEquals(AiFailureKind.TIMEOUT, last().failure().kind());
+        assertEquals(1, link.closes);
+        assertEquals(1, routePort.releases);
+        assertEquals(0, routePort.observerCount());
+    }
+
+    @Test
+    public void nativeFullDuplexSnapshotMarksInterruptibleFalse() {
+        newSession(VoiceDuplex.HALF_DUPLEX);
+        session.start(snapshots::add);
+        link.opened(24_000, 24_000, true);
+        link.audio(FakeAudioCapture.pcmTone(480, (short) 2000));
+
+        assertEquals(AiVoiceSnapshot.State.SPEAKING, last().state());
+        assertFalse(last().interruptible());
     }
 
     private static void awaitEnqueued(QueueExecutor actor, long timeoutMs) throws Exception {

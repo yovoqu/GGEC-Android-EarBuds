@@ -50,4 +50,17 @@ public class AiSubtitleMapperTest {
         assertEquals("很高兴为你服务", items.get(1).text());
         assertFalse(items.get(1).isFinal());
     }
+
+    @Test
+    public void fromDomainTurnsTrimsLeadingSpacesAndFinalTrailingSpaces() {
+        List<AiVoiceSnapshot.Turn> domainTurns = List.of(
+                new AiVoiceSnapshot.Turn("1", true, "   你好 ", false, 1000L),
+                new AiVoiceSnapshot.Turn("2", false, " 嗯，请讲。  ", true, 2000L),
+                new AiVoiceSnapshot.Turn("3", false, "   \n ", true, 3000L)
+        );
+        List<AiSubtitleItem> items = AiSubtitleMapper.fromDomainTurns(domainTurns);
+        assertEquals(2, items.size());
+        assertEquals("你好 ", items.get(0).text());
+        assertEquals("嗯，请讲。", items.get(1).text());
+    }
 }

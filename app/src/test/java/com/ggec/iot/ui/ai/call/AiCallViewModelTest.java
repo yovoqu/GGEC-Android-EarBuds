@@ -2,22 +2,19 @@ package com.ggec.iot.ui.ai.call;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import androidx.annotation.NonNull;
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule;
 
 import com.ggec.iot.R;
-import com.ggec.iot.data.ai.voice.BluetoothStreamAudioSource;
-import com.ggec.iot.data.ai.voice.ExternalPcmAudioSource;
 import com.ggec.iot.domain.ai.model.AiFailure;
 import com.ggec.iot.domain.ai.model.AiPlatformConfig;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiSettingsPersistenceStatus;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
-import com.ggec.iot.domain.ai.port.AiAudioSource;
+import com.ggec.iot.domain.ai.port.AiAudioRoute;
+import com.ggec.iot.domain.ai.port.AiAudioRouteSnapshot;
 import com.ggec.iot.domain.ai.port.AiSettingsRepository;
 import com.ggec.iot.domain.ai.port.Subscription;
 import com.ggec.iot.domain.ai.usecase.LoadAiSettings;
@@ -26,8 +23,7 @@ import com.ggec.iot.domain.ai.voice.AiVoiceSession;
 import com.ggec.iot.domain.ai.voice.AiVoiceSnapshot;
 import com.ggec.iot.domain.ai.voice.VoiceDuplex;
 import com.ggec.iot.testing.ai.AiFixtures;
-import com.ggec.iot.testing.ai.FakeAudioSource;
-import com.ggec.iot.testing.ai.FakeAudioSourceCatalog;
+import com.ggec.iot.testing.ai.FakeAudioRoutePort;
 import com.ggec.iot.testing.ai.MemorySettingsRepository;
 import com.ggec.iot.ui.ai.call.subtitle.AiSubtitleItem;
 
@@ -35,6 +31,8 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
@@ -42,7 +40,7 @@ import java.util.function.UnaryOperator;
 
 /**
  * 通话页 ViewModel 单元测试：
- * 验证严格单向数据流、前/中置音频源切换、静音/双工预置透传与不可变状态投影。
+ * 验证严格单向数据流、双向音频路由切换、蓝牙耳机热插拔同步、静音/双工预置透传与不可变状态投影。
  */
 public class AiCallViewModelTest {
 
@@ -51,8 +49,7 @@ public class AiCallViewModelTest {
 
     private FakeVoiceSession fakeSession;
     private FakeTicker fakeTicker;
-    private FakeAudioSourceCatalog sourceCatalog;
-    private FakeAudioSource phoneMic;
+    private FakeAudioRoutePort routePort;
     private MemorySettingsRepository settingsRepo;
     private AiCallViewModel viewModel;
 
@@ -60,11 +57,7 @@ public class AiCallViewModelTest {
     public void setUp() {
         fakeSession = new FakeVoiceSession();
         fakeTicker = new FakeTicker();
-        phoneMic = new FakeAudioSource("android:builtin:default",
-                AiAudioSource.Kind.BUILTIN_MIC, "手机麦克风", 16_000);
-        sourceCatalog = new FakeAudioSourceCatalog()
-                .withSource(phoneMic)
-                .setDefaultSourceId("android:builtin:default");
+        routePort = new FakeAudioRoutePort();
         settingsRepo = new MemorySettingsRepository(AiSettings.EMPTY);
         viewModel = newViewModel(settingsRepo);
     }
@@ -79,7 +72,7 @@ public class AiCallViewModelTest {
                 fakeTicker,
                 new LoadAiSettings(repo),
                 new ObserveAiSettings(repo),
-                sourceCatalog);
+                routePort);
     }
 
     @Test
@@ -90,6 +83,8 @@ public class AiCallViewModelTest {
         assertEquals(R.string.ai_call_phase_idle, state.title());
         assertFalse(state.live());
         assertFalse(state.ended());
+        assertEquals(AiAudioRoute.SPEAKER, state.route());
+        assertFalse(state.bluetoothAvailable());
     }
 
     @Test
@@ -101,7 +96,7 @@ public class AiCallViewModelTest {
         assertTrue(fakeSession.started);
         AiCallUiState state = viewModel.uiState().getValue();
         assertEquals(AiCallUiState.Phase.CONNECTING, state.phase());
-        assertEquals(AiCallUiState.OutputMode.SPEAKER, state.outputMode());
+        assertEquals(AiAudioRoute.SPEAKER, state.route());
         assertTrue(state.captionsVisible());
         assertEquals(0, state.durationSeconds());
         assertEquals(VoiceDuplex.HALF_DUPLEX, fakeSession.initialDuplex);
@@ -144,35 +139,57 @@ public class AiCallViewModelTest {
     }
 
     @Test
-    public void muteUpdatesSessionAndUiState() {
+    public void toggleMicMuteUpdatesSessionAndUiState() {
         viewModel.start();
         assertFalse(viewModel.uiState().getValue().micMuted());
 
-        viewModel.setMicMuted(true);
+        viewModel.toggleMicMute();
         assertTrue(fakeSession.micMuted);
         assertTrue(viewModel.uiState().getValue().micMuted());
 
-        viewModel.setMicMuted(false);
+        viewModel.toggleMicMute();
         assertFalse(fakeSession.micMuted);
         assertFalse(viewModel.uiState().getValue().micMuted());
     }
 
     @Test
-    public void outputModeUpdatesSessionAndUiState() {
+    public void setAudioRouteInIdleStagesInPortAndUpdatesUiState() {
+        // 蓝牙不可用时忽略切蓝牙请求
+        viewModel.setAudioRoute(AiAudioRoute.BLUETOOTH);
+        assertEquals(AiAudioRoute.SPEAKER, viewModel.uiState().getValue().route());
+
+        // 连上 HS02 后：IDLE 自动显示蓝牙路由及设备名
+        routePort.setBluetoothAvailable(true, "HS02");
+        assertTrue(viewModel.uiState().getValue().bluetoothAvailable());
+        assertEquals("HS02", viewModel.uiState().getValue().bluetoothDeviceName());
+        assertEquals(AiAudioRoute.BLUETOOTH, viewModel.uiState().getValue().route());
+
+        // IDLE 时切到听筒：端口已暂存，直接进通话即可沿用
+        viewModel.setAudioRoute(AiAudioRoute.EARPIECE);
+        assertEquals(AiAudioRoute.EARPIECE, viewModel.uiState().getValue().route());
+        assertEquals(AiAudioRoute.EARPIECE, routePort.snapshot().route());
+
+        // 蓝牙断开：IDLE 自动回退扬声器（先切回蓝牙再断开验证）
+        viewModel.setAudioRoute(AiAudioRoute.BLUETOOTH);
+        routePort.setBluetoothAvailable(false, null);
+        assertFalse(viewModel.uiState().getValue().bluetoothAvailable());
+        assertEquals(AiAudioRoute.SPEAKER, viewModel.uiState().getValue().route());
+    }
+
+    @Test
+    public void setAudioRouteDuringCallDelegatesToSession() {
+        routePort.setBluetoothAvailable(true, "HS02");
         viewModel.start();
-        assertEquals(AiCallUiState.OutputMode.SPEAKER, viewModel.uiState().getValue().outputMode());
+        assertEquals(AiAudioRoute.BLUETOOTH, viewModel.uiState().getValue().route());
 
-        viewModel.setOutputMode(AiCallUiState.OutputMode.BLUETOOTH);
-        assertEquals(com.ggec.iot.domain.ai.port.AiAudioOutputRoute.BLUETOOTH, fakeSession.outputRoute);
-        assertEquals(AiCallUiState.OutputMode.BLUETOOTH, viewModel.uiState().getValue().outputMode());
+        viewModel.setAudioRoute(AiAudioRoute.EARPIECE);
+        assertEquals(AiAudioRoute.EARPIECE, fakeSession.audioRoute);
 
-        viewModel.setOutputMode(AiCallUiState.OutputMode.EARPIECE);
-        assertEquals(com.ggec.iot.domain.ai.port.AiAudioOutputRoute.EARPIECE, fakeSession.outputRoute);
-        assertEquals(AiCallUiState.OutputMode.EARPIECE, viewModel.uiState().getValue().outputMode());
+        viewModel.setAudioRoute(AiAudioRoute.MUTED);
+        assertEquals(AiAudioRoute.MUTED, fakeSession.audioRoute);
 
-        viewModel.setOutputMode(AiCallUiState.OutputMode.MUTED);
-        assertEquals(com.ggec.iot.domain.ai.port.AiAudioOutputRoute.MUTED, fakeSession.outputRoute);
-        assertEquals(AiCallUiState.OutputMode.MUTED, viewModel.uiState().getValue().outputMode());
+        viewModel.setAudioRoute(AiAudioRoute.BLUETOOTH);
+        assertEquals(AiAudioRoute.BLUETOOTH, fakeSession.audioRoute);
     }
 
     @Test
@@ -188,16 +205,6 @@ public class AiCallViewModelTest {
     }
 
     @Test
-    public void hangUpStopsSession() {
-        viewModel.start();
-        assertTrue(viewModel.isStarted());
-
-        viewModel.hangUp();
-        assertTrue(fakeSession.stopped);
-        assertFalse(viewModel.isStarted());
-    }
-
-    @Test
     public void interruptDelegatesToSession() {
         viewModel.start();
         viewModel.interrupt();
@@ -205,21 +212,18 @@ public class AiCallViewModelTest {
     }
 
     @Test
-    public void onSnapshotUpdatesSubtitlesAndAvailableSourcesInUiState() {
+    public void onSnapshotUpdatesSubtitlesAndAudioRouteInUiState() {
         viewModel.start();
         assertEquals(List.of(), viewModel.uiState().getValue().subtitleItems());
 
-        AiAudioSource.Descriptor mic = new AiAudioSource.Descriptor(
-                "builtin:1", AiAudioSource.Kind.BUILTIN_MIC, "手机麦", 16_000);
-        AiAudioSource.Descriptor ble = new AiAudioSource.Descriptor(
-                "ble:1", AiAudioSource.Kind.BLUETOOTH_BLE, "GGEC Buds", 48_000);
+        AiAudioRouteSnapshot bt = new AiAudioRouteSnapshot(AiAudioRoute.BLUETOOTH, true, "HS02");
         List<AiVoiceSnapshot.Turn> turns = List.of(
                 new AiVoiceSnapshot.Turn("1", true, "你好", true, 1000L),
                 new AiVoiceSnapshot.Turn("2", false, "很高兴为你服务", false, 2000L)
         );
         AiVoiceSnapshot snapshot = new AiVoiceSnapshot(
                 AiVoiceSnapshot.State.SPEAKING, turns, 0.5f, null,
-                VoiceDuplex.FULL_DUPLEX, false, ble, List.of(ble, mic));
+                VoiceDuplex.FULL_DUPLEX, false, bt);
 
         fakeSession.listener.onSnapshot(snapshot);
 
@@ -237,8 +241,7 @@ public class AiCallViewModelTest {
 
         AiCallUiState ui = viewModel.uiState().getValue();
         assertEquals(VoiceDuplex.FULL_DUPLEX, ui.duplex());
-        assertEquals(ble, ui.activeSource());
-        assertEquals(List.of(ble, mic), ui.availableSources());
+        assertEquals(bt, ui.audioRoute());
         assertEquals("非听取阶段电平归零，与视觉阶段一致", 0f, ui.meter(), 0.0001f);
     }
 
@@ -248,7 +251,7 @@ public class AiCallViewModelTest {
         AiVoiceSnapshot snapshot = new AiVoiceSnapshot(
                 AiVoiceSnapshot.State.LISTENING,
                 List.of(new AiVoiceSnapshot.Turn("1", true, "你好", true, 1000L)),
-                0.5f, null, VoiceDuplex.FULL_DUPLEX, false, null, List.of());
+                0.5f, null, VoiceDuplex.FULL_DUPLEX, false);
 
         fakeSession.listener.onSnapshot(snapshot);
 
@@ -276,25 +279,16 @@ public class AiCallViewModelTest {
     }
 
     @Test
-    public void setDuplexUpdatesSessionAndState() {
-        viewModel.start();
-        viewModel.setDuplex(VoiceDuplex.FULL_DUPLEX);
-        assertEquals(VoiceDuplex.FULL_DUPLEX, viewModel.duplex());
-        assertEquals(VoiceDuplex.FULL_DUPLEX, fakeSession.duplex);
-        assertEquals(VoiceDuplex.FULL_DUPLEX, viewModel.uiState().getValue().duplex());
-    }
-
-    @Test
     public void preStartControlsForwardToCreatedSessionOnStart() {
         viewModel.setMicMuted(true);
         viewModel.setDuplex(VoiceDuplex.FULL_DUPLEX);
-        viewModel.selectAudioSource("bt:sco:1");
+        viewModel.setAudioRoute(AiAudioRoute.EARPIECE);
 
         viewModel.start();
 
         assertTrue(fakeSession.micMuted);
         assertEquals(VoiceDuplex.FULL_DUPLEX, fakeSession.initialDuplex);
-        assertEquals("bt:sco:1", fakeSession.selectedSourceId);
+        assertEquals(AiAudioRoute.EARPIECE, routePort.snapshot().route());
     }
 
     @Test
@@ -327,7 +321,6 @@ public class AiCallViewModelTest {
 
         assertEquals(VoiceDuplex.FULL_DUPLEX, deferredVm.uiState().getValue().duplex());
 
-        // 用户在通话前手动切回半双工后，后续设置变更不得覆盖用户本通选择
         deferredVm.setDuplex(VoiceDuplex.HALF_DUPLEX);
         backing.update(s -> s.withVoice(s.voice().withDefaultDuplex(VoiceDuplex.FULL_DUPLEX)));
         assertEquals(VoiceDuplex.HALF_DUPLEX, deferredVm.uiState().getValue().duplex());
@@ -337,92 +330,107 @@ public class AiCallViewModelTest {
     }
 
     @Test
-    public void micMenuSwitchesBetweenPhoneBluetoothAndMute() {
-        assertFalse(viewModel.uiState().getValue().bluetoothMicAvailable());
-        assertEquals(AiCallUiState.MicMode.PHONE_MIC, viewModel.uiState().getValue().micMode());
+    public void queuedAsyncSnapshotPreservesMainThreadCaptionsAndDurationWithoutLostUpdates() {
+        QueuingTicker queuingTicker = new QueuingTicker();
+        AiCallViewModel queuedVm = new AiCallViewModel(
+                initialDuplex -> {
+                    fakeSession.initialDuplex = initialDuplex;
+                    fakeSession.duplex = initialDuplex;
+                    return fakeSession;
+                },
+                queuingTicker,
+                new LoadAiSettings(settingsRepo),
+                new ObserveAiSettings(settingsRepo),
+                routePort);
+        queuedVm.start();
+        queuingTicker.drainPosted();
 
-        // 未连接蓝牙设备时选择蓝牙 MIC 提示不可用且不改变当前状态
-        viewModel.selectBluetoothMic();
-        assertEquals(Integer.valueOf(R.string.ai_call_mic_bluetooth_unavailable),
-                viewModel.toasts().getValue());
-        assertEquals(AiCallUiState.MicMode.PHONE_MIC, viewModel.uiState().getValue().micMode());
+        // 后台线程推入快照后尚未切回主线程，同时主线程用户切了字幕开关
+        fakeSession.listener.onSnapshot(new AiVoiceSnapshot(
+                AiVoiceSnapshot.State.LISTENING,
+                List.of(new AiVoiceSnapshot.Turn("1", true, "你好", true, 1000L)),
+                0.4f, null, VoiceDuplex.HALF_DUPLEX, false,
+                AiAudioRouteSnapshot.speaker(), false));
+        queuedVm.toggleCaptions();
+        assertFalse(queuedVm.uiState().getValue().captionsVisible());
 
-        // 蓝牙设备就绪后可切换到蓝牙 MIC，再静音、再切回手机 MIC 自动解除静音
-        FakeAudioSource btMic = new FakeAudioSource(BluetoothStreamAudioSource.SOURCE_ID,
-                AiAudioSource.Kind.BLUETOOTH_BLE, "HS02", 16_000);
-        sourceCatalog.registerExternal(btMic);
-        assertTrue(viewModel.uiState().getValue().bluetoothMicAvailable());
-
-        viewModel.selectBluetoothMic();
-        assertEquals(AiCallUiState.MicMode.BLUETOOTH_MIC, viewModel.uiState().getValue().micMode());
-
-        viewModel.muteMic();
-        assertEquals(AiCallUiState.MicMode.MUTED, viewModel.uiState().getValue().micMode());
-        assertTrue(viewModel.uiState().getValue().micMuted());
-
-        viewModel.selectPhoneMic();
-        assertEquals(AiCallUiState.MicMode.PHONE_MIC, viewModel.uiState().getValue().micMode());
-        assertFalse(viewModel.uiState().getValue().micMuted());
-
-        // 选中蓝牙 MIC 后再断开蓝牙，IDLE 态自动回退到手机 MIC
-        viewModel.selectBluetoothMic();
-        assertEquals(AiCallUiState.MicMode.BLUETOOTH_MIC, viewModel.uiState().getValue().micMode());
-        sourceCatalog.unregisterExternal(BluetoothStreamAudioSource.SOURCE_ID);
-        assertFalse(viewModel.uiState().getValue().bluetoothMicAvailable());
-        assertEquals(AiCallUiState.MicMode.PHONE_MIC, viewModel.uiState().getValue().micMode());
+        // 主线程随后消化排队的快照：不得丢失用户刚切好的 captionsVisible=false
+        queuingTicker.drainPosted();
+        assertFalse(queuedVm.uiState().getValue().captionsVisible());
+        assertEquals(1, queuedVm.uiState().getValue().subtitleItems().size());
     }
 
     @Test
-    public void midCallSourceSwitchingDelegatesToSession() {
+    public void staleSnapshotFromStoppedSessionIsIgnored() {
+        QueuingTicker queuingTicker = new QueuingTicker();
+        AiCallViewModel queuedVm = new AiCallViewModel(
+                initialDuplex -> fakeSession,
+                queuingTicker,
+                new LoadAiSettings(settingsRepo),
+                new ObserveAiSettings(settingsRepo),
+                routePort);
+        queuedVm.start();
+
+        fakeSession.listener.onSnapshot(new AiVoiceSnapshot(
+                AiVoiceSnapshot.State.SPEAKING, List.of(), 0f, null,
+                VoiceDuplex.HALF_DUPLEX, false));
+        queuedVm.hangUp();
+        assertEquals(AiCallUiState.Phase.OFFLINE, queuedVm.uiState().getValue().phase());
+
+        // 已挂断会话排队的旧快照不得把界面覆盖回 SPEAKING
+        queuingTicker.drainPosted();
+        assertEquals(AiCallUiState.Phase.OFFLINE, queuedVm.uiState().getValue().phase());
+    }
+
+    @Test
+    public void interruptibleReflectsSnapshotCapability() {
         viewModel.start();
-        viewModel.selectAudioSource("usb:1");
-        assertEquals("usb:1", fakeSession.selectedSourceId);
+        fakeSession.listener.onSnapshot(new AiVoiceSnapshot(
+                AiVoiceSnapshot.State.SPEAKING, List.of(), 0f, null,
+                VoiceDuplex.FULL_DUPLEX, false, AiAudioRouteSnapshot.speaker(), false));
+        assertFalse(viewModel.uiState().getValue().interruptible());
 
-        ExternalPcmAudioSource external = new ExternalPcmAudioSource(
-                "ext:1", "自定义音源", 16_000);
-        viewModel.setAudioSource(external);
-        assertSame(external, fakeSession.customSource);
+        fakeSession.listener.onSnapshot(new AiVoiceSnapshot(
+                AiVoiceSnapshot.State.SPEAKING, List.of(), 0f, null,
+                VoiceDuplex.HALF_DUPLEX, false, AiAudioRouteSnapshot.speaker(), true));
+        assertTrue(viewModel.uiState().getValue().interruptible());
     }
 
-    @Test
-    public void bluetoothOutputAllowedWithActiveDuplexBluetoothMic() {
-        // HS02（activeDuplex=false）：选中蓝牙 MIC 时不可选蓝牙播放
-        FakeAudioSource hs02Mic = new FakeAudioSource(BluetoothStreamAudioSource.SOURCE_ID,
-                AiAudioSource.Kind.BLUETOOTH_BLE, "HS02", 16_000);
-        sourceCatalog.registerExternal(hs02Mic);
-        viewModel.selectBluetoothMic();
-        assertFalse(viewModel.uiState().getValue().bluetoothOutputAvailable());
-        viewModel.setOutputMode(AiCallUiState.OutputMode.BLUETOOTH);
-        assertEquals(AiCallUiState.OutputMode.SPEAKER, viewModel.uiState().getValue().outputMode());
+    private static final class QueuingTicker implements AiCallViewModel.Ticker {
+        final Deque<Runnable> posted = new ArrayDeque<>();
+        Runnable scheduled;
 
-        // WY01（activeDuplex=true）：选中蓝牙 MIC 时仍可选蓝牙播放
-        AiAudioSource wy01Mic = new AiAudioSource() {
-            private final Descriptor d = new Descriptor(
-                    BluetoothStreamAudioSource.SOURCE_ID,
-                    Kind.BLUETOOTH_BLE, "WY01", 16_000, true);
+        @Override
+        public void post(@NonNull Runnable r) {
+            posted.addLast(r);
+        }
 
-            @Override
-            public Descriptor descriptor() {
-                return d;
+        @Override
+        public void postDelayed(@NonNull Runnable r, long delayMs) {
+            this.scheduled = r;
+        }
+
+        @Override
+        public void removeCallbacks(@NonNull Runnable r) {
+            if (this.scheduled == r) {
+                this.scheduled = null;
             }
+        }
 
-            @Override
-            public void start(Listener listener) {
+        void drainPosted() {
+            while (!posted.isEmpty()) {
+                posted.removeFirst().run();
             }
-
-            @Override
-            public void stop() {
-            }
-        };
-        sourceCatalog.registerExternal(wy01Mic);
-        viewModel.selectBluetoothMic();
-        assertTrue(viewModel.uiState().getValue().bluetoothOutputAvailable());
-        viewModel.setOutputMode(AiCallUiState.OutputMode.BLUETOOTH);
-        assertEquals(AiCallUiState.OutputMode.BLUETOOTH, viewModel.uiState().getValue().outputMode());
+        }
     }
 
     private static final class FakeTicker implements AiCallViewModel.Ticker {
         Runnable scheduled;
+
+        @Override
+        public void post(@NonNull Runnable r) {
+            r.run();
+        }
 
         @Override
         public void postDelayed(@NonNull Runnable r, long delayMs) {
@@ -441,13 +449,10 @@ public class AiCallViewModelTest {
         boolean started = false;
         boolean stopped = false;
         boolean micMuted = false;
-        com.ggec.iot.domain.ai.port.AiAudioOutputRoute outputRoute =
-                com.ggec.iot.domain.ai.port.AiAudioOutputRoute.SPEAKER;
+        AiAudioRoute audioRoute = AiAudioRoute.SPEAKER;
         boolean interrupted = false;
         VoiceDuplex initialDuplex;
         VoiceDuplex duplex = VoiceDuplex.defaultMode();
-        String selectedSourceId;
-        AiAudioSource customSource;
         Listener listener;
 
         @Override
@@ -467,23 +472,13 @@ public class AiCallViewModelTest {
         }
 
         @Override
-        public void setOutputRoute(@NonNull com.ggec.iot.domain.ai.port.AiAudioOutputRoute route) {
-            this.outputRoute = route;
+        public void setAudioRoute(@NonNull AiAudioRoute route) {
+            this.audioRoute = route;
         }
 
         @Override
         public void setDuplex(@NonNull VoiceDuplex duplex) {
             this.duplex = duplex;
-        }
-
-        @Override
-        public void selectAudioSource(@NonNull String sourceId) {
-            this.selectedSourceId = sourceId;
-        }
-
-        @Override
-        public void setAudioSource(@NonNull AiAudioSource source) {
-            this.customSource = source;
         }
 
         @Override

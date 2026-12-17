@@ -17,8 +17,14 @@ public sealed interface AiRealtimeOutput {
      *
      * @param inputSampleRateHz  上行音频协议要求的采样率（Hz）
      * @param outputSampleRateHz 下行音频协议输出的采样率（Hz）
+     * @param nativeFullDuplex   是否由模型原生接管连续全双工对话流
      */
-    record Opened(int inputSampleRateHz, int outputSampleRateHz) implements AiRealtimeOutput {
+    record Opened(int inputSampleRateHz, int outputSampleRateHz, boolean nativeFullDuplex)
+            implements AiRealtimeOutput {
+        public Opened(int inputSampleRateHz, int outputSampleRateHz) {
+            this(inputSampleRateHz, outputSampleRateHz, false);
+        }
+
         public Opened {
             if (inputSampleRateHz <= 0 || outputSampleRateHz <= 0) {
                 throw new IllegalArgumentException("sampleRateHz must be positive");
@@ -56,11 +62,19 @@ public sealed interface AiRealtimeOutput {
     record UserSpeechStopped() implements AiRealtimeOutput {
     }
 
-    /** 用户发言转写文本。 */
+    /** 用户发言转写文本（整句定稿）。 */
     record UserTranscript(@NonNull String transcript, @Nullable String itemId)
             implements AiRealtimeOutput {
         public UserTranscript {
             Objects.requireNonNull(transcript, "transcript");
+        }
+    }
+
+    /** 用户发言转写流式增量。 */
+    record UserTranscriptDelta(@NonNull String delta, @Nullable String itemId)
+            implements AiRealtimeOutput {
+        public UserTranscriptDelta {
+            Objects.requireNonNull(delta, "delta");
         }
     }
 

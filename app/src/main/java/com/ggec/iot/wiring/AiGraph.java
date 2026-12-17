@@ -32,7 +32,6 @@ import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.policy.AiApiKeyPolicy;
 import com.ggec.iot.domain.ai.policy.AiBaseUrlPolicy;
 import com.ggec.iot.domain.ai.policy.AiModelIdPolicy;
-import com.ggec.iot.domain.ai.port.AiAudioSourceCatalog;
 import com.ggec.iot.domain.ai.port.AiClock;
 import com.ggec.iot.domain.ai.port.AiConversationRepository;
 import com.ggec.iot.domain.ai.port.AiCredentialStore;
@@ -55,7 +54,8 @@ import com.ggec.iot.domain.ai.usecase.SavePlatform;
 import com.ggec.iot.domain.ai.usecase.SelectModel;
 import com.ggec.iot.platform.ai.KeystoreSecretCipher;
 import com.ggec.iot.platform.ai.voice.AndroidAudioPlayback;
-import com.ggec.iot.platform.ai.voice.AndroidAudioSourceCatalog;
+import com.ggec.iot.platform.ai.voice.AndroidAudioRouter;
+import com.ggec.iot.platform.ai.voice.AndroidVoiceCapture;
 import com.ggec.iot.ui.ai.call.AiCallViewModel;
 import com.ggec.iot.ui.ai.call.AiVoiceModelSelectViewModel;
 import com.ggec.iot.ui.ai.call.AiVoiceSessionFactory;
@@ -101,7 +101,7 @@ public final class AiGraph {
     private final DocumentStore documents;
     private final LibAiClientPool clients;
     private final LibAiPlatformCatalog catalog = new LibAiPlatformCatalog();
-    private final AndroidAudioSourceCatalog audioSourceCatalog;
+    private final AndroidAudioRouter audioRouter;
     private final AiIdGenerator ids;
     private final ViewModelProvider.Factory factory = new Factory();
 
@@ -133,19 +133,13 @@ public final class AiGraph {
                 executors.chatState());
         this.settingsOperation = executors.settingsOperation();
         this.realtimeFetch = executors.realtimeFetch();
-        this.audioSourceCatalog = new AndroidAudioSourceCatalog(context);
+        this.audioRouter = new AndroidAudioRouter(context);
     }
 
     /** 创建对话页的 ViewModel。 */
     @NonNull
     public ViewModelProvider.Factory factory() {
         return factory;
-    }
-
-    /** 音频输入源目录：供外部模块（如耳机 BLE/SPP 自定义语音通道）注册/注销自定义输入源。 */
-    @NonNull
-    public AiAudioSourceCatalog audioSourceCatalog() {
-        return audioSourceCatalog;
     }
 
     /** 历史面板要用的两个东西：会话本身（所有会话操作在它上面）与列表读取用例。 */
@@ -171,14 +165,22 @@ public final class AiGraph {
     }
 
     /**
-     * 通话页的会话工厂。音频输入通过共享 {@link #audioSourceCatalog} 按源热插拔；
-     * 播放与链路按次新建并由通话执行器串行调度，定时器由装配根注入。
+     * 通话页的会话工厂。音频采集、播放与路由统一走系统标准通信通道，
+     * 由共享 {@link #audioRouter} 协调并由通话执行器串行调度。
      */
     @NonNull
     public AiVoiceSessionFactory voiceSessions() {
-        return initialDuplex -> new RealtimeVoiceSession(settings, credentials,
-                audioSourceCatalog, new AndroidAudioPlayback(context),
-                new RealtimeLinkAdapter(), clock, voiceState, voiceTimer, initialDuplex);
+        return initialDuplex -> new RealtimeVoiceSession(
+                settings,
+                credentials,
+                new AndroidVoiceCapture(context),
+                audioRouter,
+                new AndroidAudioPlayback(audioRouter),
+                new RealtimeLinkAdapter(),
+                clock,
+                voiceState,
+                voiceTimer,
+                initialDuplex);
     }
 
     private final class Factory implements ViewModelProvider.Factory {
@@ -195,7 +197,7 @@ public final class AiGraph {
                         new MainThreadTicker(),
                         new LoadAiSettings(settings),
                         new ObserveAiSettings(settings),
-                        audioSourceCatalog));
+                        audioRouter));
             }
             if (AiVoiceModelSelectViewModel.class.equals(modelClass)) {
                 return modelClass.cast(new AiVoiceModelSelectViewModel(

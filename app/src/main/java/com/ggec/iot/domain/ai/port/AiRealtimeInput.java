@@ -51,4 +51,8 @@ public sealed interface AiRealtimeInput {
      */
     record Clear() implements AiRealtimeInput {
     }
+
+    /** 通知服务端静音或取消静音上行输入（支持原生全双工协议时生效）。 */
+    record MuteInput(boolean muted) implements AiRealtimeInput {
+    }
 }

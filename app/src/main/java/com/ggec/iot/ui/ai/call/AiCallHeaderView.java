@@ -22,6 +22,10 @@ import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.voice.VoiceDuplex;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.design.AppHeaderButton;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.AppMotionSpecs;
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 
 /**
  * 通话页悬浮磨砂顶栏：玻璃态圆形按钮 + 中央状态胶囊（状态灯、阶段、时长、双工切换）。
@@ -39,6 +43,7 @@ public final class AiCallHeaderView extends RelativeLayout {
     private static final float BUTTON_SIZE_DP = 40f;
 
     private final AiTheme theme;
+    private final LinearLayout centerPill;
     private final View statusDot;
     private final GradientDrawable statusDotDrawable;
     private final TextView statusText;
@@ -48,11 +53,14 @@ public final class AiCallHeaderView extends RelativeLayout {
     private final TextView duplexText;
     @Nullable
     private ObjectAnimator dotPulse;
+    @Nullable
+    private ValueAnimator dotColorAnimator;
     private boolean lastPulseActive;
 
     private int lastTitle;
     private int lastDurationSeconds = -1;
     private int lastDotColor = Integer.MIN_VALUE;
+    private int currentDotColor = Integer.MIN_VALUE;
     @Nullable
     private VoiceDuplex lastDuplex;
 
@@ -85,7 +93,7 @@ public final class AiCallHeaderView extends RelativeLayout {
         moreParams.addRule(CENTER_VERTICAL);
         addView(moreButton, moreParams);
 
-        LinearLayout centerPill = new LinearLayout(context);
+        centerPill = new LinearLayout(context);
         centerPill.setId(View.generateViewId());
         centerPill.setOrientation(LinearLayout.HORIZONTAL);
         centerPill.setGravity(Gravity.CENTER_VERTICAL);
@@ -144,6 +152,7 @@ public final class AiCallHeaderView extends RelativeLayout {
         duplexRippleMask.setColor(AiTheme.MEDIA_WHITE);
         duplexButton.setBackground(new RippleDrawable(
                 ColorStateList.valueOf(theme.brandSoft), null, duplexRippleMask));
+        AppMotion.attachPressFeedback(duplexButton, AppTokens.PRESS_SCALE_PILL);
         duplexButton.setOnClickListener(v -> listener.onToggleDuplex());
 
         duplexIcon = new ImageView(context);
@@ -168,7 +177,11 @@ public final class AiCallHeaderView extends RelativeLayout {
     }
 
     public void render(@NonNull AiCallUiState state) {
+        boolean animate = isAttachedToWindow() && isLaidOut();
         if (state.title() != lastTitle) {
+            if (lastTitle != 0 && animate) {
+                LayoutBoundsChoreographer.beginBoundsTransition(centerPill, AppTokens.DURATION_EDGE);
+            }
             lastTitle = state.title();
             statusText.setText(state.title());
         }
@@ -185,7 +198,7 @@ public final class AiCallHeaderView extends RelativeLayout {
         };
         if (dotColor != lastDotColor) {
             lastDotColor = dotColor;
-            statusDotDrawable.setColor(dotColor);
+            animateDotColor(dotColor, animate);
         }
         boolean pulseActive = state.live() || state.phase() == AiCallUiState.Phase.CONNECTING;
         if (pulseActive != lastPulseActive) {
@@ -195,21 +208,58 @@ public final class AiCallHeaderView extends RelativeLayout {
 
         VoiceDuplex currentDuplex = state.duplex();
         if (currentDuplex != lastDuplex) {
+            boolean wasSet = lastDuplex != null;
             lastDuplex = currentDuplex;
             boolean isFull = currentDuplex == VoiceDuplex.FULL_DUPLEX;
             int targetColor = isFull ? theme.brand : theme.text2;
             duplexText.setText(isFull ? R.string.ai_call_duplex_full : R.string.ai_call_duplex_half);
-            duplexText.setTextColor(targetColor);
+            AppMotion.animateTextColor(duplexText, targetColor,
+                    (wasSet && animate) ? AppTokens.DURATION_EDGE : 0L);
             duplexIcon.setColorFilter(targetColor);
+            if (wasSet && animate) {
+                duplexIcon.animate().cancel();
+                duplexIcon.animate()
+                        .rotationBy(180f)
+                        .setDuration(AppTokens.DURATION_NORMAL)
+                        .setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_DECELERATE)
+                        .start();
+            }
             duplexButton.setContentDescription(getContext().getString(
                     R.string.ai_call_duplex_toggle_desc,
                     getContext().getString(isFull ? R.string.ai_call_duplex_full : R.string.ai_call_duplex_half)));
         }
     }
 
+    private void animateDotColor(int targetColor, boolean animate) {
+        if (dotColorAnimator != null) {
+            dotColorAnimator.cancel();
+            dotColorAnimator = null;
+        }
+        if (!animate || currentDotColor == Integer.MIN_VALUE) {
+            currentDotColor = targetColor;
+            statusDotDrawable.setColor(targetColor);
+            return;
+        }
+        int startColor = currentDotColor;
+        ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
+        anim.setDuration(AppTokens.DURATION_NORMAL);
+        anim.setInterpolator(AppMotionSpecs.Curves.STANDARD);
+        anim.addUpdateListener(a -> {
+            float f = (float) a.getAnimatedValue();
+            currentDotColor = AppMotionSpecs.lerpColor(startColor, targetColor, f);
+            statusDotDrawable.setColor(currentDotColor);
+        });
+        dotColorAnimator = anim;
+        anim.start();
+    }
+
     @Override
     protected void onDetachedFromWindow() {
         updateDotPulse(false);
+        if (dotColorAnimator != null) {
+            dotColorAnimator.cancel();
+            dotColorAnimator = null;
+        }
         super.onDetachedFromWindow();
     }
 
