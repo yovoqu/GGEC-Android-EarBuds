@@ -1,5 +1,7 @@
 package com.ggec.iot.ui.design;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.drawable.GradientDrawable;
@@ -42,12 +44,12 @@ public class AppHeaderButton extends AppCompatImageView {
     private static final float BORDER_ACTIVE_DP = 1.25f;
 
     private final AppTheme theme;
-    private final GradientDrawable bgDrawable;
     private Style style;
     private boolean active;
     @Nullable
     private Integer customIconTint;
     private int currentIconTint;
+    private int targetIconTint;
     private boolean tintInitialized;
     @Nullable
     private ValueAnimator tintAnimator;
@@ -65,7 +67,8 @@ public class AppHeaderButton extends AppCompatImageView {
         setPadding(pad, pad, pad, pad);
         setClickable(true);
         setFocusable(true);
-        bgDrawable = theme.circleStroke(theme.surfaceElevated, theme.stroke, BORDER_NORMAL_DP);
+        GradientDrawable bgDrawable = theme.circleStroke(
+                theme.surfaceElevated, theme.stroke, BORDER_NORMAL_DP);
         setBackground(theme.pressableCircle(bgDrawable));
         AppMotion.attachPressFeedback(this, AppTokens.PRESS_SCALE_BUTTON);
         updateVisualState(false);
@@ -165,10 +168,17 @@ public class AppHeaderButton extends AppCompatImageView {
     }
 
     private void applyIconTint(@ColorInt int targetTint, boolean animate) {
+        if (tintAnimator != null && tintAnimator.isRunning() && targetIconTint == targetTint) {
+            return;
+        }
+        if (tintAnimator == null && tintInitialized && currentIconTint == targetTint) {
+            return;
+        }
         if (tintAnimator != null) {
             tintAnimator.cancel();
             tintAnimator = null;
         }
+        targetIconTint = targetTint;
         if (!animate || !tintInitialized || currentIconTint == targetTint) {
             currentIconTint = targetTint;
             tintInitialized = true;
@@ -179,10 +189,28 @@ public class AppHeaderButton extends AppCompatImageView {
         ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
         animator.setDuration(AppTokens.DURATION_EDGE);
         animator.setInterpolator(AppMotionSpecs.Curves.STANDARD);
+        final boolean[] cancelled = {false};
         animator.addUpdateListener(anim -> {
             float f = (float) anim.getAnimatedValue();
             currentIconTint = AppMotionSpecs.lerpColor(startTint, targetTint, f);
             setColorFilter(currentIconTint);
+        });
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled[0] = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (tintAnimator == animation) {
+                    tintAnimator = null;
+                }
+                if (!cancelled[0]) {
+                    currentIconTint = targetTint;
+                    setColorFilter(targetTint);
+                }
+            }
         });
         tintAnimator = animator;
         animator.start();

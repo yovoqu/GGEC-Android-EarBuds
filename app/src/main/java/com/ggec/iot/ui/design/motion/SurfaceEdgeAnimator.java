@@ -1,5 +1,7 @@
 package com.ggec.iot.ui.design.motion;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
@@ -39,7 +41,10 @@ public final class SurfaceEdgeAnimator {
         EdgeState state = obtainState(target);
         GradientDrawable drawable = ensureGradientDrawable(target, spec);
 
-        if (state.current != null && state.current.equals(spec) && state.animator == null) {
+        if (state.animator != null && state.animator.isRunning() && spec.equals(state.target)) {
+            return;
+        }
+        if (state.animator == null && spec.equals(state.current)) {
             return;
         }
         if (state.animator != null) {
@@ -50,45 +55,67 @@ public final class SurfaceEdgeAnimator {
         SurfaceEdgeSpec from = state.current;
         if (!animate || from == null || !target.isAttachedToWindow() || !target.isLaidOut()
                 || durationMs <= 0L) {
-            applySnapshot(target, drawable, spec);
+            applySnapshot(target, drawable, spec, state);
             state.current = spec;
+            state.target = null;
             return;
         }
 
         int startSpot = from.spotShadowColor() != 0
                 ? from.spotShadowColor()
-                : target.getOutlineSpotShadowColor();
+                : state.defaultSpotShadowColor;
         int endSpot = spec.spotShadowColor() != 0
                 ? spec.spotShadowColor()
-                : target.getOutlineSpotShadowColor();
+                : state.defaultSpotShadowColor;
         int startAmbient = from.ambientShadowColor() != 0
                 ? from.ambientShadowColor()
-                : target.getOutlineAmbientShadowColor();
+                : state.defaultAmbientShadowColor;
         int endAmbient = spec.ambientShadowColor() != 0
                 ? spec.ambientShadowColor()
-                : target.getOutlineAmbientShadowColor();
+                : state.defaultAmbientShadowColor;
         boolean animateSpot = spec.spotShadowColor() != 0 || from.spotShadowColor() != 0;
         boolean animateAmbient = spec.ambientShadowColor() != 0 || from.ambientShadowColor() != 0;
 
+        state.target = spec;
         ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
         animator.setDuration(durationMs);
         animator.setInterpolator(AppMotionSpecs.Curves.STANDARD);
+        final boolean[] cancelled = {false};
         animator.addUpdateListener(anim -> {
             float f = (float) anim.getAnimatedValue();
-            int fill = AppMotionSpecs.lerpColor(from.fillColor(), spec.fillColor(), f);
-            int stroke = AppMotionSpecs.lerpColor(from.strokeColor(), spec.strokeColor(), f);
+            int fill = AppMotionSpecs.lerpSurfaceColor(from.fillColor(), spec.fillColor(), f);
+            int stroke = AppMotionSpecs.lerpSurfaceColor(from.strokeColor(), spec.strokeColor(), f);
             float strokeW = AppMotionSpecs.lerp(from.strokeWidthPx(), spec.strokeWidthPx(), f);
             float radius = AppMotionSpecs.lerp(from.cornerRadiusPx(), spec.cornerRadiusPx(), f);
             float elevation = AppMotionSpecs.lerp(from.elevationPx(), spec.elevationPx(), f);
-            int spot = animateSpot ? AppMotionSpecs.lerpColor(startSpot, endSpot, f) : 0;
-            int ambient = animateAmbient ? AppMotionSpecs.lerpColor(startAmbient, endAmbient, f) : 0;
+            int spot = animateSpot ? AppMotionSpecs.lerpSurfaceColor(startSpot, endSpot, f) : 0;
+            int ambient = animateAmbient
+                    ? AppMotionSpecs.lerpSurfaceColor(startAmbient, endAmbient, f) : 0;
 
             SurfaceEdgeSpec frame = spec.oval()
                     ? SurfaceEdgeSpec.oval(fill, stroke, strokeW, elevation).withShadows(spot, ambient)
                     : SurfaceEdgeSpec.rounded(fill, stroke, strokeW, radius, elevation)
                             .withShadows(spot, ambient);
-            applySnapshot(target, drawable, frame);
+            applySnapshot(target, drawable, frame, state);
             state.current = frame;
+        });
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled[0] = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (state.animator == animation) {
+                    state.animator = null;
+                    state.target = null;
+                }
+                if (!cancelled[0]) {
+                    applySnapshot(target, drawable, spec, state);
+                    state.current = spec;
+                }
+            }
         });
         state.animator = animator;
         animator.start();
@@ -105,6 +132,14 @@ public final class SurfaceEdgeAnimator {
                                              @ColorInt int endTo,
                                              long durationMs) {
         EdgeState state = obtainState(target);
+        if (state.gradientAnimator != null && state.gradientAnimator.isRunning()
+                && state.targetGradStart == startTo && state.targetGradEnd == endTo) {
+            return;
+        }
+        if (state.gradientAnimator == null && state.gradientSet
+                && state.lastGradStart == startTo && state.lastGradEnd == endTo) {
+            return;
+        }
         if (state.gradientAnimator != null) {
             state.gradientAnimator.cancel();
             state.gradientAnimator = null;
@@ -115,20 +150,44 @@ public final class SurfaceEdgeAnimator {
             drawable.setColors(new int[]{startTo, endTo});
             state.lastGradStart = startTo;
             state.lastGradEnd = endTo;
+            state.targetGradStart = startTo;
+            state.targetGradEnd = endTo;
             state.gradientSet = true;
             return;
         }
+        state.targetGradStart = startTo;
+        state.targetGradEnd = endTo;
         ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
         animator.setDuration(durationMs);
         animator.setInterpolator(AppMotionSpecs.Curves.STANDARD);
+        final boolean[] cancelled = {false};
         animator.addUpdateListener(anim -> {
             float f = (float) anim.getAnimatedValue();
-            int s = AppMotionSpecs.lerpColor(curStart, startTo, f);
-            int e = AppMotionSpecs.lerpColor(curEnd, endTo, f);
+            int s = AppMotionSpecs.lerpSurfaceColor(curStart, startTo, f);
+            int e = AppMotionSpecs.lerpSurfaceColor(curEnd, endTo, f);
             state.lastGradStart = s;
             state.lastGradEnd = e;
             state.gradientSet = true;
             drawable.setColors(new int[]{s, e});
+        });
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled[0] = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (state.gradientAnimator == animation) {
+                    state.gradientAnimator = null;
+                }
+                if (!cancelled[0]) {
+                    state.lastGradStart = startTo;
+                    state.lastGradEnd = endTo;
+                    state.gradientSet = true;
+                    drawable.setColors(new int[]{startTo, endTo});
+                }
+            }
         });
         state.gradientAnimator = animator;
         animator.start();
@@ -136,7 +195,8 @@ public final class SurfaceEdgeAnimator {
 
     private static void applySnapshot(@NonNull View target,
                                       @NonNull GradientDrawable drawable,
-                                      @NonNull SurfaceEdgeSpec spec) {
+                                      @NonNull SurfaceEdgeSpec spec,
+                                      @NonNull EdgeState state) {
         drawable.setShape(spec.oval() ? GradientDrawable.OVAL : GradientDrawable.RECTANGLE);
         drawable.setColor(spec.fillColor());
         if (!spec.oval()) {
@@ -150,9 +210,13 @@ public final class SurfaceEdgeAnimator {
         target.setElevation(spec.elevationPx());
         if (spec.spotShadowColor() != 0) {
             target.setOutlineSpotShadowColor(spec.spotShadowColor());
+        } else if (state.defaultsCaptured) {
+            target.setOutlineSpotShadowColor(state.defaultSpotShadowColor);
         }
         if (spec.ambientShadowColor() != 0) {
             target.setOutlineAmbientShadowColor(spec.ambientShadowColor());
+        } else if (state.defaultsCaptured) {
+            target.setOutlineAmbientShadowColor(state.defaultAmbientShadowColor);
         }
     }
 
@@ -188,6 +252,9 @@ public final class SurfaceEdgeAnimator {
             return state;
         }
         EdgeState created = new EdgeState();
+        created.defaultSpotShadowColor = target.getOutlineSpotShadowColor();
+        created.defaultAmbientShadowColor = target.getOutlineAmbientShadowColor();
+        created.defaultsCaptured = true;
         target.setTag(R.id.tag_surface_edge_animator, created);
         target.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override
@@ -204,6 +271,7 @@ public final class SurfaceEdgeAnimator {
                     created.gradientAnimator.cancel();
                     created.gradientAnimator = null;
                 }
+                created.target = null;
             }
         });
         return created;
@@ -213,6 +281,8 @@ public final class SurfaceEdgeAnimator {
         @Nullable
         SurfaceEdgeSpec current;
         @Nullable
+        SurfaceEdgeSpec target;
+        @Nullable
         ValueAnimator animator;
         @Nullable
         ValueAnimator gradientAnimator;
@@ -221,5 +291,12 @@ public final class SurfaceEdgeAnimator {
         int lastGradStart;
         @ColorInt
         int lastGradEnd;
+        @ColorInt
+        int targetGradStart;
+        @ColorInt
+        int targetGradEnd;
+        boolean defaultsCaptured;
+        int defaultSpotShadowColor;
+        int defaultAmbientShadowColor;
     }
 }

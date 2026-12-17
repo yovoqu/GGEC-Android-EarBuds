@@ -76,6 +76,30 @@ public final class AppMotionSpecs {
         return (a << 24) | (r << 16) | (g << 8) | b;
     }
 
+    /**
+     * 面向表面与描边的渐变色插值：向/从全透明（0x00000000）过渡时保持另一端 RGB 仅衰减 Alpha，
+     * 防止插值中段出现灰黑边缘杂色。
+     */
+    @ColorInt
+    public static int lerpSurfaceColor(@ColorInt int startColor,
+                                       @ColorInt int endColor,
+                                       float fraction) {
+        if (startColor == 0 && ((endColor >>> 24) & 0xFF) > 0) {
+            startColor = endColor & 0x00FFFFFF;
+        } else if (endColor == 0 && ((startColor >>> 24) & 0xFF) > 0) {
+            endColor = startColor & 0x00FFFFFF;
+        }
+        return lerpColor(startColor, endColor, fraction);
+    }
+
+    /** 按插值进度缩放外边距，用于在折叠动画中同步收缩占位留白。 */
+    public static int scaleMargin(int originalMarginPx, float fraction) {
+        if (originalMarginPx == 0) {
+            return 0;
+        }
+        return Math.round(originalMarginPx * clamp01(fraction));
+    }
+
     /** 计算滚动距离对应的页头边缘发丝线/投影进度 [0, 1]。 */
     public static float scrollEdgeFraction(int scrollY, float thresholdPx) {
         if (scrollY <= 0) {

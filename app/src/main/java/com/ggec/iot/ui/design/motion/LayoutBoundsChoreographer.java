@@ -17,10 +17,22 @@ import com.ggec.iot.ui.design.AppTokens;
  *
  * <p>内建安全门控：仅在宿主已附着且完成首次布局后才调度 {@link TransitionManager}，
  * 避免冷启动首帧闪烁；调度前先清理未完成的残留过渡，并排除高频刷新子视图（如声场光球、计时器）。</p>
+ *
+ * <p>使用边界契约：
+ * <ul>
+ *   <li>{@link #beginHeightTransition} 含 {@link Fade} 淡入淡出，仅适用于子视图持久化存在、只改变显隐或高度的场景；</li>
+ *   <li>{@link #beginBoundsTransition} 仅做 {@link ChangeBounds}，不会将已移除并即将销毁的 YoUI 子视图放入
+ *       {@code ViewGroupOverlay} 残留渲染，适用于重建子树类的宿主容器；</li>
+ *   <li>宿主的 {@code destroy()} 须先调用 {@link #cancel}，清掉尚未结束的覆盖层过渡再释放组件。</li>
+ * </ul></p>
  */
 public final class LayoutBoundsChoreographer {
 
     private LayoutBoundsChoreographer() {
+    }
+
+    public static void cancel(@NonNull ViewGroup sceneRoot) {
+        TransitionManager.endTransitions(sceneRoot);
     }
 
     public static void beginHeightTransition(@NonNull ViewGroup sceneRoot,
@@ -85,6 +97,9 @@ public final class LayoutBoundsChoreographer {
         for (View view : excluded) {
             if (view != null) {
                 transition.excludeTarget(view, true);
+                if (view instanceof ViewGroup) {
+                    transition.excludeChildren(view, true);
+                }
             }
         }
     }

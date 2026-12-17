@@ -17,8 +17,8 @@ import com.ggec.iot.ui.design.AppTokens;
  * 可中断的高度展开/收起与边缘裁切动画器。
  *
  * <p>展开前实时按父容器可用宽度测量目标高度；飞行中同步调整 {@code LayoutParams.height}、
- * {@link View#setClipBounds(Rect)}、透明度与轻微垂直位移，结束后自动恢复 {@code WRAP_CONTENT}
- * 并清除裁切矩形，彻底避免折叠动画期间内容溢出或高度锁死问题。</p>
+ * 上下外边距、{@link View#setClipBounds(Rect)}、透明度与轻微垂直位移，结束后自动恢复原始高度与外边距
+ * 并清除裁切矩形，彻底避免折叠动画期间内容溢出、留白跳变或高度锁死问题。</p>
  */
 public final class HeightRevealAnimator {
 
@@ -37,7 +37,8 @@ public final class HeightRevealAnimator {
                                    long durationMs) {
         RevealState state = obtainState(view);
 
-        if (state.animator != null && state.animator.isRunning()) {
+        boolean wasRunning = state.animator != null && state.animator.isRunning();
+        if (wasRunning) {
             if (state.targetExpanded == expanded) {
                 return;
             }
@@ -55,20 +56,26 @@ public final class HeightRevealAnimator {
             }
         }
 
+        ViewGroup.LayoutParams lp = view.getLayoutParams();
+        captureLayoutBaseline(lp, state);
+
         if (!animate || durationMs <= 0L || !view.isAttachedToWindow()
-                || !(view.getParent() instanceof ViewGroup parent) || parent.getWidth() <= 0) {
+                || !(view.getParent() instanceof ViewGroup parent) || parent.getWidth() <= 0
+                || lp == null) {
             snapExpanded(view, state, expanded);
             return;
         }
 
         int availableWidth = resolveAvailableWidth(parent, view);
+        int widthSpec = resolveWidthMeasureSpec(lp, availableWidth);
         int startHeight;
         int endHeight;
         if (expanded) {
-            view.measure(
-                    View.MeasureSpec.makeMeasureSpec(availableWidth, View.MeasureSpec.EXACTLY),
+            view.measure(widthSpec,
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-            endHeight = view.getMeasuredHeight();
+            endHeight = state.savedLayoutHeight > 0
+                    ? state.savedLayoutHeight
+                    : view.getMeasuredHeight();
             if (endHeight <= 0) {
                 snapExpanded(view, state, true);
                 return;
@@ -84,18 +91,34 @@ public final class HeightRevealAnimator {
             endHeight = 0;
         }
 
-        ViewGroup.LayoutParams lp = view.getLayoutParams();
-        if (lp == null) {
-            snapExpanded(view, state, expanded);
-            return;
+        float slidePx = SLIDE_OFFSET_DP * view.getResources().getDisplayMetrics().density;
+        float startAlpha = wasRunning ? view.getAlpha() : (expanded ? 0f : 1f);
+        float targetAlpha = expanded ? 1f : 0f;
+        float startTransY = wasRunning ? view.getTranslationY() : (expanded ? -slidePx : 0f);
+        float targetTransY = expanded ? 0f : -slidePx * 0.5f;
+
+        int startTopMargin = 0;
+        int targetTopMargin = 0;
+        int startBottomMargin = 0;
+        int targetBottomMargin = 0;
+        if (lp instanceof ViewGroup.MarginLayoutParams mlp) {
+            startTopMargin = wasRunning ? mlp.topMargin : (expanded ? 0 : state.savedTopMargin);
+            targetTopMargin = expanded ? state.savedTopMargin : 0;
+            startBottomMargin = wasRunning
+                    ? mlp.bottomMargin
+                    : (expanded ? 0 : state.savedBottomMargin);
+            targetBottomMargin = expanded ? state.savedBottomMargin : 0;
+            mlp.topMargin = startTopMargin;
+            mlp.bottomMargin = startBottomMargin;
         }
 
-        float slidePx = SLIDE_OFFSET_DP * view.getResources().getDisplayMetrics().density;
         state.targetExpanded = expanded;
         state.currentHeight = startHeight;
 
         lp.height = startHeight;
         view.setLayoutParams(lp);
+        view.setAlpha(startAlpha);
+        view.setTranslationY(startTransY);
         int initClipW = Math.max(1, view.getWidth() > 0 ? view.getWidth() : availableWidth);
         view.setClipBounds(new Rect(0, 0, initClipW, Math.max(0, startHeight)));
 
@@ -106,26 +129,44 @@ public final class HeightRevealAnimator {
                 : AppMotionSpecs.Curves.EMPHASIZED_ACCELERATE);
         final boolean[] cancelled = {false};
 
+        final int sTop = startTopMargin;
+        final int eTop = targetTopMargin;
+        final int sBottom = startBottomMargin;
+        final int eBottom = targetBottomMargin;
+
         animator.addUpdateListener(anim -> {
             float f = (float) anim.getAnimatedValue();
             int h = AppMotionSpecs.lerpInt(startHeight, endHeight, f);
             state.currentHeight = h;
 
             ViewGroup.LayoutParams curLp = view.getLayoutParams();
-            if (curLp != null && curLp.height != h) {
-                curLp.height = h;
-                view.setLayoutParams(curLp);
+            if (curLp != null) {
+                boolean changed = false;
+                if (curLp.height != h) {
+                    curLp.height = h;
+                    changed = true;
+                }
+                if (curLp instanceof ViewGroup.MarginLayoutParams mlp) {
+                    int nextTop = AppMotionSpecs.lerpInt(sTop, eTop, f);
+                    int nextBottom = AppMotionSpecs.lerpInt(sBottom, eBottom, f);
+                    if (mlp.topMargin != nextTop || mlp.bottomMargin != nextBottom) {
+                        mlp.topMargin = nextTop;
+                        mlp.bottomMargin = nextBottom;
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    view.setLayoutParams(curLp);
+                }
             }
             int clipW = Math.max(1, view.getWidth() > 0 ? view.getWidth() : availableWidth);
             view.setClipBounds(new Rect(0, 0, clipW, Math.max(0, h)));
 
-            if (expanded) {
-                view.setAlpha(AppMotionSpecs.clamp01(f / 0.7f));
-                view.setTranslationY(AppMotionSpecs.lerp(-slidePx, 0f, f));
-            } else {
-                view.setAlpha(1f - AppMotionSpecs.clamp01(f / 0.75f));
-                view.setTranslationY(AppMotionSpecs.lerp(0f, -slidePx * 0.5f, f));
-            }
+            float alphaProgress = expanded
+                    ? AppMotionSpecs.clamp01(f / 0.7f)
+                    : AppMotionSpecs.clamp01(f / 0.75f);
+            view.setAlpha(AppMotionSpecs.lerp(startAlpha, targetAlpha, alphaProgress));
+            view.setTranslationY(AppMotionSpecs.lerp(startTransY, targetTransY, f));
         });
 
         animator.addListener(new AnimatorListenerAdapter() {
@@ -212,6 +253,35 @@ public final class HeightRevealAnimator {
         animator.start();
     }
 
+    private static void captureLayoutBaseline(@Nullable ViewGroup.LayoutParams lp,
+                                              @NonNull RevealState state) {
+        if (lp == null) {
+            return;
+        }
+        if (!state.heightCaptured) {
+            state.heightCaptured = true;
+            state.savedLayoutHeight = lp.height > 0
+                    ? lp.height
+                    : ViewGroup.LayoutParams.WRAP_CONTENT;
+        }
+        if (!state.marginsCaptured && lp instanceof ViewGroup.MarginLayoutParams mlp) {
+            state.marginsCaptured = true;
+            state.savedTopMargin = mlp.topMargin;
+            state.savedBottomMargin = mlp.bottomMargin;
+        }
+    }
+
+    private static int resolveWidthMeasureSpec(@NonNull ViewGroup.LayoutParams lp,
+                                               int availableWidth) {
+        if (lp.width == ViewGroup.LayoutParams.WRAP_CONTENT) {
+            return View.MeasureSpec.makeMeasureSpec(availableWidth, View.MeasureSpec.AT_MOST);
+        }
+        if (lp.width > 0) {
+            return View.MeasureSpec.makeMeasureSpec(lp.width, View.MeasureSpec.EXACTLY);
+        }
+        return View.MeasureSpec.makeMeasureSpec(availableWidth, View.MeasureSpec.EXACTLY);
+    }
+
     private static void snapExpanded(@NonNull View view,
                                      @NonNull RevealState state,
                                      boolean expanded) {
@@ -221,9 +291,25 @@ public final class HeightRevealAnimator {
         view.setAlpha(1f);
         view.setTranslationY(0f);
         ViewGroup.LayoutParams lp = view.getLayoutParams();
-        if (lp != null && lp.height != ViewGroup.LayoutParams.WRAP_CONTENT) {
-            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
-            view.setLayoutParams(lp);
+        if (lp != null) {
+            boolean changed = false;
+            int restoreHeight = state.heightCaptured
+                    ? state.savedLayoutHeight
+                    : ViewGroup.LayoutParams.WRAP_CONTENT;
+            if (lp.height != restoreHeight) {
+                lp.height = restoreHeight;
+                changed = true;
+            }
+            if (state.marginsCaptured && lp instanceof ViewGroup.MarginLayoutParams mlp
+                    && (mlp.topMargin != state.savedTopMargin
+                    || mlp.bottomMargin != state.savedBottomMargin)) {
+                mlp.topMargin = state.savedTopMargin;
+                mlp.bottomMargin = state.savedBottomMargin;
+                changed = true;
+            }
+            if (changed) {
+                view.setLayoutParams(lp);
+            }
         }
         view.setVisibility(expanded ? View.VISIBLE : View.GONE);
     }
@@ -255,14 +341,7 @@ public final class HeightRevealAnimator {
                     created.animator.cancel();
                     created.animator = null;
                 }
-                created.currentHeight = -1;
-                v.setClipBounds(null);
-                v.setAlpha(1f);
-                v.setTranslationY(0f);
-                ViewGroup.LayoutParams lp = v.getLayoutParams();
-                if (lp != null && lp.height >= 0 && created.targetExpanded) {
-                    lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
-                }
+                snapExpanded(v, created, created.targetExpanded);
             }
         });
         return created;
@@ -273,5 +352,10 @@ public final class HeightRevealAnimator {
         ValueAnimator animator;
         int currentHeight = -1;
         boolean targetExpanded;
+        boolean heightCaptured;
+        int savedLayoutHeight = ViewGroup.LayoutParams.WRAP_CONTENT;
+        boolean marginsCaptured;
+        int savedTopMargin;
+        int savedBottomMargin;
     }
 }

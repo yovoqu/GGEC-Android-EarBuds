@@ -4,4 +4,6 @@
     <item name="tag_height_reveal_animator" type="id" />
     <item name="tag_press_feedback" type="id" />
     <item name="tag_visibility_animator" type="id" />
+    <item name="tag_text_color_animator" type="id" />
+    <item name="tag_alpha_animator" type="id" />
 </resources>

@@ -43,11 +43,15 @@ public final class ScrollEdgeController {
                               float maxElevationDp) {
         float thresholdPx = thresholdPx(header);
         float maxElevationPx = elevationPx(header, maxElevationDp);
-        applyFraction(0f, header, hairline, maxElevationPx);
+        applyFraction(AppMotionSpecs.scrollEdgeFraction(scroll.getScrollY(), thresholdPx),
+                header, hairline, maxElevationPx);
         scroll.setOnScrollChangeListener(
                 (NestedScrollView.OnScrollChangeListener) (v, scrollX, scrollY, oldScrollX, oldScrollY) ->
                         applyFraction(AppMotionSpecs.scrollEdgeFraction(scrollY, thresholdPx),
                                 header, hairline, maxElevationPx));
+        scroll.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) ->
+                applyFraction(AppMotionSpecs.scrollEdgeFraction(v.getScrollY(), thresholdPx),
+                        header, hairline, maxElevationPx));
     }
 
     public static void attach(@NonNull ScrollView scroll,
@@ -56,9 +60,13 @@ public final class ScrollEdgeController {
                               float maxElevationDp) {
         float thresholdPx = thresholdPx(header);
         float maxElevationPx = elevationPx(header, maxElevationDp);
-        applyFraction(0f, header, hairline, maxElevationPx);
+        applyFraction(AppMotionSpecs.scrollEdgeFraction(scroll.getScrollY(), thresholdPx),
+                header, hairline, maxElevationPx);
         scroll.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) ->
                 applyFraction(AppMotionSpecs.scrollEdgeFraction(scrollY, thresholdPx),
+                        header, hairline, maxElevationPx));
+        scroll.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) ->
+                applyFraction(AppMotionSpecs.scrollEdgeFraction(v.getScrollY(), thresholdPx),
                         header, hairline, maxElevationPx));
     }
 
@@ -68,7 +76,8 @@ public final class ScrollEdgeController {
                               float maxElevationDp) {
         float thresholdPx = thresholdPx(header);
         float maxElevationPx = elevationPx(header, maxElevationDp);
-        applyFraction(0f, header, hairline, maxElevationPx);
+        applyFraction(AppMotionSpecs.scrollEdgeFraction(recycler.computeVerticalScrollOffset(), thresholdPx),
+                header, hairline, maxElevationPx);
         recycler.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrolled(@NonNull RecyclerView rv, int dx, int dy) {
@@ -77,12 +86,16 @@ public final class ScrollEdgeController {
                         header, hairline, maxElevationPx);
             }
         });
+        recycler.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) ->
+                applyFraction(AppMotionSpecs.scrollEdgeFraction(recycler.computeVerticalScrollOffset(), thresholdPx),
+                        header, hairline, maxElevationPx));
     }
 
     public static void attach(@NonNull RecyclerView recycler,
                               @NonNull EdgeFractionListener listener) {
         float thresholdPx = thresholdPx(recycler);
-        listener.onScrollEdgeFraction(0f);
+        listener.onScrollEdgeFraction(
+                AppMotionSpecs.scrollEdgeFraction(recycler.computeVerticalScrollOffset(), thresholdPx));
         recycler.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrolled(@NonNull RecyclerView rv, int dx, int dy) {
@@ -90,15 +103,22 @@ public final class ScrollEdgeController {
                 listener.onScrollEdgeFraction(AppMotionSpecs.scrollEdgeFraction(offset, thresholdPx));
             }
         });
+        recycler.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) ->
+                listener.onScrollEdgeFraction(
+                        AppMotionSpecs.scrollEdgeFraction(recycler.computeVerticalScrollOffset(), thresholdPx)));
     }
 
     public static void attach(@NonNull NestedScrollView scroll,
                               @NonNull EdgeFractionListener listener) {
         float thresholdPx = thresholdPx(scroll);
-        listener.onScrollEdgeFraction(0f);
+        listener.onScrollEdgeFraction(
+                AppMotionSpecs.scrollEdgeFraction(scroll.getScrollY(), thresholdPx));
         scroll.setOnScrollChangeListener(
                 (NestedScrollView.OnScrollChangeListener) (v, scrollX, scrollY, oldScrollX, oldScrollY) ->
                         listener.onScrollEdgeFraction(AppMotionSpecs.scrollEdgeFraction(scrollY, thresholdPx)));
+        scroll.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) ->
+                listener.onScrollEdgeFraction(
+                        AppMotionSpecs.scrollEdgeFraction(v.getScrollY(), thresholdPx)));
     }
 
     private static void applyFraction(float fraction,
