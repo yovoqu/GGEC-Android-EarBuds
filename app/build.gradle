@@ -2,6 +2,13 @@ plugins {
     id 'com.android.application'
 }
 
+def openaiLocalProperties = new Properties()
+def openaiLocalFile = rootProject.file("local.properties")
+if (openaiLocalFile.exists()) {
+    openaiLocalFile.withInputStream { openaiLocalProperties.load(it) }
+}
+def openaiApiKey = openaiLocalProperties.getProperty("OPENAI_API_KEY", project.findProperty("OPENAI_API_KEY") ?: "")
+
 // APK 文件名前缀：应用名（去掉空格与非法字符），与 res/values/strings.xml 的 app_name 一致。
 def appDisplayName = 'GGEC_IOT'
 
@@ -24,6 +31,8 @@ android {
         versionName = '1.0.2'
 
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
+
+        buildConfigField "String", "OPENAI_API_KEY", "\"${openaiApiKey}\""
     }
 
     signingConfigs {
@@ -51,6 +60,7 @@ android {
 
     buildFeatures {
         viewBinding = true
+        buildConfig = true
     }
 
     packaging {

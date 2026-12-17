@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.lifecycle.viewmodel.CreationExtras;
 
+import com.ggec.iot.BuildConfig;
 import com.ggec.iot.provider.lib_ai.platform.LibAiProvider;
 import com.ggec.iot.data.ai.conversation.AiConversationRepositoryImpl;
 import com.ggec.iot.provider.lib_ai.chat.LibAiChatGateway;
@@ -81,9 +82,8 @@ import java.util.concurrent.ScheduledExecutorService;
  */
 public final class AiGraph {
 
-    /** 首次运行自动种入的内置 ChatGPT API Key，用户可在 AI 设置页中修改或清除。 */
-    private static final String BUILTIN_CHATGPT_VOICE_API_KEY =
-            "REPLACE_WITH_YOUR_OPENAI_API_KEY";
+    /** 首次运行自动种入的内置 ChatGPT API Key（来自 local.properties 的 OPENAI_API_KEY，经 BuildConfig 注入），用户可在 AI 设置页中修改或清除。 */
+    private static final String BUILTIN_CHATGPT_VOICE_API_KEY = BuildConfig.OPENAI_API_KEY;
 
     private final AiSettingsRepository settings;
     private final AiCredentialStore credentials;
