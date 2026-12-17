@@ -296,6 +296,13 @@
     <string name="gesture_reset_action">恢复默认设置</string>
     <string name="gesture_reset_confirm_title">恢复默认手势</string>
     <string name="gesture_reset_confirm_message">确定将所有手势控制恢复为出厂默认配置吗？</string>
+    <string name="about_section_device_info">设备信息</string>
+    <string name="about_section_bluetooth">蓝牙连接信息</string>
+    <string name="about_section_maintenance">设备维护</string>
+    <string name="about_row_device_name">设备名称</string>
+    <string name="about_subtitle_reboot">重新启动设备以恢复连接或音频异常</string>
+    <string name="about_subtitle_clear_pairing">清除设备内已保存的全部蓝牙配对记录</string>
+    <string name="about_action_forget_device">移除设备</string>
     <string name="device_action_unsupported">该操作需要在对应设置项内完成</string>
     <string name="device_error_not_ready">耳机尚未就绪，请稍后再试。</string>
     <string name="device_error_timeout">操作超时，请重试。</string>

@@ -142,9 +142,9 @@ public final class AlignedSettingsView implements SettingsSectionView {
 
     private void renderFunction(@NonNull DeviceSettingsUiState state) {
         List<String> functionIds = List.of(
+                DeviceCapabilityIds.DUAL_CONNECTION,
                 DeviceCapabilityIds.GAME_MODE,
-                DeviceCapabilityIds.BEGINNER_MODE,
-                DeviceCapabilityIds.INTERPRET);
+                DeviceCapabilityIds.BEGINNER_MODE);
         addToggleSection(state, R.string.device_settings_section_functions, functionIds);
         addLeftovers(state, functionIds);
     }

@@ -18,6 +18,7 @@ import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
 import com.ggec.iot.ui.design.AppAmbientEmptyView;
 import com.ggec.iot.ui.design.AppHeaderButton;
 import com.ggec.iot.ui.device.DeviceTheme;
+import com.ggec.iot.ui.device.settings.section.AboutSettingsView;
 import com.ggec.iot.ui.device.settings.section.AlignedSettingsView;
 import com.ggec.iot.ui.device.settings.section.ControlSettingsView;
 import com.ggec.iot.ui.device.settings.section.SettingsInteractionListener;
@@ -95,6 +96,9 @@ public final class DeviceSettingsScreen {
                                                  @NonNull Listener listener) {
         if (group == DeviceCapabilityGroup.CONTROL) {
             return new ControlSettingsView(activity, theme, listener);
+        }
+        if (group == DeviceCapabilityGroup.ABOUT) {
+            return new AboutSettingsView(activity, theme, listener);
         }
         if (group == DeviceCapabilityGroup.MUSIC
                 || group == DeviceCapabilityGroup.WEAR

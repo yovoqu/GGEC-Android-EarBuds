@@ -19,12 +19,10 @@ import com.ggec.iot.R;
 import com.ggec.iot.domain.device.model.PairedDeviceView;
 import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.design.AppTokens;
-import com.ggec.iot.ui.device.DeviceCapabilityIds;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.component.DeviceInsets;
 import com.ggec.iot.ui.device.component.DeviceLayouts;
 import com.ggec.iot.ui.device.settings.PairedDeviceLabels;
-import com.yohu.youi.api.controls.YoSwitch;
 import com.yohu.youi.api.feedback.YoDialog;
 import com.yohu.youi.api.navigation.YoMenu;
 
@@ -207,24 +205,6 @@ public final class DeviceHomeDualConnectionView {
                     connectedCount > 0 ? theme.brand : theme.text3, DeviceTheme.Weight.MEDIUM);
             summary.setText(activity.getString(R.string.device_dual_connected_count, connectedCount));
             headerRow.addView(summary, wrapWrap());
-        }
-        if (panel.loaded()) {
-            YoSwitch dualSwitch = YoSwitch.create(activity)
-                    .setChecked(panel.dualEnabled())
-                    .setEnabled(panel.interactive())
-                    .setOnCheckedChangeListener(next -> {
-                        if (next != panel.dualEnabled()) {
-                            listener.onQuickToggle(DeviceCapabilityIds.DUAL_CONNECTION, next);
-                        }
-                    })
-                    .build();
-            components.own(dualSwitch::destroy);
-            View switchView = dualSwitch.getView();
-            switchView.setScaleX(0.84f);
-            switchView.setScaleY(0.84f);
-            LinearLayout.LayoutParams switchLp = wrapWrap();
-            switchLp.setMarginStart(theme.dp(AppTokens.SPACE_8));
-            headerRow.addView(switchView, switchLp);
         }
         return headerRow;
     }
