@@ -1,14 +1,13 @@
 package com.ggec.iot.ui.device.scan;
 
 import android.view.animation.Interpolator;
-import android.view.animation.PathInterpolator;
+
+import com.ggec.iot.ui.design.motion.AppMotionSpecs;
 
 /**
  * 扫描卡片动效的唯一参数。
  *
- * <p>时长与曲线取自 Material 3 motion：进入用 emphasized decelerate，
- * 位移用 standard，离开用 emphasized accelerate。RecyclerView 只负责执行，
- * 不在动画器里再写一套数字。</p>
+ * <p>时长与曲线统一引用 {@link AppMotionSpecs.Curves}（Material 3 / 鸿蒙光感曲线真源）。</p>
  */
 public final class ScanListMotion {
 
@@ -24,14 +23,11 @@ public final class ScanListMotion {
     /** 出现时自下方移入的距离（dp）。 */
     public static final float APPEAR_OFFSET_DP = 12f;
 
-    /** cubic-bezier(0.05, 0.7, 0.1, 1) */
-    public static final Interpolator APPEAR = new PathInterpolator(0.05f, 0.7f, 0.1f, 1f);
+    public static final Interpolator APPEAR = AppMotionSpecs.Curves.EMPHASIZED_DECELERATE;
 
-    /** cubic-bezier(0.2, 0, 0, 1) */
-    public static final Interpolator MOVE = new PathInterpolator(0.2f, 0f, 0f, 1f);
+    public static final Interpolator MOVE = AppMotionSpecs.Curves.STANDARD;
 
-    /** cubic-bezier(0.3, 0, 0.8, 0.15) */
-    public static final Interpolator EXIT = new PathInterpolator(0.3f, 0f, 0.8f, 0.15f);
+    public static final Interpolator EXIT = AppMotionSpecs.Curves.EMPHASIZED_ACCELERATE;
 
     private ScanListMotion() {
     }

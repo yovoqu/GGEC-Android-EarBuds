@@ -18,6 +18,11 @@ import com.ggec.iot.domain.device.model.RecordMode;
 import com.ggec.iot.domain.device.model.SavedRecordItem;
 import com.ggec.iot.ui.design.AppHeaderButton;
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
+import com.ggec.iot.ui.design.motion.ScrollEdgeController;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.yohu.youi.api.controls.YoSegmentButton;
 import com.yohu.youi.api.platform.YoSystemBar;
@@ -59,6 +64,7 @@ public final class RecordScreen {
     private YoSegmentButton segmentButton;
     private final StreamRecordPanel streamPanel;
     private final LocalRecordPanel localPanel;
+    private RecordMode lastMode;
 
     public RecordScreen(@NonNull AppCompatActivity activity, @NonNull Listener listener) {
         this.activity = activity;
@@ -70,6 +76,10 @@ public final class RecordScreen {
         root.setBackgroundColor(theme.page);
 
         // 1. 顶部导航栏
+        LinearLayout headerBlock = new LinearLayout(activity);
+        headerBlock.setOrientation(LinearLayout.VERTICAL);
+        headerBlock.setBackgroundColor(theme.page);
+
         LinearLayout header = new LinearLayout(activity);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -98,6 +108,8 @@ public final class RecordScreen {
         statusBadge.setBackground(theme.rounded(theme.fill, theme.dp(DeviceTheme.RADIUS_FIELD)));
 
         connectionDot = new View(activity);
+        SurfaceEdgeAnimator.apply(connectionDot,
+                SurfaceEdgeSpec.oval(theme.hint, 0, 0f, 0f), false);
         LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(
                 theme.dp(DeviceTheme.STATUS_DOT), theme.dp(DeviceTheme.STATUS_DOT));
         dotParams.setMarginEnd(theme.dp(DeviceTheme.SPACE_XS));
@@ -107,7 +119,10 @@ public final class RecordScreen {
         statusBadge.addView(connectionStatusText, wrapContent());
         header.addView(statusBadge, wrapContent());
 
-        root.addView(header, matchWrap());
+        headerBlock.addView(header, matchWrap());
+        View headerHairline = ScrollEdgeController.createHairline(theme.base);
+        headerBlock.addView(headerHairline);
+        root.addView(headerBlock, matchWrap());
 
         // 2. 分段控制器容器
         segmentContainer = new LinearLayout(activity);
@@ -125,6 +140,7 @@ public final class RecordScreen {
         scroll = new NestedScrollView(activity);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
+        ScrollEdgeController.attach(scroll, headerBlock, headerHairline, 2f);
 
         column = new LinearLayout(activity);
         column.setOrientation(LinearLayout.VERTICAL);
@@ -229,16 +245,19 @@ public final class RecordScreen {
     }
 
     public void render(@NonNull RecordUiState state) {
+        boolean animate = root.isAttachedToWindow() && root.isLaidOut();
+
         // 1. 连接状态：只渲染状态里的事实
-        connectionDot.setBackground(theme.rounded(
-                state.connected() ? DeviceTheme.CONNECTED_GREEN : theme.hint,
-                theme.dp(DeviceTheme.STATUS_DOT / 2f)));
+        SurfaceEdgeAnimator.apply(connectionDot,
+                SurfaceEdgeSpec.oval(state.connected() ? DeviceTheme.CONNECTED_GREEN : theme.hint,
+                        0, 0f, 0f),
+                animate);
         connectionStatusText.setText(state.connected()
                 ? R.string.earbuds_record_status_connected
                 : R.string.earbuds_record_status_disconnected);
 
         // 2. 分段控制器：可用模式不足两个时没有切换意义
-        segmentContainer.setVisibility(state.singleMode() ? View.GONE : View.VISIBLE);
+        HeightRevealAnimator.setExpanded(segmentContainer, !state.singleMode(), animate);
         RecordMode mode = state.mode();
         if (!state.singleMode() && segmentButton != null) {
             int targetIndex = mode == RecordMode.STREAM ? 0 : 1;
@@ -248,6 +267,10 @@ public final class RecordScreen {
         }
 
         // 3. 面板可见性与渲染：当前模式的面板独占内容区
+        if (lastMode != null && lastMode != mode && animate) {
+            LayoutBoundsChoreographer.beginStateSwitch(column);
+        }
+        lastMode = mode;
         streamPanel.view().setVisibility(mode == RecordMode.STREAM ? View.VISIBLE : View.GONE);
         localPanel.view().setVisibility(mode == RecordMode.LOCAL ? View.VISIBLE : View.GONE);
         if (mode == RecordMode.STREAM) {
@@ -259,6 +282,7 @@ public final class RecordScreen {
 
     public void destroy() {
         streamPanel.destroy();
+        localPanel.destroy();
         components.close();
     }
 

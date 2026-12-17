@@ -20,6 +20,9 @@ import com.ggec.iot.R;
 import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.design.AppAmbientEmptyView;
 import com.ggec.iot.ui.design.AppHeaderButton;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
+import com.ggec.iot.ui.design.motion.ScrollEdgeController;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.yohu.youi.api.controls.YoButton;
 import com.yohu.youi.api.platform.YoSystemBar;
@@ -72,7 +75,14 @@ public final class ScanScreen {
         root.setBackgroundColor(theme.page);
 
         filter = new ScanFilterController(activity, components, listener::onSelectFilter);
-        root.addView(buildHeader(), matchWrap());
+        LinearLayout header = buildHeader();
+        View headerHairline = ScrollEdgeController.createHairline(theme.base);
+        LinearLayout headerBlock = new LinearLayout(activity);
+        headerBlock.setOrientation(LinearLayout.VERTICAL);
+        headerBlock.setBackgroundColor(theme.page);
+        headerBlock.addView(header, matchWrap());
+        headerBlock.addView(headerHairline);
+        root.addView(headerBlock, matchWrap());
 
         status = theme.text(DeviceTheme.TEXT_SUBHEAD, theme.text3);
         status.setPadding(theme.dp(DeviceTheme.PAGE_INSET), theme.dp(DeviceTheme.SPACE_S),
@@ -93,6 +103,8 @@ public final class ScanScreen {
         recyclerView.setVisibility(View.GONE);
         contentContainer.addView(recyclerView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        ScrollEdgeController.attach(recyclerView, headerBlock, headerHairline, 2f);
 
         emptyState = new AppAmbientEmptyView(activity, theme.base);
         emptyState.setPadding(theme.dp(DeviceTheme.PAGE_INSET), 0,
@@ -150,40 +162,27 @@ public final class ScanScreen {
             action.setText(activity.getString(actionRes));
         }
 
+        boolean animate = root.isAttachedToWindow() && root.isLaidOut();
         List<ScanItem> results = state.results();
         if (results.isEmpty()) {
-            if (status.getVisibility() != View.GONE) {
-                status.setVisibility(View.GONE);
-            }
-            if (recyclerView.getVisibility() != View.GONE) {
-                recyclerView.setVisibility(View.GONE);
-            }
+            HeightRevealAnimator.setExpanded(status, false, animate);
             if (!adapter.getCurrentList().isEmpty()) {
                 adapter.submitList(List.of());
             }
-            if (emptyState.getVisibility() != View.VISIBLE) {
-                emptyState.setVisibility(View.VISIBLE);
-            }
+            AppMotion.crossfadeSwitch(emptyState, recyclerView, animate);
             renderEmptyState(state.emptyTitleRes());
             return;
         }
 
-        if (status.getVisibility() != View.VISIBLE) {
-            status.setVisibility(View.VISIBLE);
-        }
         String nextStatus = state.statusCount() > 0
                 ? activity.getString(state.statusTextRes(), state.statusCount())
                 : activity.getString(state.statusTextRes());
         if (!nextStatus.contentEquals(status.getText())) {
             status.setText(nextStatus);
         }
+        HeightRevealAnimator.setExpanded(status, true, animate);
 
-        if (emptyState.getVisibility() != View.GONE) {
-            emptyState.setVisibility(View.GONE);
-        }
-        if (recyclerView.getVisibility() != View.VISIBLE) {
-            recyclerView.setVisibility(View.VISIBLE);
-        }
+        AppMotion.crossfadeSwitch(recyclerView, emptyState, animate);
         adapter.submitList(results);
     }
 
@@ -195,7 +194,7 @@ public final class ScanScreen {
         emptyState.playEntranceOnce();
     }
 
-    private View buildHeader() {
+    private LinearLayout buildHeader() {
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);

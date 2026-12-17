@@ -1,14 +1,19 @@
 package com.ggec.iot.ui.device.find;
 
+import android.animation.ObjectAnimator;
+import android.animation.PropertyValuesHolder;
+import android.animation.ValueAnimator;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.AccelerateDecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -16,6 +21,9 @@ import androidx.core.widget.NestedScrollView;
 
 import com.ggec.iot.R;
 import com.ggec.iot.ui.design.AppHeaderButton;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.ScrollEdgeController;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.component.DeviceCardView;
 import com.yohu.youi.api.platform.YoSystemBar;
@@ -45,6 +53,9 @@ public final class FindDeviceScreen {
     private final LinearLayout leftCard;
     private final LinearLayout rightCard;
     private final LinearLayout stopCard;
+    private View heroGlow;
+    @Nullable
+    private ObjectAnimator glowPulse;
 
     public FindDeviceScreen(@NonNull AppCompatActivity activity, @NonNull Listener listener) {
         this.activity = activity;
@@ -55,11 +66,18 @@ public final class FindDeviceScreen {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(theme.page);
 
-        root.addView(buildHeader(), matchWrap());
+        LinearLayout headerBlock = new LinearLayout(activity);
+        headerBlock.setOrientation(LinearLayout.VERTICAL);
+        headerBlock.setBackgroundColor(theme.page);
+        headerBlock.addView(buildHeader(), matchWrap());
+        View headerHairline = ScrollEdgeController.createHairline(theme.base);
+        headerBlock.addView(headerHairline);
+        root.addView(headerBlock, matchWrap());
 
         NestedScrollView scroll = new NestedScrollView(activity);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
+        ScrollEdgeController.attach(scroll, headerBlock, headerHairline, 2f);
         LinearLayout content = new LinearLayout(activity);
         content.setOrientation(LinearLayout.VERTICAL);
         int side = theme.dp(DeviceTheme.PAGE_INSET);
@@ -117,6 +135,16 @@ public final class FindDeviceScreen {
             return insets;
         });
         ViewCompat.requestApplyInsets(root);
+        root.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(@NonNull View v) {
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(@NonNull View v) {
+                updateGlowPulse(false);
+            }
+        });
     }
 
     @NonNull
@@ -131,12 +159,41 @@ public final class FindDeviceScreen {
         setEnabled(leftCard, state.interactive());
         setEnabled(rightCard, state.interactive());
         setEnabled(stopCard, state.interactive());
+        updateGlowPulse(state.interactive());
     }
 
     private void setEnabled(@NonNull LinearLayout card, boolean enabled) {
         card.setEnabled(enabled);
-        card.setAlpha(enabled ? 1f : 0.4f);
+        AppMotion.animateAlpha(card, enabled ? 1f : 0.4f, AppTokens.DURATION_FAST);
         card.setClickable(enabled);
+    }
+
+    private void updateGlowPulse(boolean active) {
+        if (!active) {
+            if (glowPulse != null) {
+                glowPulse.cancel();
+                glowPulse = null;
+            }
+            if (heroGlow != null) {
+                heroGlow.setScaleX(1f);
+                heroGlow.setScaleY(1f);
+                heroGlow.setAlpha(0.75f);
+            }
+            return;
+        }
+        if (heroGlow == null || (glowPulse != null && glowPulse.isRunning())) {
+            return;
+        }
+        glowPulse = ObjectAnimator.ofPropertyValuesHolder(
+                heroGlow,
+                PropertyValuesHolder.ofFloat(View.SCALE_X, 0.94f, 1.06f),
+                PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.94f, 1.06f),
+                PropertyValuesHolder.ofFloat(View.ALPHA, 0.65f, 1.0f));
+        glowPulse.setDuration(2400L);
+        glowPulse.setRepeatCount(ValueAnimator.INFINITE);
+        glowPulse.setRepeatMode(ValueAnimator.REVERSE);
+        glowPulse.setInterpolator(new AccelerateDecelerateInterpolator());
+        glowPulse.start();
     }
 
     private View buildHeader() {
@@ -170,6 +227,7 @@ public final class FindDeviceScreen {
 
         View glow = new View(activity);
         glow.setBackground(theme.radialGlow(theme.brandSoft, 200f));
+        heroGlow = glow;
         FrameLayout.LayoutParams glowParams = new FrameLayout.LayoutParams(
                 theme.dp(200f), theme.dp(200f), Gravity.CENTER);
         hero.addView(glow, glowParams);

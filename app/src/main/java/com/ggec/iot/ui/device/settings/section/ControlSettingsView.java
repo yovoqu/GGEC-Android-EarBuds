@@ -18,6 +18,11 @@ import androidx.core.graphics.ColorUtils;
 import com.ggec.iot.R;
 import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.AppMotionSpecs;
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.component.DeviceInsets;
 import com.ggec.iot.ui.device.component.DeviceLayouts;
@@ -29,19 +34,22 @@ import com.yohu.youi.api.containers.list.ListSuffixSpec;
 import com.yohu.youi.api.containers.list.ListTextSpec;
 import com.yohu.youi.api.controls.YoSelect;
 import com.yohu.youi.api.feedback.YoDialog;
+import com.yohu.youi.api.theme.YoFonts;
 
+import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 鸿蒙智慧生活风格「手势控制」专属视图（{@code DeviceCapabilityGroup.CONTROL}）。
  *
- * <p>四段式大厂交互架构：</p>
- * <ol>
- *   <li>顶部横向可滑动胶囊 Tab（敲击两下 / 敲击三下 / 长按 / 短按 / 双按，按能力动态生成）；</li>
- *   <li>中部无边框 3D 佩戴触控区示意图 + 随手势切换的引导说明；</li>
- *   <li>下方仅聚焦当前选中 Tab 的左/右耳动作配置卡片（行尾下拉小三角弹出精简动作菜单）；</li>
- *   <li>底部轻量恢复默认引导卡（二次确认后触发 {@link DeviceAction.ResetControl}）。</li>
- * </ol>
+ * <p>四段式大厂交互架构，采用持久化分段容器：
+ * <ul>
+ *   <li>顶部横向胶囊 Tab 栏保持滚动位置，切换时原地执行圆角胶囊填充/描边/阴影平滑变形；</li>
+ *   <li>中部 3D 示意图持久挂载，切换手势时轻量脉冲呼应并平滑过渡说明文案；</li>
+ *   <li>下方左/右耳动作配置区与恢复默认卡在高度变化时触发 {@link LayoutBoundsChoreographer} 协调兄弟重排。</li>
+ * </ul></p>
  */
 public final class ControlSettingsView implements SettingsSectionView {
 
@@ -54,12 +62,25 @@ public final class ControlSettingsView implements SettingsSectionView {
     private final SettingsInteractionListener listener;
 
     private final LinearLayout content;
-    private YoComponents components = new YoComponents();
+    private final HorizontalScrollView tabBarScroll;
+    private final LinearLayout tabRow;
+    private final Map<ControlGestureModel.TabKind, TextView> tabPills =
+            new EnumMap<>(ControlGestureModel.TabKind.class);
+    private final ImageView heroPreview;
+    private final TextView heroHint;
+    private final LinearLayout slotSection;
+    private final TextView slotHeader;
+    private final LinearLayout slotListHost;
+    private final LinearLayout resetCardHost;
 
+    private YoComponents slotComponents = new YoComponents();
     @Nullable
     private DeviceSettingsUiState latestState;
     @Nullable
     private ControlGestureModel.TabKind activeTab;
+    private List<ControlGestureModel.TabKind> renderedTabKinds = List.of();
+    @Nullable
+    private Boolean renderedResetInteractive;
 
     public ControlSettingsView(@NonNull AppCompatActivity activity,
                                @NonNull DeviceTheme theme,
@@ -67,8 +88,71 @@ public final class ControlSettingsView implements SettingsSectionView {
         this.activity = activity;
         this.theme = theme;
         this.listener = listener;
+
         this.content = new LinearLayout(activity);
         this.content.setOrientation(LinearLayout.VERTICAL);
+        this.content.setClipChildren(false);
+        this.content.setClipToPadding(false);
+
+        int side = DeviceInsets.page(theme);
+
+        // 1. 顶部横向可滑动胶囊 Tab 栏
+        tabBarScroll = new HorizontalScrollView(activity);
+        tabBarScroll.setHorizontalScrollBarEnabled(false);
+        tabBarScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        tabBarScroll.setClipToPadding(false);
+        tabBarScroll.setClipChildren(false);
+        tabBarScroll.setPadding(side, theme.dp(AppTokens.SPACE_6), side, theme.dp(AppTokens.SPACE_10));
+
+        tabRow = new LinearLayout(activity);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        tabRow.setClipToPadding(false);
+        tabRow.setClipChildren(false);
+        tabBarScroll.addView(tabRow, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        content.addView(tabBarScroll, DeviceLayouts.matchWrap());
+
+        // 2. 中部无边框 3D 佩戴触控区示意图 + 引导说明
+        LinearLayout heroBox = new LinearLayout(activity);
+        heroBox.setOrientation(LinearLayout.VERTICAL);
+        heroBox.setGravity(Gravity.CENTER_HORIZONTAL);
+        heroBox.setPadding(side, theme.dp(AppTokens.SPACE_12), side, theme.dp(AppTokens.SPACE_16));
+
+        int heroPx = theme.dp(HERO_SIZE_DP);
+        heroPreview = new ImageView(activity);
+        heroPreview.setImageResource(R.drawable.img_gesture_ear_clip_preview);
+        heroPreview.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        heroPreview.setClipToOutline(true);
+        GradientDrawable mask = new GradientDrawable();
+        mask.setShape(GradientDrawable.OVAL);
+        mask.setColor(Color.TRANSPARENT);
+        heroPreview.setBackground(mask);
+        heroBox.addView(heroPreview, new LinearLayout.LayoutParams(heroPx, heroPx));
+
+        heroHint = theme.text(AppTokens.TEXT_CAPTION_LARGE, theme.text3);
+        heroHint.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams hintLp = DeviceLayouts.matchWrap();
+        hintLp.topMargin = theme.dp(AppTokens.SPACE_14);
+        heroBox.addView(heroHint, hintLp);
+        content.addView(heroBox, DeviceLayouts.matchWrap());
+
+        // 3. 下方仅聚焦当前选中手势的左/右耳配置卡片
+        slotSection = new LinearLayout(activity);
+        slotSection.setOrientation(LinearLayout.VERTICAL);
+        slotHeader = theme.text(AppTokens.TEXT_SUBHEAD, theme.text3, DeviceTheme.Weight.MEDIUM);
+        slotHeader.setPadding(side, theme.dp(AppTokens.SPACE_8), side, theme.dp(AppTokens.SPACE_8));
+        slotSection.addView(slotHeader, DeviceLayouts.matchWrap());
+
+        slotListHost = new LinearLayout(activity);
+        slotListHost.setOrientation(LinearLayout.VERTICAL);
+        slotSection.addView(slotListHost, DeviceLayouts.matchWrap());
+        content.addView(slotSection, DeviceLayouts.matchWrap());
+
+        // 4. 底部轻量恢复默认引导卡宿主
+        resetCardHost = new LinearLayout(activity);
+        resetCardHost.setOrientation(LinearLayout.VERTICAL);
+        resetCardHost.setVisibility(View.GONE);
+        content.addView(resetCardHost, resetCardParams());
     }
 
     @NonNull
@@ -83,46 +167,45 @@ public final class ControlSettingsView implements SettingsSectionView {
             return;
         }
         latestState = state;
-        rebuild();
+        applyState(false);
     }
 
     @Override
     public void destroy() {
-        components.close();
-        components = new YoComponents();
-        content.removeAllViews();
+        slotComponents.close();
+        slotComponents = new YoComponents();
+        slotListHost.removeAllViews();
+        tabRow.removeAllViews();
+        tabPills.clear();
+        renderedTabKinds = List.of();
+        renderedResetInteractive = null;
         latestState = null;
     }
 
-    private void rebuild() {
+    private void applyState(boolean fromTabSwitch) {
         DeviceSettingsUiState state = latestState;
         if (state == null) {
             return;
         }
-        content.removeAllViews();
-        components.close();
-        components = new YoComponents();
-
         List<ControlGestureModel.GestureTab> tabs = ControlGestureModel.buildTabs(state);
         if (tabs.isEmpty()) {
+            content.setVisibility(View.GONE);
             return;
         }
+        content.setVisibility(View.VISIBLE);
+
         ControlGestureModel.GestureTab selected = resolveActiveTab(tabs);
         activeTab = selected.kind();
 
-        // 1. 顶部横向可滑动胶囊 Tab 栏
-        content.addView(buildTabBar(tabs, selected.kind()), DeviceLayouts.matchWrap());
-
-        // 2. 中部无边框 3D 佩戴触控区示意图 + 引导说明
-        content.addView(buildHeroPreview(selected), DeviceLayouts.matchWrap());
-
-        // 3. 下方仅聚焦当前选中手势的左/右耳配置卡片
-        content.addView(buildSlotSection(selected, state.interactive()), DeviceLayouts.matchWrap());
-
-        // 4. 底部轻量恢复默认引导卡
-        if (ControlGestureModel.hasResetAction(state)) {
-            content.addView(buildResetCard(state.interactive()), resetCardParams());
+        boolean animate = content.isAttachedToWindow() && content.isLaidOut();
+        if (animate && (fromTabSwitch || !renderedTabKinds.isEmpty())) {
+            LayoutBoundsChoreographer.beginHeightTransition(content, heroPreview);
         }
+
+        renderTabBar(tabs, selected.kind(), animate);
+        renderHeroPreview(selected, fromTabSwitch && animate);
+        renderSlotSection(selected, state.interactive());
+        renderResetSection(ControlGestureModel.hasResetAction(state), state.interactive());
     }
 
     @NonNull
@@ -138,104 +221,122 @@ public final class ControlSettingsView implements SettingsSectionView {
         return tabs.get(0);
     }
 
-    private View buildTabBar(@NonNull List<ControlGestureModel.GestureTab> tabs,
-                             @NonNull ControlGestureModel.TabKind current) {
-        HorizontalScrollView scroll = new HorizontalScrollView(activity);
-        scroll.setHorizontalScrollBarEnabled(false);
-        scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
-        scroll.setClipToPadding(false);
-        scroll.setClipChildren(false);
-        int side = DeviceInsets.page(theme);
-        scroll.setPadding(side, theme.dp(AppTokens.SPACE_6), side, theme.dp(AppTokens.SPACE_10));
-
-        LinearLayout row = new LinearLayout(activity);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setClipToPadding(false);
-        row.setClipChildren(false);
-
-        int pillHeight = theme.dp(TAB_HEIGHT_DP);
-        int gap = theme.dp(AppTokens.SPACE_10);
-        for (int index = 0; index < tabs.size(); index++) {
-            ControlGestureModel.GestureTab tab = tabs.get(index);
-            boolean selected = tab.kind() == current;
-            TextView pill = buildTabPill(tab, selected);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, pillHeight);
-            if (index > 0) {
-                lp.setMarginStart(gap);
-            }
-            row.addView(pill, lp);
+    private void renderTabBar(@NonNull List<ControlGestureModel.GestureTab> tabs,
+                              @NonNull ControlGestureModel.TabKind current,
+                              boolean animate) {
+        List<ControlGestureModel.TabKind> kinds = new ArrayList<>(tabs.size());
+        for (ControlGestureModel.GestureTab tab : tabs) {
+            kinds.add(tab.kind());
         }
-        scroll.addView(row, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        return scroll;
+        if (!kinds.equals(renderedTabKinds)) {
+            renderedTabKinds = List.copyOf(kinds);
+            tabRow.removeAllViews();
+            tabPills.clear();
+
+            int pillHeight = theme.dp(TAB_HEIGHT_DP);
+            int gap = theme.dp(AppTokens.SPACE_10);
+            for (int index = 0; index < tabs.size(); index++) {
+                ControlGestureModel.GestureTab tab = tabs.get(index);
+                TextView pill = buildTabPill(tab);
+                tabPills.put(tab.kind(), pill);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, pillHeight);
+                if (index > 0) {
+                    lp.setMarginStart(gap);
+                }
+                tabRow.addView(pill, lp);
+            }
+        }
+
+        for (ControlGestureModel.GestureTab tab : tabs) {
+            TextView pill = tabPills.get(tab.kind());
+            if (pill != null) {
+                applyTabPillLook(pill, tab.kind() == current, animate);
+            }
+        }
+        TextView selectedPill = tabPills.get(current);
+        if (selectedPill != null && animate) {
+            tabBarScroll.post(() -> scrollPillIntoView(selectedPill));
+        }
     }
 
-    private TextView buildTabPill(@NonNull ControlGestureModel.GestureTab tab, boolean selected) {
-        TextView pill = theme.text(AppTokens.TEXT_CALLOUT,
-                selected ? theme.onBrand : theme.text1,
-                selected ? DeviceTheme.Weight.MEDIUM : DeviceTheme.Weight.REGULAR);
+    private TextView buildTabPill(@NonNull ControlGestureModel.GestureTab tab) {
+        TextView pill = theme.text(AppTokens.TEXT_CALLOUT, theme.text1, DeviceTheme.Weight.REGULAR);
         pill.setText(tab.titleRes());
         pill.setGravity(Gravity.CENTER);
         pill.setSingleLine(true);
         pill.setPadding(theme.dp(AppTokens.SPACE_20), 0, theme.dp(AppTokens.SPACE_20), 0);
-        pill.setBackground(theme.rounded(selected ? theme.brand : theme.card, AppTokens.RADIUS_PILL));
-        pill.setElevation(theme.dp(selected ? 3f : 1.5f));
-        pill.setOutlineSpotShadowColor(ColorUtils.setAlphaComponent(
-                selected ? theme.brand : theme.text1, theme.dark ? 0x36 : 0x16));
-        pill.setOutlineAmbientShadowColor(ColorUtils.setAlphaComponent(
-                theme.text1, theme.dark ? 0x20 : 0x0A));
         pill.setClickable(true);
         pill.setFocusable(true);
+        AppMotion.attachPressFeedback(pill, AppTokens.PRESS_SCALE_PILL);
         pill.setOnClickListener(v -> {
             if (activeTab != tab.kind()) {
                 activeTab = tab.kind();
-                rebuild();
+                applyState(true);
             }
         });
         return pill;
     }
 
-    private View buildHeroPreview(@NonNull ControlGestureModel.GestureTab tab) {
-        LinearLayout box = new LinearLayout(activity);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setGravity(Gravity.CENTER_HORIZONTAL);
-        int side = DeviceInsets.page(theme);
-        box.setPadding(side, theme.dp(AppTokens.SPACE_12), side, theme.dp(AppTokens.SPACE_16));
+    private void applyTabPillLook(@NonNull TextView pill, boolean selected, boolean animate) {
+        if (selected) {
+            YoFonts.applyMedium(pill);
+        } else {
+            YoFonts.applyRegular(pill);
+        }
+        AppMotion.animateTextColor(pill, selected ? theme.onBrand : theme.text1,
+                animate ? AppTokens.DURATION_EDGE : 0L);
 
-        int heroPx = theme.dp(HERO_SIZE_DP);
-        ImageView preview = new ImageView(activity);
-        preview.setImageResource(R.drawable.img_gesture_ear_clip_preview);
-        preview.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        preview.setClipToOutline(true);
-        GradientDrawable mask = new GradientDrawable();
-        mask.setShape(GradientDrawable.OVAL);
-        mask.setColor(Color.TRANSPARENT);
-        preview.setBackground(mask);
-        box.addView(preview, new LinearLayout.LayoutParams(heroPx, heroPx));
-
-        TextView hint = theme.text(AppTokens.TEXT_CAPTION_LARGE, theme.text3);
-        hint.setText(tab.hintRes());
-        hint.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams hintLp = DeviceLayouts.matchWrap();
-        hintLp.topMargin = theme.dp(AppTokens.SPACE_14);
-        box.addView(hint, hintLp);
-
-        return box;
+        int spot = ColorUtils.setAlphaComponent(
+                selected ? theme.brand : theme.text1, theme.dark ? 0x36 : 0x16);
+        int ambient = ColorUtils.setAlphaComponent(
+                theme.text1, theme.dark ? 0x20 : 0x0A);
+        SurfaceEdgeSpec spec = SurfaceEdgeSpec.rounded(
+                selected ? theme.brand : theme.card,
+                0,
+                0f,
+                theme.base.dpf(AppTokens.RADIUS_PILL),
+                theme.base.dpf(selected ? 3f : 1.5f))
+                .withShadows(spot, ambient);
+        SurfaceEdgeAnimator.apply(pill, spec, animate);
     }
 
-    private View buildSlotSection(@NonNull ControlGestureModel.GestureTab tab, boolean interactive) {
-        LinearLayout section = new LinearLayout(activity);
-        section.setOrientation(LinearLayout.VERTICAL);
+    private void scrollPillIntoView(@NonNull View pill) {
+        int scrollX = tabBarScroll.getScrollX();
+        int width = tabBarScroll.getWidth();
+        int pad = DeviceInsets.page(theme);
+        int left = pill.getLeft() - pad;
+        int right = pill.getRight() + pad;
+        if (left < scrollX) {
+            tabBarScroll.smoothScrollTo(Math.max(0, left), 0);
+        } else if (right > scrollX + width) {
+            tabBarScroll.smoothScrollTo(Math.max(0, right - width), 0);
+        }
+    }
 
-        TextView header = theme.text(AppTokens.TEXT_SUBHEAD, theme.text3, DeviceTheme.Weight.MEDIUM);
-        header.setText(tab.titleRes());
-        int side = DeviceInsets.page(theme);
-        header.setPadding(side, theme.dp(AppTokens.SPACE_8), side, theme.dp(AppTokens.SPACE_8));
-        section.addView(header, DeviceLayouts.matchWrap());
+    private void renderHeroPreview(@NonNull ControlGestureModel.GestureTab tab, boolean pulse) {
+        heroHint.setText(tab.hintRes());
+        if (pulse) {
+            heroPreview.animate().cancel();
+            heroPreview.setScaleX(0.96f);
+            heroPreview.setScaleY(0.96f);
+            heroPreview.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(AppTokens.DURATION_NORMAL)
+                    .setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_DECELERATE)
+                    .start();
+        }
+    }
+
+    private void renderSlotSection(@NonNull ControlGestureModel.GestureTab tab, boolean interactive) {
+        slotHeader.setText(tab.titleRes());
+        slotListHost.removeAllViews();
+        slotComponents.close();
+        slotComponents = new YoComponents();
 
         YoList list = YoList.create(activity).build();
-        components.own(list::destroy);
+        slotComponents.own(list::destroy);
 
         for (ControlGestureModel.GestureSlot slot : tab.slots()) {
             YoSelect select = buildSlotSelect(slot, interactive);
@@ -244,8 +345,22 @@ public final class ControlSettingsView implements SettingsSectionView {
                     ListTextSpec.of(activity.getString(slot.labelRes())),
                     ListSuffixSpec.custom(select.getView()));
         }
-        section.addView(list.getView(), DeviceLayouts.matchWrap());
-        return section;
+        slotListHost.addView(list.getView(), DeviceLayouts.matchWrap());
+    }
+
+    private void renderResetSection(boolean visible, boolean interactive) {
+        if (!visible) {
+            resetCardHost.setVisibility(View.GONE);
+            return;
+        }
+        resetCardHost.setVisibility(View.VISIBLE);
+        if (renderedResetInteractive != null && renderedResetInteractive == interactive
+                && resetCardHost.getChildCount() > 0) {
+            return;
+        }
+        renderedResetInteractive = interactive;
+        resetCardHost.removeAllViews();
+        resetCardHost.addView(buildResetCard(interactive), DeviceLayouts.matchWrap());
     }
 
     @NonNull
@@ -280,7 +395,7 @@ public final class ControlSettingsView implements SettingsSectionView {
                     listener.onChoice(slot.capabilityId(), chosen.optionId());
                 })
                 .build();
-        components.own(select::destroy);
+        slotComponents.own(select::destroy);
         return select;
     }
 
@@ -307,6 +422,7 @@ public final class ControlSettingsView implements SettingsSectionView {
             card.setClickable(true);
             card.setFocusable(true);
             card.setOnClickListener(v -> confirmReset());
+            AppMotion.attachPressFeedback(card, AppTokens.PRESS_SCALE_CARD);
         }
         return card;
     }

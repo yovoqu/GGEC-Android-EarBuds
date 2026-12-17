@@ -19,6 +19,9 @@ import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
 import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.design.AppAmbientEmptyView;
 import com.ggec.iot.ui.design.AppHeaderButton;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
+import com.ggec.iot.ui.design.motion.ScrollEdgeController;
 import com.ggec.iot.ui.device.DeviceFormats;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.component.DeviceLayouts;
@@ -74,6 +77,7 @@ public final class DeviceHomePage {
     private AppHeaderButton addButton;
     private final NestedScrollView scroll;
     private final LinearLayout contentColumn;
+    private final DeviceHeroSectionView heroSection;
     private final DeviceHomeDualConnectionView dualConnectionView;
     private final DeviceHomeSectionsView sections;
     private final View contentFooter;
@@ -94,7 +98,10 @@ public final class DeviceHomePage {
         root.setBackgroundColor(theme.page);
 
         titleView = new DeviceTitleView(activity, theme, this::showDeviceMenu);
-        root.addView(buildHeader(), DeviceLayouts.matchWrap());
+        LinearLayout header = buildHeader();
+        View headerHairline = ScrollEdgeController.createHairline(theme.base);
+        header.addView(headerHairline);
+        root.addView(header, DeviceLayouts.matchWrap());
 
         FrameLayout host = new FrameLayout(activity);
         root.addView(host, new LinearLayout.LayoutParams(
@@ -105,15 +112,28 @@ public final class DeviceHomePage {
         scroll.setClipToPadding(false);
         contentColumn = new LinearLayout(activity);
         contentColumn.setOrientation(LinearLayout.VERTICAL);
+        contentColumn.setClipChildren(false);
+        contentColumn.setClipToPadding(false);
         scroll.addView(contentColumn, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         host.addView(scroll, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
+        ScrollEdgeController.attach(scroll, header, headerHairline, 2f);
+
+        heroSection = new DeviceHeroSectionView(activity, theme);
         dualConnectionView = new DeviceHomeDualConnectionView(activity, theme, listener);
         sections = new DeviceHomeSectionsView(activity, theme, listener);
         contentFooter = DeviceHomeFooterView.create(activity, theme, components,
                 listener::onCheckAppUpdate);
+
+        contentColumn.addView(heroSection.view(),
+                DeviceLayouts.pageInset(theme, DeviceTheme.SPACE_S, 0f));
+        contentColumn.addView(dualConnectionView.view(),
+                DeviceLayouts.verticalOnly(theme, DeviceTheme.SPACE_L, 0f));
+        contentColumn.addView(sections.view(),
+                DeviceLayouts.verticalOnly(theme, 0f, DeviceTheme.SPACE_L));
+        contentColumn.addView(contentFooter, DeviceLayouts.matchWrap());
 
         emptyBox = new LinearLayout(activity);
         emptyBox.setOrientation(LinearLayout.VERTICAL);
@@ -158,16 +178,18 @@ public final class DeviceHomePage {
         titleView.render(state);
 
         boolean hasContent = !state.title().isEmpty();
-        addButton.setVisibility(hasContent ? View.VISIBLE : View.GONE);
-        scroll.setVisibility(hasContent ? View.VISIBLE : View.GONE);
-        emptyBox.setVisibility(hasContent ? View.GONE : View.VISIBLE);
+        boolean animate = root.isAttachedToWindow() && root.isLaidOut();
+        AppMotion.setVisibilityScaleFade(addButton, hasContent, animate);
+
         if (!hasContent) {
+            AppMotion.crossfadeSwitch(emptyBox, scroll, animate);
             emptyAmbient.setTitle(state.emptyTitleRes());
             emptyAmbient.playEntranceOnce();
             dualConnectionView.dispose();
             sections.dispose();
             return;
         }
+        AppMotion.crossfadeSwitch(scroll, emptyBox, animate);
         rebuild(state);
     }
 
@@ -207,18 +229,14 @@ public final class DeviceHomePage {
     }
 
     private void rebuild(@NonNull DeviceHomeUiState state) {
-        contentColumn.removeAllViews();
-        contentColumn.addView(DeviceHeroSectionView.create(activity, theme, state),
-                DeviceLayouts.pageInset(theme, DeviceTheme.SPACE_S, 0f));
+        boolean animate = contentColumn.isAttachedToWindow() && contentColumn.isLaidOut();
+        heroSection.bind(state);
+
+        boolean dualPresent = state.dualConnection().isPresent();
         dualConnectionView.render(state.dualConnection());
-        if (state.dualConnection().isPresent()) {
-            contentColumn.addView(dualConnectionView.view(),
-                    DeviceLayouts.verticalOnly(theme, DeviceTheme.SPACE_L, 0f));
-        }
+        HeightRevealAnimator.setExpanded(dualConnectionView.view(), dualPresent, animate);
+
         sections.render(state.sections());
-        contentColumn.addView(sections.view(),
-                DeviceLayouts.verticalOnly(theme, 0f, DeviceTheme.SPACE_L));
-        contentColumn.addView(contentFooter, DeviceLayouts.matchWrap());
     }
 
     private void applyScrollBottom(int systemBottom) {
@@ -229,16 +247,17 @@ public final class DeviceHomePage {
                 theme.dp(DeviceTheme.PAGE_INSET), bottom);
     }
 
-    private View buildHeader() {
+    private LinearLayout buildHeader() {
         LinearLayout header = new LinearLayout(activity);
         header.setOrientation(LinearLayout.VERTICAL);
-        header.setPadding(theme.dp(DeviceTheme.PAGE_INSET), theme.dp(DeviceTheme.SPACE_XS),
-                theme.dp(DeviceTheme.PAGE_INSET), theme.dp(DeviceTheme.SPACE_S));
+        header.setBackgroundColor(theme.page);
 
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(theme.dp(DeviceTheme.HEADER_HEIGHT));
+        row.setPadding(theme.dp(DeviceTheme.PAGE_INSET), theme.dp(DeviceTheme.SPACE_XS),
+                theme.dp(DeviceTheme.PAGE_INSET), theme.dp(DeviceTheme.SPACE_S));
 
         row.addView(titleView.view(), new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));

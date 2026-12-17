@@ -9,6 +9,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import com.ggec.iot.R;
 import com.ggec.iot.domain.device.model.CapabilityOption;
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.TogglePresentation;
 import com.ggec.iot.ui.device.settings.DeviceSettingRow;
@@ -72,6 +73,9 @@ public final class SettingsRowsView implements SettingsSectionView {
     public void render(@NonNull DeviceSettingsUiState state) {
         if (state.equals(rendered)) {
             return;
+        }
+        if (rendered != null && content.isAttachedToWindow() && content.isLaidOut()) {
+            LayoutBoundsChoreographer.beginHeightTransition(content);
         }
         rendered = state;
         content.removeAllViews();

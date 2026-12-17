@@ -6,8 +6,10 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.component.DeviceCardRow;
 import com.ggec.iot.ui.device.component.DeviceCardView;
@@ -34,6 +36,8 @@ final class DeviceHomeSectionView {
     private final TextView header;
     private final LinearLayout cardArea;
     private YoComponents cardComponents = new YoComponents();
+    @Nullable
+    private DeviceHomeUiState.Section lastSection;
 
     DeviceHomeSectionView(@NonNull Context context, @NonNull DeviceTheme theme,
                           @NonNull DeviceHomePage.Listener listener) {
@@ -63,6 +67,14 @@ final class DeviceHomeSectionView {
     }
 
     void bind(@NonNull DeviceHomeUiState.Section section) {
+        if (section.equals(lastSection)) {
+            return;
+        }
+        if (lastSection != null && root.isAttachedToWindow() && root.isLaidOut()) {
+            LayoutBoundsChoreographer.beginHeightTransition(root);
+        }
+        lastSection = section;
+
         // 释放上一批开关，再换新集合，避免重复渲染累积 YoSwitch。
         cardComponents.close();
         cardComponents = new YoComponents();
@@ -104,5 +116,6 @@ final class DeviceHomeSectionView {
 
     void dispose() {
         cardComponents.close();
+        lastSection = null;
     }
 }

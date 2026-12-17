@@ -6,6 +6,7 @@ import android.widget.LinearLayout;
 
 import androidx.annotation.NonNull;
 
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.component.DeviceLayouts;
 
@@ -23,6 +24,7 @@ final class DeviceHomeSectionsView {
     private final DeviceTheme theme;
     private final LinearLayout view;
     private final List<DeviceHomeSectionView> slots = new ArrayList<>(SLOT_COUNT);
+    private List<DeviceHomeUiState.Section> lastSections = List.of();
 
     DeviceHomeSectionsView(@NonNull Context context, @NonNull DeviceTheme theme,
                            @NonNull DeviceHomePage.Listener listener) {
@@ -44,6 +46,14 @@ final class DeviceHomeSectionsView {
 
     void render(@NonNull List<DeviceHomeUiState.Section> sections) {
         view.setVisibility(View.VISIBLE);
+        if (sections.equals(lastSections)) {
+            return;
+        }
+        if (!lastSections.isEmpty() && view.isAttachedToWindow() && view.isLaidOut()) {
+            LayoutBoundsChoreographer.beginHeightTransition(view);
+        }
+        lastSections = List.copyOf(sections);
+
         boolean previousVisible = false;
         for (int index = 0; index < slots.size(); index++) {
             DeviceHomeUiState.Section section = index < sections.size()
@@ -68,6 +78,7 @@ final class DeviceHomeSectionsView {
         for (DeviceHomeSectionView slot : slots) {
             slot.dispose();
         }
+        lastSections = List.of();
     }
 
     private LinearLayout.LayoutParams slotParams(int index) {

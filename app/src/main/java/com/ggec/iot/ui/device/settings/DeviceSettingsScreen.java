@@ -17,6 +17,8 @@ import com.ggec.iot.R;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
 import com.ggec.iot.ui.design.AppAmbientEmptyView;
 import com.ggec.iot.ui.design.AppHeaderButton;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.ScrollEdgeController;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.settings.section.AboutSettingsView;
 import com.ggec.iot.ui.device.settings.section.AlignedSettingsView;
@@ -57,7 +59,13 @@ public final class DeviceSettingsScreen {
         root.setBackgroundColor(theme.page);
 
         title = theme.text(DeviceTheme.TEXT_HEADLINE, theme.text1, DeviceTheme.Weight.MEDIUM);
-        root.addView(buildHeader(listener), matchWrap());
+        LinearLayout headerBlock = new LinearLayout(activity);
+        headerBlock.setOrientation(LinearLayout.VERTICAL);
+        headerBlock.setBackgroundColor(theme.page);
+        headerBlock.addView(buildHeader(listener), matchWrap());
+        View headerHairline = ScrollEdgeController.createHairline(theme.base);
+        headerBlock.addView(headerHairline);
+        root.addView(headerBlock, matchWrap());
 
         FrameLayout host = new FrameLayout(activity);
         root.addView(host, new LinearLayout.LayoutParams(
@@ -74,6 +82,8 @@ public final class DeviceSettingsScreen {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         host.addView(scroll, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        ScrollEdgeController.attach(scroll, headerBlock, headerHairline, 2f);
 
         empty = buildEmptyState();
         empty.setVisibility(View.GONE);
@@ -116,11 +126,12 @@ public final class DeviceSettingsScreen {
     public void render(@NonNull DeviceSettingsUiState state) {
         title.setText(state.titleRes());
         boolean connected = state.connected();
-        scroll.setVisibility(connected ? View.VISIBLE : View.GONE);
-        empty.setVisibility(connected ? View.GONE : View.VISIBLE);
+        boolean animate = root.isAttachedToWindow() && root.isLaidOut();
         if (connected) {
+            AppMotion.crossfadeSwitch(scroll, empty, animate);
             rows.render(state);
         } else {
+            AppMotion.crossfadeSwitch(empty, scroll, animate);
             empty.playEntranceOnce();
         }
     }

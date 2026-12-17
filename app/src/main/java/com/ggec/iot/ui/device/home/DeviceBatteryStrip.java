@@ -14,53 +14,83 @@ import androidx.annotation.StringRes;
 import androidx.core.graphics.ColorUtils;
 
 import com.ggec.iot.R;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.ggec.iot.ui.device.DeviceFormats;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.component.BatteryGlyphView;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
  * 定制组件：概览区电量条。根据传入的 {@link DeviceHomeUiState.BatterySlot} 列表自适应单槽（如整机电量）
- * 或多槽（如左耳 / 右耳 / 充电盒），复用公共 {@link BatteryGlyphView} 画电池。
+ * 或多槽（如左耳 / 右耳 / 充电盒），槽位数量不变时原地平滑更新电量条与充电状态，避免重建闪烁。
  */
 final class DeviceBatteryStrip {
 
-    private DeviceBatteryStrip() {
+    private final Context context;
+    private final DeviceTheme theme;
+    private final LinearLayout strip;
+    private final List<SlotHolder> holders = new ArrayList<>();
+    private int lastSlotCount = -1;
+
+    DeviceBatteryStrip(@NonNull Context context, @NonNull DeviceTheme theme) {
+        this.context = context;
+        this.theme = theme;
+        this.strip = new LinearLayout(context);
+        this.strip.setOrientation(LinearLayout.HORIZONTAL);
+        this.strip.setGravity(Gravity.CENTER);
     }
 
     @NonNull
-    static View create(@NonNull Context context, @NonNull DeviceTheme theme,
-                       @NonNull List<DeviceHomeUiState.BatterySlot> slots) {
-        LinearLayout strip = new LinearLayout(context);
-        strip.setOrientation(LinearLayout.HORIZONTAL);
-        strip.setGravity(Gravity.CENTER);
-        if (slots.size() == 1) {
-            DeviceHomeUiState.BatterySlot slot = slots.get(0);
-            LinearLayout cell = cell(context, theme, slot.labelRes(),
-                    slot.level(), slot.charging());
-            cell.setBackground(theme.rounded(
-                    ColorUtils.setAlphaComponent(theme.text1, 0x08), 14f));
-            cell.setPadding(theme.dp(24f), theme.dp(10f), theme.dp(24f), theme.dp(10f));
-            strip.addView(cell, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            return strip;
-        }
-        for (DeviceHomeUiState.BatterySlot slot : slots) {
-            strip.addView(cell(context, theme, slot.labelRes(),
-                    slot.level(), slot.charging()), weight());
-        }
+    View view() {
         return strip;
     }
 
-    private static LinearLayout cell(@NonNull Context context, @NonNull DeviceTheme theme,
-                                     @StringRes int labelRes, int level, boolean charging) {
+    void bind(@NonNull List<DeviceHomeUiState.BatterySlot> slots) {
+        boolean animate = strip.isAttachedToWindow() && strip.isLaidOut();
+        if (slots.size() == lastSlotCount && holders.size() == slots.size()) {
+            for (int i = 0; i < slots.size(); i++) {
+                holders.get(i).bind(slots.get(i), animate);
+            }
+            return;
+        }
+        if (lastSlotCount >= 0 && animate) {
+            LayoutBoundsChoreographer.beginBoundsTransition(strip, AppTokens.DURATION_HEIGHT);
+        }
+        lastSlotCount = slots.size();
+        strip.removeAllViews();
+        holders.clear();
+        if (slots.size() == 1) {
+            SlotHolder holder = createHolder(true);
+            holder.bind(slots.get(0), false);
+            holders.add(holder);
+            strip.addView(holder.cell, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            return;
+        }
+        for (DeviceHomeUiState.BatterySlot slot : slots) {
+            SlotHolder holder = createHolder(false);
+            holder.bind(slot, false);
+            holders.add(holder);
+            strip.addView(holder.cell, weight());
+        }
+    }
+
+    @NonNull
+    private SlotHolder createHolder(boolean single) {
         LinearLayout cell = new LinearLayout(context);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER_HORIZONTAL);
+        if (single) {
+            cell.setBackground(theme.rounded(
+                    ColorUtils.setAlphaComponent(theme.text1, 0x08), 14f));
+            cell.setPadding(theme.dp(24f), theme.dp(10f), theme.dp(24f), theme.dp(10f));
+        }
 
         TextView label = theme.text(DeviceTheme.TEXT_CAPTION, theme.text3);
-        label.setText(labelRes);
         label.setGravity(Gravity.CENTER_HORIZONTAL);
         cell.addView(label, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -74,27 +104,24 @@ final class DeviceBatteryStrip {
         cell.addView(row, rowParams);
 
         BatteryGlyphView glyph = new BatteryGlyphView(context);
-        glyph.setState(level, charging, tintFor(theme, level));
         row.addView(glyph, new LinearLayout.LayoutParams(
                 theme.dp(DeviceTheme.BATTERY_GLYPH_WIDTH),
                 theme.dp(DeviceTheme.BATTERY_GLYPH_HEIGHT)));
 
-        TextView value = theme.text(18f, level < 0 ? theme.text3 : theme.text1,
-                DeviceTheme.Weight.MEDIUM);
-        value.setText(DeviceFormats.battery(level));
+        TextView value = theme.text(18f, theme.text1, DeviceTheme.Weight.MEDIUM);
         LinearLayout.LayoutParams valueParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         valueParams.leftMargin = theme.dp(7f);
         row.addView(value, valueParams);
 
-        if (charging) {
-            ImageView bolt = theme.icon(R.drawable.ic_ai_bolt, theme.brand);
-            LinearLayout.LayoutParams boltParams = new LinearLayout.LayoutParams(
-                    theme.dp(14f), theme.dp(14f));
-            boltParams.leftMargin = theme.dp(3f);
-            row.addView(bolt, boltParams);
-        }
-        return cell;
+        ImageView bolt = theme.icon(R.drawable.ic_ai_bolt, theme.brand);
+        bolt.setVisibility(View.GONE);
+        LinearLayout.LayoutParams boltParams = new LinearLayout.LayoutParams(
+                theme.dp(14f), theme.dp(14f));
+        boltParams.leftMargin = theme.dp(3f);
+        row.addView(bolt, boltParams);
+
+        return new SlotHolder(cell, label, glyph, value, bolt);
     }
 
     @ColorInt
@@ -110,5 +137,43 @@ final class DeviceBatteryStrip {
 
     private static LinearLayout.LayoutParams weight() {
         return new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+    }
+
+    private final class SlotHolder {
+        private final LinearLayout cell;
+        private final TextView label;
+        private final BatteryGlyphView glyph;
+        private final TextView value;
+        private final ImageView bolt;
+        @StringRes
+        private int lastLabelRes;
+
+        private SlotHolder(@NonNull LinearLayout cell,
+                           @NonNull TextView label,
+                           @NonNull BatteryGlyphView glyph,
+                           @NonNull TextView value,
+                           @NonNull ImageView bolt) {
+            this.cell = cell;
+            this.label = label;
+            this.glyph = glyph;
+            this.value = value;
+            this.bolt = bolt;
+        }
+
+        private void bind(@NonNull DeviceHomeUiState.BatterySlot slot, boolean animate) {
+            if (slot.labelRes() != lastLabelRes) {
+                lastLabelRes = slot.labelRes();
+                label.setText(slot.labelRes());
+            }
+            int level = slot.level();
+            glyph.setState(level, slot.charging(), tintFor(theme, level));
+            String nextText = DeviceFormats.battery(level);
+            if (!nextText.contentEquals(value.getText())) {
+                value.setText(nextText);
+            }
+            AppMotion.animateTextColor(value, level < 0 ? theme.text3 : theme.text1,
+                    animate ? AppTokens.DURATION_EDGE : 0L);
+            AppMotion.setVisibilityScaleFade(bolt, slot.charging(), animate);
+        }
     }
 }

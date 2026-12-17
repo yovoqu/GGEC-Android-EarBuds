@@ -1,5 +1,6 @@
 package com.ggec.iot.ui.device.component;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -8,11 +9,16 @@ import android.view.View;
 
 import androidx.annotation.ColorInt;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotionSpecs;
 
 /**
- * 电量电池图形（公共组件层）：外框 + 右侧电芯帽 + 按电量填充的内条。
+ * 电量电池图形（公共组件层）：外框 + 右侧电芯帽 + 按电量平滑插值填充的内条。
  *
- * <p>纯绘制原语，不持有业务：未知电量传 {@code level < 0}，只画空心外框、不填充。</p>
+ * <p>纯绘制原语，不持有业务：未知电量传 {@code level < 0}，只画空心外框、不填充；
+ * 同一组件实例在电量或告警色变化时平滑过渡填充条长度与色调。</p>
  */
 public final class BatteryGlyphView extends View {
 
@@ -24,6 +30,12 @@ public final class BatteryGlyphView extends View {
     private final float density;
 
     private int level = -1;
+    private float displayedRatio = -1f;
+    @ColorInt
+    private int displayedTint;
+    private boolean initialized;
+    @Nullable
+    private ValueAnimator animator;
 
     public BatteryGlyphView(@NonNull Context context) {
         super(context);
@@ -36,10 +48,52 @@ public final class BatteryGlyphView extends View {
     }
 
     public void setState(int level, boolean charging, @ColorInt int tint) {
+        float targetRatio = level < 0 ? -1f : Math.max(0, Math.min(100, level)) / 100f;
+        if (initialized && this.level == level && this.displayedTint == tint) {
+            return;
+        }
         this.level = level;
-        outline.setColor(withAlpha(tint, level < 0 ? 0x5A : 0xB8));
+        if (animator != null) {
+            animator.cancel();
+            animator = null;
+        }
+        if (!initialized || !isAttachedToWindow() || !isLaidOut() || targetRatio < 0f) {
+            initialized = true;
+            displayedRatio = targetRatio;
+            displayedTint = tint;
+            applyPaints(targetRatio < 0f, tint);
+            invalidate();
+            return;
+        }
+
+        float startRatio = displayedRatio < 0f ? 0f : displayedRatio;
+        int startTint = displayedTint;
+        ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
+        anim.setDuration(AppTokens.DURATION_NORMAL);
+        anim.setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_DECELERATE);
+        anim.addUpdateListener(a -> {
+            float f = (float) a.getAnimatedValue();
+            displayedRatio = AppMotionSpecs.lerp(startRatio, targetRatio, f);
+            displayedTint = AppMotionSpecs.lerpColor(startTint, tint, f);
+            applyPaints(false, displayedTint);
+            invalidate();
+        });
+        animator = anim;
+        anim.start();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        if (animator != null) {
+            animator.cancel();
+            animator = null;
+        }
+        super.onDetachedFromWindow();
+    }
+
+    private void applyPaints(boolean unknown, @ColorInt int tint) {
+        outline.setColor(withAlpha(tint, unknown ? 0x5A : 0xB8));
         fill.setColor(tint);
-        invalidate();
     }
 
     @Override
@@ -60,7 +114,7 @@ public final class BatteryGlyphView extends View {
         float capRadius = capW * 0.5f;
         canvas.drawRoundRect(cap, capRadius, capRadius, outline);
 
-        if (level < 0) {
+        if (displayedRatio < 0f) {
             return;
         }
         float innerPad = dp(2.1f);
@@ -68,8 +122,7 @@ public final class BatteryGlyphView extends View {
         if (available <= 0f) {
             return;
         }
-        float ratio = Math.max(0, Math.min(100, level)) / 100f;
-        float fillWidth = Math.max(dp(1.6f), available * ratio);
+        float fillWidth = Math.max(dp(1.6f), available * AppMotionSpecs.clamp01(displayedRatio));
         inner.set(body.left + innerPad, body.top + innerPad,
                 body.left + innerPad + Math.min(fillWidth, available), body.bottom - innerPad);
         float innerRadius = Math.min((body.height() - innerPad * 2f) * 0.3f, fillWidth * 0.45f);

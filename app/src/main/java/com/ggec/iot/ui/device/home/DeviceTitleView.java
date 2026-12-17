@@ -12,6 +12,10 @@ import androidx.appcompat.app.AppCompatActivity;
 
 import com.ggec.iot.R;
 import com.ggec.iot.ui.design.AppHeaderButton;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.ggec.iot.ui.device.DeviceTheme;
 
 /**
@@ -52,6 +56,7 @@ public final class DeviceTitleView {
                 listener.onOpenMenu();
             }
         });
+        AppMotion.attachPressFeedback(root, AppTokens.PRESS_SCALE_CARD);
 
         LinearLayout info = new LinearLayout(activity);
         info.setOrientation(LinearLayout.VERTICAL);
@@ -101,13 +106,24 @@ public final class DeviceTitleView {
         titleView.setMaxWidth(maxWidth);
         subtitleView.setMaxWidth(maxWidth);
         boolean connected = !state.title().isEmpty();
-        titleView.setText(connected ? state.title() : activity.getString(R.string.tab_device));
+        String nextTitle = connected ? state.title() : activity.getString(R.string.tab_device);
+        boolean showSubtitle = connected && !state.subtitle().isEmpty();
+        boolean nextMenuAvailable = !state.devices().isEmpty();
+
+        boolean animate = root.isAttachedToWindow() && root.isLaidOut();
+        if (animate && (!nextTitle.contentEquals(titleView.getText())
+                || (subtitleView.getVisibility() == View.VISIBLE) != showSubtitle
+                || menuAvailable != nextMenuAvailable)) {
+            LayoutBoundsChoreographer.beginBoundsTransition(root, AppTokens.DURATION_EDGE);
+        }
+
+        titleView.setText(nextTitle);
         subtitleView.setText(state.subtitle());
-        subtitleView.setVisibility(connected && !state.subtitle().isEmpty()
-                ? View.VISIBLE : View.GONE);
-        menuAvailable = !state.devices().isEmpty();
-        switchButton.setVisibility(menuAvailable ? View.VISIBLE : View.GONE);
+        HeightRevealAnimator.setExpanded(subtitleView, showSubtitle, animate, AppTokens.DURATION_EDGE);
+        menuAvailable = nextMenuAvailable;
+        AppMotion.setVisibilityScaleFade(switchButton, menuAvailable, animate);
         root.setClickable(menuAvailable);
+        root.setEnabled(menuAvailable);
     }
 
     /**

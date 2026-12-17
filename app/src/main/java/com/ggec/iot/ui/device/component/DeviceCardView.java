@@ -13,6 +13,8 @@ import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
 
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.yohu.youi.api.common.YoRipple;
 import com.yohu.youi.api.controls.YoSwitch;
@@ -48,6 +50,7 @@ public final class DeviceCardView {
         card.setClickable(true);
         card.setFocusable(true);
         card.setOnClickListener(v -> onClick.run());
+        AppMotion.attachPressFeedback(card, AppTokens.PRESS_SCALE_CARD);
         card.addView(label(context, theme, label), labelParams());
         card.addView(icon(context, theme, iconRes), iconParams(theme));
         return card;
@@ -94,6 +97,7 @@ public final class DeviceCardView {
         card.setBackground(rippleBackground(context, theme));
         card.setClickable(true);
         card.setFocusable(true);
+        AppMotion.attachPressFeedback(card, AppTokens.PRESS_SCALE_CARD);
         return card;
     }
 

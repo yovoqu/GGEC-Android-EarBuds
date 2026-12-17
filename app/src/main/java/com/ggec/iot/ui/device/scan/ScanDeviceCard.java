@@ -11,8 +11,13 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.graphics.ColorUtils;
 
 import com.ggec.iot.R;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
 import com.ggec.iot.ui.device.DeviceFormats;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.yohu.youi.api.feedback.YoLoadingProgress;
@@ -34,6 +39,8 @@ public final class ScanDeviceCard {
     private final YoLoadingProgress loadingProgress;
     @Nullable
     private ScanItem boundItem;
+    @Nullable
+    private String lastItemAddress;
 
     public ScanDeviceCard(@NonNull Context context, @NonNull DeviceTheme theme,
                           @NonNull Consumer<ScanItem> onItemClick) {
@@ -47,14 +54,18 @@ public final class ScanDeviceCard {
         card.setMinimumHeight(theme.dp(DeviceTheme.SCAN_CARD_MIN_HEIGHT));
         card.setPadding(theme.dp(DeviceTheme.SPACE_L), theme.dp(DeviceTheme.SPACE_M),
                 theme.dp(DeviceTheme.SPACE_L), theme.dp(DeviceTheme.SPACE_M));
-        card.setBackground(theme.roundedStroke(theme.card, DeviceTheme.RADIUS_SHEET,
-                theme.cardStroke, 1f));
+        card.setBackground(theme.base.pressable(
+                theme.roundedStroke(theme.card, DeviceTheme.RADIUS_SHEET, theme.cardStroke, 1f),
+                DeviceTheme.RADIUS_SHEET));
+        card.setClickable(true);
+        card.setFocusable(true);
         card.setOnClickListener(v -> {
             ScanItem current = boundItem;
             if (current != null && !current.connecting()) {
                 onItemClick.accept(current);
             }
         });
+        AppMotion.attachPressFeedback(card, AppTokens.PRESS_SCALE_CARD);
 
         FrameLayout iconBox = new FrameLayout(context);
         iconBox.setBackground(theme.circle(theme.brandSoft));
@@ -118,17 +129,21 @@ public final class ScanDeviceCard {
     }
 
     public void bind(@NonNull ScanItem result, boolean anyConnecting) {
+        boolean sameItem = result.displayAddress().equals(lastItemAddress);
+        lastItemAddress = result.displayAddress();
         boundItem = result;
         String title = DeviceFormats.textOrUnknown(result.displayName());
         if (!title.contentEquals(name.getText())) {
             name.setText(title);
         }
-        applyConnectingState(result, anyConnecting);
+        applyConnectingState(result, anyConnecting, sameItem && view.isAttachedToWindow() && view.isLaidOut());
     }
 
     public void bindConnecting(@NonNull ScanItem result, boolean anyConnecting) {
+        boolean sameItem = result.displayAddress().equals(lastItemAddress);
+        lastItemAddress = result.displayAddress();
         boundItem = result;
-        applyConnectingState(result, anyConnecting);
+        applyConnectingState(result, anyConnecting, sameItem && view.isAttachedToWindow() && view.isLaidOut());
     }
 
     public void bindRssi(@NonNull ScanItem result) {
@@ -141,27 +156,39 @@ public final class ScanDeviceCard {
         }
     }
 
-    private void applyConnectingState(@NonNull ScanItem result, boolean anyConnecting) {
+    private void applyConnectingState(@NonNull ScanItem result, boolean anyConnecting, boolean animate) {
         boolean connecting = result.connecting();
+        int strokeColor = connecting ? theme.base.brandBorder : theme.cardStroke;
+        float strokeDp = connecting ? 1.4f : 1f;
+        float elevDp = connecting ? 3f : 0f;
+        SurfaceEdgeSpec edgeSpec = SurfaceEdgeSpec.rounded(
+                theme.card,
+                strokeColor,
+                Math.max(1f, theme.base.dpf(strokeDp)),
+                theme.base.dpf(DeviceTheme.RADIUS_SHEET),
+                theme.base.dpf(elevDp))
+                .withShadows(ColorUtils.setAlphaComponent(
+                        connecting ? theme.brand : theme.text1, theme.dark ? 0x38 : 0x14), 0);
+        SurfaceEdgeAnimator.apply(view, edgeSpec, animate);
+
+        AppMotion.setVisibilityScaleFade(chevron, !connecting, animate);
+        AppMotion.setVisibilityScaleFade(loadingProgress.getView(), connecting, animate);
         if (connecting) {
-            chevron.setVisibility(View.GONE);
-            loadingProgress.getView().setVisibility(View.VISIBLE);
             if (!loadingProgress.isAnimating()) {
                 loadingProgress.setAnimating(true);
             }
             detail.setText(R.string.device_connect_in_progress);
-            detail.setTextColor(theme.brand);
-            view.setAlpha(1.0f);
+            AppMotion.animateTextColor(detail, theme.brand, animate ? AppTokens.DURATION_EDGE : 0L);
+            AppMotion.animateAlpha(view, 1.0f, animate ? AppTokens.DURATION_FAST : 0L);
         } else {
             if (loadingProgress.isAnimating()) {
                 loadingProgress.setAnimating(false);
             }
-            loadingProgress.getView().setVisibility(View.GONE);
-            chevron.setVisibility(View.VISIBLE);
             detail.setText(subtitleOf(result));
-            detail.setTextColor(theme.text3);
-            view.setAlpha(anyConnecting ? 0.6f : 1.0f);
+            AppMotion.animateTextColor(detail, theme.text3, animate ? AppTokens.DURATION_EDGE : 0L);
+            AppMotion.animateAlpha(view, anyConnecting ? 0.6f : 1.0f, animate ? AppTokens.DURATION_FAST : 0L);
         }
+        view.setEnabled(!anyConnecting || connecting);
     }
 
     public void destroy() {

@@ -10,10 +10,12 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
+import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.graphics.ColorUtils;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.device.model.PlaybackOutput;
@@ -21,6 +23,12 @@ import com.ggec.iot.domain.device.model.RecordMode;
 import com.ggec.iot.domain.device.model.SavedRecordItem;
 import com.ggec.iot.domain.device.record.RecordState;
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
 import com.ggec.iot.ui.device.DeviceFormats;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.yohu.youi.api.controls.YoButton;
@@ -28,15 +36,18 @@ import com.yohu.youi.api.feedback.YoDialog;
 import com.yohu.youi.api.navigation.YoMenu;
 
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * 随录随传视图面板：展示录音主看板（阶段 / 计时 / 波形 / 操作按钮）与手机已存录音列表。
  *
- * <p>本类只把 {@link RecordUiState} 画出来：阶段是枚举、时长由 {@link DeviceFormats#duration(long)}
- * 单点格式化、提示文案按阶段取资源；不判断「能不能录」，只用 {@link RecordUiState#canRecord} 的结果。</p>
+ * <p>本地文件卡按路径复用，播放进度刷新只原地更新文本与进度条，展开/收起进度条与切换播放源图标
+ * 均带连续边缘及高度动画，不再整列重建闪烁。</p>
  */
 public final class StreamRecordPanel {
 
@@ -63,7 +74,11 @@ public final class StreamRecordPanel {
 
     private final TextView localFilesHeader;
     private final LinearLayout filesContainer;
+    private final TextView emptyText;
+    private final Map<String, FileCardHolder> cardHolders = new LinkedHashMap<>();
     private final SimpleDateFormat dateFormat = new SimpleDateFormat(DATE_PATTERN, Locale.getDefault());
+    private List<String> renderedPaths = List.of();
+    private boolean renderedEmpty;
 
     public StreamRecordPanel(@NonNull AppCompatActivity activity, @NonNull DeviceTheme theme,
                              @NonNull Listener listener) {
@@ -107,6 +122,7 @@ public final class StreamRecordPanel {
         recordActionButton = YoButton.create(activity)
                 .setSize(YoButton.Size.MEDIUM)
                 .build();
+        components.own(recordActionButton::destroy);
         LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
                 theme.dp(160f), ViewGroup.LayoutParams.WRAP_CONTENT);
         btnParams.topMargin = theme.dp(DeviceTheme.SPACE_L);
@@ -127,11 +143,18 @@ public final class StreamRecordPanel {
         // 本地文件卡片列表容器
         filesContainer = new LinearLayout(activity);
         filesContainer.setOrientation(LinearLayout.VERTICAL);
+        filesContainer.setClipChildren(false);
+        filesContainer.setClipToPadding(false);
         LinearLayout.LayoutParams filesParams = matchWrap();
         filesParams.leftMargin = theme.dp(DeviceTheme.LIST_EDGE);
         filesParams.rightMargin = theme.dp(DeviceTheme.LIST_EDGE);
         filesParams.bottomMargin = theme.dp(DeviceTheme.SPACE_XL);
         root.addView(filesContainer, filesParams);
+
+        emptyText = theme.text(DeviceTheme.TEXT_CALLOUT, theme.hint);
+        emptyText.setText(R.string.earbuds_record_file_empty);
+        emptyText.setGravity(Gravity.CENTER);
+        emptyText.setPadding(0, theme.dp(DeviceTheme.SPACE_XL), 0, theme.dp(DeviceTheme.SPACE_XL));
     }
 
     @NonNull
@@ -139,8 +162,10 @@ public final class StreamRecordPanel {
         return root;
     }
 
-    /** 释放面板自持的 YoUI 组件（播放源切换菜单）。 */
+    /** 释放面板自持的 YoUI 组件（按键、播放源切换菜单）。 */
     public void destroy() {
+        cardHolders.clear();
+        renderedPaths = List.of();
         components.close();
     }
 
@@ -175,20 +200,55 @@ public final class StreamRecordPanel {
         List<SavedRecordItem> files = state.localFiles();
         localFilesHeader.setText(activity.getString(R.string.earbuds_record_files_title_count,
                 activity.getString(R.string.earbuds_record_local_files_title), files.size()));
-        filesContainer.removeAllViews();
+        boolean animate = filesContainer.isAttachedToWindow() && filesContainer.isLaidOut();
 
         if (files.isEmpty()) {
-            TextView emptyText = theme.text(DeviceTheme.TEXT_CALLOUT, theme.hint);
-            emptyText.setText(R.string.earbuds_record_file_empty);
-            emptyText.setGravity(Gravity.CENTER);
-            emptyText.setPadding(0, theme.dp(DeviceTheme.SPACE_XL), 0, theme.dp(DeviceTheme.SPACE_XL));
+            if (!renderedEmpty && animate) {
+                LayoutBoundsChoreographer.beginHeightTransition(filesContainer);
+            }
+            renderedEmpty = true;
+            renderedPaths = List.of();
+            cardHolders.clear();
+            filesContainer.removeAllViews();
             filesContainer.addView(emptyText, matchWrap());
             return;
         }
 
+        List<String> paths = new ArrayList<>(files.size());
         for (SavedRecordItem file : files) {
-            filesContainer.addView(buildFileItemView(file, state));
+            paths.add(file.filePath());
         }
+
+        if (!renderedEmpty && paths.equals(renderedPaths)
+                && filesContainer.getChildCount() == files.size()) {
+            for (SavedRecordItem file : files) {
+                FileCardHolder holder = cardHolders.get(file.filePath());
+                if (holder != null) {
+                    holder.bind(file, state, animate);
+                }
+            }
+            return;
+        }
+
+        if (animate && (renderedEmpty || !renderedPaths.isEmpty())) {
+            LayoutBoundsChoreographer.beginHeightTransition(filesContainer);
+        }
+        renderedEmpty = false;
+        renderedPaths = List.copyOf(paths);
+        filesContainer.removeAllViews();
+
+        Map<String, FileCardHolder> nextHolders = new LinkedHashMap<>();
+        for (SavedRecordItem file : files) {
+            String key = file.filePath();
+            FileCardHolder existing = cardHolders.get(key);
+            boolean reused = existing != null;
+            FileCardHolder holder = reused ? existing : new FileCardHolder();
+            holder.bind(file, state, reused && animate);
+            nextHolders.put(key, holder);
+            filesContainer.addView(holder.card);
+        }
+        cardHolders.clear();
+        cardHolders.putAll(nextHolders);
     }
 
     @StringRes
@@ -202,137 +262,6 @@ public final class StreamRecordPanel {
             case RECORDING -> R.string.earbuds_record_stream_recording_hint;
             case STOPPING -> R.string.earbuds_record_stream_stopping_hint;
         };
-    }
-
-    private View buildFileItemView(@NonNull SavedRecordItem item, @NonNull RecordUiState state) {
-        boolean isPlaying = state.playing(item.filePath());
-
-        // 播放时卡片纵向展开：顶行（播放键 / 信息 / 播放源 / 删除）+ 第二行进度条。
-        LinearLayout card = new LinearLayout(activity);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(theme.dp(DeviceTheme.SPACE_M), theme.dp(DeviceTheme.SPACE_M),
-                theme.dp(DeviceTheme.SPACE_M), theme.dp(DeviceTheme.SPACE_M));
-        card.setBackground(theme.roundedStroke(theme.card, DeviceTheme.RADIUS_ROW,
-                isPlaying ? theme.brand : theme.cardStroke, isPlaying ? 1.5f : 1f));
-
-        LinearLayout headerRow = new LinearLayout(activity);
-        headerRow.setOrientation(LinearLayout.HORIZONTAL);
-        headerRow.setGravity(Gravity.CENTER_VERTICAL);
-        card.addView(headerRow, matchWrap());
-
-        // 左侧圆形底座播放/停止按键
-        LinearLayout playCircle = new LinearLayout(activity);
-        playCircle.setGravity(Gravity.CENTER);
-        playCircle.setBackground(theme.rounded(isPlaying ? theme.brandSoft : theme.fill, 20f));
-        int circleSize = theme.dp(40f);
-        headerRow.addView(playCircle, new LinearLayout.LayoutParams(circleSize, circleSize));
-
-        ImageView playIcon = new ImageView(activity);
-        playIcon.setImageResource(isPlaying ? R.drawable.ic_record_pause_rect : R.drawable.ic_record_play_arrow);
-        playIcon.setColorFilter(isPlaying ? theme.brand : theme.text1, PorterDuff.Mode.SRC_IN);
-        int iconSize = theme.dp(20f);
-        playCircle.addView(playIcon, new LinearLayout.LayoutParams(iconSize, iconSize));
-        playCircle.setOnClickListener(v -> listener.onTogglePlay(item));
-
-        // 中间文件信息详情
-        LinearLayout infoLayout = new LinearLayout(activity);
-        infoLayout.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams infoParams = new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        infoParams.leftMargin = theme.dp(DeviceTheme.SPACE_M);
-        infoParams.rightMargin = theme.dp(DeviceTheme.SPACE_S);
-        headerRow.addView(infoLayout, infoParams);
-
-        TextView nameText = theme.text(DeviceTheme.TEXT_BODY, isPlaying ? theme.brand : theme.text1,
-                DeviceTheme.Weight.MEDIUM);
-        nameText.setText(item.fileName());
-        nameText.setSingleLine(true);
-        infoLayout.addView(nameText, wrapContent());
-
-        TextView metaText = theme.text(DeviceTheme.TEXT_CAPTION, theme.text3);
-        metaText.setText(String.join(DeviceFormats.META_SEPARATOR,
-                DeviceFormats.duration(item.durationMs()),
-                DeviceFormats.size(item.sizeBytes()),
-                dateFormat.format(new Date(item.lastModifiedTime()))));
-        LinearLayout.LayoutParams metaParams = wrapContent();
-        metaParams.topMargin = theme.dp(DeviceTheme.SPACE_XS);
-        infoLayout.addView(metaText, metaParams);
-
-        // 右侧播放源图标位：只在播放时出现，显示当前正在工作的物理播放器，点按切换。
-        if (isPlaying) {
-            PlaybackOutput output = state.playbackOutput().orElse(null);
-            ImageView outputSlot = new ImageView(activity);
-            outputSlot.setImageResource(outputIconRes(output));
-            outputSlot.setColorFilter(theme.brand, PorterDuff.Mode.SRC_IN);
-            outputSlot.setPadding(theme.dp(DeviceTheme.SPACE_S), theme.dp(DeviceTheme.SPACE_S),
-                    theme.dp(DeviceTheme.SPACE_S), theme.dp(DeviceTheme.SPACE_S));
-            outputSlot.setBackground(theme.roundedStroke(theme.brandSoft, 18f, theme.brand, 1f));
-            outputSlot.setContentDescription(activity.getString(
-                    R.string.earbuds_record_playback_switch_output, outputLabel(output)));
-            outputSlot.setOnClickListener(v -> showOutputChooser(state));
-            LinearLayout.LayoutParams slotParams = new LinearLayout.LayoutParams(
-                    theme.dp(36f), theme.dp(36f));
-            slotParams.setMarginEnd(theme.dp(DeviceTheme.SPACE_S));
-            headerRow.addView(outputSlot, slotParams);
-        }
-
-        // 右侧极简删除按键
-        ImageView deleteBtn = new ImageView(activity);
-        deleteBtn.setImageResource(R.drawable.ic_record_trash);
-        deleteBtn.setColorFilter(theme.text3, PorterDuff.Mode.SRC_IN);
-        deleteBtn.setPadding(theme.dp(DeviceTheme.SPACE_XS), theme.dp(DeviceTheme.SPACE_XS),
-                theme.dp(DeviceTheme.SPACE_XS), theme.dp(DeviceTheme.SPACE_XS));
-        deleteBtn.setOnClickListener(v -> showDeleteConfirm(item));
-        headerRow.addView(deleteBtn, new LinearLayout.LayoutParams(theme.dp(36f), theme.dp(36f)));
-
-        if (isPlaying) {
-            card.addView(buildPlaybackProgressRow(state), progressRowParams());
-        }
-
-        LinearLayout.LayoutParams cardParams = matchWrap();
-        cardParams.bottomMargin = theme.dp(DeviceTheme.SPACE_S);
-        card.setLayoutParams(cardParams);
-        return card;
-    }
-
-    /** 播放进度行：已播时间 · 进度条 · 总时长。总时长未知时进度条走不确定态。 */
-    private View buildPlaybackProgressRow(@NonNull RecordUiState state) {
-        LinearLayout row = new LinearLayout(activity);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-
-        TextView positionText = theme.text(DeviceTheme.TEXT_CAPTION, theme.brand, DeviceTheme.Weight.MEDIUM);
-        positionText.setText(DeviceFormats.clock(state.playbackPositionMs()));
-        row.addView(positionText, wrapContent());
-
-        boolean durationKnown = state.playbackDurationMs() > 0L;
-        ProgressBar bar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
-        bar.setMax(1000);
-        bar.setIndeterminate(!durationKnown);
-        if (durationKnown) {
-            bar.setProgress(state.playbackPercent() * 10);
-        }
-        bar.setProgressTintList(ColorStateList.valueOf(theme.brand));
-        bar.setProgressBackgroundTintList(ColorStateList.valueOf(theme.cardStroke));
-        bar.setMinimumHeight(theme.dp(4f));
-        LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(
-                0, theme.dp(4f), 1f);
-        barParams.leftMargin = theme.dp(DeviceTheme.SPACE_S);
-        barParams.rightMargin = theme.dp(DeviceTheme.SPACE_S);
-        row.addView(bar, barParams);
-
-        TextView durationText = theme.text(DeviceTheme.TEXT_CAPTION, theme.text3);
-        durationText.setText(durationKnown
-                ? DeviceFormats.clock(state.playbackDurationMs())
-                : DeviceFormats.UNKNOWN);
-        row.addView(durationText, wrapContent());
-        return row;
-    }
-
-    private LinearLayout.LayoutParams progressRowParams() {
-        LinearLayout.LayoutParams params = matchWrap();
-        params.topMargin = theme.dp(DeviceTheme.SPACE_S);
-        return params;
     }
 
     private void showOutputChooser(@NonNull RecordUiState state) {
@@ -365,7 +294,7 @@ public final class StreamRecordPanel {
         menu.show();
     }
 
-    @StringRes
+    @DrawableRes
     private int outputIconRes(@Nullable PlaybackOutput output) {
         if (output == null) {
             return R.drawable.ic_record_output_other;
@@ -415,5 +344,212 @@ public final class StreamRecordPanel {
     private LinearLayout.LayoutParams wrapContent() {
         return new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    }
+
+    private final class FileCardHolder {
+        private final LinearLayout card;
+        private final LinearLayout playCircle;
+        private final ImageView playIcon;
+        private final TextView nameText;
+        private final TextView metaText;
+        private final ImageView outputSlot;
+        private final ImageView deleteBtn;
+        private final LinearLayout progressRow;
+        private final TextView positionText;
+        private final ProgressBar progressBar;
+        private final TextView durationText;
+
+        @Nullable
+        private SavedRecordItem boundItem;
+        @Nullable
+        private RecordUiState latestState;
+        @Nullable
+        private Boolean lastPlaying;
+
+        private FileCardHolder() {
+            card = new LinearLayout(activity);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(theme.dp(DeviceTheme.SPACE_M), theme.dp(DeviceTheme.SPACE_M),
+                    theme.dp(DeviceTheme.SPACE_M), theme.dp(DeviceTheme.SPACE_M));
+            card.setBackground(theme.roundedStroke(theme.card, DeviceTheme.RADIUS_ROW,
+                    theme.cardStroke, 1f));
+            LinearLayout.LayoutParams cardParams = matchWrap();
+            cardParams.bottomMargin = theme.dp(DeviceTheme.SPACE_S);
+            card.setLayoutParams(cardParams);
+
+            LinearLayout headerRow = new LinearLayout(activity);
+            headerRow.setOrientation(LinearLayout.HORIZONTAL);
+            headerRow.setGravity(Gravity.CENTER_VERTICAL);
+            card.addView(headerRow, matchWrap());
+
+            playCircle = new LinearLayout(activity);
+            playCircle.setGravity(Gravity.CENTER);
+            playCircle.setClickable(true);
+            playCircle.setFocusable(true);
+            playCircle.setBackground(theme.rounded(theme.fill, 20f));
+            AppMotion.attachPressFeedback(playCircle, AppTokens.PRESS_SCALE_BUTTON);
+            playCircle.setOnClickListener(v -> {
+                if (boundItem != null) {
+                    listener.onTogglePlay(boundItem);
+                }
+            });
+            int circleSize = theme.dp(40f);
+            headerRow.addView(playCircle, new LinearLayout.LayoutParams(circleSize, circleSize));
+
+            playIcon = new ImageView(activity);
+            int iconSize = theme.dp(20f);
+            playCircle.addView(playIcon, new LinearLayout.LayoutParams(iconSize, iconSize));
+
+            LinearLayout infoLayout = new LinearLayout(activity);
+            infoLayout.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams infoParams = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            infoParams.leftMargin = theme.dp(DeviceTheme.SPACE_M);
+            infoParams.rightMargin = theme.dp(DeviceTheme.SPACE_S);
+            headerRow.addView(infoLayout, infoParams);
+
+            nameText = theme.text(DeviceTheme.TEXT_BODY, theme.text1, DeviceTheme.Weight.MEDIUM);
+            nameText.setSingleLine(true);
+            infoLayout.addView(nameText, wrapContent());
+
+            metaText = theme.text(DeviceTheme.TEXT_CAPTION, theme.text3);
+            LinearLayout.LayoutParams metaParams = wrapContent();
+            metaParams.topMargin = theme.dp(DeviceTheme.SPACE_XS);
+            infoLayout.addView(metaText, metaParams);
+
+            outputSlot = new ImageView(activity);
+            outputSlot.setColorFilter(theme.brand, PorterDuff.Mode.SRC_IN);
+            outputSlot.setPadding(theme.dp(DeviceTheme.SPACE_S), theme.dp(DeviceTheme.SPACE_S),
+                    theme.dp(DeviceTheme.SPACE_S), theme.dp(DeviceTheme.SPACE_S));
+            outputSlot.setBackground(theme.roundedStroke(theme.brandSoft, 18f, theme.brand, 1f));
+            outputSlot.setClickable(true);
+            outputSlot.setFocusable(true);
+            outputSlot.setVisibility(View.GONE);
+            AppMotion.attachPressFeedback(outputSlot, AppTokens.PRESS_SCALE_BUTTON);
+            outputSlot.setOnClickListener(v -> {
+                if (latestState != null) {
+                    showOutputChooser(latestState);
+                }
+            });
+            LinearLayout.LayoutParams slotParams = new LinearLayout.LayoutParams(
+                    theme.dp(36f), theme.dp(36f));
+            slotParams.setMarginEnd(theme.dp(DeviceTheme.SPACE_S));
+            headerRow.addView(outputSlot, slotParams);
+
+            deleteBtn = new ImageView(activity);
+            deleteBtn.setImageResource(R.drawable.ic_record_trash);
+            deleteBtn.setColorFilter(theme.text3, PorterDuff.Mode.SRC_IN);
+            deleteBtn.setPadding(theme.dp(DeviceTheme.SPACE_XS), theme.dp(DeviceTheme.SPACE_XS),
+                    theme.dp(DeviceTheme.SPACE_XS), theme.dp(DeviceTheme.SPACE_XS));
+            deleteBtn.setClickable(true);
+            deleteBtn.setFocusable(true);
+            AppMotion.attachPressFeedback(deleteBtn, AppTokens.PRESS_SCALE_BUTTON);
+            deleteBtn.setOnClickListener(v -> {
+                if (boundItem != null) {
+                    showDeleteConfirm(boundItem);
+                }
+            });
+            headerRow.addView(deleteBtn, new LinearLayout.LayoutParams(theme.dp(36f), theme.dp(36f)));
+
+            progressRow = new LinearLayout(activity);
+            progressRow.setOrientation(LinearLayout.HORIZONTAL);
+            progressRow.setGravity(Gravity.CENTER_VERTICAL);
+            progressRow.setVisibility(View.GONE);
+
+            positionText = theme.text(DeviceTheme.TEXT_CAPTION, theme.brand, DeviceTheme.Weight.MEDIUM);
+            progressRow.addView(positionText, wrapContent());
+
+            progressBar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+            progressBar.setMax(1000);
+            progressBar.setProgressTintList(ColorStateList.valueOf(theme.brand));
+            progressBar.setProgressBackgroundTintList(ColorStateList.valueOf(theme.cardStroke));
+            progressBar.setMinimumHeight(theme.dp(4f));
+            LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(
+                    0, theme.dp(4f), 1f);
+            barParams.leftMargin = theme.dp(DeviceTheme.SPACE_S);
+            barParams.rightMargin = theme.dp(DeviceTheme.SPACE_S);
+            progressRow.addView(progressBar, barParams);
+
+            durationText = theme.text(DeviceTheme.TEXT_CAPTION, theme.text3);
+            progressRow.addView(durationText, wrapContent());
+
+            LinearLayout.LayoutParams progressParams = matchWrap();
+            progressParams.topMargin = theme.dp(DeviceTheme.SPACE_S);
+            card.addView(progressRow, progressParams);
+        }
+
+        private void bind(@NonNull SavedRecordItem item,
+                          @NonNull RecordUiState state,
+                          boolean animate) {
+            boundItem = item;
+            latestState = state;
+            boolean isPlaying = state.playing(item.filePath());
+
+            if (!item.fileName().contentEquals(nameText.getText())) {
+                nameText.setText(item.fileName());
+            }
+            String meta = String.join(DeviceFormats.META_SEPARATOR,
+                    DeviceFormats.duration(item.durationMs()),
+                    DeviceFormats.size(item.sizeBytes()),
+                    dateFormat.format(new Date(item.lastModifiedTime())));
+            if (!meta.contentEquals(metaText.getText())) {
+                metaText.setText(meta);
+            }
+
+            if (lastPlaying == null || lastPlaying != isPlaying) {
+                lastPlaying = isPlaying;
+                SurfaceEdgeSpec cardSpec = SurfaceEdgeSpec.rounded(
+                        theme.card,
+                        isPlaying ? theme.brand : theme.cardStroke,
+                        Math.max(1f, theme.base.dpf(isPlaying ? 1.5f : 1f)),
+                        theme.base.dpf(DeviceTheme.RADIUS_ROW),
+                        theme.base.dpf(isPlaying ? 2f : 0f))
+                        .withShadows(ColorUtils.setAlphaComponent(
+                                isPlaying ? theme.brand : theme.text1, theme.dark ? 0x30 : 0x12), 0);
+                SurfaceEdgeAnimator.apply(card, cardSpec, animate);
+
+                SurfaceEdgeAnimator.apply(playCircle,
+                        SurfaceEdgeSpec.rounded(
+                                isPlaying ? theme.brandSoft : theme.fill,
+                                0,
+                                0f,
+                                theme.base.dpf(20f),
+                                0f),
+                        animate);
+                playIcon.setImageResource(
+                        isPlaying ? R.drawable.ic_record_pause_rect : R.drawable.ic_record_play_arrow);
+                playIcon.setColorFilter(isPlaying ? theme.brand : theme.text1, PorterDuff.Mode.SRC_IN);
+
+                AppMotion.animateTextColor(nameText, isPlaying ? theme.brand : theme.text1,
+                        animate ? AppTokens.DURATION_EDGE : 0L);
+                AppMotion.setVisibilityScaleFade(outputSlot, isPlaying, animate);
+                HeightRevealAnimator.setExpanded(progressRow, isPlaying, animate);
+            }
+
+            if (isPlaying) {
+                PlaybackOutput output = state.playbackOutput().orElse(null);
+                outputSlot.setImageResource(outputIconRes(output));
+                outputSlot.setContentDescription(activity.getString(
+                        R.string.earbuds_record_playback_switch_output, outputLabel(output)));
+
+                String posStr = DeviceFormats.clock(state.playbackPositionMs());
+                if (!posStr.contentEquals(positionText.getText())) {
+                    positionText.setText(posStr);
+                }
+                boolean durationKnown = state.playbackDurationMs() > 0L;
+                if (progressBar.isIndeterminate() == durationKnown) {
+                    progressBar.setIndeterminate(!durationKnown);
+                }
+                if (durationKnown) {
+                    progressBar.setProgress(state.playbackPercent() * 10);
+                }
+                String durStr = durationKnown
+                        ? DeviceFormats.clock(state.playbackDurationMs())
+                        : DeviceFormats.UNKNOWN;
+                if (!durStr.contentEquals(durationText.getText())) {
+                    durationText.setText(durStr);
+                }
+            }
+        }
     }
 }

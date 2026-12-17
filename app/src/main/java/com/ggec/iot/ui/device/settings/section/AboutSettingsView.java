@@ -18,6 +18,8 @@ import androidx.core.graphics.ColorUtils;
 import com.ggec.iot.R;
 import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.component.DeviceInsets;
 import com.ggec.iot.ui.device.component.DeviceLayouts;
@@ -79,6 +81,9 @@ public final class AboutSettingsView implements SettingsSectionView {
     public void render(@NonNull DeviceSettingsUiState state) {
         if (state.equals(rendered)) {
             return;
+        }
+        if (rendered != null && content.isAttachedToWindow() && content.isLaidOut()) {
+            LayoutBoundsChoreographer.beginHeightTransition(content);
         }
         rendered = state;
         content.removeAllViews();
@@ -334,6 +339,7 @@ public final class AboutSettingsView implements SettingsSectionView {
             button.setFocusable(true);
             button.setOnClickListener(v ->
                     confirm(R.string.device_forget_confirm, listener::onForgetActive));
+            AppMotion.attachPressFeedback(button, AppTokens.PRESS_SCALE_CARD);
         }
         return button;
     }
