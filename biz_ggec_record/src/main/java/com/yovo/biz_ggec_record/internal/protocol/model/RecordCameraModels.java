@@ -18,6 +18,10 @@ public final class RecordCameraModels {
     public record AvStatus(int status, int avType, int duration) {
     }
 
+    /** CAMERA CmdLiveStatus（14）：直播状态 0=未录制（停止），1=录制中。 */
+    public record LiveStatus(int status) {
+    }
+
     public record BinaryPayload(byte[] data) {
         public BinaryPayload {
             data = data == null ? new byte[0] : data.clone();

@@ -93,6 +93,11 @@ public final class CameraCommandCodec {
         return cam(13).build();
     }
 
+    /** 获取直播状态（§3.7.15 CmdLiveStatus 14）。 */
+    public static BfFrame liveStatus() {
+        return cam(14).build();
+    }
+
     private static byte[] utf8(String s) {
         return s == null ? new byte[0] : s.getBytes(StandardCharsets.UTF_8);
     }

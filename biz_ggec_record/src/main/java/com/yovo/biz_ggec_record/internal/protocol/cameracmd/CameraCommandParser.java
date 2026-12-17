@@ -30,6 +30,8 @@ public final class CameraCommandParser {
                 return parseAvParams(data);
             case 13: // AVStatus
                 return parseAvStatus(data);
+            case 14: // LiveStatus
+                return parseLiveStatus(data);
             default:
                 return null;
         }
@@ -78,5 +80,13 @@ public final class CameraCommandParser {
                 JsonLite.getInt(m, "status", 0),
                 JsonLite.getInt(m, "av_type", 0),
                 JsonLite.getInt(m, "duration", 0));
+    }
+
+    private static RecordCameraModels.LiveStatus parseLiveStatus(byte[] data) {
+        if (data == null || data.length == 0) {
+            return null;
+        }
+        Map<String, String> m = JsonLite.flatObject(new String(data, StandardCharsets.UTF_8));
+        return new RecordCameraModels.LiveStatus(JsonLite.getInt(m, "status", 0));
     }
 }

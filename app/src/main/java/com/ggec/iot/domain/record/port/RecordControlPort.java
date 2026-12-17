@@ -42,6 +42,10 @@ public interface RecordControlPort {
     /** 调试直连：跳过 BLE，直接用 RTSP URL 开预览。 */
     void previewRtsp(String url);
 
+    /** 停止 RTSP 预览（只停画面，不断开 BLE 连接）。 */
+    default void stopRtspPreview() {
+    }
+
     void startRecording();
 
     void stopRecording();
@@ -66,6 +70,18 @@ public interface RecordControlPort {
 
     /** 查询 AI 音视频流状态（CAMERA CmdAVStatus）。 */
     default void refreshAvStatus() {
+    }
+
+    /** 开启直播模式（CAMERA CmdLive 4）。 */
+    default void startLive() {
+    }
+
+    /** 停止直播/录像（CAMERA CmdStop 6）。 */
+    default void stopLive() {
+    }
+
+    /** 查询直播状态（CAMERA CmdLiveStatus 14）。 */
+    default void refreshLiveStatus() {
     }
 
     /**

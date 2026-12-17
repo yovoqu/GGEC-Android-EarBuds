@@ -237,6 +237,7 @@ public final class DeviceHomeUiMapper {
                         R.string.record_av_debug_title, R.drawable.ic_dev_feature));
             }
             if (rtspSupported) {
+                // 「Live 模式」页面卡（原「RTSP 测试」）。
                 cards.add(halfPage(PAGE_RTSP_PREVIEW,
                         R.string.record_rtsp_test, R.drawable.ic_dev_record));
             }

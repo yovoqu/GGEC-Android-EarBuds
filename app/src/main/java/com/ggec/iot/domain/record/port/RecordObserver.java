@@ -47,6 +47,10 @@ public interface RecordObserver {
     default void onAvStatusUpdated(RecordAvStatus status) {
     }
 
+    /** CAMERA CmdLiveStatus（14）：直播状态 0=未录制（停止），1=录制中。 */
+    default void onLiveStatusUpdated(int status) {
+    }
+
     /** WIFI CmdStatus 应答/上报。 */
     default void onWifiStatusUpdated(RecordWifiStatus status) {
     }
