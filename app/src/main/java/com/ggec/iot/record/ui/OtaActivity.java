@@ -3,7 +3,9 @@ package com.ggec.iot.record.ui;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.View;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
@@ -60,6 +62,7 @@ public final class OtaActivity extends AppCompatActivity {
     private TextView deviceStatusView;
     private TextView otaStatusView;
     private EditText passwordInput;
+    private EditText ssidInput;
     private Spinner ssidSpinner;
     private RecordWifiPasswordStore wifiPasswordStore;
 
@@ -125,6 +128,7 @@ public final class OtaActivity extends AppCompatActivity {
         deviceStatusView = findViewById(R.id.ota_device_status);
         otaStatusView = findViewById(R.id.ota_status);
         passwordInput = findViewById(R.id.ota_password);
+        ssidInput = findViewById(R.id.ota_ssid_input);
         ssidSpinner = findViewById(R.id.ota_ssid_spinner);
         typeSystemBtn = findViewById(R.id.ota_type_system);
         typeAppBtn = findViewById(R.id.ota_type_app);
@@ -154,6 +158,24 @@ public final class OtaActivity extends AppCompatActivity {
             }
         });
 
+        ssidInput.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                String text = s == null ? "" : s.toString().trim();
+                if (!text.isEmpty()) {
+                    fillSavedPassword(text);
+                }
+                updateWifiMismatch();
+            }
+        });
         ssidScanner = new WifiSsidScanner(this, ssidListener);
 
         typeSystemBtn.setOnClickListener(v -> setType(TYPE_SYSTEM));
@@ -384,7 +406,7 @@ public final class OtaActivity extends AppCompatActivity {
     };
 
     private void applySsids(@NonNull List<String> ssids, @Nullable String connected) {
-        String previous = selectedSsid;
+        String previous = resolveSsid();
         spinnerUpdating = true;
         ssidItems.clear();
         ssidItems.add(getString(R.string.record_wifi_provision_spinner_placeholder));
@@ -402,6 +424,7 @@ public final class OtaActivity extends AppCompatActivity {
             if (found > 0) {
                 selectIndex = found;
                 selectedSsid = connected;
+                ssidInput.setText(connected);
                 fillSavedPassword(connected);
             }
         }
@@ -435,14 +458,19 @@ public final class OtaActivity extends AppCompatActivity {
         return false;
     }
 
-    /** 只取下拉选择的热点（不再支持手输 SSID）。 */
+    /** 输入框优先（可手动输入 SSID）；否则回落到下拉选中的热点。 */
     @NonNull
     private String resolveSsid() {
+        CharSequence typed = ssidInput == null ? null : ssidInput.getText();
+        if (typed != null && !TextUtils.isEmpty(typed.toString().trim())) {
+            return typed.toString().trim();
+        }
         return selectedSsid == null ? "" : selectedSsid.trim();
     }
 
     private void selectSsid(@NonNull String ssid) {
         selectedSsid = ssid;
+        ssidInput.setText(ssid);
         fillSavedPassword(ssid);
         updateWifiMismatch();
         int index = ssidItems.indexOf(ssid);
@@ -483,9 +511,10 @@ public final class OtaActivity extends AppCompatActivity {
             return;
         }
         String connected = ssidScanner == null ? null : ssidScanner.connectedSsid();
-        boolean mismatch = !TextUtils.isEmpty(selectedSsid)
+        String ssid = resolveSsid();
+        boolean mismatch = !TextUtils.isEmpty(ssid)
                 && !TextUtils.isEmpty(connected)
-                && !selectedSsid.equals(connected);
+                && !ssid.equals(connected);
         wifiMismatchView.setVisibility(mismatch ? View.VISIBLE : View.GONE);
     }
 

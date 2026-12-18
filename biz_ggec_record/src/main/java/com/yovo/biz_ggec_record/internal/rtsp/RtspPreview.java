@@ -32,6 +32,12 @@ public final class RtspPreview {
 
     private static final String TAG = "RtspPreview";
 
+    /** RTSP 低延迟验证：网络缓存 300ms（原 1000）。 */
+    private static final int NETWORK_CACHING_MS = 300;
+
+    /** RTSP 统一软解：硬解在部分机型中途出错会停住，统一走软解更稳。 */
+    private static final boolean HW_DECODE_ENABLED = false;
+
     public interface Listener {
         void onError(@NonNull String message);
 
@@ -102,7 +108,7 @@ public final class RtspPreview {
         if (!lan) {
             options.add("--rtsp-tcp");
         }
-        options.add("--network-caching=1000");
+        options.add("--network-caching=" + NETWORK_CACHING_MS);
         LibVLC vlc = new LibVLC(appContext, options);
         MediaPlayer player = new MediaPlayer(vlc);
         player.setEventListener(event -> {
@@ -133,14 +139,13 @@ public final class RtspPreview {
         attachSurfaceOnMain(surface);
 
         Media media = new Media(vlc, Uri.parse(url));
-        // H.265 路径名常见；部分机型硬解失败，软解更稳。
-        boolean preferSoft = url.toLowerCase().contains("265") || url.toLowerCase().contains("hevc");
-        media.setHWDecoderEnabled(!preferSoft, false);
+        // 统一软解（MediaCodec 硬解在部分机型中途出错会停住）。
+        media.addOption(":network-caching=" + NETWORK_CACHING_MS);
         if (!lan) {
             media.addOption(":rtsp-tcp");
         }
-        media.addOption(":network-caching=1000");
-        RecordLog.i(TAG, "media options lan=" + lan + " hwDecoder=" + !preferSoft);
+        media.setHWDecoderEnabled(HW_DECODE_ENABLED, false);
+        RecordLog.i(TAG, "media options lan=" + lan + " hwDecoder=" + HW_DECODE_ENABLED);
         player.setMedia(media);
         media.release();
         player.play();

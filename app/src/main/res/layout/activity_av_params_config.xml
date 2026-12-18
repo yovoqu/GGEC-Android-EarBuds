@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/record_bg"
+    android:orientation="vertical"
+    android:paddingHorizontal="16dp"
+    android:paddingTop="16dp"
+    android:paddingBottom="20dp">
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/record_av_params_title"
+        android:textColor="@color/record_text_primary"
+        android:textSize="18sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/av_params_link_status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="@string/record_status_idle"
+        android:textColor="@color/record_text_secondary"
+        android:textSize="13sp" />
+
+    <TextView
+        android:id="@+id/av_params_current"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:text="@string/record_av_params_current_unknown"
+        android:textColor="@color/record_text_secondary"
+        android:textSize="13sp" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:text="@string/record_av_params_audio_rate_label"
+        android:textColor="@color/record_text_primary"
+        android:textSize="14sp" />
+
+    <EditText
+        android:id="@+id/av_params_audio_rate"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:hint="@string/record_av_debug_audio_rate_hint"
+        android:inputType="number"
+        android:maxLines="1"
+        android:textColor="@color/record_text_primary"
+        android:textColorHint="@color/record_text_secondary"
+        android:textSize="14sp" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:text="@string/record_av_params_video_fps_label"
+        android:textColor="@color/record_text_primary"
+        android:textSize="14sp" />
+
+    <EditText
+        android:id="@+id/av_params_video_fps"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:hint="@string/record_av_debug_video_fps_hint"
+        android:inputType="numberDecimal"
+        android:maxLines="1"
+        android:textColor="@color/record_text_primary"
+        android:textColorHint="@color/record_text_secondary"
+        android:textSize="14sp" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/av_params_refresh"
+        style="@style/Widget.Record.Secondary"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:text="@string/record_av_params_refresh" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/av_params_apply"
+        style="@style/Widget.Record.Primary"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="@string/record_av_params_apply" />
+
+    <TextView
+        android:id="@+id/av_params_result"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:textColor="@color/record_text_secondary"
+        android:textSize="13sp" />
+</LinearLayout>

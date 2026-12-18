@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModelProvider;
 import com.ggec.iot.R;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
 import com.ggec.iot.domain.shell.ShellDestination;
+import com.ggec.iot.record.ui.AvParamsConfigActivity;
 import com.ggec.iot.record.ui.AvProtocolDebugActivity;
 import com.ggec.iot.record.ui.RecordDownloadDebugActivity;
 import com.ggec.iot.record.ui.RecordedAudioActivity;
@@ -214,6 +215,10 @@ final class ShellScreen {
             }
             if (DeviceHomeUiMapper.PAGE_AV_PROTOCOL_DEBUG.equals(pageId)) {
                 activity.startActivity(AvProtocolDebugActivity.intent(activity));
+                return;
+            }
+            if (DeviceHomeUiMapper.PAGE_AV_PARAMS_CONFIG.equals(pageId)) {
+                activity.startActivity(AvParamsConfigActivity.intent(activity));
                 return;
             }
             if (DeviceHomeUiMapper.PAGE_WIFI_PROVISION.equals(pageId)) {

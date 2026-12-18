@@ -12,7 +12,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.View;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
@@ -65,6 +67,7 @@ public final class RecordedAudioActivity extends AppCompatActivity {
     private RecordControlPort control;
 
     private EditText passwordInput;
+    private EditText ssidInput;
     private TextView importStatusView;
     private TextView wifiMismatchView;
     private RecordWifiPasswordStore wifiPasswordStore;
@@ -144,6 +147,7 @@ public final class RecordedAudioActivity extends AppCompatActivity {
         });
 
         passwordInput = findViewById(R.id.recorded_audio_password);
+        ssidInput = findViewById(R.id.recorded_audio_ssid);
         wifiMismatchView = findViewById(R.id.recorded_audio_wifi_mismatch);
         importStatusView = findViewById(R.id.recorded_audio_status);
         dirView = findViewById(R.id.recorded_audio_dir);
@@ -185,6 +189,24 @@ public final class RecordedAudioActivity extends AppCompatActivity {
             }
             @Override
             public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+        ssidInput.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                String text = s == null ? "" : s.toString().trim();
+                if (!text.isEmpty()) {
+                    fillSavedPassword(text);
+                }
+                updateWifiMismatch(ssidScanner == null ? null : ssidScanner.connectedSsid());
             }
         });
         ssidScanner = new WifiSsidScanner(this, ssidListener);
@@ -403,10 +425,9 @@ public final class RecordedAudioActivity extends AppCompatActivity {
         if (!ensureStorageAccess()) {
             return;
         }
-        // 只允许从下拉选择热点，不再手输 SSID。
         String ssid = resolveSsid();
         if (TextUtils.isEmpty(ssid)) {
-            YoToast.show(this, getString(R.string.record_audio_ssid_required));
+            YoToast.show(this, getString(R.string.record_wifi_provision_ssid_required));
             return;
         }
         String password = passwordInput.getText() == null
@@ -567,7 +588,7 @@ public final class RecordedAudioActivity extends AppCompatActivity {
     }
 
     private void applySsids(@NonNull List<String> ssids, @Nullable String connected) {
-        String previous = selectedSsid;
+        String previous = resolveSsid();
         spinnerUpdating = true;
         ssidItems.clear();
         ssidItems.add(getString(R.string.record_wifi_provision_spinner_placeholder));
@@ -585,6 +606,7 @@ public final class RecordedAudioActivity extends AppCompatActivity {
             if (found > 0) {
                 selectIndex = found;
                 selectedSsid = connected;
+                ssidInput.setText(connected);
                 fillSavedPassword(connected);
             }
         }
@@ -595,6 +617,7 @@ public final class RecordedAudioActivity extends AppCompatActivity {
 
     private void selectSsid(@NonNull String ssid) {
         selectedSsid = ssid;
+        ssidInput.setText(ssid);
         fillSavedPassword(ssid);
         updateWifiMismatch(ssidScanner == null ? null : ssidScanner.connectedSsid());
     }
@@ -604,9 +627,10 @@ public final class RecordedAudioActivity extends AppCompatActivity {
         if (wifiMismatchView == null) {
             return;
         }
-        boolean mismatch = !TextUtils.isEmpty(selectedSsid)
+        String ssid = resolveSsid();
+        boolean mismatch = !TextUtils.isEmpty(ssid)
                 && !TextUtils.isEmpty(connectedSsid)
-                && !selectedSsid.equals(connectedSsid);
+                && !ssid.equals(connectedSsid);
         wifiMismatchView.setVisibility(mismatch ? View.VISIBLE : View.GONE);
     }
 
@@ -618,9 +642,13 @@ public final class RecordedAudioActivity extends AppCompatActivity {
         }
     }
 
-    /** 只取下拉选择的热点（不再支持手输 SSID）。 */
+    /** 输入框优先（可手动输入 SSID）；否则回落到下拉选中的热点。 */
     @NonNull
     private String resolveSsid() {
+        CharSequence typed = ssidInput == null ? null : ssidInput.getText();
+        if (typed != null && !TextUtils.isEmpty(typed.toString().trim())) {
+            return typed.toString().trim();
+        }
         return selectedSsid == null ? "" : selectedSsid.trim();
     }
 

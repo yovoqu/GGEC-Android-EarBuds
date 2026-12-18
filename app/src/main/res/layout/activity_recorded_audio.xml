@@ -98,6 +98,19 @@
             android:textSize="12sp" />
     </LinearLayout>
 
+    <!-- SSID 手动输入：下拉未列出时可手输（同 WiFi 配网页） -->
+    <EditText
+        android:id="@+id/recorded_audio_ssid"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:hint="@string/record_wifi_provision_ssid_hint"
+        android:inputType="text"
+        android:maxLines="1"
+        android:textColor="@color/record_text_primary"
+        android:textColorHint="@color/record_text_secondary"
+        android:textSize="14sp" />
+
     <!-- 密码 + 开始导入：同一行；密码默认明文，按 SSID 记忆自动回填 -->
     <LinearLayout
         android:layout_width="match_parent"

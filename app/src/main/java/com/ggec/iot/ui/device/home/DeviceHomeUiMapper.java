@@ -76,6 +76,7 @@ public final class DeviceHomeUiMapper {
     public static final String PAGE_AI_CHAT = "ai_chat";
     public static final String PAGE_RTSP_PREVIEW = "rtsp_preview";
     public static final String PAGE_AV_PROTOCOL_DEBUG = "av_protocol_debug";
+    public static final String PAGE_AV_PARAMS_CONFIG = "av_params_config";
     public static final String PAGE_WIFI_PROVISION = "wifi_provision";
     public static final String PAGE_RECORDED_AUDIO = "recorded_audio";
     public static final String PAGE_OTA = "ota";
@@ -235,6 +236,9 @@ public final class DeviceHomeUiMapper {
             if (avDebugSupported) {
                 cards.add(halfPage(PAGE_AV_PROTOCOL_DEBUG,
                         R.string.record_av_debug_title, R.drawable.ic_dev_feature));
+                // 「码率配置」页面卡（AI 音视频流参数 CmdAVParams 11）。
+                cards.add(halfPage(PAGE_AV_PARAMS_CONFIG,
+                        R.string.record_av_params_title, R.drawable.ic_dev_feature));
             }
             if (rtspSupported) {
                 // 「Live 模式」页面卡（原「RTSP 测试」）。
