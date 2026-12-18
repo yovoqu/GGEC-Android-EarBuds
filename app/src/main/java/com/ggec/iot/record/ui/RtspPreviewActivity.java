@@ -749,6 +749,8 @@ public final class RtspPreviewActivity extends AppCompatActivity {
             // 直接退出 Live 模式界面：调 Camera CmdStop(6) 停直播，并停画面。
             control.stopLive();
             control.stopRtspPreview();
+            // 退出界面同时下发 WIFI CmdHttpStop(4)：关闭设备 http server 并断开 WiFi。
+            control.wifiHttpStop();
         }
         previewStarted = false;
         bindSurface(null, 0, 0);

@@ -64,18 +64,19 @@ public final class HsNearbyImplTest {
         HsScan.View view = nearby.view();
         assertEquals("未知市场不入表", 2, view.totalInRange());
         assertEquals(2, view.devices().size());
-        assertEquals("列表按 RSSI 降序",
-                List.of(ADDRESS_B, ADDRESS_A),
+        assertEquals("列表按首次发现顺序（不按 RSSI 重排）",
+                List.of(ADDRESS_A, ADDRESS_B),
                 view.devices().stream().map(device -> device.radios().bleAddress()).toList());
         assertEquals(Integer.valueOf(2), view.countsByType().get(HsDevice.Type.EARBUDS));
         assertEquals(Integer.valueOf(2), view.countsByProject().get("HS"));
         assertEquals(Integer.valueOf(1), view.countsByModel().get("HS01"));
         assertEquals(Integer.valueOf(1), view.countsByModel().get("HS02"));
         assertFalse("未登记型号不进型号分面", view.countsByModel().containsKey(""));
-        assertEquals(ADDRESS_B, observer.lastUpdated().get(0).radios().bleAddress());
-        assertEquals("HS01", view.devices().get(1).modelId());
-        assertEquals("新广播 Product ID 透传到扫描结果", "1", view.devices().get(0).productId());
-        assertEquals("旧广播没有 Product ID", "", view.devices().get(1).productId());
+        assertEquals(ADDRESS_A, observer.lastUpdated().get(0).radios().bleAddress());
+        assertEquals("HS01", view.devices().get(0).modelId());
+        assertEquals("HS02", view.devices().get(1).modelId());
+        assertEquals("新广播 Product ID 透传到扫描结果", "1", view.devices().get(1).productId());
+        assertEquals("旧广播没有 Product ID", "", view.devices().get(0).productId());
     }
 
     @Test

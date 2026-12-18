@@ -20,7 +20,6 @@ import com.yovo.lib_bluetooth.model.ble.BleScanObserver;
 import com.yovo.lib_bluetooth.model.ble.BleScanResult;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -196,7 +195,7 @@ public final class RecordNearbyScanner implements YoRecordNearby {
     private void publishSnapshot() {
         List<RecordNearbyDevice> snapshotList;
         synchronized (lock) {
-            snapshotList = sortedCopyLocked();
+            snapshotList = snapshotCopyLocked();
         }
         RecordNearbyObserver current = observer;
         if (current != null) {
@@ -204,11 +203,10 @@ public final class RecordNearbyScanner implements YoRecordNearby {
         }
     }
 
+    /** 扫描列表按首次发现顺序（不按 RSSI 重排，避免信号抖动导致条目跳位）。 */
     @NonNull
-    private List<RecordNearbyDevice> sortedCopyLocked() {
-        List<RecordNearbyDevice> list = new ArrayList<>(devices.values());
-        list.sort(Comparator.comparingInt(RecordNearbyDevice::rssi).reversed());
-        return list;
+    private List<RecordNearbyDevice> snapshotCopyLocked() {
+        return new ArrayList<>(devices.values());
     }
 
     private void dispatchFailure(@NonNull RecordScanFailure failure) {

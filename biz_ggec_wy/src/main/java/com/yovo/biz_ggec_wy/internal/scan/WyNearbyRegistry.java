@@ -95,7 +95,7 @@ final class WyNearbyRegistry {
         synchronized (lock) {
             list = new ArrayList<>(entries.values());
         }
-        list.sort((a, b) -> Integer.compare(b.rssi(), a.rssi()));
+        // 按注册表（首次发现）顺序返回，不按 RSSI 排序（信号抖动不改显示位置）。
         List<WyScan.Found> result = new ArrayList<>(list.size());
         for (Entry entry : list) {
             result.add(entry.toFound());
