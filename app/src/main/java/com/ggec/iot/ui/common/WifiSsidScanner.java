@@ -15,6 +15,8 @@ import android.os.Build;
 import android.text.TextUtils;
 import android.util.Log;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
@@ -203,6 +205,74 @@ public final class WifiSsidScanner {
             }
             return TextUtils.isEmpty(ssid) ? null : ssid;
         } catch (SecurityException e) {
+            return null;
+        }
+    }
+
+    /**
+     * 手机是否正在开 WiFi 热点（AP 模式）。
+     *
+     * <p>手机做热点时自身没有 STA 连接，{@link #connectedSsid()} 必然为空；此时设备连的是
+     * 手机热点，属于「同一网络」，不能按「拿不到手机 WiFi」拦截。</p>
+     *
+     * <p>检测顺序：{@code WifiManager} 反射（部分 ROM 可用）→ 网卡名兜底
+     * （热点通常会创建 {@code ap0}/{@code softap0}/{@code wlan1} 之类接口）。</p>
+     */
+    public boolean isHotspotEnabled() {
+        if (wifiManager == null) {
+            return false;
+        }
+        Object enabled = invokeQuietly("isWifiApEnabled");
+        if (enabled instanceof Boolean && (Boolean) enabled) {
+            return true;
+        }
+        Object state = invokeQuietly("getWifiApState");
+        if (state instanceof Integer) {
+            int value = (Integer) state;
+            // WIFI_AP_STATE_ENABLING = 12, WIFI_AP_STATE_ENABLED = 13
+            if (value == 12 || value == 13) {
+                return true;
+            }
+        }
+        return hasHotspotInterface();
+    }
+
+    /** 通过网卡名判断是否处于热点模式（无需反射，避免 hidden-API 限制）。 */
+    private boolean hasHotspotInterface() {
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> interfaces =
+                    java.net.NetworkInterface.getNetworkInterfaces();
+            if (interfaces == null) {
+                return false;
+            }
+            while (interfaces.hasMoreElements()) {
+                java.net.NetworkInterface ni = interfaces.nextElement();
+                if (ni == null) {
+                    continue;
+                }
+                String name = ni.getName();
+                if (name == null) {
+                    continue;
+                }
+                String lower = name.toLowerCase(java.util.Locale.US);
+                if (lower.equals("ap0") || lower.equals("softap0")
+                        || lower.startsWith("ap_") || lower.equals("wlan1")) {
+                    return ni.isUp();
+                }
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+        return false;
+    }
+
+    @Nullable
+    private Object invokeQuietly(@NonNull String methodName) {
+        try {
+            java.lang.reflect.Method method = wifiManager.getClass().getMethod(methodName);
+            method.setAccessible(true);
+            return method.invoke(wifiManager);
+        } catch (Exception ignored) {
             return null;
         }
     }

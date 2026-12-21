@@ -293,6 +293,17 @@ public final class PendantMediaRecorder {
         if (parsed.isEmpty()) {
             return;
         }
+        // 收尾期间仍在收帧 → 说明设备没停（如刚传完一张图又上报 0/3），
+        // 只延长收尾窗口，不关盘；帧停了之后仍按静默条件正常关盘。
+        // 收尾期间仍在收帧 → 说明设备没停（例如刚传完一张图又上报 0/3），
+        // 撤销收尾继续落盘；否则会把正在录的会话关掉，后续帧全被丢弃。
+        if (gracefulStopping) {
+            gracefulStopping = false;
+            quietArmed = false;
+            stopHandler.removeCallbacks(stopPollTask);
+            RecordLog.i(TAG, "收尾期间仍有媒体帧，撤销收尾继续落盘 count=" + parsed.size()
+                    + " rxPackets=" + rxPackets);
+        }
         if (decoder == null || writer == null) {
             int audio = 0;
             int jpeg = 0;
