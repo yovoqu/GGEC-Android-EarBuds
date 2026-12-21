@@ -36,6 +36,7 @@ final class AiChatContentView extends FrameLayout {
 
     private final AppCompatActivity activity;
     private final AiTheme theme;
+    private final Listener listener;
     private final RecyclerView messages;
     private final AiMessageAdapter adapter;
     private final AiEmptyStateView emptyState;
@@ -52,6 +53,7 @@ final class AiChatContentView extends FrameLayout {
         super(activity);
         this.activity = activity;
         this.theme = theme;
+        this.listener = listener;
 
         messages = new RecyclerView(activity);
         LinearLayoutManager layoutManager = new LinearLayoutManager(activity);
@@ -121,6 +123,7 @@ final class AiChatContentView extends FrameLayout {
         emptyState.setMode(state.welcome(), state.voiceReady());
         if (showEmpty) {
             AppMotion.crossfadeSwitch(emptyState, messages, animate);
+            listener.onScrollEdgeFraction(0f);
         } else {
             AppMotion.crossfadeSwitch(messages, emptyState, animate);
         }

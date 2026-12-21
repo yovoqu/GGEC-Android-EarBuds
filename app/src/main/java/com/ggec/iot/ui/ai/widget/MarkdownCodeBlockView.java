@@ -14,6 +14,8 @@ import androidx.annotation.NonNull;
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.markdown.MdBlock;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
 
 /** Markdown 代码块：语言标签、复制动作和可横向滚动的正文。 */
 final class MarkdownCodeBlockView extends LinearLayout {
@@ -83,14 +85,16 @@ final class MarkdownCodeBlockView extends LinearLayout {
         restoreCopy = () -> {
             copyIcon.setImageResource(R.drawable.ic_ai_copy);
             copyIcon.setColorFilter(theme.text2, android.graphics.PorterDuff.Mode.SRC_IN);
-            copyLabel.setTextColor(theme.text2);
+            AppMotion.animateTextColor(copyLabel, theme.text2, AppTokens.DURATION_EDGE);
             copyLabel.setText(R.string.ai_copy);
         };
+        AppMotion.attachPressFeedback(copy, AppTokens.PRESS_SCALE_PILL);
         copy.setOnClickListener(view -> {
             callbacks.onCopyCode(current);
             copyIcon.setImageResource(R.drawable.ic_ai_check);
             copyIcon.setColorFilter(theme.confirm, android.graphics.PorterDuff.Mode.SRC_IN);
-            copyLabel.setTextColor(theme.confirm);
+            AppMotion.pulseScale(copyIcon, 0.8f, AppTokens.DURATION_FAST);
+            AppMotion.animateTextColor(copyLabel, theme.confirm, AppTokens.DURATION_EDGE);
             copyLabel.setText(R.string.ai_copied);
             removeCallbacks(restoreCopy);
             postDelayed(restoreCopy, 1500);

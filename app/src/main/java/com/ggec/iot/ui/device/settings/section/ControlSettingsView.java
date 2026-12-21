@@ -19,7 +19,6 @@ import com.ggec.iot.R;
 import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
-import com.ggec.iot.ui.design.motion.AppMotionSpecs;
 import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
 import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
@@ -38,6 +37,7 @@ import com.yohu.youi.api.theme.YoFonts;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -72,8 +72,9 @@ public final class ControlSettingsView implements SettingsSectionView {
     private final TextView slotHeader;
     private final LinearLayout slotListHost;
     private final LinearLayout resetCardHost;
+    private final Map<ControlGestureModel.TabKind, TabSlotGroup> tabSlotGroups =
+            new EnumMap<>(ControlGestureModel.TabKind.class);
 
-    private YoComponents slotComponents = new YoComponents();
     @Nullable
     private DeviceSettingsUiState latestState;
     @Nullable
@@ -172,8 +173,11 @@ public final class ControlSettingsView implements SettingsSectionView {
 
     @Override
     public void destroy() {
-        slotComponents.close();
-        slotComponents = new YoComponents();
+        LayoutBoundsChoreographer.cancel(content);
+        for (TabSlotGroup group : tabSlotGroups.values()) {
+            group.components.close();
+        }
+        tabSlotGroups.clear();
         slotListHost.removeAllViews();
         tabRow.removeAllViews();
         tabPills.clear();
@@ -198,8 +202,8 @@ public final class ControlSettingsView implements SettingsSectionView {
         activeTab = selected.kind();
 
         boolean animate = content.isAttachedToWindow() && content.isLaidOut();
-        if (animate && (fromTabSwitch || !renderedTabKinds.isEmpty())) {
-            LayoutBoundsChoreographer.beginHeightTransition(content, heroPreview);
+        if (animate && fromTabSwitch) {
+            LayoutBoundsChoreographer.beginHeightTransition(content, heroPreview, tabBarScroll);
         }
 
         renderTabBar(tabs, selected.kind(), animate);
@@ -317,35 +321,148 @@ public final class ControlSettingsView implements SettingsSectionView {
     private void renderHeroPreview(@NonNull ControlGestureModel.GestureTab tab, boolean pulse) {
         heroHint.setText(tab.hintRes());
         if (pulse) {
-            heroPreview.animate().cancel();
-            heroPreview.setScaleX(0.96f);
-            heroPreview.setScaleY(0.96f);
-            heroPreview.animate()
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(AppTokens.DURATION_NORMAL)
-                    .setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_DECELERATE)
-                    .start();
+            AppMotion.pulseScale(heroPreview, 0.96f, AppTokens.DURATION_NORMAL);
         }
     }
 
     private void renderSlotSection(@NonNull ControlGestureModel.GestureTab tab, boolean interactive) {
         slotHeader.setText(tab.titleRes());
-        slotListHost.removeAllViews();
-        slotComponents.close();
-        slotComponents = new YoComponents();
-
-        YoList list = YoList.create(activity).build();
-        slotComponents.own(list::destroy);
-
+        List<String> signature = slotSignatureOf(tab.slots());
+        TabSlotGroup group = tabSlotGroups.get(tab.kind());
+        if (group == null || !group.slotSignature.equals(signature)) {
+            if (group != null) {
+                retireSlotGroup(group);
+            }
+            group = createSlotGroup(tab, signature, interactive);
+            tabSlotGroups.put(tab.kind(), group);
+            slotListHost.addView(group.list.getView(), DeviceLayouts.matchWrap());
+        }
         for (ControlGestureModel.GestureSlot slot : tab.slots()) {
-            YoSelect select = buildSlotSelect(slot, interactive);
+            SlotBinding binding = group.bindings.get(slot.slotKey());
+            if (binding != null) {
+                bindSlot(binding, slot, interactive);
+            }
+        }
+        for (Map.Entry<ControlGestureModel.TabKind, TabSlotGroup> entry : tabSlotGroups.entrySet()) {
+            entry.getValue().list.getView().setVisibility(
+                    entry.getKey() == tab.kind() ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    @NonNull
+    private TabSlotGroup createSlotGroup(@NonNull ControlGestureModel.GestureTab tab,
+                                         @NonNull List<String> signature,
+                                         boolean interactive) {
+        YoComponents groupComponents = new YoComponents();
+        YoList list = YoList.create(activity).build();
+        groupComponents.own(list::destroy);
+        Map<String, SlotBinding> bindings = new LinkedHashMap<>();
+        for (ControlGestureModel.GestureSlot slot : tab.slots()) {
+            SlotBinding binding = createSlotBinding(slot, groupComponents, interactive);
+            bindings.put(slot.slotKey(), binding);
             list.addItem(
                     ListPrefixSpec.none(),
                     ListTextSpec.of(activity.getString(slot.labelRes())),
-                    ListSuffixSpec.custom(select.getView()));
+                    ListSuffixSpec.custom(binding.select.getView()));
         }
-        slotListHost.addView(list.getView(), DeviceLayouts.matchWrap());
+        return new TabSlotGroup(signature, list, groupComponents, bindings);
+    }
+
+    @NonNull
+    private SlotBinding createSlotBinding(@NonNull ControlGestureModel.GestureSlot slot,
+                                          @NonNull YoComponents groupComponents,
+                                          boolean interactive) {
+        SlotBinding binding = new SlotBinding();
+        binding.capabilityId = slot.capabilityId();
+        binding.enabled = interactive;
+        YoSelect select = YoSelect.create(activity)
+                .setControlSize(YoSelect.ControlSize.SMALL)
+                .setMenuAlign(YoSelect.MenuAlignType.END)
+                .setAvoidance(YoSelect.AvoidanceMode.AVOID_AROUND_TARGET)
+                .setOptionWidth(YoSelect.OptionWidthMode.FIT_CONTENT)
+                .setOptionHeight(SELECT_MENU_MAX_HEIGHT_VP)
+                .setShowDefaultSelectedIcon(true)
+                .setEnabled(interactive)
+                .setOnSelectListener((index, text, itemId) -> {
+                    if (binding.updating) {
+                        return;
+                    }
+                    if (index >= 0 && index < binding.actions.size()) {
+                        ControlGestureModel.ActionItem chosen = binding.actions.get(index);
+                        listener.onChoice(binding.capabilityId, chosen.optionId());
+                    }
+                })
+                .build();
+        groupComponents.own(select::destroy);
+        binding.select = select;
+        return binding;
+    }
+
+    private void bindSlot(@NonNull SlotBinding binding,
+                          @NonNull ControlGestureModel.GestureSlot slot,
+                          boolean interactive) {
+        binding.capabilityId = slot.capabilityId();
+        List<ControlGestureModel.ActionItem> actions = slot.actions();
+        String nextOptSig = optionsSignatureOf(actions);
+        int nextSelected = slot.selectedIndex();
+        String nextDisplay = slot.selectedLabel()
+                .orElse(activity.getString(R.string.gesture_value_unset));
+        boolean optionsChanged = !nextOptSig.equals(binding.optionsSignature);
+
+        binding.updating = true;
+        try {
+            if (optionsChanged) {
+                binding.actions = actions;
+                binding.optionsSignature = nextOptSig;
+                binding.select.clearOptions();
+                for (int index = 0; index < actions.size(); index++) {
+                    binding.select.addOption(index, actions.get(index).label());
+                }
+            }
+            if (optionsChanged || !nextDisplay.equals(binding.displayValue)) {
+                binding.displayValue = nextDisplay;
+                binding.select.setValue(nextDisplay);
+            }
+            if (optionsChanged || nextSelected != binding.selectedIndex) {
+                binding.selectedIndex = nextSelected;
+                if (nextSelected >= 0) {
+                    binding.select.setSelectedItemId(nextSelected);
+                }
+            }
+            if (interactive != binding.enabled) {
+                binding.enabled = interactive;
+                binding.select.setEnabled(interactive);
+            }
+        } finally {
+            binding.updating = false;
+        }
+    }
+
+    private void retireSlotGroup(@NonNull TabSlotGroup group) {
+        group.components.close();
+        slotListHost.removeView(group.list.getView());
+    }
+
+    @NonNull
+    private static List<String> slotSignatureOf(@NonNull List<ControlGestureModel.GestureSlot> slots) {
+        List<String> signature = new ArrayList<>(slots.size());
+        for (ControlGestureModel.GestureSlot slot : slots) {
+            signature.add(slot.slotKey() + "|" + slot.labelRes());
+        }
+        return List.copyOf(signature);
+    }
+
+    @NonNull
+    private static String optionsSignatureOf(@NonNull List<ControlGestureModel.ActionItem> actions) {
+        StringBuilder sb = new StringBuilder();
+        for (int index = 0; index < actions.size(); index++) {
+            if (index > 0) {
+                sb.append('|');
+            }
+            ControlGestureModel.ActionItem item = actions.get(index);
+            sb.append(item.optionId()).append(':').append(item.label());
+        }
+        return sb.toString();
     }
 
     private void renderResetSection(boolean visible, boolean interactive) {
@@ -363,40 +480,32 @@ public final class ControlSettingsView implements SettingsSectionView {
         resetCardHost.addView(buildResetCard(interactive), DeviceLayouts.matchWrap());
     }
 
-    @NonNull
-    private YoSelect buildSlotSelect(@NonNull ControlGestureModel.GestureSlot slot,
-                                     boolean interactive) {
-        List<ControlGestureModel.ActionItem> actions = slot.actions();
-        int selectedIndex = slot.selectedIndex();
-        String displayValue = slot.selectedLabel()
-                .orElse(activity.getString(R.string.gesture_value_unset));
+    private static final class TabSlotGroup {
+        final List<String> slotSignature;
+        final YoList list;
+        final YoComponents components;
+        final Map<String, SlotBinding> bindings;
 
-        YoSelect.Builder builder = YoSelect.create(activity)
-                .setControlSize(YoSelect.ControlSize.SMALL)
-                .setValue(displayValue)
-                .setMenuAlign(YoSelect.MenuAlignType.END)
-                .setAvoidance(YoSelect.AvoidanceMode.AVOID_AROUND_TARGET)
-                .setOptionWidth(YoSelect.OptionWidthMode.FIT_CONTENT)
-                .setOptionHeight(SELECT_MENU_MAX_HEIGHT_VP)
-                .setShowDefaultSelectedIcon(true)
-                .setEnabled(interactive);
-        for (int index = 0; index < actions.size(); index++) {
-            builder.addOption(index, actions.get(index).label());
+        TabSlotGroup(@NonNull List<String> slotSignature,
+                     @NonNull YoList list,
+                     @NonNull YoComponents components,
+                     @NonNull Map<String, SlotBinding> bindings) {
+            this.slotSignature = slotSignature;
+            this.list = list;
+            this.components = components;
+            this.bindings = bindings;
         }
-        if (selectedIndex >= 0) {
-            builder.setSelected(selectedIndex);
-        }
-        YoSelect select = builder
-                .setOnSelectListener((index, text, itemId) -> {
-                    if (index < 0 || index >= actions.size()) {
-                        return;
-                    }
-                    ControlGestureModel.ActionItem chosen = actions.get(index);
-                    listener.onChoice(slot.capabilityId(), chosen.optionId());
-                })
-                .build();
-        slotComponents.own(select::destroy);
-        return select;
+    }
+
+    private static final class SlotBinding {
+        YoSelect select;
+        String capabilityId = "";
+        List<ControlGestureModel.ActionItem> actions = List.of();
+        String optionsSignature = "";
+        String displayValue = "";
+        int selectedIndex = -1;
+        boolean enabled = true;
+        boolean updating;
     }
 
     private View buildResetCard(boolean interactive) {

@@ -99,6 +99,7 @@ final class AiReasoningView extends LinearLayout {
         messageId = message.id();
         String reasoning = message.reasoning();
         if (reasoning == null) {
+            HeightRevealAnimator.setExpanded(bodyRow, false, false);
             setVisibility(GONE);
             updatePulse(false);
             shown = "";

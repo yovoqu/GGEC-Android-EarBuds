@@ -21,6 +21,8 @@ import com.ggec.iot.R;
 import com.ggec.iot.domain.record.model.RecordConnectionState;
 import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordObserver;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.wiring.AppContainer;
 import com.yohu.youi.api.feedback.YoToast;
 
@@ -82,7 +84,9 @@ public final class MtuDebugActivity extends AppCompatActivity {
                 ? getString(R.string.record_state_ready)
                 : getString(R.string.record_wifi_provision_need_connect));
 
-        findViewById(R.id.mtu_apply).setOnClickListener(v -> applyMtu());
+        View applyBtn = findViewById(R.id.mtu_apply);
+        AppMotion.attachPressFeedback(applyBtn, AppTokens.PRESS_SCALE_CARD);
+        applyBtn.setOnClickListener(v -> applyMtu());
     }
 
     private void applyMtu() {

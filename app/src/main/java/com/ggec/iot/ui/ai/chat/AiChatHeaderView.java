@@ -18,7 +18,6 @@ import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.ui.design.motion.AppMotionSpecs;
 import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
-import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.ggec.iot.ui.design.motion.ScrollEdgeController;
 
 /**
@@ -127,9 +126,6 @@ final class AiChatHeaderView extends LinearLayout {
             modelPill.setText(label);
         }
         boolean animate = isAttachedToWindow() && isLaidOut();
-        if (animate && (modelPill.getVisibility() == VISIBLE) != visible) {
-            LayoutBoundsChoreographer.beginBoundsTransition(titleCol, AppTokens.DURATION_EDGE);
-        }
         HeightRevealAnimator.setExpanded(modelPill, visible, animate, AppTokens.DURATION_EDGE);
     }
 

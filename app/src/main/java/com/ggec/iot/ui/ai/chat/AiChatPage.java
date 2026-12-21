@@ -58,7 +58,7 @@ public final class AiChatPage implements AiMessageActions {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackground(theme.base.gradientVertical(theme.aiAmbientTop, theme.page, 0f));
 
-        menus = new AiChatMenus(activity, components, new AiChatMenus.Listener() {
+        menus = new AiChatMenus(activity, new AiChatMenus.Listener() {
             @Override
             public void onNewConversation() {
                 viewModel.newConversation();

@@ -15,6 +15,9 @@ import androidx.appcompat.app.AppCompatActivity;
 import com.ggec.iot.R;
 import com.ggec.iot.domain.device.model.CapabilityOption;
 import com.ggec.iot.domain.device.model.ControlRange;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.AppMotionSpecs;
 import com.ggec.iot.ui.device.CurveEditorSeed;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.yohu.youi.api.containers.YoSheet;
@@ -177,12 +180,16 @@ public final class CustomEqSheet {
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setBackground(theme.roundedStroke(theme.card, DeviceTheme.RADIUS_SHEET,
-                theme.cardStroke, 1f));
+        card.setBackground(theme.base.pressable(
+                theme.roundedStroke(theme.card, DeviceTheme.RADIUS_SHEET, theme.cardStroke, 1f),
+                DeviceTheme.RADIUS_SHEET));
+        card.setClickable(true);
+        card.setFocusable(true);
         int padH = theme.dp(DeviceTheme.SPACE_L);
         int padV = theme.dp(DeviceTheme.SPACE_L);
         card.setPadding(padH, padV, padH, padV);
         card.setMinimumHeight(theme.dp(DeviceTheme.ROW_MIN_HEIGHT));
+        AppMotion.attachPressFeedback(card, AppTokens.PRESS_SCALE_CARD);
 
         TextView label = theme.text(DeviceTheme.TEXT_BODY, theme.text1, DeviceTheme.Weight.MEDIUM);
         label.setText(R.string.device_eq_name_label);
@@ -244,14 +251,33 @@ public final class CustomEqSheet {
         LinearLayout resetRow = new LinearLayout(activity);
         resetRow.setOrientation(LinearLayout.HORIZONTAL);
         resetRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        LinearLayout resetAction = new LinearLayout(activity);
+        resetAction.setOrientation(LinearLayout.HORIZONTAL);
+        resetAction.setGravity(Gravity.CENTER_VERTICAL);
+        resetAction.setPadding(theme.dp(DeviceTheme.SPACE_S), theme.dp(DeviceTheme.SPACE_XS),
+                theme.dp(DeviceTheme.SPACE_S), theme.dp(DeviceTheme.SPACE_XS));
+        resetAction.setBackground(theme.base.pressable(DeviceTheme.RADIUS_FIELD));
+        resetAction.setClickable(true);
+        resetAction.setFocusable(true);
+        AppMotion.attachPressFeedback(resetAction, AppTokens.PRESS_SCALE_PILL);
         View resetIcon = theme.icon(R.drawable.ic_ai_refresh, theme.text3);
-        resetRow.addView(resetIcon, new LinearLayout.LayoutParams(theme.dp(14), theme.dp(14)));
+        resetAction.addView(resetIcon, new LinearLayout.LayoutParams(theme.dp(14), theme.dp(14)));
         TextView reset = theme.text(DeviceTheme.TEXT_CAPTION, theme.text2);
         reset.setText(R.string.device_eq_reset);
-        reset.setPadding(theme.dp(DeviceTheme.SPACE_XS), theme.dp(DeviceTheme.SPACE_XS),
-                theme.dp(DeviceTheme.SPACE_S), theme.dp(DeviceTheme.SPACE_XS));
-        reset.setOnClickListener(v -> resetGains(gains));
-        resetRow.addView(reset, new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams resetTextLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        resetTextLp.setMarginStart(theme.dp(DeviceTheme.SPACE_XS));
+        resetAction.addView(reset, resetTextLp);
+        resetAction.setOnClickListener(v -> {
+            resetIcon.animate().cancel();
+            resetIcon.animate()
+                    .rotationBy(360f)
+                    .setDuration(AppTokens.DURATION_EMPHASIS)
+                    .setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_DECELERATE)
+                    .start();
+            resetGains(gains);
+        });
+        resetRow.addView(resetAction, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(resetRow, matchWrap());
 

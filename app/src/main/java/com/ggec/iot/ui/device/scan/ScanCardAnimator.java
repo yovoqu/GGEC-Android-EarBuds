@@ -21,10 +21,10 @@ public final class ScanCardAnimator extends SimpleItemAnimator {
     private final float appearOffsetPx;
     private final List<RecyclerView.ViewHolder> pendingRemoves = new ArrayList<>();
     private final List<Move> pendingMoves = new ArrayList<>();
-    private final List<RecyclerView.ViewHolder> pendingAdds = new ArrayList<>();
+    private final List<Add> pendingAdds = new ArrayList<>();
     private final List<RecyclerView.ViewHolder> runningRemoves = new ArrayList<>();
     private final List<RecyclerView.ViewHolder> runningMoves = new ArrayList<>();
-    private final List<RecyclerView.ViewHolder> runningAdds = new ArrayList<>();
+    private final List<Add> runningAdds = new ArrayList<>();
 
     public ScanCardAnimator(float appearOffsetPx) {
         this.appearOffsetPx = appearOffsetPx;
@@ -44,9 +44,10 @@ public final class ScanCardAnimator extends SimpleItemAnimator {
     @Override
     public boolean animateAdd(@NonNull RecyclerView.ViewHolder holder) {
         cancel(holder.itemView);
+        float targetAlpha = holder.itemView.getAlpha();
         holder.itemView.setAlpha(0f);
         holder.itemView.setTranslationY(appearOffsetPx);
-        pendingAdds.add(holder);
+        pendingAdds.add(new Add(holder, targetAlpha));
         return true;
     }
 
@@ -84,7 +85,7 @@ public final class ScanCardAnimator extends SimpleItemAnimator {
     public void runPendingAnimations() {
         List<RecyclerView.ViewHolder> removes = new ArrayList<>(pendingRemoves);
         List<Move> moves = new ArrayList<>(pendingMoves);
-        List<RecyclerView.ViewHolder> adds = new ArrayList<>(pendingAdds);
+        List<Add> adds = new ArrayList<>(pendingAdds);
         pendingRemoves.clear();
         pendingMoves.clear();
         pendingAdds.clear();
@@ -94,8 +95,8 @@ public final class ScanCardAnimator extends SimpleItemAnimator {
         for (Move move : moves) {
             runMove(move);
         }
-        for (RecyclerView.ViewHolder holder : adds) {
-            runAdd(holder);
+        for (Add add : adds) {
+            runAdd(add);
         }
     }
 
@@ -106,24 +107,34 @@ public final class ScanCardAnimator extends SimpleItemAnimator {
             reset(holder.itemView);
             dispatchRemoveFinished(holder);
         }
-        if (pendingAdds.remove(holder)) {
-            reset(holder.itemView);
+        pendingAdds.removeIf(add -> {
+            if (add.holder != holder) {
+                return false;
+            }
+            add.holder.itemView.setAlpha(add.targetAlpha);
+            resetTranslation(add.holder.itemView);
             dispatchAddFinished(holder);
-        }
+            return true;
+        });
         pendingMoves.removeIf(move -> {
             if (move.holder != holder) {
                 return false;
             }
-            reset(holder.itemView);
+            resetTranslation(holder.itemView);
             dispatchMoveFinished(holder);
             return true;
         });
         finishRunning(runningRemoves, holder, true);
         finishRunning(runningMoves, holder, false);
-        if (runningAdds.remove(holder)) {
-            reset(holder.itemView);
+        runningAdds.removeIf(add -> {
+            if (add.holder != holder) {
+                return false;
+            }
+            add.holder.itemView.setAlpha(add.targetAlpha);
+            resetTranslation(add.holder.itemView);
             dispatchAddFinished(holder);
-        }
+            return true;
+        });
         dispatchFinishedWhenDone();
     }
 
@@ -133,14 +144,16 @@ public final class ScanCardAnimator extends SimpleItemAnimator {
             endAnimation(pendingRemoves.get(index));
         }
         for (int index = pendingAdds.size() - 1; index >= 0; index--) {
-            endAnimation(pendingAdds.get(index));
+            endAnimation(pendingAdds.get(index).holder);
         }
         for (int index = pendingMoves.size() - 1; index >= 0; index--) {
             endAnimation(pendingMoves.get(index).holder);
         }
         cancelRunning(runningRemoves);
         cancelRunning(runningMoves);
-        cancelRunning(runningAdds);
+        for (int index = runningAdds.size() - 1; index >= 0; index--) {
+            endAnimation(runningAdds.get(index).holder);
+        }
         dispatchFinishedWhenDone();
     }
 
@@ -172,19 +185,21 @@ public final class ScanCardAnimator extends SimpleItemAnimator {
                 .start();
     }
 
-    private void runAdd(RecyclerView.ViewHolder holder) {
-        runningAdds.add(holder);
+    private void runAdd(Add add) {
+        RecyclerView.ViewHolder holder = add.holder;
+        runningAdds.add(add);
         dispatchAddStarting(holder);
         holder.itemView.animate()
-                .alpha(1f)
+                .alpha(add.targetAlpha)
                 .translationY(0f)
                 .setDuration(getAddDuration())
                 .setInterpolator(ScanListMotion.APPEAR)
                 .withEndAction(() -> {
-                    if (!runningAdds.remove(holder)) {
+                    if (!runningAdds.remove(add)) {
                         return;
                     }
-                    reset(holder.itemView);
+                    holder.itemView.setAlpha(add.targetAlpha);
+                    resetTranslation(holder.itemView);
                     dispatchAddFinished(holder);
                     dispatchFinishedWhenDone();
                 })
@@ -204,7 +219,7 @@ public final class ScanCardAnimator extends SimpleItemAnimator {
                     if (!runningMoves.remove(holder)) {
                         return;
                     }
-                    reset(holder.itemView);
+                    resetTranslation(holder.itemView);
                     dispatchMoveFinished(holder);
                     dispatchFinishedWhenDone();
                 })
@@ -217,10 +232,11 @@ public final class ScanCardAnimator extends SimpleItemAnimator {
         if (!running.remove(holder)) {
             return;
         }
-        reset(holder.itemView);
         if (remove) {
+            reset(holder.itemView);
             dispatchRemoveFinished(holder);
         } else {
+            resetTranslation(holder.itemView);
             dispatchMoveFinished(holder);
         }
     }
@@ -242,10 +258,18 @@ public final class ScanCardAnimator extends SimpleItemAnimator {
         animator.cancel();
     }
 
+    private static void resetTranslation(View view) {
+        view.setTranslationX(0f);
+        view.setTranslationY(0f);
+    }
+
     private static void reset(View view) {
         view.setAlpha(1f);
         view.setTranslationX(0f);
         view.setTranslationY(0f);
+    }
+
+    private record Add(RecyclerView.ViewHolder holder, float targetAlpha) {
     }
 
     private record Move(RecyclerView.ViewHolder holder, int deltaX, int deltaY) {

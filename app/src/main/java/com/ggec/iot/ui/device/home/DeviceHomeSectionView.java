@@ -9,6 +9,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.component.DeviceCardRow;
@@ -67,11 +68,15 @@ final class DeviceHomeSectionView {
     }
 
     void bind(@NonNull DeviceHomeUiState.Section section) {
+        bind(section, true);
+    }
+
+    void bind(@NonNull DeviceHomeUiState.Section section, boolean animateSelf) {
         if (section.equals(lastSection)) {
             return;
         }
-        if (lastSection != null && root.isAttachedToWindow() && root.isLaidOut()) {
-            LayoutBoundsChoreographer.beginHeightTransition(root);
+        if (animateSelf && lastSection != null && root.isAttachedToWindow() && root.isLaidOut()) {
+            LayoutBoundsChoreographer.beginBoundsTransition(root, AppTokens.DURATION_HEIGHT);
         }
         lastSection = section;
 
@@ -115,7 +120,9 @@ final class DeviceHomeSectionView {
     }
 
     void dispose() {
+        LayoutBoundsChoreographer.cancel(root);
         cardComponents.close();
+        cardArea.removeAllViews();
         lastSection = null;
     }
 }

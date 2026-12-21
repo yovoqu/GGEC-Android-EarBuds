@@ -1,5 +1,7 @@
 package com.ggec.iot.ui.device.component;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
@@ -33,6 +35,8 @@ public final class BatteryGlyphView extends View {
     private float displayedRatio = -1f;
     @ColorInt
     private int displayedTint;
+    @ColorInt
+    private int targetTint;
     private boolean initialized;
     @Nullable
     private ValueAnimator animator;
@@ -49,10 +53,11 @@ public final class BatteryGlyphView extends View {
 
     public void setState(int level, boolean charging, @ColorInt int tint) {
         float targetRatio = level < 0 ? -1f : Math.max(0, Math.min(100, level)) / 100f;
-        if (initialized && this.level == level && this.displayedTint == tint) {
+        if (initialized && this.level == level && this.targetTint == tint) {
             return;
         }
         this.level = level;
+        this.targetTint = tint;
         if (animator != null) {
             animator.cancel();
             animator = null;
@@ -71,12 +76,32 @@ public final class BatteryGlyphView extends View {
         ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
         anim.setDuration(AppTokens.DURATION_NORMAL);
         anim.setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_DECELERATE);
+        final boolean[] cancelled = {false};
         anim.addUpdateListener(a -> {
             float f = (float) a.getAnimatedValue();
             displayedRatio = AppMotionSpecs.lerp(startRatio, targetRatio, f);
             displayedTint = AppMotionSpecs.lerpColor(startTint, tint, f);
             applyPaints(false, displayedTint);
             invalidate();
+        });
+        anim.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled[0] = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (animator == animation) {
+                    animator = null;
+                }
+                if (!cancelled[0]) {
+                    displayedRatio = targetRatio;
+                    displayedTint = tint;
+                    applyPaints(false, tint);
+                    invalidate();
+                }
+            }
         });
         animator = anim;
         anim.start();

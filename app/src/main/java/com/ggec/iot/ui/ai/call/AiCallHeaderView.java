@@ -1,5 +1,7 @@
 package com.ggec.iot.ui.ai.call;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.content.Context;
@@ -180,7 +182,7 @@ public final class AiCallHeaderView extends RelativeLayout {
         boolean animate = isAttachedToWindow() && isLaidOut();
         if (state.title() != lastTitle) {
             if (lastTitle != 0 && animate) {
-                LayoutBoundsChoreographer.beginBoundsTransition(centerPill, AppTokens.DURATION_EDGE);
+                LayoutBoundsChoreographer.beginBoundsTransition(this, AppTokens.DURATION_EDGE, statusDot);
             }
             lastTitle = state.title();
             statusText.setText(state.title());
@@ -244,13 +246,39 @@ public final class AiCallHeaderView extends RelativeLayout {
         ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
         anim.setDuration(AppTokens.DURATION_NORMAL);
         anim.setInterpolator(AppMotionSpecs.Curves.STANDARD);
+        final boolean[] cancelled = {false};
         anim.addUpdateListener(a -> {
             float f = (float) a.getAnimatedValue();
             currentDotColor = AppMotionSpecs.lerpColor(startColor, targetColor, f);
             statusDotDrawable.setColor(currentDotColor);
         });
+        anim.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled[0] = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (dotColorAnimator == animation) {
+                    dotColorAnimator = null;
+                }
+                if (!cancelled[0]) {
+                    currentDotColor = targetColor;
+                    statusDotDrawable.setColor(targetColor);
+                }
+            }
+        });
         dotColorAnimator = anim;
         anim.start();
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (lastPulseActive) {
+            updateDotPulse(true);
+        }
     }
 
     @Override

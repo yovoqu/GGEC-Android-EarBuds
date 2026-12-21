@@ -25,7 +25,6 @@ import com.ggec.iot.ui.ai.AiKeyboard;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
-import com.ggec.iot.ui.design.motion.AppMotionSpecs;
 import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
 import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
@@ -137,7 +136,7 @@ public final class AiComposerView extends LinearLayout {
                     lastLineCount = lines;
                     if (isAttachedToWindow() && isLaidOut()) {
                         LayoutBoundsChoreographer.beginBoundsTransition(
-                                AiComposerView.this, AppTokens.DURATION_FAST);
+                                AiComposerView.this, AppTokens.DURATION_FAST, meta);
                     }
                 }
                 refreshActionButton();
@@ -279,15 +278,7 @@ public final class AiComposerView extends LinearLayout {
             }
         }
         if (hadLook && actionButton.isAttachedToWindow() && actionButton.isLaidOut()) {
-            actionButton.animate().cancel();
-            actionButton.setScaleX(0.84f);
-            actionButton.setScaleY(0.84f);
-            actionButton.animate()
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(AppTokens.DURATION_FAST)
-                    .setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_DECELERATE)
-                    .start();
+            AppMotion.pulseScale(actionButton, 0.84f, AppTokens.DURATION_FAST);
         }
     }
 }

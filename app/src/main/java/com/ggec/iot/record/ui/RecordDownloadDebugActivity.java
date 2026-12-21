@@ -21,6 +21,8 @@ import com.ggec.iot.domain.record.model.RecordConnectionState;
 import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordObserver;
 import com.ggec.iot.platform.device.RecordedAudioStore;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.wiring.AppContainer;
 import com.yohu.youi.api.feedback.YoToast;
 
@@ -94,8 +96,12 @@ public final class RecordDownloadDebugActivity extends AppCompatActivity {
         String dir = RecordedAudioStore.downloadDirPath(this);
         dirView.setText(getString(R.string.record_download_debug_dir, dir));
 
-        findViewById(R.id.record_download_start).setOnClickListener(v -> startDownload());
-        findViewById(R.id.record_download_cancel).setOnClickListener(v -> {
+        View startBtn = findViewById(R.id.record_download_start);
+        AppMotion.attachPressFeedback(startBtn, AppTokens.PRESS_SCALE_CARD);
+        startBtn.setOnClickListener(v -> startDownload());
+        View cancelBtn = findViewById(R.id.record_download_cancel);
+        AppMotion.attachPressFeedback(cancelBtn, AppTokens.PRESS_SCALE_CARD);
+        cancelBtn.setOnClickListener(v -> {
             appendLog("TX cancelMediaDownload");
             control.cancelMediaDownload();
         });

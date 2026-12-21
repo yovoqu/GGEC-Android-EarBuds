@@ -105,7 +105,7 @@ public final class RecordScreen {
         statusBadge.setGravity(Gravity.CENTER_VERTICAL);
         statusBadge.setPadding(theme.dp(DeviceTheme.SPACE_S), theme.dp(DeviceTheme.SPACE_XS),
                 theme.dp(DeviceTheme.SPACE_S), theme.dp(DeviceTheme.SPACE_XS));
-        statusBadge.setBackground(theme.rounded(theme.fill, theme.dp(DeviceTheme.RADIUS_FIELD)));
+        statusBadge.setBackground(theme.rounded(theme.fill, DeviceTheme.RADIUS_FIELD));
 
         connectionDot = new View(activity);
         SurfaceEdgeAnimator.apply(connectionDot,

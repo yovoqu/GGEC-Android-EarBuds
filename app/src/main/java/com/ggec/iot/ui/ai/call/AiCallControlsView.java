@@ -24,7 +24,6 @@ import com.ggec.iot.domain.ai.port.AiAudioRoute;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
-import com.ggec.iot.ui.design.motion.AppMotionSpecs;
 import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
 import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
 
@@ -247,15 +246,7 @@ public final class AiCallControlsView extends LinearLayout {
             hangUpButton.setOutlineSpotShadowColor(ColorUtils.setAlphaComponent(CALL_GREEN, 0x80));
         }
         if (animate) {
-            hangUpButton.animate().cancel();
-            hangUpButton.setScaleX(0.88f);
-            hangUpButton.setScaleY(0.88f);
-            hangUpButton.animate()
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(AppTokens.DURATION_NORMAL)
-                    .setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_DECELERATE)
-                    .start();
+            AppMotion.pulseScale(hangUpButton, 0.88f, AppTokens.DURATION_NORMAL);
         }
     }
 

@@ -47,7 +47,9 @@ final class DeviceHomeSectionsView {
         if (sections.equals(lastSections)) {
             return;
         }
-        if (!lastSections.isEmpty() && view.isAttachedToWindow() && view.isLaidOut()) {
+        boolean parentTransitioned = !lastSections.isEmpty()
+                && view.isAttachedToWindow() && view.isLaidOut();
+        if (parentTransitioned) {
             LayoutBoundsChoreographer.beginHeightTransition(view);
         }
         lastSections = List.copyOf(sections);
@@ -58,7 +60,7 @@ final class DeviceHomeSectionsView {
                     ? sections.get(index)
                     : new DeviceHomeUiState.Section(0, List.of());
             DeviceHomeSectionView slot = slots.get(index);
-            slot.bind(section);
+            slot.bind(section, !parentTransitioned);
             slot.view().setLayoutParams(slotParams());
         }
     }

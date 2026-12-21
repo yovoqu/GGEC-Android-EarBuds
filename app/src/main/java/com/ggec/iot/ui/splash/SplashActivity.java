@@ -36,7 +36,7 @@ public class SplashActivity extends AppCompatActivity {
     private void navigateNextScreen() {
         startActivity(new Intent(this, MainActivity.class));
         finish();
-        overridePendingTransition(0, 0);
+        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
     }
 
     @Override

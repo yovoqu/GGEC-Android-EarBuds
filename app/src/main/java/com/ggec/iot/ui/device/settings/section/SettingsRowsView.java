@@ -4,11 +4,12 @@ import android.view.View;
 import android.widget.LinearLayout;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.device.model.CapabilityOption;
-import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.TogglePresentation;
@@ -45,11 +46,11 @@ public final class SettingsRowsView implements SettingsSectionView {
     private final SettingsChrome chrome;
     private final LinearLayout content;
     private final List<Runnable> releases = new ArrayList<>();
-    /** 本视图自己创建、需要随视图释放的 YoUI 组件（选项菜单）。 */
-    private final YoComponents components = new YoComponents();
 
     /** 上次真正渲染的输入：结构等价即不重建控件树。 */
     private DeviceSettingsUiState rendered;
+    @Nullable
+    private String structureSignature;
 
     private YoList.Builder pendingBuilder;
     private List<DeviceSettingRow.Entry> pendingRows = new ArrayList<>();
@@ -74,12 +75,15 @@ public final class SettingsRowsView implements SettingsSectionView {
         if (state.equals(rendered)) {
             return;
         }
-        if (rendered != null && content.isAttachedToWindow() && content.isLaidOut()) {
-            LayoutBoundsChoreographer.beginHeightTransition(content);
+        String nextStructure = structureSignatureOf(state);
+        if (structureSignature != null && !nextStructure.equals(structureSignature)
+                && content.isAttachedToWindow() && content.isLaidOut()) {
+            LayoutBoundsChoreographer.beginBoundsTransition(content, AppTokens.DURATION_HEIGHT);
         }
+        structureSignature = nextStructure;
         rendered = state;
-        content.removeAllViews();
         release();
+        content.removeAllViews();
         for (DeviceSettingRow row : state.rows()) {
             switch (row) {
                 case DeviceSettingRow.Entry entry -> appendEntry(entry, state);
@@ -94,10 +98,36 @@ public final class SettingsRowsView implements SettingsSectionView {
 
     @Override
     public void destroy() {
-        components.close();
-        content.removeAllViews();
+        LayoutBoundsChoreographer.cancel(content);
         release();
+        content.removeAllViews();
         rendered = null;
+        structureSignature = null;
+    }
+
+    @NonNull
+    private static String structureSignatureOf(@NonNull DeviceSettingsUiState state) {
+        StringBuilder sb = new StringBuilder();
+        for (DeviceSettingRow row : state.rows()) {
+            sb.append(row.getClass().getSimpleName()).append(':');
+            if (row instanceof DeviceSettingRow.Toggle t) {
+                sb.append(t.capabilityId());
+            } else if (row instanceof DeviceSettingRow.Choice c) {
+                sb.append(c.capabilityId());
+            } else if (row instanceof DeviceSettingRow.Curve cv) {
+                sb.append(cv.capabilityId());
+            } else if (row instanceof DeviceSettingRow.Action a) {
+                sb.append(a.kind());
+            } else if (row instanceof DeviceSettingRow.Info info) {
+                sb.append(info.titleRes());
+            } else if (row instanceof DeviceSettingRow.Notice n) {
+                sb.append(n.textRes());
+            } else if (row instanceof DeviceSettingRow.Unsupported u) {
+                sb.append(u.capabilityId());
+            }
+            sb.append('\n');
+        }
+        return sb.toString();
     }
 
     private void release() {
@@ -252,16 +282,13 @@ public final class SettingsRowsView implements SettingsSectionView {
         for (int index = 0; index < labels.length; index++) {
             builder.addItem(index, labels[index]);
         }
-        YoMenu menu = builder
-                .setOnItemClickListener(id -> {
+        builder.setOnItemClickListener(id -> {
                     if (id < 0 || id >= options.size()) {
                         return;
                     }
                     listener.onChoice(row.capabilityId(), options.get(id).id());
                 })
-                .build();
-        components.own(menu::destroy);
-        menu.show();
+                .show();
     }
 
     // ---- 专门组件 ----

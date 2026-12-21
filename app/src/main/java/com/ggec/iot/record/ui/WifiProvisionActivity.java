@@ -25,6 +25,8 @@ import com.ggec.iot.domain.record.model.RecordWifiStatus;
 import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordObserver;
 import com.ggec.iot.ui.common.WifiSsidScanner;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.wiring.AppContainer;
 import com.yohu.youi.api.feedback.YoToast;
 
@@ -130,20 +132,28 @@ public final class WifiProvisionActivity extends AppCompatActivity {
 
         ssidScanner = new WifiSsidScanner(this, ssidListener);
 
-        findViewById(R.id.wifi_provision_scan).setOnClickListener(v -> {
+        View scanBtn = findViewById(R.id.wifi_provision_scan);
+        AppMotion.attachPressFeedback(scanBtn, AppTokens.PRESS_SCALE_PILL);
+        scanBtn.setOnClickListener(v -> {
             if (ssidScanner != null) {
                 ssidScanner.refresh(true);
             }
         });
-        findViewById(R.id.wifi_provision_confirm).setOnClickListener(v -> confirmProvision());
-        findViewById(R.id.wifi_provision_refresh_status).setOnClickListener(v -> {
+        View confirmBtn = findViewById(R.id.wifi_provision_confirm);
+        AppMotion.attachPressFeedback(confirmBtn, AppTokens.PRESS_SCALE_CARD);
+        confirmBtn.setOnClickListener(v -> confirmProvision());
+        View refreshStatusBtn = findViewById(R.id.wifi_provision_refresh_status);
+        AppMotion.attachPressFeedback(refreshStatusBtn, AppTokens.PRESS_SCALE_CARD);
+        refreshStatusBtn.setOnClickListener(v -> {
             if (!ensureReady()) {
                 return;
             }
             control.refreshWifiStatus();
             YoToast.show(this, getString(R.string.record_wifi_provision_querying));
         });
-        findViewById(R.id.wifi_provision_stop_wifi).setOnClickListener(v -> {
+        View stopWifiBtn = findViewById(R.id.wifi_provision_stop_wifi);
+        AppMotion.attachPressFeedback(stopWifiBtn, AppTokens.PRESS_SCALE_CARD);
+        stopWifiBtn.setOnClickListener(v -> {
             if (!ensureReady()) {
                 return;
             }

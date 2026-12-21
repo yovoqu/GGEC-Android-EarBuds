@@ -18,6 +18,7 @@ import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
 
 /**
  * 通话异常中断恢复面板 (AiCallErrorView)：
@@ -94,22 +95,22 @@ public final class AiCallErrorView extends LinearLayout {
 
     public void render(@Nullable @StringRes Integer reasonRes, @NonNull AiCallUiState.Action action) {
         this.currentAction = action;
+        boolean animate = isAttachedToWindow() && isLaidOut();
         if (action == AiCallUiState.Action.NONE && reasonRes == null) {
-            setVisibility(GONE);
+            AppMotion.setVisibilityScaleFade(this, false, animate);
             return;
         }
 
-        setVisibility(VISIBLE);
+        AppMotion.setVisibilityScaleFade(this, true, animate);
         // 失败分类缺失时只说“出了点问题”，不替协议编一个具体原因（原先显示成网络失败）。
         reasonText.setText(reasonRes != null ? reasonRes : R.string.ai_call_error_unknown);
 
-        if (action == AiCallUiState.Action.NONE) {
-            actionButton.setVisibility(GONE);
-            return;
+        boolean hasAction = action != AiCallUiState.Action.NONE;
+        if (hasAction) {
+            actionButton.setText(action == AiCallUiState.Action.SETTINGS
+                    ? R.string.ai_call_failed_action
+                    : R.string.ai_call_retry);
         }
-        actionButton.setVisibility(VISIBLE);
-        actionButton.setText(action == AiCallUiState.Action.SETTINGS
-                ? R.string.ai_call_failed_action
-                : R.string.ai_call_retry);
+        HeightRevealAnimator.setExpanded(actionButton, hasAction, animate, AppTokens.DURATION_EDGE);
     }
 }

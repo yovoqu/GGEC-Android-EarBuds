@@ -28,8 +28,9 @@ final class AiPlatformDialogs {
     }
 
     void showModelMenu(@NonNull View anchor, @NonNull String modelId, @NonNull Listener listener) {
-        YoMenu menu = YoMenu.create(activity)
+        YoMenu.create(activity)
                 .addItem(MENU_TEST, activity.getString(R.string.ai_settings_model_menu_test))
+                .addDestructiveItem(MENU_DELETE, activity.getString(R.string.ai_delete))
                 .setAnchorView(anchor)
                 .setOnItemClickListener(id -> {
                     if (id == MENU_TEST) {
@@ -38,10 +39,7 @@ final class AiPlatformDialogs {
                         listener.onDeleteModel(modelId);
                     }
                 })
-                .build();
-        menu.addDestructiveItem(MENU_DELETE, activity.getString(R.string.ai_delete));
-        components.own(menu::destroy);
-        menu.show();
+                .show();
     }
 
     void confirmDelete(@NonNull Listener listener) {

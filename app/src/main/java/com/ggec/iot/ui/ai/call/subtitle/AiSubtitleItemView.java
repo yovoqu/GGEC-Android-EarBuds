@@ -13,6 +13,10 @@ import androidx.annotation.NonNull;
 
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
 
 /**
  * 单条字幕回合独立视图组件 (Single Subtitle Turn Item View)。
@@ -33,6 +37,7 @@ public final class AiSubtitleItemView extends LinearLayout {
     private final View roleDot;
     private final TextView roleText;
     private final TextView contentText;
+    private boolean hasBound;
 
     public AiSubtitleItemView(@NonNull Context context, @NonNull AiTheme theme) {
         super(context);
@@ -72,24 +77,34 @@ public final class AiSubtitleItemView extends LinearLayout {
     }
 
     public void bind(@NonNull AiSubtitleItem item, boolean isLast) {
+        int nextBottomMargin = isLast ? 0 : theme.dp(12f);
         LayoutParams lp = (LayoutParams) getLayoutParams();
         if (lp == null) {
             lp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = nextBottomMargin;
+            setLayoutParams(lp);
+        } else if (lp.bottomMargin != nextBottomMargin) {
+            lp.bottomMargin = nextBottomMargin;
+            setLayoutParams(lp);
         }
-        lp.bottomMargin = isLast ? 0 : theme.dp(12f);
-        setLayoutParams(lp);
 
+        boolean animate = hasBound && isAttachedToWindow() && isLaidOut();
+        hasBound = true;
         int roleColor = item.isUser() ? theme.text3 : theme.brand;
-        roleDot.setBackground(createDotDrawable(roleColor));
-        roleText.setTextColor(roleColor);
+        SurfaceEdgeAnimator.apply(roleDot,
+                SurfaceEdgeSpec.oval(roleColor, 0, 0f, 0f), animate);
+        AppMotion.animateTextColor(roleText, roleColor, animate ? AppTokens.DURATION_EDGE : 0L);
         roleText.setText(item.isUser() ? R.string.ai_call_tag_user : R.string.ai_call_tag_ai);
-        contentText.setTextColor(isLast ? theme.text1 : theme.text2);
+        AppMotion.animateTextColor(contentText, isLast ? theme.text1 : theme.text2,
+                animate ? AppTokens.DURATION_EDGE : 0L);
 
         String displayText = item.text();
         if (!item.isFinal() && !displayText.endsWith("…")) {
             displayText = displayText + "…";
         }
-        contentText.setText(displayText);
+        if (!displayText.contentEquals(contentText.getText())) {
+            contentText.setText(displayText);
+        }
     }
 
     private static GradientDrawable createDotDrawable(int color) {

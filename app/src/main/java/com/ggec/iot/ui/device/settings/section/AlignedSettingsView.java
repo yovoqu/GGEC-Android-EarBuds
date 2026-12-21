@@ -14,6 +14,7 @@ import com.ggec.iot.R;
 import com.ggec.iot.domain.device.model.CapabilityOption;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
 import com.ggec.iot.ui.common.YoComponents;
+import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.ggec.iot.ui.device.DeviceCapabilityIds;
 import com.ggec.iot.ui.device.DeviceTheme;
@@ -51,6 +52,8 @@ public final class AlignedSettingsView implements SettingsSectionView {
     private final List<Runnable> releases = new ArrayList<>();
     private CustomEqSheet customEqSheet;
     private DeviceSettingsUiState rendered;
+    @Nullable
+    private String structureSignature;
     private boolean firstSection;
 
     public AlignedSettingsView(@NonNull AppCompatActivity activity, @NonNull DeviceTheme theme,
@@ -75,14 +78,17 @@ public final class AlignedSettingsView implements SettingsSectionView {
         if (state.equals(rendered)) {
             return;
         }
-        if (rendered != null && content.isAttachedToWindow() && content.isLaidOut()) {
-            LayoutBoundsChoreographer.beginHeightTransition(content);
+        String nextStructure = structureSignatureOf(state);
+        if (structureSignature != null && !nextStructure.equals(structureSignature)
+                && content.isAttachedToWindow() && content.isLaidOut()) {
+            LayoutBoundsChoreographer.beginBoundsTransition(content, AppTokens.DURATION_HEIGHT);
         }
+        structureSignature = nextStructure;
         rendered = state;
-        content.removeAllViews();
-        release();
         components.close();
         components = new YoComponents();
+        release();
+        content.removeAllViews();
         firstSection = true;
 
         if (group == DeviceCapabilityGroup.MUSIC) {
@@ -96,14 +102,39 @@ public final class AlignedSettingsView implements SettingsSectionView {
 
     @Override
     public void destroy() {
+        LayoutBoundsChoreographer.cancel(content);
         if (customEqSheet != null) {
             customEqSheet.destroy();
             customEqSheet = null;
         }
         components.close();
-        content.removeAllViews();
         release();
+        content.removeAllViews();
         rendered = null;
+        structureSignature = null;
+    }
+
+    @NonNull
+    private static String structureSignatureOf(@NonNull DeviceSettingsUiState state) {
+        StringBuilder sb = new StringBuilder();
+        for (DeviceSettingRow row : state.rows()) {
+            sb.append(row.getClass().getSimpleName()).append(':');
+            if (row instanceof DeviceSettingRow.Toggle t) {
+                sb.append(t.capabilityId());
+            } else if (row instanceof DeviceSettingRow.Choice c) {
+                sb.append(c.capabilityId()).append(':').append(c.options().size());
+            } else if (row instanceof DeviceSettingRow.Curve cv) {
+                sb.append(cv.capabilityId());
+            } else if (row instanceof DeviceSettingRow.Unsupported u) {
+                sb.append(u.capabilityId());
+            } else if (row instanceof DeviceSettingRow.Info info) {
+                sb.append(info.titleRes());
+            } else if (row instanceof DeviceSettingRow.Notice n) {
+                sb.append(n.textRes());
+            }
+            sb.append('\n');
+        }
+        return sb.toString();
     }
 
     private void release() {

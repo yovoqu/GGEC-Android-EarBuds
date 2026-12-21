@@ -60,6 +60,8 @@ public final class AboutSettingsView implements SettingsSectionView {
     private YoComponents components = new YoComponents();
     @Nullable
     private DeviceSettingsUiState rendered;
+    @Nullable
+    private String structureSignature;
 
     public AboutSettingsView(@NonNull AppCompatActivity activity,
                              @NonNull DeviceTheme theme,
@@ -82,13 +84,16 @@ public final class AboutSettingsView implements SettingsSectionView {
         if (state.equals(rendered)) {
             return;
         }
-        if (rendered != null && content.isAttachedToWindow() && content.isLaidOut()) {
-            LayoutBoundsChoreographer.beginHeightTransition(content);
+        String nextStructure = structureSignatureOf(state);
+        if (structureSignature != null && !nextStructure.equals(structureSignature)
+                && content.isAttachedToWindow() && content.isLaidOut()) {
+            LayoutBoundsChoreographer.beginBoundsTransition(content, AppTokens.DURATION_HEIGHT);
         }
+        structureSignature = nextStructure;
         rendered = state;
-        content.removeAllViews();
         components.close();
         components = new YoComponents();
+        content.removeAllViews();
 
         List<DeviceSettingRow.Info> deviceInfos = new ArrayList<>();
         List<DeviceSettingRow.Info> bluetoothInfos = new ArrayList<>();
@@ -166,10 +171,28 @@ public final class AboutSettingsView implements SettingsSectionView {
 
     @Override
     public void destroy() {
+        LayoutBoundsChoreographer.cancel(content);
         components.close();
         components = new YoComponents();
         content.removeAllViews();
         rendered = null;
+        structureSignature = null;
+    }
+
+    @NonNull
+    private static String structureSignatureOf(@NonNull DeviceSettingsUiState state) {
+        StringBuilder sb = new StringBuilder();
+        for (DeviceSettingRow row : state.rows()) {
+            if (row instanceof DeviceSettingRow.Info info) {
+                sb.append("I:").append(info.titleRes());
+            } else if (row instanceof DeviceSettingRow.Action action) {
+                sb.append("A:").append(action.kind());
+            } else {
+                sb.append(row.getClass().getSimpleName());
+            }
+            sb.append('\n');
+        }
+        return sb.toString();
     }
 
     private View buildHeroCard(@NonNull String deviceName,

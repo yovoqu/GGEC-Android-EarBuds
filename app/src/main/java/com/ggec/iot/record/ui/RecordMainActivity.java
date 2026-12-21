@@ -32,6 +32,9 @@ import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordObserver;
 import com.ggec.iot.domain.record.port.RecordScanObserver;
 import com.ggec.iot.domain.record.port.RecordScanPort;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
 import com.ggec.iot.wiring.AppContainer;
 import com.google.android.material.button.MaterialButton;
 import com.yohu.youi.api.feedback.YoToast;
@@ -135,25 +138,36 @@ public final class RecordMainActivity extends AppCompatActivity {
         });
         refreshDeviceSection();
 
-        findViewById(R.id.record_scan).setOnClickListener(v -> startScanFlow());
-        findViewById(R.id.record_stop_scan).setOnClickListener(v -> {
+        View scanBtn = findViewById(R.id.record_scan);
+        AppMotion.attachPressFeedback(scanBtn, AppTokens.PRESS_SCALE_CARD);
+        scanBtn.setOnClickListener(v -> startScanFlow());
+        View stopScanBtn = findViewById(R.id.record_stop_scan);
+        AppMotion.attachPressFeedback(stopScanBtn, AppTokens.PRESS_SCALE_CARD);
+        stopScanBtn.setOnClickListener(v -> {
             stopScan();
             statusView.setText(R.string.record_status_idle);
             refreshDeviceSection();
         });
-        findViewById(R.id.record_disconnect).setOnClickListener(v -> {
+        View disconnectBtn = findViewById(R.id.record_disconnect);
+        AppMotion.attachPressFeedback(disconnectBtn, AppTokens.PRESS_SCALE_CARD);
+        disconnectBtn.setOnClickListener(v -> {
             stopScan();
             control.disconnect();
-            videoPlaceholder.setVisibility(View.VISIBLE);
+            AppMotion.setVisibilityFade(videoPlaceholder, true,
+                    videoPlaceholder.isAttachedToWindow() && videoPlaceholder.isLaidOut());
         });
+        AppMotion.attachPressFeedback(codecH264, AppTokens.PRESS_SCALE_PILL);
+        AppMotion.attachPressFeedback(codecH265, AppTokens.PRESS_SCALE_PILL);
         codecH264.setOnClickListener(v -> selectCodec(RecordVideoCodec.H264));
         codecH265.setOnClickListener(v -> selectCodec(RecordVideoCodec.H265));
+        AppMotion.attachPressFeedback(muteButton, AppTokens.PRESS_SCALE_PILL);
         muteButton.setOnClickListener(v -> {
             muted = !muted;
             control.setMuted(muted);
             muteButton.setText(muted ? R.string.record_unmute : R.string.record_mute);
             styleChip(muteButton, muted);
         });
+        AppMotion.attachPressFeedback(captureButton, AppTokens.PRESS_SCALE_CARD);
         captureButton.setOnClickListener(v -> {
             if (control.isRecording()) {
                 control.stopRecording();
@@ -161,7 +175,9 @@ public final class RecordMainActivity extends AppCompatActivity {
                 control.startRecording();
             }
         });
-        findViewById(R.id.record_audio_list).setOnClickListener(v ->
+        View audioListBtn = findViewById(R.id.record_audio_list);
+        AppMotion.attachPressFeedback(audioListBtn, AppTokens.PRESS_SCALE_CARD);
+        audioListBtn.setOnClickListener(v ->
                 startActivity(RecordedAudioActivity.intent(this)));
         resetCaptureButton();
 
@@ -198,7 +214,8 @@ public final class RecordMainActivity extends AppCompatActivity {
             public void onConnectionStateChanged(@NonNull RecordConnectionState state) {
                 statusView.setText(labelFor(state));
                 boolean playing = state == RecordConnectionState.READY;
-                videoPlaceholder.setVisibility(playing ? View.GONE : View.VISIBLE);
+                AppMotion.setVisibilityFade(videoPlaceholder, !playing,
+                        videoPlaceholder.isAttachedToWindow() && videoPlaceholder.isLaidOut());
                 if (!playing) {
                     statsView.setText(R.string.record_stats_idle);
                     resetCaptureButton();
@@ -206,7 +223,9 @@ public final class RecordMainActivity extends AppCompatActivity {
                 if (state == RecordConnectionState.READY
                         || state == RecordConnectionState.CONNECTING
                         || state == RecordConnectionState.CONNECTED) {
-                    deviceList.setVisibility(View.GONE);
+                    HeightRevealAnimator.setExpanded(deviceList, false,
+                            deviceList.isAttachedToWindow() && deviceList.isLaidOut(),
+                            AppTokens.DURATION_EDGE);
                     deviceSectionTitle.setVisibility(View.GONE);
                 } else {
                     refreshDeviceSection();
@@ -216,7 +235,8 @@ public final class RecordMainActivity extends AppCompatActivity {
             @Override
             public void onConnectionFailed(@NonNull String message) {
                 statusView.setText(getString(R.string.record_status_failed, message));
-                videoPlaceholder.setVisibility(View.VISIBLE);
+                AppMotion.setVisibilityFade(videoPlaceholder, true,
+                        videoPlaceholder.isAttachedToWindow() && videoPlaceholder.isLaidOut());
                 refreshDeviceSection();
             }
 
@@ -265,7 +285,7 @@ public final class RecordMainActivity extends AppCompatActivity {
         if (control.isReady()) {
             statusView.setText(R.string.record_state_ready);
             videoPlaceholder.setVisibility(View.GONE);
-            deviceList.setVisibility(View.GONE);
+            HeightRevealAnimator.setExpanded(deviceList, false, false, AppTokens.DURATION_EDGE);
             deviceSectionTitle.setVisibility(View.GONE);
         }
     }
@@ -286,7 +306,7 @@ public final class RecordMainActivity extends AppCompatActivity {
         }
         statusView.setText(R.string.record_state_connecting);
         statsView.setText(R.string.record_stats_idle);
-        deviceList.setVisibility(View.GONE);
+        HeightRevealAnimator.setExpanded(deviceList, false, false, AppTokens.DURATION_EDGE);
         deviceSectionTitle.setVisibility(View.GONE);
         control.connect(mac.trim(), name);
     }
@@ -346,9 +366,9 @@ public final class RecordMainActivity extends AppCompatActivity {
         button.setBackgroundResource(selected
                 ? R.drawable.record_chip_selected_bg
                 : R.drawable.record_chip_bg);
-        button.setTextColor(getColor(selected
+        AppMotion.animateTextColor(button, getColor(selected
                 ? R.color.record_accent
-                : R.color.record_text_primary));
+                : R.color.record_text_primary), AppTokens.DURATION_EDGE);
     }
 
     private void bindSurface(@Nullable Surface surface) {
@@ -398,7 +418,8 @@ public final class RecordMainActivity extends AppCompatActivity {
         stopScan();
         statusView.setText(R.string.record_state_connecting);
         statsView.setText(R.string.record_stats_idle);
-        deviceList.setVisibility(View.GONE);
+        HeightRevealAnimator.setExpanded(deviceList, false,
+                deviceList.isAttachedToWindow() && deviceList.isLaidOut(), AppTokens.DURATION_EDGE);
         deviceSectionTitle.setVisibility(View.GONE);
         control.connect(device.macAddress(), device.name());
     }
@@ -416,7 +437,8 @@ public final class RecordMainActivity extends AppCompatActivity {
         deviceSectionTitle.setText(show
                 ? getString(R.string.record_nearby_title)
                 : getString(R.string.record_nearby_empty));
-        deviceList.setVisibility(show ? View.VISIBLE : View.GONE);
+        HeightRevealAnimator.setExpanded(deviceList, show,
+                deviceList.isAttachedToWindow() && deviceList.isLaidOut(), AppTokens.DURATION_EDGE);
     }
 
     @NonNull

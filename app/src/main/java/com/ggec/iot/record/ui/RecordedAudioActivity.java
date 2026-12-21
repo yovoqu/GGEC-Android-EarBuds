@@ -47,6 +47,9 @@ import com.ggec.iot.platform.device.AndroidPcmPlayback;
 import com.ggec.iot.platform.device.RecordWifiPasswordStore;
 import com.ggec.iot.platform.device.RecordedAudioStore;
 import com.ggec.iot.ui.common.WifiSsidScanner;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
 import com.ggec.iot.wiring.AppContainer;
 import com.google.android.material.button.MaterialButton;
 import com.yohu.youi.api.feedback.YoDialog;
@@ -211,19 +214,31 @@ public final class RecordedAudioActivity extends AppCompatActivity {
         });
         ssidScanner = new WifiSsidScanner(this, ssidListener);
 
-        findViewById(R.id.recorded_audio_scan).setOnClickListener(v -> {
+        View scanBtn = findViewById(R.id.recorded_audio_scan);
+        AppMotion.attachPressFeedback(scanBtn, AppTokens.PRESS_SCALE_PILL);
+        scanBtn.setOnClickListener(v -> {
             if (ssidScanner != null) {
                 ssidScanner.refresh(true);
             }
         });
-        findViewById(R.id.recorded_audio_import).setOnClickListener(v -> startImport());
-        findViewById(R.id.recorded_audio_download_close)
-                .setOnClickListener(v -> cancelImport());
-        findViewById(R.id.recorded_audio_refresh).setOnClickListener(v -> reload());
-        findViewById(R.id.recorded_audio_clear).setOnClickListener(v -> confirmClearAll());
+        View importBtn = findViewById(R.id.recorded_audio_import);
+        AppMotion.attachPressFeedback(importBtn, AppTokens.PRESS_SCALE_CARD);
+        importBtn.setOnClickListener(v -> startImport());
+        View closeDownloadBtn = findViewById(R.id.recorded_audio_download_close);
+        closeDownloadBtn.setOnClickListener(v -> cancelImport());
+        AppMotion.attachPressFeedback(closeDownloadBtn, AppTokens.PRESS_SCALE_BUTTON);
+        View refreshBtn = findViewById(R.id.recorded_audio_refresh);
+        AppMotion.attachPressFeedback(refreshBtn, AppTokens.PRESS_SCALE_PILL);
+        refreshBtn.setOnClickListener(v -> reload());
+        View clearBtn = findViewById(R.id.recorded_audio_clear);
+        AppMotion.attachPressFeedback(clearBtn, AppTokens.PRESS_SCALE_PILL);
+        clearBtn.setOnClickListener(v -> confirmClearAll());
 
+        AppMotion.attachPressFeedback(recordToggleButton, AppTokens.PRESS_SCALE_CARD);
         recordToggleButton.setOnClickListener(v -> onRecordToggleClick());
-        findViewById(R.id.recorded_audio_rec_stop).setOnClickListener(v -> onRecordToggleClick());
+        View recStopBtn = findViewById(R.id.recorded_audio_rec_stop);
+        AppMotion.attachPressFeedback(recStopBtn, AppTokens.PRESS_SCALE_PILL);
+        recStopBtn.setOnClickListener(v -> onRecordToggleClick());
         updateReadyHint();
         reload();
         // BLE 已连接时，进入页面自动做一次「刷新状态/数量」。
@@ -278,23 +293,14 @@ public final class RecordedAudioActivity extends AppCompatActivity {
         if (deviceRecordingState != 1) {
             recordingTimerHandler.removeCallbacks(recordingTimerTick);
             stopRecordingPulse();
-            if (recordingOverlay.getVisibility() == View.VISIBLE) {
-                recordingOverlay.animate().alpha(0f).setDuration(200)
-                        .withEndAction(() -> recordingOverlay.setVisibility(View.GONE)).start();
-            }
+            AppMotion.setVisibilityScaleFade(recordingOverlay, false,
+                    recordingOverlay.isAttachedToWindow() && recordingOverlay.isLaidOut());
             return;
         }
         recordingStateView.setText(recordStopPending
                 ? R.string.record_device_stopping : R.string.record_device_recording);
-        if (recordingOverlay.getVisibility() != View.VISIBLE) {
-            recordingOverlay.setVisibility(View.VISIBLE);
-            recordingOverlay.setAlpha(0f);
-            recordingOverlay.setScaleX(0.9f);
-            recordingOverlay.setScaleY(0.9f);
-            recordingOverlay.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(200).start();
-        } else {
-            recordingOverlay.setAlpha(1f);
-        }
+        AppMotion.setVisibilityScaleFade(recordingOverlay, true,
+                recordingOverlay.isAttachedToWindow() && recordingOverlay.isLaidOut());
         if (!recordStopPending) {
             startRecordingPulse();
         } else {
@@ -484,24 +490,16 @@ public final class RecordedAudioActivity extends AppCompatActivity {
     /** 显示悬浮卡片（居中），并把设备地址刷新为最新。 */
     private void showDownloadOverlay() {
         downloadHideHandler.removeCallbacks(downloadHideTick);
-        if (downloadOverlay.getVisibility() != View.VISIBLE) {
-            downloadOverlay.setVisibility(View.VISIBLE);
-            downloadOverlay.setAlpha(0f);
-            downloadOverlay.setScaleX(0.94f);
-            downloadOverlay.setScaleY(0.94f);
-            downloadOverlay.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(200).start();
-        }
+        AppMotion.setVisibilityScaleFade(downloadOverlay, true,
+                downloadOverlay.isAttachedToWindow() && downloadOverlay.isLaidOut());
         downloadTitleView.setText(R.string.record_audio_download_title);
         refreshDownloadIp();
     }
 
     private void hideDownloadOverlay() {
         downloadHideHandler.removeCallbacks(downloadHideTick);
-        if (downloadOverlay.getVisibility() != View.VISIBLE) {
-            return;
-        }
-        downloadOverlay.animate().alpha(0f).setDuration(200)
-                .withEndAction(() -> downloadOverlay.setVisibility(View.GONE)).start();
+        AppMotion.setVisibilityScaleFade(downloadOverlay, false,
+                downloadOverlay.isAttachedToWindow() && downloadOverlay.isLaidOut());
     }
 
     /** 结束态（完成/失败/取消）：换标题，延迟后淡出。 */
@@ -857,7 +855,12 @@ public final class RecordedAudioActivity extends AppCompatActivity {
                     file.modifiedMs(), PendantMediaItem.Kind.AUDIO));
         }
         mediaAdapter.submit(items);
-        mediaGridEmpty.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
+        boolean animate = mediaGrid.isAttachedToWindow() && mediaGrid.isLaidOut();
+        if (items.isEmpty()) {
+            AppMotion.crossfadeSwitch(mediaGridEmpty, mediaGrid, animate);
+        } else {
+            AppMotion.crossfadeSwitch(mediaGrid, mediaGridEmpty, animate);
+        }
     }
 
     /** 会议录音格子点击：复用音视频页的 PCM 播放弹窗。 */

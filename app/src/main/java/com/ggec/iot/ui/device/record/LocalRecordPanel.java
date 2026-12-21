@@ -186,7 +186,7 @@ public final class LocalRecordPanel {
         refreshActionLayout.setPadding(theme.dp(DeviceTheme.SPACE_S), theme.dp(DeviceTheme.SPACE_XS),
                 theme.dp(DeviceTheme.SPACE_S), theme.dp(DeviceTheme.SPACE_XS));
         refreshActionLayout.setBackground(theme.base.pressable(
-                theme.rounded(theme.fill, theme.dp(DeviceTheme.RADIUS_FIELD)),
+                theme.rounded(theme.fill, DeviceTheme.RADIUS_FIELD),
                 DeviceTheme.RADIUS_FIELD));
         refreshActionLayout.setClickable(true);
         refreshActionLayout.setFocusable(true);

@@ -232,6 +232,7 @@ public final class AiCallSubtitleView extends FrameLayout {
             return;
         }
 
+        boolean wasVisible = getVisibility() == VISIBLE;
         setVisibility(VISIBLE);
 
         // 幂等防御：若文本数据与显示状态未变化（如定时器每秒滴答刷新），直接返回，杜绝闪烁与误触滚动
@@ -242,7 +243,7 @@ public final class AiCallSubtitleView extends FrameLayout {
         lastCaptionsEnabled = visible;
 
         int count = items.size();
-        if (count != itemViews.size() && isAttachedToWindow() && isLaidOut()) {
+        if (wasVisible && count != itemViews.size() && isAttachedToWindow() && isLaidOut()) {
             LayoutBoundsChoreographer.beginHeightTransition(this, scrollPill);
         }
 

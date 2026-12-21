@@ -82,4 +82,34 @@ public final class AppMotionSpecsTest {
         assertTrue(AppMotionSpecs.shouldAnimateBounds(true, true, 100, 101));
         assertTrue(AppMotionSpecs.shouldAnimateBounds(true, true, 120, 0));
     }
+
+    @Test
+    public void lerpSurfaceColor_preservesRgbWhenTransitioningFromOrToTransparent() {
+        int opaqueRed = 0xFFFF0000;
+        int midFromTransparent = AppMotionSpecs.lerpSurfaceColor(0, opaqueRed, 0.5f);
+        assertEquals(0x80, (midFromTransparent >>> 24) & 0xFF);
+        assertEquals(0xFF, (midFromTransparent >>> 16) & 0xFF);
+        assertEquals(0x00, (midFromTransparent >>> 8) & 0xFF);
+        assertEquals(0x00, midFromTransparent & 0xFF);
+
+        int midToTransparent = AppMotionSpecs.lerpSurfaceColor(opaqueRed, 0, 0.5f);
+        assertEquals(0x80, (midToTransparent >>> 24) & 0xFF);
+        assertEquals(0xFF, (midToTransparent >>> 16) & 0xFF);
+        assertEquals(0x00, (midToTransparent >>> 8) & 0xFF);
+        assertEquals(0x00, midToTransparent & 0xFF);
+
+        assertEquals(0, AppMotionSpecs.lerpSurfaceColor(0, 0, 0.5f));
+        assertEquals(
+                AppMotionSpecs.lerpColor(0x80102030, 0xFF304050, 0.5f),
+                AppMotionSpecs.lerpSurfaceColor(0x80102030, 0xFF304050, 0.5f));
+    }
+
+    @Test
+    public void scaleMargin_clampsFractionAndHandlesZeroMargin() {
+        assertEquals(0, AppMotionSpecs.scaleMargin(0, 0.5f));
+        assertEquals(0, AppMotionSpecs.scaleMargin(24, -0.5f));
+        assertEquals(12, AppMotionSpecs.scaleMargin(24, 0.5f));
+        assertEquals(24, AppMotionSpecs.scaleMargin(24, 1.5f));
+        assertEquals(0, AppMotionSpecs.scaleMargin(24, Float.NaN));
+    }
 }

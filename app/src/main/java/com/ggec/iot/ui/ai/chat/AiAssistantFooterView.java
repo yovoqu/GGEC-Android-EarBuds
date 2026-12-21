@@ -17,6 +17,7 @@ import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.common.AiFormat;
 import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
 
 /** 助手回复的底部动作与统计：复制、重试、删除和耗时/速率/token。 */
 final class AiAssistantFooterView extends LinearLayout {
@@ -85,7 +86,7 @@ final class AiAssistantFooterView extends LinearLayout {
                 && next.notice() != AiMessageUi.Notice.EMPTY;
         boolean showDelete = next.canDelete();
         boolean visible = !next.streaming() && (showCopy || showRegenerate || showDelete);
-        AppMotion.setVisibilityFade(this, visible, animate);
+        HeightRevealAnimator.setExpanded(this, visible, animate, AppTokens.DURATION_EDGE);
         copy.setVisibility(showCopy ? VISIBLE : GONE);
         regenerate.setVisibility(showRegenerate ? VISIBLE : GONE);
         delete.setVisibility(showDelete ? VISIBLE : GONE);

@@ -1,6 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.GGECEarBuds" parent="Theme.Material3.DayNight.NoActionBar" />
+    <style name="Animation.GGECEarBuds.Page" parent="@android:style/Animation.Activity">
+        <item name="android:activityOpenEnterAnimation">@anim/page_enter</item>
+        <item name="android:activityOpenExitAnimation">@anim/page_exit</item>
+        <item name="android:activityCloseEnterAnimation">@anim/page_pop_enter</item>
+        <item name="android:activityCloseExitAnimation">@anim/page_pop_exit</item>
+    </style>
+
+    <style name="Theme.GGECEarBuds" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:windowAnimationStyle">@style/Animation.GGECEarBuds.Page</item>
+    </style>
 
     <style name="Theme.MyApp.Splash" parent="Theme.AppCompat.Light.NoActionBar" />
 </resources>

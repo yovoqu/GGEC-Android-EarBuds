@@ -42,6 +42,8 @@ import com.ggec.iot.domain.record.model.RecordConnectionState;
 import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordObserver;
 import com.ggec.iot.platform.device.AndroidPcmPlayback;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.wiring.AppContainer;
 import com.google.android.material.button.MaterialButton;
 import com.yohu.youi.api.feedback.YoToast;
@@ -136,23 +138,36 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
         recordingStateView = findViewById(R.id.av_debug_rec_state);
         recordingTimerView = findViewById(R.id.av_debug_rec_timer);
 
-        findViewById(R.id.av_debug_pcm_refresh).setOnClickListener(v -> refreshMediaGrid());
-        findViewById(R.id.av_debug_clear).setOnClickListener(v -> confirmClearAll());
-        findViewById(R.id.av_debug_get_params).setOnClickListener(v -> {
+        View pcmRefreshBtn = findViewById(R.id.av_debug_pcm_refresh);
+        AppMotion.attachPressFeedback(pcmRefreshBtn, AppTokens.PRESS_SCALE_PILL);
+        pcmRefreshBtn.setOnClickListener(v -> refreshMediaGrid());
+        View clearBtn = findViewById(R.id.av_debug_clear);
+        AppMotion.attachPressFeedback(clearBtn, AppTokens.PRESS_SCALE_PILL);
+        clearBtn.setOnClickListener(v -> confirmClearAll());
+        View getParamsBtn = findViewById(R.id.av_debug_get_params);
+        AppMotion.attachPressFeedback(getParamsBtn, AppTokens.PRESS_SCALE_CARD);
+        getParamsBtn.setOnClickListener(v -> {
             if (!ensureReady()) {
                 return;
             }
             control.refreshAvParams();
         });
-        findViewById(R.id.av_debug_set_params).setOnClickListener(v -> {
+        View setParamsBtn = findViewById(R.id.av_debug_set_params);
+        AppMotion.attachPressFeedback(setParamsBtn, AppTokens.PRESS_SCALE_CARD);
+        setParamsBtn.setOnClickListener(v -> {
             if (!ensureReady()) {
                 return;
             }
             showSetParamsDialog();
         });
+        AppMotion.attachPressFeedback(streamToggleButton, AppTokens.PRESS_SCALE_CARD);
         streamToggleButton.setOnClickListener(v -> onStreamToggleClick());
-        findViewById(R.id.av_debug_rec_stop).setOnClickListener(v -> onStreamToggleClick());
-        findViewById(R.id.av_debug_get_status).setOnClickListener(v -> {
+        View recStopBtn = findViewById(R.id.av_debug_rec_stop);
+        AppMotion.attachPressFeedback(recStopBtn, AppTokens.PRESS_SCALE_PILL);
+        recStopBtn.setOnClickListener(v -> onStreamToggleClick());
+        View getStatusBtn = findViewById(R.id.av_debug_get_status);
+        AppMotion.attachPressFeedback(getStatusBtn, AppTokens.PRESS_SCALE_CARD);
+        getStatusBtn.setOnClickListener(v -> {
             if (!ensureReady()) {
                 return;
             }
@@ -317,7 +332,12 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
         pcmDirView.setText(getString(R.string.record_av_debug_pcm_dir, dir));
         List<PendantMediaItem> items = control.listPendantMediaItems();
         mediaAdapter.submit(items);
-        mediaEmptyView.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
+        boolean animate = mediaGridView.isAttachedToWindow() && mediaGridView.isLaidOut();
+        if (items.isEmpty()) {
+            AppMotion.crossfadeSwitch(mediaEmptyView, mediaGridView, animate);
+        } else {
+            AppMotion.crossfadeSwitch(mediaGridView, mediaEmptyView, animate);
+        }
     }
 
     private void confirmClearAll() {
@@ -437,15 +457,11 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
         if (state != 1 && state != 2 && state != 3) {
             recordingTimerHandler.removeCallbacks(recordingTimerTick);
             stopRecordingPulse();
-            if (recordingOverlay.getVisibility() == View.VISIBLE) {
-                recordingOverlay.animate().alpha(0f).translationY(-dpPx(12)).setDuration(200)
-                        .withEndAction(() -> recordingOverlay.setVisibility(View.GONE)).start();
-            }
+            AppMotion.setVisibilityScaleFade(recordingOverlay, false,
+                    recordingOverlay.isAttachedToWindow() && recordingOverlay.isLaidOut());
             lastRecordingOverlayState = state;
             return;
         }
-        boolean entering = recordingOverlay.getVisibility() != View.VISIBLE
-                || lastRecordingOverlayState != state;
         if (state == 1) {
             recordingStateView.setText(R.string.record_av_debug_stream_starting);
         } else if (state == 2) {
@@ -467,15 +483,8 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
             recordingTimerHandler.removeCallbacks(recordingTimerTick);
             stopRecordingPulse();
         }
-        if (entering) {
-            recordingOverlay.setVisibility(View.VISIBLE);
-            recordingOverlay.setAlpha(0f);
-            recordingOverlay.setTranslationY(-dpPx(12));
-            recordingOverlay.setScaleX(0.9f);
-            recordingOverlay.setScaleY(0.9f);
-            recordingOverlay.animate().alpha(1f).translationY(0f)
-                    .scaleX(1f).scaleY(1f).setDuration(200).start();
-        }
+        AppMotion.setVisibilityScaleFade(recordingOverlay, true,
+                recordingOverlay.isAttachedToWindow() && recordingOverlay.isLaidOut());
         lastRecordingOverlayState = state;
     }
 
