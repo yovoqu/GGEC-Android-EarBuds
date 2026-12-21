@@ -77,6 +77,16 @@
     <string name="record_av_debug_video_fps_hint">video_fps</string>
     <string name="record_av_debug_need_connect">请先连接吊坠设备后再调试</string>
     <string name="record_av_debug_invalid_params">参数格式无效</string>
+    <string name="record_av_params_title">码率配置</string>
+    <string name="record_av_params_audio_rate_label">音频码率（kbps）</string>
+    <string name="record_av_params_video_fps_label">视频帧率（0.2~1）</string>
+    <string name="record_av_params_refresh">读取当前参数</string>
+    <string name="record_av_params_apply">下发配置</string>
+    <string name="record_av_params_current">当前参数：audio_rate=%1$d kbps，video_fps=%2$s</string>
+    <string name="record_av_params_current_unknown">当前参数：未知，点「读取当前参数」获取</string>
+    <string name="record_av_params_sent">已下发码率配置：audio_rate=%1$d kbps，video_fps=%2$s</string>
+    <string name="record_av_params_invalid">参数无效：audio_rate 需为正整数，video_fps 需为 0.2~1</string>
+    <string name="record_av_params_need_connect">请先连接吊坠设备后再配置</string>
     <string name="record_av_debug_pcm_title">图片 / 音频</string>
     <string name="record_av_debug_pcm_refresh">刷新列表</string>
     <string name="record_av_debug_clear">清空文件</string>

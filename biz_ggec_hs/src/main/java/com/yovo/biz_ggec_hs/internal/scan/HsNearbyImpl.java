@@ -51,8 +51,6 @@ public final class HsNearbyImpl {
     private volatile long startedAtMillis;
     private volatile long lastFrameAtMillis;
     private volatile boolean throttled;
-    /** 上一帧已经交给界面的顺序。排序带宽相对它计算，避免 RSSI 噪声来回换位。 */
-    private List<HsScan.Found> lastOrdered = List.of();
 
     /** 装配入口：系统时钟 + 系统 TTL 心跳，内部类型不外露。 */
     public static HsNearbyImpl open(HsBleScanLink link, HsCatalogImpl catalog) {
@@ -134,10 +132,9 @@ public final class HsNearbyImpl {
                 devices.add(entry.toDevice());
             }
         }
-        List<HsScan.Found> ordered = HsScanOrder.arrange(devices, lastOrdered);
-        lastOrdered = ordered;
+        // 按注册表（首次发现）顺序返回，不做 RSSI 排序/换位（信号抖动不再改显示位置）。
         return new HsScan.View(
-                ordered,
+                devices,
                 Map.copyOf(countsByType),
                 Map.copyOf(countsByProject),
                 Map.copyOf(countsByModel),

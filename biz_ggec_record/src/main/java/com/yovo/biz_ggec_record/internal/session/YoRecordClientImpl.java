@@ -132,6 +132,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private QueuedProtocol protocolInFlightItem;
     private int protocolSid = 1;
     private int mediaFrameLogCount;
+    /** AV 媒体落盘会话已开启（防止手动/设备自动上报重复 start）。 */
+    private boolean pendantCaptureArmed;
     @NonNull
     private volatile RecordDeviceInfo deviceInfo = RecordDeviceInfo.empty();
     @NonNull
@@ -1267,8 +1269,31 @@ public final class YoRecordClientImpl implements YoRecordClient {
         }
     }
 
+    /**
+     * 设备端主动按键触发 AV 流（主动上报 CmdAVStatus）时也要驱动本地落盘：
+     * 1=启动中 / 2=录制中 → 开落盘（幂等）；0=未录制 / 3=停止中 → 静默收尾关闭文件。
+     */
+    private void syncPendantCaptureWithAvStatus(int status) {
+        if (status == 1 || status == 2) {
+            startPendantCapture();
+        } else if (status == 0 || status == 3) {
+            boolean armed;
+            synchronized (protocolLock) {
+                armed = pendantCaptureArmed;
+            }
+            if (armed) {
+                scheduleAvStopDrain("AVStatus");
+            }
+        }
+    }
+
     private void startPendantCapture() {
         synchronized (protocolLock) {
+            if (pendantCaptureArmed || pendantMedia.isSessionActive()) {
+                RecordLog.i(TAG, "startPendantCapture: already active, skip");
+                return;
+            }
+            pendantCaptureArmed = true;
             sharedNotifyDemuxer.reset();
             protocolMediaDemuxer.reset();
             mediaFrameLogCount = 0;
@@ -1278,6 +1303,9 @@ public final class YoRecordClientImpl implements YoRecordClient {
     }
 
     private void scheduleAvStopDrain(@NonNull String reason) {
+        synchronized (protocolLock) {
+            pendantCaptureArmed = false;
+        }
         RecordLog.i(TAG, "已安排 AVStop 静默收尾 reason=" + reason
                 + " quietMs=" + AV_STOP_QUIET_MS
                 + " minMs=" + AV_STOP_MIN_MS
@@ -1286,6 +1314,9 @@ public final class YoRecordClientImpl implements YoRecordClient {
     }
 
     private void stopPendantCaptureNow() {
+        synchronized (protocolLock) {
+            pendantCaptureArmed = false;
+        }
         pendantMedia.stop();
     }
 
@@ -1803,6 +1834,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
             RecordAvStatus next = new RecordAvStatus(status.status(), status.avType(), status.duration());
             RecordLog.i(TAG, "Parsed AVStatus: status=" + next.status()
                     + " avType=" + next.avType() + " duration=" + next.duration());
+            syncPendantCaptureWithAvStatus(next.status());
             avStatus = next;
             for (RecordSessionObserver session : sessionObservers) {
                 mainHandler.post(() -> session.onAvStatusUpdated(next));

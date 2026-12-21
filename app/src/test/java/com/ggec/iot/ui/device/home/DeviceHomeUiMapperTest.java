@@ -163,13 +163,14 @@ public final class DeviceHomeUiMapperTest {
         assertEquals(1, exp.cards().size());
         assertEntryCard(exp.cards().get(0), DeviceCapabilityGroup.WEAR, DeviceHomeUiState.CardSize.FULL);
 
-        // 2. 录音与媒体：会议录音[FULL] + 音视频 | RTSP 测试
+        // 2. 录音与媒体：会议录音 | 音视频 | 码率配置 | Live 模式
         DeviceHomeUiState.Section media = state.sections().get(1);
         assertEquals(R.string.device_section_media, media.titleRes());
-        assertEquals(3, media.cards().size());
-        assertPageCard(media.cards().get(0), DeviceHomeUiMapper.PAGE_RECORDED_AUDIO, DeviceHomeUiState.CardSize.FULL);
+        assertEquals(4, media.cards().size());
+        assertPageCard(media.cards().get(0), DeviceHomeUiMapper.PAGE_RECORDED_AUDIO, DeviceHomeUiState.CardSize.HALF);
         assertPageCard(media.cards().get(1), DeviceHomeUiMapper.PAGE_AV_PROTOCOL_DEBUG, DeviceHomeUiState.CardSize.HALF);
-        assertPageCard(media.cards().get(2), DeviceHomeUiMapper.PAGE_RTSP_PREVIEW, DeviceHomeUiState.CardSize.HALF);
+        assertPageCard(media.cards().get(2), DeviceHomeUiMapper.PAGE_AV_PARAMS_CONFIG, DeviceHomeUiState.CardSize.HALF);
+        assertPageCard(media.cards().get(3), DeviceHomeUiMapper.PAGE_RTSP_PREVIEW, DeviceHomeUiState.CardSize.HALF);
 
         // 3. 更多：OTA | 关于设备
         DeviceHomeUiState.Section more = state.sections().get(2);

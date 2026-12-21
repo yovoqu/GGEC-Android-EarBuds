@@ -8,7 +8,7 @@
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:layout_marginBottom="272dp"
+        android:layout_marginBottom="320dp"
         android:background="@color/record_video_placeholder">
 
         <TextureView
@@ -114,6 +114,19 @@
             android:background="@color/record_overlay"
             android:paddingHorizontal="8dp"
             android:spinnerMode="dropdown" />
+
+        <!-- SSID 手动输入：下拉未列出时可手输（同 WiFi 配网页） -->
+        <EditText
+            android:id="@+id/rtsp_ssid_input"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:hint="@string/record_wifi_provision_ssid_hint"
+            android:inputType="text"
+            android:maxLines="1"
+            android:textColor="@color/record_text_primary"
+            android:textColorHint="@color/record_text_secondary"
+            android:textSize="13sp" />
 
         <TextView
             android:id="@+id/rtsp_wifi_mismatch"

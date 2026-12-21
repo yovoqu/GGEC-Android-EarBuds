@@ -26,12 +26,12 @@ public class WyNearbyRegistryTest {
         List<WyScan.Found> foundDevices = registry.getFoundDevices();
         assertEquals(2, foundDevices.size());
 
-        // 检查排序：设备 2 (-45) > 设备 1 (-70)
-        assertEquals("AA:BB:CC:DD:EE:FF", foundDevices.get(0).radios().classicAddress());
-        assertEquals(-45, foundDevices.get(0).rssi());
+        // 不按 RSSI 重排：保持首次发现顺序（设备 1 先插入 -> 在前）
+        assertEquals("11:22:33:44:55:66", foundDevices.get(0).radios().classicAddress());
+        assertEquals(-70, foundDevices.get(0).rssi());
 
-        assertEquals("11:22:33:44:55:66", foundDevices.get(1).radios().classicAddress());
-        assertEquals(-70, foundDevices.get(1).rssi());
+        assertEquals("AA:BB:CC:DD:EE:FF", foundDevices.get(1).radios().classicAddress());
+        assertEquals(-45, foundDevices.get(1).rssi());
     }
 
     @Test

@@ -6,7 +6,9 @@ import android.graphics.SurfaceTexture;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.Log;
 import android.view.Surface;
 import android.view.TextureView;
@@ -107,6 +109,7 @@ public final class RtspPreviewActivity extends AppCompatActivity {
     private TextView connectedWifiView;
     private TextView wifiMismatchView;
     private Spinner ssidSpinner;
+    private EditText ssidInput;
     private EditText passwordInput;
     private ArrayAdapter<String> ssidAdapter;
     private final List<String> ssidItems = new ArrayList<>();
@@ -155,6 +158,7 @@ public final class RtspPreviewActivity extends AppCompatActivity {
         connectedWifiView = findViewById(R.id.rtsp_connected_wifi);
         wifiMismatchView = findViewById(R.id.rtsp_wifi_mismatch);
         passwordInput = findViewById(R.id.rtsp_password);
+        ssidInput = findViewById(R.id.rtsp_ssid_input);
         ssidSpinner = findViewById(R.id.rtsp_ssid_spinner);
         wifiPasswordStore = new RecordWifiPasswordStore(getApplicationContext());
         setupWifiProvision();
@@ -280,6 +284,24 @@ public final class RtspPreviewActivity extends AppCompatActivity {
             public void onNothingSelected(AdapterView<?> parent) {
             }
         });
+        ssidInput.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                String text = s == null ? "" : s.toString().trim();
+                if (!text.isEmpty()) {
+                    fillSavedPassword(text);
+                }
+                updateWifiMismatch();
+            }
+        });
         ssidScanner = new WifiSsidScanner(this, ssidListener);
         View scanBtn = findViewById(R.id.rtsp_scan);
         AppMotion.attachPressFeedback(scanBtn, AppTokens.PRESS_SCALE_PILL);
@@ -301,7 +323,7 @@ public final class RtspPreviewActivity extends AppCompatActivity {
         }
         String ssid = resolveSsid();
         if (TextUtils.isEmpty(ssid)) {
-            YoToast.show(this, getString(R.string.record_audio_ssid_required));
+            YoToast.show(this, getString(R.string.record_wifi_provision_ssid_required));
             return;
         }
         String password = passwordInput.getText() == null
@@ -316,14 +338,19 @@ public final class RtspPreviewActivity extends AppCompatActivity {
         YoToast.show(this, getString(R.string.record_rtsp_provisioned));
     }
 
-    /** 只取下拉选择的热点。 */
+    /** 输入框优先（可手动输入 SSID）；否则回落到下拉选中的热点。 */
     @NonNull
     private String resolveSsid() {
+        CharSequence typed = ssidInput == null ? null : ssidInput.getText();
+        if (typed != null && !TextUtils.isEmpty(typed.toString().trim())) {
+            return typed.toString().trim();
+        }
         return selectedSsid == null ? "" : selectedSsid.trim();
     }
 
     private void selectSsid(@NonNull String ssid) {
         selectedSsid = ssid;
+        ssidInput.setText(ssid);
         fillSavedPassword(ssid);
         updateWifiMismatch();
         int index = ssidItems.indexOf(ssid);
@@ -363,12 +390,11 @@ public final class RtspPreviewActivity extends AppCompatActivity {
             return;
         }
         String connected = ssidScanner == null ? null : ssidScanner.connectedSsid();
-        boolean mismatch = !TextUtils.isEmpty(selectedSsid)
+        String ssid = resolveSsid();
+        boolean mismatch = !TextUtils.isEmpty(ssid)
                 && !TextUtils.isEmpty(connected)
-                && !selectedSsid.equals(connected);
-        HeightRevealAnimator.setExpanded(wifiMismatchView, mismatch,
-                wifiMismatchView.isAttachedToWindow() && wifiMismatchView.isLaidOut(),
-                AppTokens.DURATION_EDGE);
+                && !ssid.equals(connected);
+        wifiMismatchView.setVisibility(mismatch ? View.VISIBLE : View.GONE);
     }
 
     private void hideIme() {
@@ -398,7 +424,7 @@ public final class RtspPreviewActivity extends AppCompatActivity {
     };
 
     private void applySsids(@NonNull List<String> ssids, @Nullable String connected) {
-        String previous = selectedSsid;
+        String previous = resolveSsid();
         spinnerUpdating = true;
         ssidItems.clear();
         ssidItems.add(getString(R.string.record_wifi_provision_spinner_placeholder));
@@ -416,6 +442,7 @@ public final class RtspPreviewActivity extends AppCompatActivity {
             if (found > 0) {
                 selectIndex = found;
                 selectedSsid = connected;
+                ssidInput.setText(connected);
                 fillSavedPassword(connected);
             }
         }
@@ -766,6 +793,8 @@ public final class RtspPreviewActivity extends AppCompatActivity {
             // 直接退出 Live 模式界面：调 Camera CmdStop(6) 停直播，并停画面。
             control.stopLive();
             control.stopRtspPreview();
+            // 退出界面同时下发 WIFI CmdHttpStop(4)：关闭设备 http server 并断开 WiFi。
+            control.wifiHttpStop();
         }
         previewStarted = false;
         bindSurface(null, 0, 0);
