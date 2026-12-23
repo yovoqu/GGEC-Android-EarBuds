@@ -10,17 +10,16 @@ import com.ggec.iot.domain.device.model.DeviceExtras;
 import com.ggec.iot.domain.device.model.PairedDeviceView;
 
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 
 /**
  * 设备首页界面状态（不可变）。
  *
- * <p>正文按清晰的功能语义组织为「设备连接中心」+ 四个独立带标题版块（体验设置 / AI / 录音与媒体 / 更多）。
- * 每个版块是一组 {@link Card}：入口卡或页面卡（整列或半列）。版块顺序与内容由
- * {@link DeviceHomeUiMapper} 决定，视图只按 {@code sections} 渲染。</p>
+ * <p>页面顶层由 {@link DeviceHomePhase} 唯一驱动渲染分支；正文在在线态按清晰的功能语义组织为
+ * 「设备连接中心」+ 四个独立带标题版块（体验设置 / AI / 录音与媒体 / 更多）。</p>
  */
-public record DeviceHomeUiState(@NonNull String title,
+public record DeviceHomeUiState(@NonNull DeviceHomePhase phase,
+                                @NonNull String title,
                                 @NonNull String subtitle,
                                 @NonNull List<Choice> devices,
                                 @NonNull List<Section> sections,
@@ -34,54 +33,8 @@ public record DeviceHomeUiState(@NonNull String title,
                                 @StringRes int emptyTitleRes,
                                 @StringRes int emptyBodyRes) {
 
-    public DeviceHomeUiState(@NonNull String title,
-                             @NonNull String subtitle,
-                             @NonNull List<Choice> devices,
-                             @NonNull List<Section> sections,
-                             @NonNull BatterySnapshot battery,
-                             @NonNull List<BatterySlot> batterySlots,
-                             @NonNull HeroVisual heroVisual,
-                             int temperatureStatus,
-                             @StringRes int statusTextRes,
-                             boolean statusOnline,
-                             @StringRes int emptyTitleRes,
-                             @StringRes int emptyBodyRes) {
-        this(title, subtitle, devices, sections, Optional.empty(), battery, batterySlots,
-                heroVisual, temperatureStatus, statusTextRes, statusOnline,
-                emptyTitleRes, emptyBodyRes);
-    }
-
-    public DeviceHomeUiState(@NonNull String title,
-                             @NonNull String subtitle,
-                             @NonNull List<Choice> devices,
-                             @NonNull List<Section> sections,
-                             @NonNull BatterySnapshot battery,
-                             @StringRes int statusTextRes,
-                             boolean statusOnline,
-                             @StringRes int emptyTitleRes,
-                             @StringRes int emptyBodyRes) {
-        this(title, subtitle, devices, sections, Optional.empty(), battery, List.of(),
-                DeviceHeroVisuals.resolve(null, null), DeviceExtras.UNKNOWN_INT,
-                statusTextRes, statusOnline, emptyTitleRes, emptyBodyRes);
-    }
-
-    public DeviceHomeUiState(@NonNull String title,
-                             @NonNull String subtitle,
-                             @NonNull List<Choice> devices,
-                             @NonNull List<Section> sections,
-                             @NonNull BatterySnapshot battery,
-                             @NonNull List<BatterySlot> batterySlots,
-                             @NonNull HeroVisual heroVisual,
-                             @StringRes int statusTextRes,
-                             boolean statusOnline,
-                             @StringRes int emptyTitleRes,
-                             @StringRes int emptyBodyRes) {
-        this(title, subtitle, devices, sections, Optional.empty(), battery, batterySlots,
-                heroVisual, DeviceExtras.UNKNOWN_INT,
-                statusTextRes, statusOnline, emptyTitleRes, emptyBodyRes);
-    }
-
     public DeviceHomeUiState {
+        phase = phase == null ? new DeviceHomePhase.EmptyNoDevices() : phase;
         title = title == null ? "" : title;
         subtitle = subtitle == null ? "" : subtitle;
         devices = devices == null ? List.of() : List.copyOf(devices);
@@ -128,7 +81,16 @@ public record DeviceHomeUiState(@NonNull String title,
                          @NonNull String name,
                          @NonNull String address,
                          @NonNull String modelName,
-                         boolean connected) {
+                         boolean connected,
+                         boolean connecting) {
+
+        public Choice(@NonNull String key,
+                      @NonNull String name,
+                      @NonNull String address,
+                      @NonNull String modelName,
+                      boolean connected) {
+            this(key, name, address, modelName, connected, false);
+        }
 
         public Choice {
             key = key == null ? "" : key;

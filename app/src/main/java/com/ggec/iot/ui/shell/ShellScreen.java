@@ -192,6 +192,11 @@ final class ShellScreen {
         }
 
         @Override
+        public void onCancelConnect() {
+            home.cancelConnect();
+        }
+
+        @Override
         public void onDeleteDevice(@NonNull String key) {
             home.forget(key);
         }

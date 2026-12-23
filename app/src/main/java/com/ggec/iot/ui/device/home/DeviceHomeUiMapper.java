@@ -6,10 +6,10 @@ import androidx.annotation.StringRes;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.device.model.BatterySnapshot;
-import com.ggec.iot.domain.device.model.ConnectionState;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
 import com.ggec.iot.domain.device.model.DeviceEntry;
 import com.ggec.iot.domain.device.model.DeviceExtras;
+import com.ggec.iot.domain.device.model.DeviceFailure;
 import com.ggec.iot.domain.device.model.DeviceFormFactor;
 import com.ggec.iot.domain.device.model.DeviceId;
 import com.ggec.iot.domain.device.model.DeviceInfoSnapshot;
@@ -17,6 +17,7 @@ import com.ggec.iot.domain.device.model.DeviceProfileView;
 import com.ggec.iot.domain.device.model.DeviceRosterView;
 import com.ggec.iot.domain.device.model.DualConnectionView;
 import com.ggec.iot.domain.device.model.PairedDeviceView;
+import com.ggec.iot.domain.device.model.SyncPhase;
 import com.ggec.iot.domain.device.port.DeviceCapabilityCatalog;
 import com.ggec.iot.ui.device.DeviceCapabilityIds;
 import com.ggec.iot.ui.device.DeviceFormats;
@@ -31,11 +32,12 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * 台账 + 能力入口 → 设备首页。纯映射：不碰 View、Context、存储、时钟。
+ * 台账 + 能力入口 + 连接尝试状态 → 设备首页。纯映射：不碰 View、Context、存储、时钟。
  *
- * <p>首页功能区收敛为四个独立带标题版块（体验设置 / AI / 录音与媒体 / 更多），双连接设备面板由
- * {@link DeviceHomeDualConnectionView} 以「设备连接中心」独立呈现。每个版块按卡片数量自动完成
- * 1/2 列对称排版（零孤立半列卡），无卡片的版块直接省略。</p>
+ * <p>严格按 {@link DeviceHomePhase} 区分六种页面状态：
+ * {@code EmptyNoDevices} / {@code DisconnectedWithRoster} / {@code Connecting} /
+ * {@code Syncing} / {@code Ready} / {@code ConnectFailed}。
+ * 非在线态严禁展示历史实时电量或能力值（一律 {@link BatterySnapshot#unknown()} 与空版块）。</p>
  */
 public final class DeviceHomeUiMapper {
 
@@ -43,6 +45,14 @@ public final class DeviceHomeUiMapper {
     private static final boolean SHOW_WIFI_PROVISION_ENTRY = false;
     /** 「MTU 设置」首页入口：暂时屏蔽（代码保留，改回 true 即恢复）。 */
     private static final boolean SHOW_MTU_ENTRY = false;
+
+    /** 最近一次连接失败上下文（由 ViewModel 持有，仅在未连接态生效）。 */
+    public record FailedAttempt(@NonNull String targetKey, @NonNull DeviceFailure failure) {
+        public FailedAttempt {
+            Objects.requireNonNull(targetKey, "targetKey");
+            Objects.requireNonNull(failure, "failure");
+        }
+    }
 
     /** 奇数张半列卡时的整列锚位：首位（如首张核心入口）或末位（如底部的「关于设备」）。 */
     private enum OddAnchor {
@@ -91,27 +101,69 @@ public final class DeviceHomeUiMapper {
     @NonNull
     public DeviceHomeUiState map(@NonNull DeviceRosterView roster,
                                  @NonNull List<DeviceEntry> entries) {
+        return map(roster, entries, null);
+    }
+
+    @NonNull
+    public DeviceHomeUiState map(@NonNull DeviceRosterView roster,
+                                 @NonNull List<DeviceEntry> entries,
+                                 @Nullable FailedAttempt failedAttempt) {
         Objects.requireNonNull(roster, "roster");
         Objects.requireNonNull(entries, "entries");
-        DeviceInfoSnapshot active = liveActive(roster);
+
         List<DeviceInfoSnapshot> sorted = new ArrayList<>(roster.devices());
         sorted.sort(Comparator.comparingLong(DeviceInfoSnapshot::lastSeenMillis).reversed());
         List<DeviceHomeUiState.Choice> choices = new ArrayList<>(sorted.size());
         for (DeviceInfoSnapshot device : sorted) {
             choices.add(choice(device, roster.activeId()));
         }
-        if (active == null) {
-            boolean known = !choices.isEmpty();
-            return new DeviceHomeUiState("", "", choices, List.of(),
+
+        // 1. 在线活跃设备（Syncing / Ready）
+        DeviceInfoSnapshot liveActive = roster.active().filter(DeviceInfoSnapshot::isLive).orElse(null);
+        if (liveActive != null) {
+            return mapOnline(liveActive, choices, entries);
+        }
+
+        // 2. 正在连接 / 回连中的设备（点击弹窗回连或切换设备时立即进入本态，绝不掉回空态）
+        DeviceInfoSnapshot connectingActive = findConnecting(roster, sorted);
+        if (connectingActive != null) {
+            return mapConnecting(connectingActive, choices);
+        }
+
+        // 3. 台账为空：首次无设备空态
+        if (sorted.isEmpty()) {
+            return new DeviceHomeUiState(
+                    new DeviceHomePhase.EmptyNoDevices(),
+                    "", "", choices, List.of(), Optional.empty(),
                     BatterySnapshot.unknown(), List.of(),
                     DeviceHeroVisuals.resolve(DeviceFormFactor.EARBUDS, null),
                     DeviceExtras.UNKNOWN_INT,
                     R.string.device_state_idle, false,
                     R.string.device_home_empty_title,
-                    known ? R.string.device_home_disconnected_body
-                            : R.string.device_home_empty_body);
+                    R.string.device_home_empty_body);
         }
 
+        // 4. 台账非空但无活跃会话：ConnectFailed 或 DisconnectedWithRoster
+        if (failedAttempt != null) {
+            DeviceInfoSnapshot failedTarget = findByKey(sorted, failedAttempt.targetKey());
+            if (failedTarget != null) {
+                return mapOfflineFocus(
+                        failedTarget,
+                        new DeviceHomePhase.ConnectFailed(failedTarget.id().key(), failedAttempt.failure()),
+                        choices);
+            }
+        }
+        DeviceInfoSnapshot focus = roster.active().orElse(sorted.get(0));
+        return mapOfflineFocus(
+                focus,
+                new DeviceHomePhase.DisconnectedWithRoster(focus.id().key()),
+                choices);
+    }
+
+    @NonNull
+    private DeviceHomeUiState mapOnline(@NonNull DeviceInfoSnapshot active,
+                                        @NonNull List<DeviceHomeUiState.Choice> choices,
+                                        @NonNull List<DeviceEntry> entries) {
         Map<DeviceCapabilityGroup, DeviceEntry> entryByGroup = new LinkedHashMap<>();
         for (DeviceEntry entry : entries) {
             entryByGroup.put(entry.group(), entry);
@@ -139,26 +191,120 @@ public final class DeviceHomeUiMapper {
             }
         }
 
-        BatterySnapshot battery = active.isLive()
-                ? active.facts().battery()
-                : BatterySnapshot.unknown();
+        BatterySnapshot battery = active.facts().battery();
         DeviceFormFactor formFactor = profile.map(DeviceProfileView::formFactor)
                 .orElse(DeviceFormFactor.EARBUDS);
         List<DeviceHomeUiState.BatterySlot> batterySlots = batterySlots(formFactor, battery);
         DeviceHomeUiState.HeroVisual heroVisual = DeviceHeroVisuals.resolve(
                 formFactor, active.id().modelId());
-
-        int temperatureStatus = active.isLive()
-                ? active.facts().temperatureStatus()
-                : DeviceExtras.UNKNOWN_INT;
-
+        int temperatureStatus = active.facts().temperatureStatus();
         Optional<DeviceHomeUiState.DualConnectionPanel> dualPanel = buildDualPanel(
-                profile, active.isLive(), active.dualConnection());
+                profile, true, active.dualConnection());
 
-        return new DeviceHomeUiState(active.displayName(), subtitle(active), choices, sections,
-                dualPanel, battery, batterySlots, heroVisual, temperatureStatus,
-                statusText(active), active.isLive(),
-                R.string.device_home_empty_title, R.string.device_home_empty_body);
+        boolean syncing = active.syncPhase() == SyncPhase.SYNCING;
+        DeviceHomePhase phase = syncing
+                ? new DeviceHomePhase.Syncing(active.id().key())
+                : new DeviceHomePhase.Ready(active.id().key());
+        int statusRes = syncing ? R.string.device_state_syncing : R.string.device_state_ready;
+
+        return new DeviceHomeUiState(
+                phase,
+                active.displayName(),
+                subtitle(active),
+                choices,
+                sections,
+                dualPanel,
+                battery,
+                batterySlots,
+                heroVisual,
+                temperatureStatus,
+                statusRes,
+                true,
+                R.string.device_home_empty_title,
+                R.string.device_home_empty_body);
+    }
+
+    @NonNull
+    private DeviceHomeUiState mapConnecting(@NonNull DeviceInfoSnapshot target,
+                                            @NonNull List<DeviceHomeUiState.Choice> choices) {
+        Optional<DeviceProfileView> profile = catalog.model(target.id().modelId());
+        DeviceFormFactor formFactor = profile.map(DeviceProfileView::formFactor)
+                .orElse(DeviceFormFactor.EARBUDS);
+        DeviceHomeUiState.HeroVisual heroVisual = DeviceHeroVisuals.resolve(
+                formFactor, target.id().modelId());
+        List<DeviceHomeUiState.BatterySlot> batterySlots = batterySlots(
+                formFactor, BatterySnapshot.unknown());
+
+        return new DeviceHomeUiState(
+                new DeviceHomePhase.Connecting(target.id().key()),
+                target.displayName(),
+                subtitle(target),
+                choices,
+                List.of(),
+                Optional.empty(),
+                BatterySnapshot.unknown(),
+                batterySlots,
+                heroVisual,
+                DeviceExtras.UNKNOWN_INT,
+                R.string.device_connect_in_progress,
+                false,
+                R.string.device_home_empty_title,
+                R.string.device_home_disconnected_body);
+    }
+
+    @NonNull
+    private DeviceHomeUiState mapOfflineFocus(@NonNull DeviceInfoSnapshot focus,
+                                              @NonNull DeviceHomePhase phase,
+                                              @NonNull List<DeviceHomeUiState.Choice> choices) {
+        Optional<DeviceProfileView> profile = catalog.model(focus.id().modelId());
+        DeviceFormFactor formFactor = profile.map(DeviceProfileView::formFactor)
+                .orElse(DeviceFormFactor.EARBUDS);
+        DeviceHomeUiState.HeroVisual heroVisual = DeviceHeroVisuals.resolve(
+                formFactor, focus.id().modelId());
+        List<DeviceHomeUiState.BatterySlot> batterySlots = batterySlots(
+                formFactor, BatterySnapshot.unknown());
+
+        return new DeviceHomeUiState(
+                phase,
+                focus.displayName(),
+                subtitle(focus),
+                choices,
+                List.of(),
+                Optional.empty(),
+                BatterySnapshot.unknown(),
+                batterySlots,
+                heroVisual,
+                DeviceExtras.UNKNOWN_INT,
+                R.string.device_state_idle,
+                false,
+                R.string.device_home_empty_title,
+                R.string.device_home_disconnected_body);
+    }
+
+    @Nullable
+    private static DeviceInfoSnapshot findConnecting(@NonNull DeviceRosterView roster,
+                                                     @NonNull List<DeviceInfoSnapshot> sorted) {
+        DeviceInfoSnapshot active = roster.active().filter(DeviceInfoSnapshot::isConnecting).orElse(null);
+        if (active != null) {
+            return active;
+        }
+        for (DeviceInfoSnapshot device : sorted) {
+            if (device.isConnecting()) {
+                return device;
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    private static DeviceInfoSnapshot findByKey(@NonNull List<DeviceInfoSnapshot> devices,
+                                                @NonNull String key) {
+        for (DeviceInfoSnapshot device : devices) {
+            if (device.id().key().equals(key)) {
+                return device;
+            }
+        }
+        return null;
     }
 
     @NonNull
@@ -223,7 +369,7 @@ public final class DeviceHomeUiMapper {
         List<DeviceHomeUiState.Card> cards = new ArrayList<>();
         if (spec.titleRes() == R.string.device_section_ai) {
             if (aiSupported) {
-                cards.add(halfPage(PAGE_AI_CHAT, R.string.device_entry_ai_chat, R.drawable.ic_ai_chat));
+                cards.add(halfPage(PAGE_AI_CHAT, R.string.device_entry_ai_chat, R.drawable.ic_lucide_ai));
             }
             return cards;
         }
@@ -231,39 +377,37 @@ public final class DeviceHomeUiMapper {
             addEntryIfPresent(cards, entryByGroup, DeviceCapabilityGroup.RECORD);
             if (wifiProvisionSupported) {
                 cards.add(halfPage(PAGE_RECORDED_AUDIO,
-                        R.string.record_audio_list_title, R.drawable.ic_dev_record));
+                        R.string.record_audio_list_title, R.drawable.ic_lucide_record));
             }
             if (avDebugSupported) {
                 cards.add(halfPage(PAGE_AV_PROTOCOL_DEBUG,
-                        R.string.record_av_debug_title, R.drawable.ic_dev_feature));
-                // 「码率配置」页面卡（AI 音视频流参数 CmdAVParams 11）。
+                        R.string.record_av_debug_title, R.drawable.ic_lucide_settings));
                 cards.add(halfPage(PAGE_AV_PARAMS_CONFIG,
-                        R.string.record_av_params_title, R.drawable.ic_dev_feature));
+                        R.string.record_av_params_title, R.drawable.ic_lucide_sound));
             }
             if (rtspSupported) {
-                // 「Live 模式」页面卡（原「RTSP 测试」）。
                 cards.add(halfPage(PAGE_RTSP_PREVIEW,
-                        R.string.record_rtsp_test, R.drawable.ic_dev_record));
+                        R.string.record_rtsp_test, R.drawable.ic_lucide_record));
             }
             return cards;
         }
         if (spec.titleRes() == R.string.device_section_more) {
             if (findEarSupported) {
                 cards.add(halfPage(PAGE_FIND_DEVICE,
-                        R.string.find_device_title, R.drawable.ic_hw_find));
+                        R.string.find_device_title, R.drawable.ic_lucide_find));
             }
             addEntryIfPresent(cards, entryByGroup, DeviceCapabilityGroup.FUNCTION);
             if (wifiProvisionSupported) {
                 cards.add(halfPage(PAGE_OTA,
-                        R.string.record_ota_title, R.drawable.ic_dev_feature));
+                        R.string.record_ota_title, R.drawable.ic_lucide_settings));
             }
             if (wifiProvisionSupported && SHOW_WIFI_PROVISION_ENTRY) {
                 cards.add(halfPage(PAGE_WIFI_PROVISION,
-                        R.string.record_wifi_provision_title, R.drawable.ic_dev_feature));
+                        R.string.record_wifi_provision_title, R.drawable.ic_lucide_settings));
             }
             if (wifiProvisionSupported && SHOW_MTU_ENTRY) {
                 cards.add(halfPage(PAGE_MTU,
-                        R.string.record_mtu_entry, R.drawable.ic_dev_feature));
+                        R.string.record_mtu_entry, R.drawable.ic_lucide_settings));
             }
             addEntryIfPresent(cards, entryByGroup, DeviceCapabilityGroup.ABOUT);
             return cards;
@@ -295,15 +439,6 @@ public final class DeviceHomeUiMapper {
                 DeviceHomeUiState.CardSize.HALF);
     }
 
-    /**
-     * 版块卡片对称排布（零孤立半列卡）：
-     * <ul>
-     *   <li>逐段扫描连续的 {@link DeviceHomeUiState.CardSize#HALF} 卡片序列；</li>
-     *   <li>偶数张：全部保持半列（两列成对对齐）；</li>
-     *   <li>奇数张：按 {@link OddAnchor} 将首张（{@code FIRST}）或末张（{@code LAST}）升为整列，
-     *       其余两两配对。</li>
-     * </ul>
-     */
     @NonNull
     private static List<DeviceHomeUiState.Card> reflow(
             @NonNull List<DeviceHomeUiState.Card> cards,
@@ -358,22 +493,6 @@ public final class DeviceHomeUiMapper {
         throw new IllegalStateException("未知卡片类型: " + card);
     }
 
-    @Nullable
-    private static DeviceInfoSnapshot liveActive(@NonNull DeviceRosterView roster) {
-        return roster.active().filter(DeviceInfoSnapshot::isLive).orElse(null);
-    }
-
-    @StringRes
-    private static int statusText(@NonNull DeviceInfoSnapshot device) {
-        ConnectionState connection = device.connection();
-        return switch (connection) {
-            case READY -> R.string.device_state_ready;
-            case CONNECTING -> R.string.device_state_connecting;
-            case DISCONNECTED -> R.string.device_state_disconnected;
-            case IDLE -> R.string.device_state_idle;
-        };
-    }
-
     @NonNull
     private String subtitle(@NonNull DeviceInfoSnapshot device) {
         return device.id().displayAddress() + DeviceFormats.META_SEPARATOR
@@ -389,7 +508,8 @@ public final class DeviceHomeUiMapper {
                 device.displayName(),
                 device.id().displayAddress(),
                 modelName(device.id().modelId()),
-                selected && device.isLive());
+                selected && device.isLive(),
+                selected && device.isConnecting());
     }
 
     @NonNull

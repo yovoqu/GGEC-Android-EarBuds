@@ -2,15 +2,15 @@ package com.ggec.iot.ui.device.home;
 
 import android.content.Context;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.ggec.iot.R;
 import com.ggec.iot.ui.common.YoComponents;
-import com.ggec.iot.ui.design.AppTokens;
-import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.component.DeviceCardRow;
 import com.ggec.iot.ui.device.component.DeviceCardView;
@@ -22,11 +22,14 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 定制组件：一个版块 = 标题 + 卡片排布。
+ * 定制组件：首页语义版块渲染器。
  *
- * <p>卡片用公共 {@link DeviceCardView}，整列/半列交给 {@link DeviceCardRow}。开关卡里的
- * {@code YoSwitch} 需要释放：本版块自带一个 {@link YoComponents}，每次重建前先 close 释放旧开关、
- * 再换新集合登记本次开关；页面销毁时 {@link #dispose()} 释放最后一批。</p>
+ * <ul>
+ *   <li>AI 版块：渲染为深碳黑焦点卡（{@link DeviceCardView#spotlight}）；</li>
+ *   <li>更多版块：收敛为单张圆角瓷白分组列表卡（{@link DeviceCardView#insetRow} + 1px 暖石分隔线），
+ *       消除低频工具分散成多张散框的视觉噪声；</li>
+ *   <li>体验设置 / 录音与媒体：渲染为对称 Bento 控制瓷砖。</li>
+ * </ul>
  */
 final class DeviceHomeSectionView {
 
@@ -51,12 +54,11 @@ final class DeviceHomeSectionView {
 
         header = DeviceSectionHeader.create(context, theme, "");
         LinearLayout.LayoutParams headerParams = DeviceLayouts.matchWrap();
-        headerParams.bottomMargin = theme.dp(DeviceTheme.SPACE_M);
+        headerParams.bottomMargin = theme.dp(DeviceTheme.SPACE_S);
         root.addView(header, headerParams);
 
         cardArea = new LinearLayout(context);
         cardArea.setOrientation(LinearLayout.VERTICAL);
-        // 卡片外沿离屏幕 LIST_EDGE；卡片自身再给标题内边距 → 版块标题与卡片标题同线。
         int side = DeviceInsets.page(theme);
         cardArea.setPadding(side, 0, side, 0);
         root.addView(cardArea, DeviceLayouts.matchWrap());
@@ -68,19 +70,15 @@ final class DeviceHomeSectionView {
     }
 
     void bind(@NonNull DeviceHomeUiState.Section section) {
-        bind(section, true);
+        bind(section, false);
     }
 
     void bind(@NonNull DeviceHomeUiState.Section section, boolean animateSelf) {
         if (section.equals(lastSection)) {
             return;
         }
-        if (animateSelf && lastSection != null && root.isAttachedToWindow() && root.isLaidOut()) {
-            LayoutBoundsChoreographer.beginBoundsTransition(root, AppTokens.DURATION_HEIGHT);
-        }
         lastSection = section;
 
-        // 释放上一批开关，再换新集合，避免重复渲染累积 YoSwitch。
         cardComponents.close();
         cardComponents = new YoComponents();
 
@@ -90,16 +88,17 @@ final class DeviceHomeSectionView {
         if (!show) {
             return;
         }
-        // titleRes == 0：不显示标题小字，同时收起它占的高度与外边距。
+
         boolean showHeader = section.hasTitle();
         header.setVisibility(showHeader ? View.VISIBLE : View.GONE);
         if (showHeader) {
             header.setText(section.titleRes());
         }
-        LinearLayout.LayoutParams headerParams = (LinearLayout.LayoutParams) header.getLayoutParams();
-        if (headerParams != null) {
-            headerParams.bottomMargin = showHeader ? theme.dp(DeviceTheme.SPACE_M) : 0;
-            header.setLayoutParams(headerParams);
+
+        // 「更多」低频工具版块：收敛为单张圆角瓷白分组列表卡
+        if (section.titleRes() == R.string.device_section_more) {
+            cardArea.addView(buildGroupedCard(section.cards()), DeviceLayouts.matchWrap());
+            return;
         }
 
         List<DeviceCardRow.Item> items = new ArrayList<>(section.cards().size());
@@ -110,18 +109,57 @@ final class DeviceHomeSectionView {
                         () -> listener.onOpenEntry(entry.group()));
                 items.add(new DeviceCardRow.Item(view, entry.size() == DeviceHomeUiState.CardSize.HALF));
             } else if (card instanceof DeviceHomeUiState.PageCard page) {
-                View view = DeviceCardView.entry(context, theme,
-                        context.getString(page.titleRes()), page.iconRes(),
-                        () -> listener.onOpenPage(page.pageId()));
+                boolean isAiSpotlight = DeviceHomeUiMapper.PAGE_AI_CHAT.equals(page.pageId());
+                View view = isAiSpotlight
+                        ? DeviceCardView.spotlight(context, theme,
+                                context.getString(page.titleRes()), page.iconRes(),
+                                () -> listener.onOpenPage(page.pageId()))
+                        : DeviceCardView.entry(context, theme,
+                                context.getString(page.titleRes()), page.iconRes(),
+                                () -> listener.onOpenPage(page.pageId()));
                 items.add(new DeviceCardRow.Item(view, page.size() == DeviceHomeUiState.CardSize.HALF));
             }
         }
         cardArea.addView(DeviceCardRow.build(context, theme, items), DeviceLayouts.matchWrap());
     }
 
+    @NonNull
+    private LinearLayout buildGroupedCard(@NonNull List<DeviceHomeUiState.Card> cards) {
+        LinearLayout groupCard = new LinearLayout(context);
+        groupCard.setOrientation(LinearLayout.VERTICAL);
+        groupCard.setBackground(theme.roundedStroke(theme.card, 20f, theme.base.stroke, 1f));
+        groupCard.setClipToOutline(true);
+
+        for (int i = 0; i < cards.size(); i++) {
+            if (i > 0) {
+                View divider = new View(context);
+                divider.setBackgroundColor(theme.base.divider);
+                LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, theme.dp(0.75f)));
+                divLp.setMarginStart(theme.dp(62f));
+                divLp.setMarginEnd(theme.dp(16f));
+                groupCard.addView(divider, divLp);
+            }
+            DeviceHomeUiState.Card card = cards.get(i);
+            View row;
+            if (card instanceof DeviceHomeUiState.EntryCard entry) {
+                row = DeviceCardView.insetRow(context, theme,
+                        context.getString(entry.titleRes()), entry.iconRes(),
+                        () -> listener.onOpenEntry(entry.group()));
+            } else {
+                DeviceHomeUiState.PageCard page = (DeviceHomeUiState.PageCard) card;
+                row = DeviceCardView.insetRow(context, theme,
+                        context.getString(page.titleRes()), page.iconRes(),
+                        () -> listener.onOpenPage(page.pageId()));
+            }
+            groupCard.addView(row, DeviceLayouts.matchWrap());
+        }
+        return groupCard;
+    }
+
     void dispose() {
-        LayoutBoundsChoreographer.cancel(root);
         cardComponents.close();
+        cardComponents = new YoComponents();
         cardArea.removeAllViews();
         lastSection = null;
     }

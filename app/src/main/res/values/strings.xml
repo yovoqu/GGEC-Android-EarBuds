@@ -141,9 +141,19 @@
     <string name="device_wear_none">未佩戴</string>
     <string name="device_state_idle">未连接</string>
     <string name="device_state_connecting">连接中</string>
-    <string name="device_connect_in_progress">正在连接</string>
+    <string name="device_connect_in_progress">正在连接…</string>
+    <string name="device_state_syncing">已连接 · 同步中</string>
     <string name="device_state_ready">已连接</string>
     <string name="device_state_disconnected">已断开</string>
+    <string name="device_home_reconnect">一键回连</string>
+    <string name="device_home_retry_connect">重试连接</string>
+    <string name="device_home_cancel_connect">取消连接</string>
+    <string name="device_home_go_scan">重新扫描</string>
+    <string name="device_home_connecting_hint">请确保设备已开机并靠近手机</string>
+    <string name="device_home_disconnected_hint">点击回连或切换顶部列表中的其他设备</string>
+    <string name="device_switcher_title">我的设备</string>
+    <string name="device_switcher_subtitle">点选任意设备立即切换或回连</string>
+    <string name="device_switcher_add_new">添加新设备</string>
     <string name="device_entry_music">音效设置</string>
     <string name="device_entry_control">控制设置</string>
     <string name="device_entry_function">本机设置</string>
@@ -242,7 +252,12 @@
 <string name="find_device_hint">点击左耳或右耳播放声音，逐只耳机查找</string>
 <string name="find_device_left">左耳机响铃</string>
 <string name="find_device_right">右耳机响铃</string>
+<string name="find_device_left_ringing">左耳响铃中…</string>
+<string name="find_device_right_ringing">右耳响铃中…</string>
+<string name="find_device_disconnected">设备未连接，请返回首页回连后再查找</string>
 <string name="find_device_stop">停止响铃</string>
+<string name="device_settings_reconnecting">设备重连中，请稍候…</string>
+<string name="device_settings_back_to_reconnect">返回重连</string>
 <string name="find_device_name_unknown">当前耳机</string>
 <!-- 佩戴设置独立页 -->
 <string name="wear_settings_title">佩戴设置</string>

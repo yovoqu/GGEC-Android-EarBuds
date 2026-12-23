@@ -13,6 +13,7 @@ import com.ggec.iot.domain.device.model.DeviceCapabilityView;
 import com.ggec.iot.domain.device.model.DeviceEntry;
 import com.ggec.iot.domain.device.model.DeviceExtras;
 import com.ggec.iot.domain.device.model.DeviceFacts;
+import com.ggec.iot.domain.device.model.DeviceFailure;
 import com.ggec.iot.domain.device.model.DeviceFormFactor;
 import com.ggec.iot.domain.device.model.DeviceId;
 import com.ggec.iot.domain.device.model.DeviceIdentity;
@@ -183,7 +184,19 @@ public final class DeviceHomeUiMapperTest {
     }
 
     @Test
-    public void disconnectedRosterReturnsEmptySectionsAndPreservesChoices() {
+    public void emptyRosterMapsToEmptyNoDevicesPhase() {
+        DeviceProfileView profile = new DeviceProfileView("HS02", "HS02", DeviceFormFactor.EARBUDS, List.of());
+        DeviceHomeUiMapper mapper = new DeviceHomeUiMapper(singleCatalog(profile));
+
+        DeviceHomeUiState state = mapper.map(DeviceRosterView.empty(), List.of());
+        assertTrue(state.phase() instanceof DeviceHomePhase.EmptyNoDevices);
+        assertTrue(state.title().isEmpty());
+        assertTrue(state.sections().isEmpty());
+        assertTrue(state.devices().isEmpty());
+    }
+
+    @Test
+    public void disconnectedRosterMapsToDisconnectedWithRosterAndClearsRealtimeValues() {
         DeviceId id = new DeviceId("HS02", "AA:00:00:00:00:01");
         DeviceProfileView profile = new DeviceProfileView("HS02", "HS02", DeviceFormFactor.EARBUDS, List.of());
         DeviceRecord record = new DeviceRecord(id, new DeviceIdentity("HS02", "AA:00:00:00:00:02", "HS02"), "", 100L);
@@ -191,10 +204,80 @@ public final class DeviceHomeUiMapperTest {
         DeviceHomeUiMapper mapper = new DeviceHomeUiMapper(singleCatalog(profile));
 
         DeviceHomeUiState state = mapper.map(new DeviceRosterView(List.of(archived), id), List.of());
-        assertTrue(state.title().isEmpty());
+        assertTrue(state.phase() instanceof DeviceHomePhase.DisconnectedWithRoster);
+        assertEquals(id.key(), state.phase().targetKey());
+        assertEquals("HS02", state.title());
         assertTrue(state.sections().isEmpty());
+        assertFalse(state.statusOnline());
+        assertEquals(BatterySnapshot.unknown(), state.battery());
         assertEquals(1, state.devices().size());
         assertFalse(state.devices().get(0).connected());
+        assertFalse(state.devices().get(0).connecting());
+    }
+
+    @Test
+    public void connectingDeviceMapsToConnectingPhaseInsteadOfEmptyState() {
+        DeviceId id = new DeviceId("HS02", "AA:00:00:00:00:01");
+        DeviceProfileView profile = new DeviceProfileView("HS02", "HS02", DeviceFormFactor.EARBUDS, List.of());
+        DeviceRecord record = new DeviceRecord(id, new DeviceIdentity("HS02", "AA:00:00:00:00:02", "HS02"), "我的耳机", 100L);
+        DeviceInfoSnapshot connecting = new DeviceInfoSnapshot(
+                id, record, profile, RecordOrigin.ARCHIVED,
+                DeviceLiveState.empty(ConnectionState.CONNECTING));
+        DeviceHomeUiMapper mapper = new DeviceHomeUiMapper(singleCatalog(profile));
+
+        DeviceHomeUiState state = mapper.map(new DeviceRosterView(List.of(connecting), id), List.of());
+        assertTrue(state.phase() instanceof DeviceHomePhase.Connecting);
+        assertEquals(id.key(), state.phase().targetKey());
+        assertEquals("我的耳机", state.title());
+        assertEquals(R.string.device_connect_in_progress, state.statusTextRes());
+        assertFalse(state.statusOnline());
+        assertTrue(state.sections().isEmpty());
+        assertEquals(BatterySnapshot.unknown(), state.battery());
+        assertEquals(1, state.devices().size());
+        assertTrue(state.devices().get(0).connecting());
+        assertFalse(state.devices().get(0).connected());
+    }
+
+    @Test
+    public void syncingLiveDeviceMapsToSyncingPhase() {
+        DeviceId id = new DeviceId("HS02", "AA:00:00:00:00:01");
+        DeviceProfileView profile = new DeviceProfileView("HS02", "HS02", DeviceFormFactor.EARBUDS, List.of());
+        DeviceRecord record = new DeviceRecord(id, new DeviceIdentity("HS02", "AA:00:00:00:00:02", "HS02"), "", 100L);
+        DeviceLiveState live = new DeviceLiveState(
+                ConnectionState.READY,
+                SyncPhase.SYNCING,
+                DeviceFacts.unknown(),
+                DeviceState.empty(),
+                Optional.empty(),
+                List.of(),
+                DeviceExtras.empty());
+        DeviceInfoSnapshot snapshot = new DeviceInfoSnapshot(id, record, profile, RecordOrigin.LIVE, live);
+        DeviceHomeUiMapper mapper = new DeviceHomeUiMapper(singleCatalog(profile));
+
+        DeviceHomeUiState state = mapper.map(new DeviceRosterView(List.of(snapshot), id), List.of());
+        assertTrue(state.phase() instanceof DeviceHomePhase.Syncing);
+        assertTrue(state.statusOnline());
+        assertEquals(R.string.device_state_syncing, state.statusTextRes());
+    }
+
+    @Test
+    public void failedAttemptMapsToConnectFailedPhaseWithTargetAndFailure() {
+        DeviceId id = new DeviceId("HS02", "AA:00:00:00:00:01");
+        DeviceProfileView profile = new DeviceProfileView("HS02", "HS02", DeviceFormFactor.EARBUDS, List.of());
+        DeviceRecord record = new DeviceRecord(id, new DeviceIdentity("HS02", "AA:00:00:00:00:02", "HS02"), "", 100L);
+        DeviceInfoSnapshot archived = DeviceInfoSnapshot.archived(record, profile);
+        DeviceHomeUiMapper mapper = new DeviceHomeUiMapper(singleCatalog(profile));
+
+        DeviceHomeUiState state = mapper.map(
+                new DeviceRosterView(List.of(archived), id),
+                List.of(),
+                new DeviceHomeUiMapper.FailedAttempt(id.key(), DeviceFailure.TIMEOUT));
+        assertTrue(state.phase() instanceof DeviceHomePhase.ConnectFailed);
+        DeviceHomePhase.ConnectFailed failed = (DeviceHomePhase.ConnectFailed) state.phase();
+        assertEquals(id.key(), failed.targetKey());
+        assertEquals(DeviceFailure.TIMEOUT, failed.failure());
+        assertFalse(state.statusOnline());
+        assertTrue(state.sections().isEmpty());
     }
 
     private static DeviceHomeUiState mapLive(DeviceProfileView profile) {

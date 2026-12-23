@@ -1,6 +1,9 @@
 package com.ggec.iot.ui.device.home;
 
 import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -11,22 +14,19 @@ import android.widget.TextView;
 import androidx.annotation.ColorInt;
 import androidx.annotation.NonNull;
 import androidx.annotation.StringRes;
-import androidx.core.graphics.ColorUtils;
 
 import com.ggec.iot.R;
 import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
-import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.ggec.iot.ui.device.DeviceFormats;
 import com.ggec.iot.ui.device.DeviceTheme;
-import com.ggec.iot.ui.device.component.BatteryGlyphView;
 
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 定制组件：概览区电量条。根据传入的 {@link DeviceHomeUiState.BatterySlot} 列表自适应单槽（如整机电量）
- * 或多槽（如左耳 / 右耳 / 充电盒），槽位数量不变时原地平滑更新电量条与充电状态，避免重建闪烁。
+ * 精密一体式瓷白电量遥测条：将左耳 / 右耳 / 充电盒（或整机）收拢进单张紧凑瓷白胶囊卡，
+ * 内部以 1px 暖石发丝线分隔，配备粗体数字与 3dp 精密微进度条，极大压缩垂直占用。
  */
 final class DeviceBatteryStrip {
 
@@ -41,7 +41,9 @@ final class DeviceBatteryStrip {
         this.theme = theme;
         this.strip = new LinearLayout(context);
         this.strip.setOrientation(LinearLayout.HORIZONTAL);
-        this.strip.setGravity(Gravity.CENTER);
+        this.strip.setGravity(Gravity.CENTER_VERTICAL);
+        this.strip.setBackground(theme.roundedStroke(theme.card, 18f, theme.base.stroke, 1f));
+        this.strip.setPadding(theme.dp(6f), theme.dp(12f), theme.dp(6f), theme.dp(12f));
     }
 
     @NonNull
@@ -57,71 +59,63 @@ final class DeviceBatteryStrip {
             }
             return;
         }
-        if (lastSlotCount >= 0 && animate) {
-            LayoutBoundsChoreographer.beginBoundsTransition(strip, AppTokens.DURATION_HEIGHT);
-        }
         lastSlotCount = slots.size();
         strip.removeAllViews();
         holders.clear();
-        if (slots.size() == 1) {
-            SlotHolder holder = createHolder(true);
-            holder.bind(slots.get(0), false);
+        for (int i = 0; i < slots.size(); i++) {
+            if (i > 0) {
+                View divider = new View(context);
+                divider.setBackgroundColor(theme.base.divider);
+                LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                        Math.max(1, theme.dp(0.75f)), theme.dp(32f));
+                strip.addView(divider, divLp);
+            }
+            SlotHolder holder = createHolder();
+            holder.bind(slots.get(i), false);
             holders.add(holder);
             strip.addView(holder.cell, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            return;
-        }
-        for (DeviceHomeUiState.BatterySlot slot : slots) {
-            SlotHolder holder = createHolder(false);
-            holder.bind(slot, false);
-            holders.add(holder);
-            strip.addView(holder.cell, weight());
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         }
     }
 
     @NonNull
-    private SlotHolder createHolder(boolean single) {
+    private SlotHolder createHolder() {
         LinearLayout cell = new LinearLayout(context);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER_HORIZONTAL);
-        if (single) {
-            cell.setBackground(theme.rounded(
-                    ColorUtils.setAlphaComponent(theme.text1, 0x08), 14f));
-            cell.setPadding(theme.dp(24f), theme.dp(10f), theme.dp(24f), theme.dp(10f));
-        }
+        int padH = theme.dp(12f);
+        cell.setPadding(padH, 0, padH, 0);
 
-        TextView label = theme.text(DeviceTheme.TEXT_CAPTION, theme.text3);
-        label.setGravity(Gravity.CENTER_HORIZONTAL);
-        cell.addView(label, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout topRow = new LinearLayout(context);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER);
 
-        LinearLayout row = new LinearLayout(context);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rowParams.topMargin = theme.dp(DeviceTheme.SPACE_XS);
-        cell.addView(row, rowParams);
-
-        BatteryGlyphView glyph = new BatteryGlyphView(context);
-        row.addView(glyph, new LinearLayout.LayoutParams(
-                theme.dp(DeviceTheme.BATTERY_GLYPH_WIDTH),
-                theme.dp(DeviceTheme.BATTERY_GLYPH_HEIGHT)));
-
-        TextView value = theme.text(18f, theme.text1, DeviceTheme.Weight.MEDIUM);
-        LinearLayout.LayoutParams valueParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        valueParams.leftMargin = theme.dp(7f);
-        row.addView(value, valueParams);
+        TextView label = theme.text(AppTokens.TEXT_MICRO, theme.text3, DeviceTheme.Weight.MEDIUM);
+        topRow.addView(label, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         ImageView bolt = theme.icon(R.drawable.ic_ai_bolt, theme.brand);
         bolt.setVisibility(View.GONE);
-        LinearLayout.LayoutParams boltParams = new LinearLayout.LayoutParams(
-                theme.dp(14f), theme.dp(14f));
-        boltParams.leftMargin = theme.dp(3f);
-        row.addView(bolt, boltParams);
+        LinearLayout.LayoutParams boltLp = new LinearLayout.LayoutParams(theme.dp(11f), theme.dp(11f));
+        boltLp.setMarginStart(theme.dp(3f));
+        topRow.addView(bolt, boltLp);
+        cell.addView(topRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        return new SlotHolder(cell, label, glyph, value, bolt);
+        TextView value = theme.text(17f, theme.text1, DeviceTheme.Weight.BOLD);
+        LinearLayout.LayoutParams valueLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        valueLp.topMargin = theme.dp(3f);
+        cell.addView(value, valueLp);
+
+        MicroProgressBar bar = new MicroProgressBar(context);
+        bar.setTrackColor(theme.base.surfaceTile);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, theme.dp(3.5f));
+        barLp.topMargin = theme.dp(7f);
+        cell.addView(bar, barLp);
+
+        return new SlotHolder(cell, label, value, bolt, bar);
     }
 
     @ColorInt
@@ -130,34 +124,30 @@ final class DeviceBatteryStrip {
             return theme.hint;
         }
         if (level <= 20) {
-            return theme.alert;
+            return theme.brand;
         }
         return theme.confirm;
-    }
-
-    private static LinearLayout.LayoutParams weight() {
-        return new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
     }
 
     private final class SlotHolder {
         private final LinearLayout cell;
         private final TextView label;
-        private final BatteryGlyphView glyph;
         private final TextView value;
         private final ImageView bolt;
+        private final MicroProgressBar bar;
         @StringRes
         private int lastLabelRes;
 
         private SlotHolder(@NonNull LinearLayout cell,
                            @NonNull TextView label,
-                           @NonNull BatteryGlyphView glyph,
                            @NonNull TextView value,
-                           @NonNull ImageView bolt) {
+                           @NonNull ImageView bolt,
+                           @NonNull MicroProgressBar bar) {
             this.cell = cell;
             this.label = label;
-            this.glyph = glyph;
             this.value = value;
             this.bolt = bolt;
+            this.bar = bar;
         }
 
         private void bind(@NonNull DeviceHomeUiState.BatterySlot slot, boolean animate) {
@@ -166,7 +156,6 @@ final class DeviceBatteryStrip {
                 label.setText(slot.labelRes());
             }
             int level = slot.level();
-            glyph.setState(level, slot.charging(), tintFor(theme, level));
             String nextText = DeviceFormats.battery(level);
             if (!nextText.contentEquals(value.getText())) {
                 value.setText(nextText);
@@ -174,6 +163,48 @@ final class DeviceBatteryStrip {
             AppMotion.animateTextColor(value, level < 0 ? theme.text3 : theme.text1,
                     animate ? AppTokens.DURATION_EDGE : 0L);
             AppMotion.setVisibilityScaleFade(bolt, slot.charging(), animate);
+            bar.setProgress(level, tintFor(theme, level));
+        }
+    }
+
+    private static final class MicroProgressBar extends View {
+        private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private final RectF fillRect = new RectF();
+        private int level = -1;
+
+        MicroProgressBar(@NonNull Context context) {
+            super(context);
+        }
+
+        void setTrackColor(@ColorInt int color) {
+            trackPaint.setColor(color);
+            invalidate();
+        }
+
+        void setProgress(int level, @ColorInt int fillColor) {
+            this.level = level;
+            fillPaint.setColor(fillColor);
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(@NonNull Canvas canvas) {
+            float w = getWidth();
+            float h = getHeight();
+            if (w <= 0f || h <= 0f) {
+                return;
+            }
+            float r = h * 0.5f;
+            rect.set(0f, 0f, w, h);
+            canvas.drawRoundRect(rect, r, r, trackPaint);
+            if (level > 0) {
+                float ratio = Math.min(1f, level / 100f);
+                float fillW = Math.max(h, w * ratio);
+                fillRect.set(0f, 0f, fillW, h);
+                canvas.drawRoundRect(fillRect, r, r, fillPaint);
+            }
         }
     }
 }

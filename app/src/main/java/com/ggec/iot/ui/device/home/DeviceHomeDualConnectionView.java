@@ -47,12 +47,12 @@ import java.util.Optional;
  */
 public final class DeviceHomeDualConnectionView {
 
-    private static final float CARD_HEIGHT_DP = 108f;
-    private static final float CARD_MIN_WIDTH_DP = 124f;
-    private static final float CARD_SINGLE_MAX_WIDTH_DP = 152f;
-    private static final float CARD_GAP_DP = 8f;
-    private static final float BADGE_SIZE_DP = 38f;
-    private static final float BADGE_ICON_DP = 20f;
+    private static final float CARD_HEIGHT_DP = 112f;
+    private static final float CARD_MIN_WIDTH_DP = 148f;
+    private static final float CARD_SINGLE_MAX_WIDTH_DP = 180f;
+    private static final float CARD_GAP_DP = 10f;
+    private static final float BADGE_SIZE_DP = 34f;
+    private static final float BADGE_ICON_DP = 18f;
     private static final float STATUS_ICON_DP = 12f;
 
     private final AppCompatActivity activity;
@@ -168,7 +168,7 @@ public final class DeviceHomeDualConnectionView {
                 }
             }
             summaryView.setText(activity.getString(R.string.device_dual_connected_count, connectedCount));
-            AppMotion.animateTextColor(summaryView, connectedCount > 0 ? theme.brand : theme.text3,
+            AppMotion.animateTextColor(summaryView, connectedCount > 0 ? theme.text2 : theme.text3,
                     animate ? AppTokens.DURATION_EDGE : 0L);
         }
         AppMotion.setVisibilityFade(summaryView, showSummary, animate);
@@ -177,9 +177,6 @@ public final class DeviceHomeDualConnectionView {
             placeholderText.setText(!panel.loaded()
                     ? R.string.device_dual_loading
                     : R.string.device_paired_empty);
-            if (animate && placeholderCard.getVisibility() != View.VISIBLE) {
-                LayoutBoundsChoreographer.beginHeightTransition(root);
-            }
             carouselScroll.setVisibility(View.GONE);
             placeholderCard.setVisibility(View.VISIBLE);
             return;
@@ -293,9 +290,6 @@ public final class DeviceHomeDualConnectionView {
         }
 
         boolean switchingFromPlaceholder = carouselScroll.getVisibility() != View.VISIBLE;
-        if (animate && switchingFromPlaceholder) {
-            LayoutBoundsChoreographer.beginHeightTransition(root);
-        }
         placeholderCard.setVisibility(View.GONE);
         carouselScroll.setVisibility(View.VISIBLE);
 
@@ -516,23 +510,20 @@ public final class DeviceHomeDualConnectionView {
             boolean connected = device.connected();
             PairedDeviceView.PairedDeviceType resolvedType = effectiveType(device);
 
-            int strokeColor = connected ? theme.base.brandBorder : theme.cardStroke;
-            int spotShadow = ColorUtils.setAlphaComponent(
-                    connected ? theme.brand : theme.text1, theme.dark ? 0x38 : 0x14);
-            int ambientShadow = ColorUtils.setAlphaComponent(
-                    theme.text1, theme.dark ? 0x20 : 0x08);
+            int strokeColor = ColorUtils.setAlphaComponent(
+                    connected ? theme.confirm : theme.text1,
+                    connected ? (theme.base.dark ? 0x48 : 0x38) : (theme.base.dark ? 0x18 : 0x0A));
             SurfaceEdgeSpec cardSpec = SurfaceEdgeSpec.rounded(
                     theme.card,
                     strokeColor,
-                    Math.max(1f, theme.base.dpf(connected ? 1.25f : 1f)),
-                    theme.base.dpf(AppTokens.RADIUS_MD),
-                    theme.base.dpf(connected ? 3f : 1f))
-                    .withShadows(spotShadow, ambientShadow);
+                    Math.max(1f, theme.base.dpf(1f)),
+                    theme.base.dpf(18f),
+                    0f);
             SurfaceEdgeAnimator.apply(card, cardSpec, animate);
 
             if (interactive) {
                 if (card.getForeground() == null) {
-                    card.setForeground(theme.pressable(AppTokens.RADIUS_MD));
+                    card.setForeground(theme.pressable(18f));
                 }
                 card.setClickable(true);
                 card.setFocusable(true);
@@ -554,7 +545,7 @@ public final class DeviceHomeDualConnectionView {
             if (!displayName.contentEquals(nameView.getText())) {
                 nameView.setText(displayName);
             }
-            AppMotion.animateTextColor(nameView, connected ? theme.brand : theme.text1,
+            AppMotion.animateTextColor(nameView, connected ? theme.text1 : theme.text3,
                     animate ? AppTokens.DURATION_EDGE : 0L);
 
             String nextTagSig = device.currentDevice() + "|" + device.priority()
@@ -565,39 +556,34 @@ public final class DeviceHomeDualConnectionView {
                 boolean hasTag = false;
                 if (device.currentDevice()) {
                     addChip(tagRow, activity.getString(R.string.device_paired_tag_current),
-                            connected ? theme.brand : theme.text2,
-                            connected ? ColorUtils.setAlphaComponent(theme.brand, theme.dark ? 0x2E : 0x16)
-                                    : theme.fill,
-                            false);
+                            theme.text2, theme.base.surfaceTile, false);
                     hasTag = true;
                 }
                 if (device.priority()) {
                     addChip(tagRow, activity.getString(R.string.device_paired_tag_priority),
-                            theme.brand,
-                            ColorUtils.setAlphaComponent(theme.brand, theme.dark ? 0x2E : 0x16),
-                            hasTag);
+                            theme.text2, theme.base.surfaceTile, hasTag);
                     hasTag = true;
                 }
                 if (!hasTag) {
                     addChip(tagRow, activity.getString(PairedDeviceLabels.type(resolvedType)),
-                            theme.text3, theme.fill, false);
+                            theme.text3, theme.base.surfaceTile, false);
                 }
             }
 
-            int accentColor = connected ? theme.brand : theme.text3;
-            btIcon.setColorFilter(accentColor, PorterDuff.Mode.SRC_IN);
+            int statusColor = connected ? theme.confirm : theme.text3;
+            btIcon.setColorFilter(statusColor, PorterDuff.Mode.SRC_IN);
             String statusLabel = resolveConnectionStatusLabel(device);
             if (!statusLabel.contentEquals(statusText.getText())) {
                 statusText.setText(statusLabel);
             }
-            AppMotion.animateTextColor(statusText, accentColor,
+            AppMotion.animateTextColor(statusText, statusColor,
                     animate ? AppTokens.DURATION_EDGE : 0L);
 
             SurfaceEdgeAnimator.apply(badge,
-                    SurfaceEdgeSpec.oval(connected ? theme.brand : theme.fill, 0, 0f, 0f),
+                    SurfaceEdgeSpec.oval(theme.base.surfaceTile, 0, 0f, 0f),
                     animate);
             badgeIcon.setImageResource(PairedDeviceLabels.icon(resolvedType));
-            badgeIcon.setColorFilter(connected ? theme.onBrand : theme.text2, PorterDuff.Mode.SRC_IN);
+            badgeIcon.setColorFilter(connected ? theme.text1 : theme.text3, PorterDuff.Mode.SRC_IN);
         }
     }
 }

@@ -6,7 +6,6 @@ import android.widget.LinearLayout;
 
 import androidx.annotation.NonNull;
 
-import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.component.DeviceLayouts;
 
@@ -15,8 +14,9 @@ import java.util.List;
 
 /**
  * 定制组件：首页正文功能版块列表（体验设置 / AI / 录音与媒体 / 更多）。
- * 按映射器产出的版块动态扩容 {@link DeviceHomeSectionView} 槽位，多余槽位自动隐藏；
- * 所有可见版块统一使用 {@link DeviceTheme#SPACE_XL} 竖距。
+ *
+ * <p>容器可见性完全由 {@link DeviceHomePage} 的 {@code BodySlot} 状态机托管，本类只纯渲染版块槽位，
+ * 绝不自行争抢可见性或高度动画，彻底杜绝心跳刷新时版块塌缩消失的问题。</p>
  */
 final class DeviceHomeSectionsView {
 
@@ -34,7 +34,6 @@ final class DeviceHomeSectionsView {
         this.listener = listener;
         view = new LinearLayout(context);
         view.setOrientation(LinearLayout.VERTICAL);
-        view.setVisibility(View.GONE);
     }
 
     @NonNull
@@ -43,14 +42,8 @@ final class DeviceHomeSectionsView {
     }
 
     void render(@NonNull List<DeviceHomeUiState.Section> sections) {
-        view.setVisibility(View.VISIBLE);
         if (sections.equals(lastSections)) {
             return;
-        }
-        boolean parentTransitioned = !lastSections.isEmpty()
-                && view.isAttachedToWindow() && view.isLaidOut();
-        if (parentTransitioned) {
-            LayoutBoundsChoreographer.beginHeightTransition(view);
         }
         lastSections = List.copyOf(sections);
 
@@ -60,7 +53,7 @@ final class DeviceHomeSectionsView {
                     ? sections.get(index)
                     : new DeviceHomeUiState.Section(0, List.of());
             DeviceHomeSectionView slot = slots.get(index);
-            slot.bind(section, !parentTransitioned);
+            slot.bind(section, false);
             slot.view().setLayoutParams(slotParams());
         }
     }
