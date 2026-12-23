@@ -92,6 +92,37 @@ public final class AppMotion {
         animateScale(target, state, 1f, durationMs, AppMotionSpecs.Curves.EMPHASIZED_DECELERATE);
     }
 
+    /** 失败反馈的轻微水平阻尼抖动（独立于透明度/缩放通道，离屏自动复原）。 */
+    public static void shakeError(@NonNull View target) {
+        if (!target.isAttachedToWindow() || !target.isLaidOut()
+                || !ValueAnimator.areAnimatorsEnabled()) {
+            target.setTranslationX(0f);
+            return;
+        }
+        ShakeState state = obtainShakeState(target);
+        if (state.animator != null) {
+            state.animator.cancel();
+            state.animator = null;
+        }
+        float d = target.getResources().getDisplayMetrics().density;
+        ValueAnimator animator = ValueAnimator.ofFloat(
+                0f, -6f * d, 6f * d, -4f * d, 3f * d, -1.5f * d, 0f);
+        animator.setDuration(320L);
+        animator.setInterpolator(AppMotionSpecs.Curves.STANDARD);
+        animator.addUpdateListener(anim -> target.setTranslationX((float) anim.getAnimatedValue()));
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (state.animator == animation) {
+                    state.animator = null;
+                }
+                target.setTranslationX(0f);
+            }
+        });
+        state.animator = animator;
+        animator.start();
+    }
+
     public static void setVisibilityFade(@NonNull View view, boolean visible, boolean animate) {
         setVisibilityAnimated(view, visible, animate, false, View.GONE);
     }
@@ -494,7 +525,37 @@ public final class AppMotion {
         return created;
     }
 
+    @NonNull
+    private static ShakeState obtainShakeState(@NonNull View view) {
+        Object existing = view.getTag(R.id.tag_shake_animator);
+        if (existing instanceof ShakeState state) {
+            return state;
+        }
+        ShakeState created = new ShakeState();
+        view.setTag(R.id.tag_shake_animator, created);
+        view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(@NonNull View v) {
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(@NonNull View v) {
+                if (created.animator != null) {
+                    created.animator.cancel();
+                    created.animator = null;
+                }
+                v.setTranslationX(0f);
+            }
+        });
+        return created;
+    }
+
     private static final class PressState {
+        @Nullable
+        ValueAnimator animator;
+    }
+
+    private static final class ShakeState {
         @Nullable
         ValueAnimator animator;
     }

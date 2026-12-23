@@ -20,17 +20,19 @@ import androidx.core.graphics.ColorUtils;
 
 import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
+import com.ggec.iot.ui.design.motion.RadarPulseView;
 
 import java.util.List;
 
 /**
- * 极简高级光感风空状态容器：柔和径向极光光晕 + 悬浮徽标圆盘 + 编辑级居中排版 + 可选主行动胶囊与脚注。
+ * 极简高级光感风空状态容器：柔和径向极光光晕 + 可选雷达扩散波纹 + 悬浮徽标圆盘 + 编辑级居中排版 + 可选主行动胶囊与脚注。
  */
 public final class AppAmbientEmptyView extends LinearLayout {
 
     private final AppTheme theme;
     private final FrameLayout emblemHost;
     private final View auraGlow;
+    private final RadarPulseView radarPulse;
     private final FrameLayout badgeCircle;
     private final ImageView emblemIcon;
     private final TextView titleView;
@@ -58,6 +60,12 @@ public final class AppAmbientEmptyView extends LinearLayout {
         emblemHost.addView(auraGlow, new FrameLayout.LayoutParams(
                 auraSize, auraSize, Gravity.CENTER));
 
+        radarPulse = new RadarPulseView(context);
+        radarPulse.setColor(theme.brand);
+        radarPulse.setActive(false);
+        emblemHost.addView(radarPulse, new FrameLayout.LayoutParams(
+                auraSize, auraSize, Gravity.CENTER));
+
         int badgeSize = theme.dp(72f);
         badgeCircle = new FrameLayout(context);
         GradientDrawable badgeBg = theme.circleStroke(
@@ -77,7 +85,7 @@ public final class AppAmbientEmptyView extends LinearLayout {
         emblemHost.addView(badgeCircle, new FrameLayout.LayoutParams(
                 badgeSize, badgeSize, Gravity.CENTER));
 
-        LayoutParams emblemLp = new LayoutParams(auraSize, theme.dp(116f));
+        LayoutParams emblemLp = new LayoutParams(auraSize, auraSize);
         addView(emblemHost, emblemLp);
 
         titleView = theme.text(AppTokens.TEXT_HEADLINE, theme.text1, AppTheme.Weight.MEDIUM);
@@ -120,6 +128,11 @@ public final class AppAmbientEmptyView extends LinearLayout {
         emblemIcon.setColorFilter(iconTint, PorterDuff.Mode.SRC_IN);
         auraGlow.setBackground(theme.radialGlow(
                 ColorUtils.setAlphaComponent(glowColor, theme.dark ? 0x3A : 0x1E), 152f));
+        radarPulse.setColor(glowColor);
+    }
+
+    public void setRadarActive(boolean active) {
+        radarPulse.setActive(active);
     }
 
     public void setTitle(@StringRes int titleRes) {

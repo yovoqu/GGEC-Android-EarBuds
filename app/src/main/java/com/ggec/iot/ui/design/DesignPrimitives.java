@@ -17,9 +17,25 @@ public final class DesignPrimitives {
     public static final int RIPPLE_ON_ACCENT = 0x40FFFFFF;
     public static final int RIPPLE_ON_ALERT = 0x33FFFFFF;
 
-    // ---- 浅色雪白基底（Luminous Snow） ----
-    public static final int SNOW_CANVAS = 0xFFF7F8FA;
-    public static final int SNOW_PILL_ELEVATED = 0xEEFFFFFF;
+    // ---- Apple HIG 系统分组色阶（浅色：iOS System Grouped #F2F2F7 + 纯白瓷面 + 极轻分隔线） ----
+    public static final int SNOW_CANVAS = 0xFFF2F2F7;          // iOS systemGroupedBackground
+    public static final int SNOW_SURFACE_TONAL = 0xFFEEEEF3;   // iOS tertiarySystemFill
+    public static final int SNOW_BORDER = 0xFFE5E5EA;          // iOS opaqueSeparator
+    public static final int SNOW_PILL_ELEVATED = 0xF5FFFFFF;
+
+    // ---- Apple HIG 深色模式（True Black #000000 + Space Gray #1C1C1E） ----
+    public static final int SAND_DARK_CANVAS = 0xFF000000;     // iOS dark systemGroupedBackground
+    public static final int SAND_DARK_SURFACE = 0xFF1C1C1E;    // iOS dark secondarySystemGroupedBackground
+    public static final int SAND_DARK_TONAL = 0xFF2C2C2E;      // iOS dark tertiarySystemGroupedBackground
+    public static final int SAND_DARK_BORDER = 0xFF38383A;     // iOS dark separator
+
+    // ---- Apple HIG 文本与系统蓝品牌色 ----
+    public static final int MATTE_INK_LIGHT = 0xFF1C1C1E;      // iOS label
+    public static final int MATTE_INK_DARK = 0xFFF2F2F7;       // iOS dark label
+    public static final int APPLE_BLUE_LIGHT = 0xFF007AFF;     // iOS systemBlue
+    public static final int APPLE_BLUE_DARK = 0xFF0A84FF;      // iOS dark systemBlue
+    public static final int ONLINE_EMERALD_LIGHT = 0xFF34C759; // iOS systemGreen
+    public static final int ONLINE_EMERALD_DARK = 0xFF30D158;
 
     // ---- 深空黑曜石基底（Immersive Obsidian） ----
     public static final int OBSIDIAN_TOP = 0xFF060911;

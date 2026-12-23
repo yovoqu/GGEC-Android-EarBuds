@@ -30,14 +30,14 @@ public final class DeviceGroupLabels {
     @DrawableRes
     public static int icon(@NonNull DeviceCapabilityGroup group) {
         return switch (group) {
-            case MUSIC -> R.drawable.ic_hw_sound;
-            case CONTROL -> R.drawable.ic_hw_control;
-            case WEAR -> R.drawable.ic_hw_wear;
-            case FUNCTION -> R.drawable.ic_hw_settings;
+            case MUSIC -> R.drawable.ic_lucide_sound;
+            case CONTROL -> R.drawable.ic_lucide_control;
+            case WEAR -> R.drawable.ic_lucide_wear;
+            case FUNCTION -> R.drawable.ic_lucide_settings;
             case DUAL_CONNECTION -> R.drawable.ic_dev_dual;
-            case RECORD -> R.drawable.ic_hw_record;
-            case AI -> R.drawable.ic_ai_chat;
-            case ABOUT -> R.drawable.ic_hw_about;
+            case RECORD -> R.drawable.ic_lucide_record;
+            case AI -> R.drawable.ic_lucide_ai;
+            case ABOUT -> R.drawable.ic_lucide_about;
         };
     }
 }

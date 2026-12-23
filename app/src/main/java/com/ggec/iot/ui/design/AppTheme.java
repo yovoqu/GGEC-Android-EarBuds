@@ -131,32 +131,32 @@ public final class AppTheme {
         } else {
             YoColors colors = YoColors.of(context);
             this.dark = colors.isDark();
-            this.page = dark ? colors.palette().snowGray(1) : DesignPrimitives.SNOW_CANVAS;
-            this.surface = colors.system().cardBg();
+            this.page = dark ? DesignPrimitives.SAND_DARK_CANVAS : DesignPrimitives.SNOW_CANVAS;
+            this.surface = dark ? DesignPrimitives.SAND_DARK_SURFACE : MEDIA_WHITE;
             this.surfaceElevated = dark
-                    ? ColorUtils.blendARGB(surface, MEDIA_WHITE, 0.05f)
+                    ? ColorUtils.blendARGB(surface, MEDIA_WHITE, 0.06f)
                     : MEDIA_WHITE;
-            this.text1 = colors.textPrimary();
+            this.text1 = dark ? DesignPrimitives.MATTE_INK_DARK : DesignPrimitives.MATTE_INK_LIGHT;
             this.text2 = colors.textSecondary();
             this.text3 = colors.textTertiary();
             this.hint = colors.textQuaternary();
-            this.brand = colors.brand();
-            this.onBrand = colors.textOnPrimary();
-            this.divider = colors.divider();
+            this.brand = dark ? DesignPrimitives.APPLE_BLUE_DARK : DesignPrimitives.APPLE_BLUE_LIGHT;
+            this.onBrand = MEDIA_WHITE;
+            this.divider = dark ? DesignPrimitives.SAND_DARK_BORDER : DesignPrimitives.SNOW_BORDER;
             this.alert = colors.alert();
             this.warning = colors.warning();
-            this.confirm = colors.confirm();
+            this.confirm = dark ? DesignPrimitives.ONLINE_EMERALD_DARK : DesignPrimitives.ONLINE_EMERALD_LIGHT;
             this.ripple = colors.ripple();
-            this.surfaceSubtle = ColorUtils.setAlphaComponent(text1, dark ? 0x18 : 0x0B);
-            this.surfaceTile = ColorUtils.setAlphaComponent(text1, dark ? 0x12 : 0x06);
+            this.surfaceSubtle = dark ? DesignPrimitives.SAND_DARK_TONAL : DesignPrimitives.SNOW_SURFACE_TONAL;
+            this.surfaceTile = dark ? DesignPrimitives.SAND_DARK_TONAL : DesignPrimitives.SNOW_SURFACE_TONAL;
             this.surfaceGlass = dark
                     ? ColorUtils.setAlphaComponent(surfaceElevated, 0xDC)
                     : ColorUtils.setAlphaComponent(MEDIA_WHITE, 0xEB);
             this.pillElevated = dark
                     ? DesignPrimitives.OBSIDIAN_PILL_ELEVATED
                     : DesignPrimitives.SNOW_PILL_ELEVATED;
-            this.stroke = ColorUtils.setAlphaComponent(text1, dark ? 0x1F : 0x10);
-            this.strokeStrong = ColorUtils.setAlphaComponent(text1, dark ? 0x33 : 0x1C);
+            this.stroke = dark ? DesignPrimitives.SAND_DARK_BORDER : DesignPrimitives.SNOW_BORDER;
+            this.strokeStrong = ColorUtils.setAlphaComponent(text1, dark ? 0x2E : 0x1A);
             this.strokeGlass = dark
                     ? ColorUtils.setAlphaComponent(MEDIA_WHITE, 0x1E)
                     : ColorUtils.setAlphaComponent(text1, 0x12);
