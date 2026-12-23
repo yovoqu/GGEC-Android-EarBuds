@@ -19,6 +19,7 @@ public final class RecordDevice {
     }
 
     public enum Capability {
+        AI_CHAT,
         RTSP_PREVIEW,
         AV_PROTOCOL_DEBUG,
         WIFI_PROVISION,
@@ -28,6 +29,7 @@ public final class RecordDevice {
     }
 
     public enum Group {
+        AI,
         RECORD,
         CONTROL,
         WEAR,

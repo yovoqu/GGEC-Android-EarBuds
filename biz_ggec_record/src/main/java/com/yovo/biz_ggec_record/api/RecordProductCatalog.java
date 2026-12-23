@@ -16,6 +16,8 @@ public final class RecordProductCatalog {
     public static final String MODEL_AMBIQ = "AMBIQ";
 
     private static final List<RecordDevice.Feature> AMBIQ_FEATURES = List.of(
+            new RecordDevice.Feature(RecordDevice.Capability.AI_CHAT,
+                    RecordDevice.Group.AI, RecordDevice.Form.GATE),
             new RecordDevice.Feature(RecordDevice.Capability.RTSP_PREVIEW,
                     RecordDevice.Group.RECORD, RecordDevice.Form.GATE),
             new RecordDevice.Feature(RecordDevice.Capability.AV_PROTOCOL_DEBUG,
