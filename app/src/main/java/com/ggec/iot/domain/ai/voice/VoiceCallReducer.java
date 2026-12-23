@@ -30,8 +30,14 @@ public final class VoiceCallReducer {
     /** 排空后再多留一点余量，吸收播放器/混音器的尾部延迟。 */
     private static final long DRAIN_TAIL_MS = 120L;
 
-    /** 原生全双工下行语音停顿多久视为助手本段话结束，回到聆听。 */
-    private static final long LIVE_OUTPUT_IDLE_MS = 550L;
+    /** 原生全双工下行语音停顿多久视为助手本段话结束，回到聆听（吸收自然换气停顿，避免一句被拆两行）。 */
+    private static final long LIVE_OUTPUT_IDLE_MS = 1_100L;
+
+    /** 原生全双工用户两次发言间隔超过此值且期间已有助手回复时，开启新的用户回合。 */
+    private static final long LIVE_USER_TURN_GAP_MS = 1_800L;
+
+    /** 原生全双工助手音频停顿后尾部字幕延迟到达的合并宽限窗口。 */
+    private static final long LIVE_ASSISTANT_TAIL_GRACE_MS = 2_000L;
 
     /** 已取消响应 id 最多保留条数（防止长通话无界增长）。 */
     private static final int MAX_CANCELLED_RESPONSES = 8;
@@ -57,7 +63,9 @@ public final class VoiceCallReducer {
             boolean nativeFullDuplex,
             @Nullable String userTurnId,
             @Nullable String activeResponseId,
-            @NonNull List<String> cancelledResponseIds) {
+            @NonNull List<String> cancelledResponseIds,
+            long lastUserDeltaAtMs,
+            long lastAssistantDeltaAtMs) {
 
         public Model(
                 @NonNull VoiceCallState state,
@@ -78,7 +86,32 @@ public final class VoiceCallReducer {
                 @Nullable String userTurnId) {
             this(state, turns, level, failure, assistantTurnId, audioMicros, playbackSampleRateHz,
                     micMuted, playbackStarted, turnsCreated, duplex, uplinkEnabled, pendingUserIndex,
-                    audioRoute, nativeFullDuplex, userTurnId, null, List.of());
+                    audioRoute, nativeFullDuplex, userTurnId, null, List.of(), 0L, 0L);
+        }
+
+        public Model(
+                @NonNull VoiceCallState state,
+                @NonNull List<AiVoiceSnapshot.Turn> turns,
+                float level,
+                @Nullable AiFailure failure,
+                @Nullable String assistantTurnId,
+                long audioMicros,
+                int playbackSampleRateHz,
+                boolean micMuted,
+                boolean playbackStarted,
+                int turnsCreated,
+                @NonNull VoiceDuplex duplex,
+                boolean uplinkEnabled,
+                int pendingUserIndex,
+                @NonNull AiAudioRouteSnapshot audioRoute,
+                boolean nativeFullDuplex,
+                @Nullable String userTurnId,
+                @Nullable String activeResponseId,
+                @NonNull List<String> cancelledResponseIds) {
+            this(state, turns, level, failure, assistantTurnId, audioMicros, playbackSampleRateHz,
+                    micMuted, playbackStarted, turnsCreated, duplex, uplinkEnabled, pendingUserIndex,
+                    audioRoute, nativeFullDuplex, userTurnId, activeResponseId, cancelledResponseIds,
+                    0L, 0L);
         }
 
         public Model {
@@ -110,7 +143,7 @@ public final class VoiceCallReducer {
                                     @NonNull AiAudioRouteSnapshot audioRoute) {
             return new Model(VoiceCallState.IDLE, List.of(), 0f, null, null, 0L, 0,
                     false, false, 0, duplex, false, -1, audioRoute, false, null,
-                    null, List.of());
+                    null, List.of(), 0L, 0L);
         }
 
         public boolean terminal() {
@@ -139,7 +172,8 @@ public final class VoiceCallReducer {
             return new Model(state, turns, level, failure, assistantTurnId, audioMicros,
                     playbackSampleRateHz, micMuted, playbackStarted, turnsCreated,
                     nextDuplex, uplinkEnabled, pendingUserIndex, audioRoute,
-                    nativeFullDuplex, userTurnId, activeResponseId, cancelledResponseIds);
+                    nativeFullDuplex, userTurnId, activeResponseId, cancelledResponseIds,
+                    lastUserDeltaAtMs, lastAssistantDeltaAtMs);
         }
 
         @NonNull
@@ -147,7 +181,8 @@ public final class VoiceCallReducer {
             return new Model(state, turns, level, failure, assistantTurnId, audioMicros,
                     playbackSampleRateHz, micMuted, playbackStarted, turnsCreated,
                     duplex, uplinkEnabled, pendingUserIndex, nextRoute,
-                    nativeFullDuplex, userTurnId, activeResponseId, cancelledResponseIds);
+                    nativeFullDuplex, userTurnId, activeResponseId, cancelledResponseIds,
+                    lastUserDeltaAtMs, lastAssistantDeltaAtMs);
         }
 
         @NonNull
@@ -157,7 +192,8 @@ public final class VoiceCallReducer {
             return new Model(state, turns, level, failure, assistantTurnId, audioMicros,
                     playbackSampleRateHz, micMuted, playbackStarted, turnsCreated,
                     duplex, uplinkEnabled, pendingUserIndex, audioRoute,
-                    nativeFullDuplex, userTurnId, nextActiveResponseId, nextCancelledResponseIds);
+                    nativeFullDuplex, userTurnId, nextActiveResponseId, nextCancelledResponseIds,
+                    lastUserDeltaAtMs, lastAssistantDeltaAtMs);
         }
     }
 
@@ -302,36 +338,51 @@ public final class VoiceCallReducer {
             if (delta.isEmpty()) {
                 return same(model);
             }
+            // 双轨并发模型：用户转写流与助手输出流相互独立，绝不因对方增量到达而强行截断当前发言回合。
             List<AiVoiceSnapshot.Turn> turns = model.turns();
-            String assistantId = model.assistantTurnId();
-            if (assistantId != null) {
-                turns = finalizeTurn(turns, assistantId);
-                assistantId = null;
-            }
             String itemId = userDelta.itemId() != null && !userDelta.itemId().isBlank()
                     ? userDelta.itemId() : null;
-            String userId = itemId != null ? itemId : model.userTurnId();
+            String userId = model.userTurnId();
             int created = model.turnsCreated();
-            if (userId == null) {
+
+            boolean startNewLiveUserTurn = model.nativeFullDuplex()
+                    && userId != null
+                    && itemId == null
+                    && model.lastUserDeltaAtMs() > 0L
+                    && (now - model.lastUserDeltaAtMs() >= LIVE_USER_TURN_GAP_MS)
+                    && !turns.isEmpty()
+                    && !turns.get(turns.size() - 1).id().equals(userId);
+
+            if (startNewLiveUserTurn) {
+                turns = finalizeTurn(turns, userId);
+                userId = null;
+            }
+
+            String targetId = itemId != null ? itemId : userId;
+            if (targetId == null) {
                 created++;
-                userId = "user-" + created;
-                turns = appendUserTurn(turns, userId, delta, now);
+                targetId = "user-" + created;
+                turns = appendUserTurn(turns, targetId, delta, now);
             } else {
-                Optional<List<AiVoiceSnapshot.Turn>> appended = appendUserText(turns, userId, delta);
+                Optional<List<AiVoiceSnapshot.Turn>> appended = appendUserText(turns, targetId, delta);
                 if (appended.isPresent()) {
                     turns = appended.get();
                 } else {
+                    if (userId != null && !userId.equals(targetId)) {
+                        turns = finalizeTurn(turns, userId);
+                    }
                     created++;
-                    userId = itemId != null ? itemId : "user-" + created;
-                    turns = appendUserTurn(turns, userId, delta, now);
+                    targetId = itemId != null ? itemId : "user-" + created;
+                    turns = appendUserTurn(turns, targetId, delta, now);
                 }
             }
             Model next = new Model(model.state(), turns, model.level(), model.failure(),
-                    assistantId, model.audioMicros(), model.playbackSampleRateHz(),
+                    model.assistantTurnId(), model.audioMicros(), model.playbackSampleRateHz(),
                     model.micMuted(), model.playbackStarted(), created, model.duplex(),
                     model.uplinkEnabled(), model.pendingUserIndex(), model.audioRoute(),
-                    model.nativeFullDuplex(), userId,
-                    model.activeResponseId(), model.cancelledResponseIds());
+                    model.nativeFullDuplex(), targetId,
+                    model.activeResponseId(), model.cancelledResponseIds(),
+                    now, model.lastAssistantDeltaAtMs());
             effects.add(new VoiceCallEffect.Publish());
             return new Transition(next, effects);
         }
@@ -424,12 +475,22 @@ public final class VoiceCallReducer {
                     && model.state() != VoiceCallState.DRAINING)) {
                 return same(model);
             }
+            List<AiVoiceSnapshot.Turn> turns = finalizeTurn(model.turns(), model.assistantTurnId());
+            String nextUserId = model.userTurnId();
+            // 仅当用户也已停顿超过一轮间隔时才收口用户回合，避免在用户连续说话期间把一句切成多行。
+            if (nextUserId != null
+                    && model.lastUserDeltaAtMs() > 0L
+                    && (now - model.lastUserDeltaAtMs() >= LIVE_OUTPUT_IDLE_MS)) {
+                turns = finalizeTurn(turns, nextUserId);
+                nextUserId = null;
+            }
             Model next = new Model(VoiceCallState.LISTENING,
-                    finalizeTurn(model.turns(), model.assistantTurnId()), 0f, null, null, 0L,
+                    turns, 0f, null, null, 0L,
                     model.playbackSampleRateHz(), model.micMuted(), model.playbackStarted(),
                     model.turnsCreated(), model.duplex(), model.uplinkEnabled(),
                     model.pendingUserIndex(), model.audioRoute(),
-                    true, model.userTurnId());
+                    true, nextUserId, model.activeResponseId(), model.cancelledResponseIds(),
+                    model.lastUserDeltaAtMs(), model.lastAssistantDeltaAtMs());
             effects.add(new VoiceCallEffect.Publish());
             next = addGateEffect(model, next, effects);
             return new Transition(next, effects);
@@ -487,7 +548,8 @@ public final class VoiceCallReducer {
                             model.playbackStarted(), model.turnsCreated(), model.duplex(),
                             model.uplinkEnabled(), model.pendingUserIndex(), model.audioRoute(),
                             model.nativeFullDuplex(), model.userTurnId(),
-                            model.activeResponseId(), model.cancelledResponseIds());
+                            model.activeResponseId(), model.cancelledResponseIds(),
+                            model.lastUserDeltaAtMs(), model.lastAssistantDeltaAtMs());
                     effects.add(new VoiceCallEffect.Publish());
                     return new Transition(next, effects);
                 }
@@ -565,7 +627,8 @@ public final class VoiceCallReducer {
                     muteEvent.micMuted(), model.playbackStarted(), model.turnsCreated(),
                     model.duplex(), model.uplinkEnabled(), model.pendingUserIndex(),
                     model.audioRoute(), model.nativeFullDuplex(), model.userTurnId(),
-                    model.activeResponseId(), model.cancelledResponseIds());
+                    model.activeResponseId(), model.cancelledResponseIds(),
+                    model.lastUserDeltaAtMs(), model.lastAssistantDeltaAtMs());
             if (muteEvent.micMuted() != model.micMuted()) {
                 effects.add(new VoiceCallEffect.Publish());
             }
@@ -626,6 +689,27 @@ public final class VoiceCallReducer {
             return new Transition(next, effects);
         }
 
+        if (event instanceof VoiceCallEvent.ImageMessage image) {
+            if (image.data().length == 0) {
+                return same(model);
+            }
+            int created = model.turnsCreated() + 1;
+            String turnId = "img-" + created;
+            String caption = image.caption() == null ? "" : image.caption().trim();
+            List<AiVoiceSnapshot.Turn> turns = new ArrayList<>(model.turns());
+            turns.add(new AiVoiceSnapshot.Turn(
+                    turnId, true, caption, true, now, image.data(), image.mimeType()));
+            Model next = new Model(model.state(), turns, model.level(), model.failure(),
+                    model.assistantTurnId(), model.audioMicros(), model.playbackSampleRateHz(),
+                    model.micMuted(), model.playbackStarted(), created, model.duplex(),
+                    model.uplinkEnabled(), model.pendingUserIndex(), model.audioRoute(),
+                    model.nativeFullDuplex(), model.userTurnId(),
+                    model.activeResponseId(), model.cancelledResponseIds(),
+                    model.lastUserDeltaAtMs(), model.lastAssistantDeltaAtMs());
+            effects.add(new VoiceCallEffect.Publish());
+            return new Transition(next, effects);
+        }
+
         return same(model);
     }
 
@@ -635,9 +719,8 @@ public final class VoiceCallReducer {
             @NonNull String delta,
             long now,
             @NonNull List<VoiceCallEffect> effects) {
-        List<AiVoiceSnapshot.Turn> baseTurns = model.userTurnId() != null
-                ? finalizeTurn(model.turns(), model.userTurnId())
-                : model.turns();
+        // 双轨并发：助手字幕流绝不强行关闭或清空 userTurnId。
+        List<AiVoiceSnapshot.Turn> baseTurns = model.turns();
         String turnId = model.assistantTurnId();
         int created = model.turnsCreated();
         List<AiVoiceSnapshot.Turn> turns;
@@ -647,27 +730,32 @@ public final class VoiceCallReducer {
                 return fail(model, AiFailureKind.PROTOCOL);
             }
             turns = appended.get();
-        } else if (model.userTurnId() == null
-                && model.state() == VoiceCallState.LISTENING
-                && !baseTurns.isEmpty()
-                && !baseTurns.get(baseTurns.size() - 1).user()) {
-            // 原生全双工尾部字幕可能略晚于音频停顿到达：直接追加到上一条已定稿助手回合，不进 THINKING，也不锁上行或触发 15 秒超时。
-            String lastAssistantId = baseTurns.get(baseTurns.size() - 1).id();
-            Optional<List<AiVoiceSnapshot.Turn>> appended =
-                    appendText(baseTurns, lastAssistantId, delta);
-            if (appended.isEmpty()) {
-                return fail(model, AiFailureKind.PROTOCOL);
-            }
-            turns = appended.get();
         } else {
-            created++;
-            turnId = "turn-" + created;
-            turns = appendTurn(baseTurns, turnId, delta, now);
+            // 若尾部字幕在 OutputIdle 后宽限期内到达且其后尚无新用户回合，直接并入上一条助手回合，杜绝单字/标点孤行。
+            AiVoiceSnapshot.Turn lastTurn = baseTurns.isEmpty() ? null : baseTurns.get(baseTurns.size() - 1);
+            boolean canMergeTail = lastTurn != null
+                    && !lastTurn.user()
+                    && model.lastAssistantDeltaAtMs() > 0L
+                    && (now - model.lastAssistantDeltaAtMs() <= LIVE_ASSISTANT_TAIL_GRACE_MS);
+            if (canMergeTail) {
+                turnId = lastTurn.id();
+                Optional<List<AiVoiceSnapshot.Turn>> appended = appendText(baseTurns, turnId, delta);
+                if (appended.isEmpty()) {
+                    return fail(model, AiFailureKind.PROTOCOL);
+                }
+                turns = appended.get();
+            } else {
+                created++;
+                turnId = "turn-" + created;
+                turns = appendTurn(baseTurns, turnId, delta, now);
+            }
         }
         Model next = new Model(model.state(), turns, model.level(), model.failure(), turnId,
                 model.audioMicros(), model.playbackSampleRateHz(), model.micMuted(),
                 model.playbackStarted(), created, model.duplex(), model.uplinkEnabled(),
-                model.pendingUserIndex(), model.audioRoute(), true, null);
+                model.pendingUserIndex(), model.audioRoute(), true, model.userTurnId(),
+                model.activeResponseId(), model.cancelledResponseIds(),
+                model.lastUserDeltaAtMs(), now);
         effects.add(new VoiceCallEffect.Publish());
         return new Transition(next, effects);
     }
@@ -683,22 +771,21 @@ public final class VoiceCallReducer {
                     model.assistantTurnId(), model.audioMicros(), rate,
                     model.micMuted(), true, model.turnsCreated(), model.duplex(),
                     model.uplinkEnabled(), model.pendingUserIndex(), model.audioRoute(),
-                    true, model.userTurnId());
+                    true, model.userTurnId(), model.activeResponseId(), model.cancelledResponseIds(),
+                    model.lastUserDeltaAtMs(), model.lastAssistantDeltaAtMs());
             return new Transition(next, effects);
         }
-        boolean finalizedUser = model.userTurnId() != null;
-        List<AiVoiceSnapshot.Turn> turns = finalizedUser
-                ? finalizeTurn(model.turns(), model.userTurnId())
-                : model.turns();
+        // 原生全双工下行音频块绝不截断用户转写回合，仅维护播放态与静音回落定时器。
         long samples = audio.pcm16().length / 2L;
         long chunkMillis = (samples * 1_000L + rate - 1L) / rate;
-        Model next = new Model(VoiceCallState.SPEAKING, turns, model.level(), model.failure(),
+        Model next = new Model(VoiceCallState.SPEAKING, model.turns(), model.level(), model.failure(),
                 model.assistantTurnId(), model.audioMicros(), rate,
                 model.micMuted(), true, model.turnsCreated(), model.duplex(),
                 model.uplinkEnabled(), model.pendingUserIndex(), model.audioRoute(),
-                true, null);
+                true, model.userTurnId(), model.activeResponseId(), model.cancelledResponseIds(),
+                model.lastUserDeltaAtMs(), model.lastAssistantDeltaAtMs());
         effects.add(new VoiceCallEffect.ScheduleOutputIdle(chunkMillis + LIVE_OUTPUT_IDLE_MS));
-        if (model.state() != VoiceCallState.SPEAKING || finalizedUser) {
+        if (model.state() != VoiceCallState.SPEAKING) {
             effects.add(new VoiceCallEffect.Publish());
         }
         next = addGateEffect(model, next, effects);
@@ -774,7 +861,8 @@ public final class VoiceCallReducer {
                 model.micMuted(), model.playbackStarted(), model.turnsCreated(),
                 model.duplex(), wanted, model.pendingUserIndex(), model.audioRoute(),
                 model.nativeFullDuplex(), model.userTurnId(),
-                model.activeResponseId(), model.cancelledResponseIds());
+                model.activeResponseId(), model.cancelledResponseIds(),
+                model.lastUserDeltaAtMs(), model.lastAssistantDeltaAtMs());
     }
 
     /** 该不该允许上行推流。非活跃通话期或本地静音时关闭；其余由双工策略裁决。 */

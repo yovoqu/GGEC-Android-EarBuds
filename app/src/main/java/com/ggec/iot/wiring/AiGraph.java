@@ -28,6 +28,7 @@ import com.ggec.iot.data.store.FileDocumentStore;
 import com.ggec.iot.provider.lib_ai.realtime.RealtimeLinkAdapter;
 import com.ggec.iot.data.ai.voice.DeviceStreamAudioCapture;
 import com.ggec.iot.data.ai.voice.RealtimeVoiceSession;
+import com.ggec.iot.data.ai.voice.SwitchableAudioCapture;
 import com.ggec.iot.domain.ai.chat.AiChatSession;
 import com.ggec.iot.domain.ai.model.AiAudioTransportMode;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
@@ -194,7 +195,9 @@ public final class AiGraph {
             boolean privateStream = activePort != null
                     && activePort.audioTransportMode() == AiAudioTransportMode.DEVICE_PRIVATE_STREAM;
             AiAudioCapture capture = privateStream
-                    ? new DeviceStreamAudioCapture(activePort)
+                    ? new SwitchableAudioCapture(
+                            new DeviceStreamAudioCapture(activePort),
+                            new AndroidVoiceCapture(context))
                     : new AndroidVoiceCapture(context);
             AiToolRuntime toolRuntime = coordinator != null
                     ? coordinator.activeToolRuntime()

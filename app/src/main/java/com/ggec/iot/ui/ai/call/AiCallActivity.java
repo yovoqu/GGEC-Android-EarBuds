@@ -17,6 +17,7 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.lifecycle.ViewModelProvider;
 
+import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.model.AiAudioTransportMode;
 import com.ggec.iot.domain.ai.port.AiAudioRoute;
 import com.ggec.iot.platform.ai.DeviceAiSessionCoordinator;
@@ -41,6 +42,7 @@ public final class AiCallActivity extends AppCompatActivity {
     private boolean finishing;
     private boolean deviceEndedSession;
     private boolean boundToDeviceSession;
+    private boolean pendingSwitchToPhoneMic;
     private final DeviceAiSessionCoordinator.CallTerminationListener terminationListener = () -> {
         deviceEndedSession = true;
         exitPage();
@@ -48,6 +50,13 @@ public final class AiCallActivity extends AppCompatActivity {
 
     private final ActivityResultLauncher<String> microphone = registerForActivityResult(
             new ActivityResultContracts.RequestPermission(), granted -> {
+                if (pendingSwitchToPhoneMic) {
+                    pendingSwitchToPhoneMic = false;
+                    if (granted) {
+                        viewModel.setInputSource(AiAudioInputSource.PHONE_MIC);
+                    }
+                    return;
+                }
                 if (granted) {
                     startCall();
                 } else {
@@ -89,6 +98,13 @@ public final class AiCallActivity extends AppCompatActivity {
         viewModel.uiState().observe(this, state -> {
             if (!finishing) {
                 screen.render(state);
+            }
+            if (state != null && state.ended() && boundToDeviceSession) {
+                DeviceAiSessionCoordinator activeCoordinator = container().ai().deviceAiCoordinator();
+                if (activeCoordinator != null) {
+                    activeCoordinator.onCallEnded(!deviceEndedSession);
+                }
+                boundToDeviceSession = false;
             }
         });
         viewModel.toasts().observe(this, messageRes -> {
@@ -223,6 +239,16 @@ public final class AiCallActivity extends AppCompatActivity {
         @Override
         public void onToggleMicMute() {
             viewModel.toggleMicMute();
+        }
+
+        @Override
+        public void onSelectInputSource(@NonNull AiAudioInputSource source) {
+            if (source == AiAudioInputSource.PHONE_MIC && !hasMicrophone()) {
+                pendingSwitchToPhoneMic = true;
+                microphone.launch(Manifest.permission.RECORD_AUDIO);
+                return;
+            }
+            viewModel.setInputSource(source);
         }
 
         @Override

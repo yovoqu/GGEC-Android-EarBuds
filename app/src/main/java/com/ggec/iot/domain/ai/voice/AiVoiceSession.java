@@ -2,6 +2,7 @@ package com.ggec.iot.domain.ai.voice;
 
 import androidx.annotation.NonNull;
 
+import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.port.AiAudioRoute;
 
 /**
@@ -24,6 +25,10 @@ public interface AiVoiceSession {
 
     /** 切换双向音频路由（蓝牙耳机 / 听筒 / 扬声器 / 静音）。 */
     void setAudioRoute(@NonNull AiAudioRoute route);
+
+    /** 切换上行音频流输入源（私有协议模式：蓝牙设备 / 手机麦克风 / 静音）。 */
+    default void setInputSource(@NonNull AiAudioInputSource source) {
+    }
 
     /** 用户插话：立刻停止正在生成的回答并回到聆听。 */
     void interrupt();

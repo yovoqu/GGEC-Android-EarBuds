@@ -387,6 +387,9 @@ public final class AiChatSession {
         int added = 0;
         for (AiVoiceSnapshot.Turn turn : turns) {
             String text = turn.text() == null ? "" : turn.text().strip();
+            if (text.isEmpty() && turn.hasImage()) {
+                text = "[图片]";
+            }
             if (text.isEmpty()) {
                 continue;
             }

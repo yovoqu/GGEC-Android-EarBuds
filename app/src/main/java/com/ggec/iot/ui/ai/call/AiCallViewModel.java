@@ -7,6 +7,7 @@ import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModel;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.port.AiAudioRoute;
 import com.ggec.iot.domain.ai.port.AiAudioRoutePort;
@@ -187,6 +188,19 @@ public final class AiCallViewModel extends ViewModel {
 
     public void toggleMicMute() {
         setMicMuted(!requireState(uiState.getValue()).micMuted());
+    }
+
+    /** 私有协议模式下切换上行音频流输入源（蓝牙设备 / 手机麦克风 / 静音）。 */
+    public void setInputSource(@NonNull AiAudioInputSource source) {
+        Objects.requireNonNull(source, "source");
+        AiVoiceSession running;
+        synchronized (sessionLock) {
+            running = session;
+        }
+        uiState.setValue(requireState(uiState.getValue()).withInputSource(source));
+        if (running != null) {
+            running.setInputSource(source);
+        }
     }
 
     /** 蓝牙耳机 / 听筒 / 扬声器 / 静音 双向音频路由切换。 */

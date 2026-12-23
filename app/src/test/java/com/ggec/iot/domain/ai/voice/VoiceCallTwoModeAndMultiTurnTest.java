@@ -103,4 +103,36 @@ public final class VoiceCallTwoModeAndMultiTurnTest {
         assertTrue(sent.effects().contains(
                 new VoiceCallEffect.SendTextMessage(false, "帮我总结一下", true)));
     }
+
+    @Test
+    public void liveFullDuplexOverlappingAudioAndDeltasNeverSplitIntoSingleCharRows() {
+        VoiceCallReducer.Model model = VoiceCallReducer.Model.initial(VoiceDuplex.FULL_DUPLEX);
+        model = VoiceCallReducer.reduce(model, new VoiceCallEvent.Start(), 1_000L).model();
+        model = VoiceCallReducer.reduce(model, new VoiceCallEvent.Opened(24_000, true), 1_100L).model();
+
+        byte[] audiblePcm = new byte[960];
+        model = VoiceCallReducer.reduce(model, new VoiceCallEvent.UserTranscriptDelta("全", null), 2_000L).model();
+        model = VoiceCallReducer.reduce(model, new VoiceCallEvent.AssistantAudio(audiblePcm, 24_000, null, 0, true), 2_020L).model();
+        model = VoiceCallReducer.reduce(model, new VoiceCallEvent.UserTranscriptDelta("双", null), 2_100L).model();
+        model = VoiceCallReducer.reduce(model, new VoiceCallEvent.AssistantText("Is full-duplex"), 2_150L).model();
+        model = VoiceCallReducer.reduce(model, new VoiceCallEvent.AssistantAudio(audiblePcm, 24_000, null, 0, true), 2_170L).model();
+        model = VoiceCallReducer.reduce(model, new VoiceCallEvent.UserTranscriptDelta("工是不是", null), 2_250L).model();
+        model = VoiceCallReducer.reduce(model, new VoiceCallEvent.AssistantText(" worse?"), 2_300L).model();
+
+        // Must stay cleanly grouped as 1 user turn + 1 assistant turn (ZERO single-char fragmentation!)
+        assertEquals(2, model.turns().size());
+        assertTrue(model.turns().get(0).user());
+        assertEquals("全双工是不是", model.turns().get(0).text());
+        assertFalse(model.turns().get(1).user());
+        assertEquals("Is full-duplex worse?", model.turns().get(1).text());
+
+        // After OutputIdle (1.2s later), both turns finalize and a new Q&A round starts fresh turns
+        model = VoiceCallReducer.reduce(model, new VoiceCallEvent.OutputIdle(), 3_600L).model();
+        assertTrue(model.turns().get(0).finalTranscript());
+        assertTrue(model.turns().get(1).finalTranscript());
+
+        model = VoiceCallReducer.reduce(model, new VoiceCallEvent.UserTranscriptDelta("下一句", null), 5_500L).model();
+        assertEquals(3, model.turns().size());
+        assertEquals("下一句", model.turns().get(2).text());
+    }
 }

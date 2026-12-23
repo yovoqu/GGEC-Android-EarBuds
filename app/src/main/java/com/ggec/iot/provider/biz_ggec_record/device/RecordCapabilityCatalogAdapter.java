@@ -70,6 +70,7 @@ public final class RecordCapabilityCatalogAdapter implements DeviceCapabilityCat
 
     private static DeviceCapabilityGroup toGroup(RecordDevice.Group group) {
         return switch (group) {
+            case AI -> DeviceCapabilityGroup.AI;
             case RECORD -> DeviceCapabilityGroup.RECORD;
             case CONTROL -> DeviceCapabilityGroup.CONTROL;
             case WEAR -> DeviceCapabilityGroup.WEAR;

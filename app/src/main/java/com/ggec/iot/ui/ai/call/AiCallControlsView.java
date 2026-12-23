@@ -20,6 +20,7 @@ import androidx.annotation.Nullable;
 import androidx.core.graphics.ColorUtils;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.port.AiAudioRoute;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.design.AppTokens;
@@ -34,7 +35,7 @@ import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
 public final class AiCallControlsView extends LinearLayout {
 
     public interface Listener {
-        void onToggleMicMute();
+        void onMicButtonClicked(@NonNull View anchor);
         void onSpeakerMenuRequested(@NonNull View anchor);
         void onStartCall();
         void onHangUp();
@@ -57,7 +58,7 @@ public final class AiCallControlsView extends LinearLayout {
     private boolean currentLive;
 
     @Nullable
-    private Boolean renderedMicMuted;
+    private AiAudioInputSource renderedInputSource;
     @Nullable
     private AiAudioRoute renderedRoute;
     @Nullable
@@ -106,7 +107,7 @@ public final class AiCallControlsView extends LinearLayout {
         micBg.setShape(GradientDrawable.OVAL);
         micButton = createCircleButton(SIDE_BUTTON_SIZE, 13f);
         micButton.setBackground(new RippleDrawable(ColorStateList.valueOf(theme.brandSoft), micBg, null));
-        FrameLayout micSlot = createControlSlot(micButton, v -> listener.onToggleMicMute());
+        FrameLayout micSlot = createControlSlot(micButton, v -> listener.onMicButtonClicked(micButton));
 
         heroBg = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
@@ -128,15 +129,17 @@ public final class AiCallControlsView extends LinearLayout {
         addView(buttonsRow, new LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        applyMicLook(false);
+        applyMicLook(AiAudioInputSource.PHONE_MIC);
         applySpeakerLook(AiAudioRoute.SPEAKER);
         applyHeroLook(false);
     }
 
     public void render(@NonNull AiCallUiState state) {
-        boolean micMuted = state.micMuted();
-        if (renderedMicMuted == null || renderedMicMuted != micMuted) {
-            applyMicLook(micMuted);
+        AiAudioInputSource inputSource = state.micMuted()
+                ? AiAudioInputSource.MUTED
+                : state.inputSource();
+        if (renderedInputSource != inputSource) {
+            applyMicLook(inputSource);
         }
         AiAudioRoute route = state.route();
         if (renderedRoute != route) {
@@ -156,24 +159,46 @@ public final class AiCallControlsView extends LinearLayout {
         }
     }
 
-    private void applyMicLook(boolean muted) {
-        boolean animate = renderedMicMuted != null && isAttachedToWindow() && isLaidOut();
-        renderedMicMuted = muted;
-        int fill = muted ? theme.warningSoft : theme.fill;
-        int stroke = muted ? theme.warning : theme.glassStroke;
-        float strokeDp = muted ? 1.2f : 1f;
+    private void applyMicLook(@NonNull AiAudioInputSource source) {
+        boolean animate = renderedInputSource != null && isAttachedToWindow() && isLaidOut();
+        renderedInputSource = source;
+        int fill;
+        int stroke;
+        float strokeDp;
+        switch (source) {
+            case MUTED -> {
+                fill = theme.warningSoft;
+                stroke = theme.warning;
+                strokeDp = 1.2f;
+                micButton.setImageResource(R.drawable.ic_ai_call_mic_off);
+                micButton.setColorFilter(theme.warning);
+                micButton.setContentDescription(getContext().getString(R.string.ai_call_unmute));
+            }
+            case BLUETOOTH_DEVICE -> {
+                fill = theme.brandSoft;
+                stroke = theme.brand;
+                strokeDp = 1.2f;
+                micButton.setImageResource(R.drawable.ic_ai_call_bluetooth);
+                micButton.setColorFilter(theme.brand);
+                micButton.setContentDescription(getContext().getString(R.string.ai_call_input_bluetooth));
+            }
+            case PHONE_MIC -> {
+                fill = theme.fill;
+                stroke = theme.glassStroke;
+                strokeDp = 1f;
+                micButton.setImageResource(R.drawable.ic_ai_call_mic);
+                micButton.setColorFilter(theme.text1);
+                micButton.setContentDescription(getContext().getString(R.string.ai_call_input_phone_mic));
+            }
+            default -> {
+                fill = theme.fill;
+                stroke = theme.glassStroke;
+                strokeDp = 1f;
+            }
+        }
         SurfaceEdgeAnimator.apply(micButton,
                 SurfaceEdgeSpec.oval(fill, stroke, Math.max(1f, theme.base.dpf(strokeDp)), 0f),
                 animate);
-        if (muted) {
-            micButton.setImageResource(R.drawable.ic_ai_call_mic_off);
-            micButton.setColorFilter(theme.warning);
-            micButton.setContentDescription(getContext().getString(R.string.ai_call_unmute));
-        } else {
-            micButton.setImageResource(R.drawable.ic_ai_call_mic);
-            micButton.setColorFilter(theme.text1);
-            micButton.setContentDescription(getContext().getString(R.string.ai_call_mute));
-        }
     }
 
     private void applySpeakerLook(@NonNull AiAudioRoute route) {

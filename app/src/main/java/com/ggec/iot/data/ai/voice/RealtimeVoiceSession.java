@@ -3,6 +3,7 @@ package com.ggec.iot.data.ai.voice;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.model.AiFailure;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
 import com.ggec.iot.domain.ai.model.AiRole;
@@ -59,6 +60,7 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
 
     private final AiSettingsRepository settings;
     private final AiCredentialStore credentials;
+    private final AiAudioCapture capture;
     private final AiAudioRoutePort routePort;
     private final AiAudioPlayback playback;
     private final AiRealtimeLink link;
@@ -88,6 +90,8 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
     private Listener listener;
     private boolean observingRoute;
     private VoiceCallReducer.Model model;
+    private final boolean privateStreamCapable;
+    private AiAudioInputSource activeInputSource;
     @Nullable
     private String activeModelLabel;
     private boolean turnsPersisted;
@@ -251,7 +255,12 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
         }
         this.settings = Objects.requireNonNull(settings, "settings");
         this.credentials = Objects.requireNonNull(credentials, "credentials");
+        this.capture = Objects.requireNonNull(capture, "capture");
         this.routePort = Objects.requireNonNull(routePort, "routePort");
+        this.privateStreamCapable = capture instanceof SwitchableAudioCapture;
+        this.activeInputSource = capture instanceof SwitchableAudioCapture switchable
+                ? switchable.activeSource()
+                : AiAudioInputSource.PHONE_MIC;
         this.playback = Objects.requireNonNull(playback, "playback");
         this.link = Objects.requireNonNull(link, "link");
         this.toolRuntime = Objects.requireNonNull(toolRuntime, "toolRuntime");
@@ -311,6 +320,24 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
     public void setAudioRoute(@NonNull AiAudioRoute route) {
         Objects.requireNonNull(route, "route");
         dispatch(() -> apply(new VoiceCallEvent.SelectAudioRoute(route)));
+    }
+
+    @Override
+    public void setInputSource(@NonNull AiAudioInputSource source) {
+        Objects.requireNonNull(source, "source");
+        dispatch(() -> {
+            if (source == AiAudioInputSource.MUTED) {
+                apply(new VoiceCallEvent.SetMicMuted(true));
+                publish();
+                return;
+            }
+            activeInputSource = source;
+            if (capture instanceof SwitchableAudioCapture switchable) {
+                switchable.switchTo(source);
+            }
+            apply(new VoiceCallEvent.SetMicMuted(false));
+            publish();
+        });
     }
 
     @Override
@@ -469,6 +496,7 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
         sendLink(new AiRealtimeInput.ToolOutput(callId, result.outputJson()));
         if (result.hasImage() && result.imageBytes() != null && result.imageMimeType() != null) {
             sendLink(new AiRealtimeInput.Image(result.imageBytes(), result.imageMimeType()));
+            apply(new VoiceCallEvent.ImageMessage(result.imageBytes(), result.imageMimeType(), null));
         }
         pendingToolCalls.remove(callId);
         if (pendingToolCalls.isEmpty()) {
@@ -732,6 +760,9 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
         if (target == null) {
             return;
         }
+        AiAudioInputSource effectiveInput = model.micMuted()
+                ? AiAudioInputSource.MUTED
+                : activeInputSource;
         AiVoiceSnapshot snapshot = new AiVoiceSnapshot(
                 snapshotState(model.state()),
                 model.turns(),
@@ -740,7 +771,9 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
                 model.duplex(),
                 model.micMuted(),
                 model.audioRoute(),
-                model.interruptible()
+                model.interruptible(),
+                privateStreamCapable,
+                effectiveInput
         );
         try {
             target.onSnapshot(snapshot);

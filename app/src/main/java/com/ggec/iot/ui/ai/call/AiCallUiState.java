@@ -5,6 +5,7 @@ import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.model.AiFailure;
 import com.ggec.iot.domain.ai.port.AiAudioRoute;
 import com.ggec.iot.domain.ai.port.AiAudioRouteSnapshot;
@@ -36,7 +37,27 @@ public record AiCallUiState(
         boolean captionsVisible,
         @NonNull VoiceDuplex duplex,
         float meter,
-        @NonNull List<AiSubtitleItem> subtitleItems) {
+        @NonNull List<AiSubtitleItem> subtitleItems,
+        boolean privateStreamCapable,
+        @NonNull AiAudioInputSource inputSource) {
+
+    public AiCallUiState(
+            @NonNull Phase phase,
+            @StringRes int title,
+            @Nullable @StringRes Integer reason,
+            @NonNull Action action,
+            boolean interruptible,
+            boolean micMuted,
+            @NonNull AiAudioRouteSnapshot audioRoute,
+            int durationSeconds,
+            boolean captionsVisible,
+            @NonNull VoiceDuplex duplex,
+            float meter,
+            @NonNull List<AiSubtitleItem> subtitleItems) {
+        this(phase, title, reason, action, interruptible, micMuted, audioRoute,
+                durationSeconds, captionsVisible, duplex, meter, subtitleItems,
+                false, micMuted ? AiAudioInputSource.MUTED : AiAudioInputSource.PHONE_MIC);
+    }
 
     public AiCallUiState {
         Objects.requireNonNull(phase, "phase");
@@ -44,6 +65,7 @@ public record AiCallUiState(
         Objects.requireNonNull(audioRoute, "audioRoute");
         Objects.requireNonNull(duplex, "duplex");
         subtitleItems = List.copyOf(subtitleItems);
+        inputSource = Objects.requireNonNull(inputSource, "inputSource");
     }
 
     public enum Phase {
@@ -152,7 +174,9 @@ public record AiCallUiState(
                 true,
                 snapshot.duplex(),
                 0f,
-                List.of()
+                List.of(),
+                snapshot.privateStreamCapable(),
+                snapshot.inputSource()
         );
     }
 
@@ -196,39 +220,59 @@ public record AiCallUiState(
     @NonNull
     public AiCallUiState withPhase(@NonNull Phase nextPhase, @StringRes int nextTitle) {
         return new AiCallUiState(nextPhase, nextTitle, reason, action, interruptible, micMuted,
-                audioRoute, durationSeconds, captionsVisible, duplex, meter, subtitleItems);
+                audioRoute, durationSeconds, captionsVisible, duplex, meter, subtitleItems,
+                privateStreamCapable, inputSource);
     }
 
     @NonNull
     public AiCallUiState withAudioRoute(@NonNull AiAudioRouteSnapshot value) {
         return new AiCallUiState(phase, title, reason, action, interruptible, micMuted,
                 Objects.requireNonNull(value, "audioRoute"),
-                durationSeconds, captionsVisible, duplex, meter, subtitleItems);
+                durationSeconds, captionsVisible, duplex, meter, subtitleItems,
+                privateStreamCapable, inputSource);
     }
 
     @NonNull
     public AiCallUiState withDurationSeconds(int value) {
         return new AiCallUiState(phase, title, reason, action, interruptible, micMuted, audioRoute,
-                value, captionsVisible, duplex, meter, subtitleItems);
+                value, captionsVisible, duplex, meter, subtitleItems,
+                privateStreamCapable, inputSource);
     }
 
     @NonNull
     public AiCallUiState withCaptionsVisible(boolean value) {
         return new AiCallUiState(phase, title, reason, action, interruptible, micMuted, audioRoute,
-                durationSeconds, value, duplex, meter, subtitleItems);
+                durationSeconds, value, duplex, meter, subtitleItems,
+                privateStreamCapable, inputSource);
     }
 
     @NonNull
     public AiCallUiState withMicMuted(boolean value) {
+        AiAudioInputSource nextInput = value
+                ? AiAudioInputSource.MUTED
+                : (inputSource == AiAudioInputSource.MUTED
+                        ? (privateStreamCapable ? AiAudioInputSource.BLUETOOTH_DEVICE : AiAudioInputSource.PHONE_MIC)
+                        : inputSource);
         return new AiCallUiState(phase, title, reason, action, interruptible, value, audioRoute,
-                durationSeconds, captionsVisible, duplex, meter, subtitleItems);
+                durationSeconds, captionsVisible, duplex, meter, subtitleItems,
+                privateStreamCapable, nextInput);
+    }
+
+    @NonNull
+    public AiCallUiState withInputSource(@NonNull AiAudioInputSource nextSource) {
+        Objects.requireNonNull(nextSource, "nextSource");
+        boolean muted = nextSource == AiAudioInputSource.MUTED;
+        return new AiCallUiState(phase, title, reason, action, interruptible, muted, audioRoute,
+                durationSeconds, captionsVisible, duplex, muted ? 0f : meter, subtitleItems,
+                privateStreamCapable, nextSource);
     }
 
     /** 写入当前通话的双工模式。 */
     @NonNull
     public AiCallUiState withDuplex(@NonNull VoiceDuplex value) {
         return new AiCallUiState(phase, title, reason, action, interruptible, micMuted, audioRoute,
-                durationSeconds, captionsVisible, value, meter, subtitleItems);
+                durationSeconds, captionsVisible, value, meter, subtitleItems,
+                privateStreamCapable, inputSource);
     }
 
     /** 输入电平（0..1），越界值夹紧，避免视图层再判一次。 */
@@ -236,13 +280,15 @@ public record AiCallUiState(
     public AiCallUiState withMeter(float value) {
         float clamped = Math.max(0f, Math.min(1f, value));
         return new AiCallUiState(phase, title, reason, action, interruptible, micMuted, audioRoute,
-                durationSeconds, captionsVisible, duplex, clamped, subtitleItems);
+                durationSeconds, captionsVisible, duplex, clamped, subtitleItems,
+                privateStreamCapable, inputSource);
     }
 
     @NonNull
     public AiCallUiState withSubtitleItems(@NonNull List<AiSubtitleItem> items) {
         return new AiCallUiState(phase, title, reason, action, interruptible, micMuted, audioRoute,
-                durationSeconds, captionsVisible, duplex, meter, List.copyOf(items));
+                durationSeconds, captionsVisible, duplex, meter, List.copyOf(items),
+                privateStreamCapable, inputSource);
     }
 
     @NonNull

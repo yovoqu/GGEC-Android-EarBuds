@@ -160,6 +160,16 @@ public sealed interface VoiceCallEvent {
         }
     }
 
+    /** 通话中新增一条图片消息（例如 AI 记录仪/吊坠拍照回传），同步显示在字幕流中。 */
+    record ImageMessage(@NonNull byte[] data, @NonNull String mimeType,
+                        @Nullable String caption) implements VoiceCallEvent {
+        public ImageMessage {
+            Objects.requireNonNull(data, "data");
+            Objects.requireNonNull(mimeType, "mimeType");
+            data = data.clone();
+        }
+    }
+
     /** 挂断。 */
     record Stop() implements VoiceCallEvent {
     }

@@ -3,6 +3,7 @@ package com.ggec.iot.domain.ai.voice;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.model.AiFailure;
 import com.ggec.iot.domain.ai.port.AiAudioRouteSnapshot;
 
@@ -32,7 +33,9 @@ public record AiVoiceSnapshot(
         @NonNull VoiceDuplex duplex,
         boolean micMuted,
         @NonNull AiAudioRouteSnapshot audioRoute,
-        boolean interruptible) {
+        boolean interruptible,
+        boolean privateStreamCapable,
+        @NonNull AiAudioInputSource inputSource) {
 
     public AiVoiceSnapshot(
             @NonNull State state,
@@ -53,7 +56,9 @@ public record AiVoiceSnapshot(
             boolean micMuted,
             @NonNull AiAudioRouteSnapshot audioRoute) {
         this(state, turns, inputLevel, failure, duplex, micMuted, audioRoute,
-                state == State.THINKING || state == State.SPEAKING);
+                state == State.THINKING || state == State.SPEAKING,
+                false,
+                micMuted ? AiAudioInputSource.MUTED : AiAudioInputSource.PHONE_MIC);
     }
 
     public AiVoiceSnapshot(
@@ -65,6 +70,22 @@ public record AiVoiceSnapshot(
             boolean micMuted,
             @NonNull AiAudioRouteSnapshot audioRoute,
             boolean interruptible) {
+        this(state, turns, inputLevel, failure, duplex, micMuted, audioRoute, interruptible,
+                false,
+                micMuted ? AiAudioInputSource.MUTED : AiAudioInputSource.PHONE_MIC);
+    }
+
+    public AiVoiceSnapshot(
+            @NonNull State state,
+            @NonNull List<Turn> turns,
+            float inputLevel,
+            @Nullable AiFailure failure,
+            @NonNull VoiceDuplex duplex,
+            boolean micMuted,
+            @NonNull AiAudioRouteSnapshot audioRoute,
+            boolean interruptible,
+            boolean privateStreamCapable,
+            @NonNull AiAudioInputSource inputSource) {
         this.state = Objects.requireNonNull(state, "state");
         this.turns = List.copyOf(turns);
         this.inputLevel = Math.max(0f, Math.min(1f, inputLevel));
@@ -73,12 +94,15 @@ public record AiVoiceSnapshot(
         this.micMuted = micMuted;
         this.audioRoute = Objects.requireNonNull(audioRoute, "audioRoute");
         this.interruptible = interruptible;
+        this.privateStreamCapable = privateStreamCapable;
+        this.inputSource = Objects.requireNonNull(inputSource, "inputSource");
     }
 
     @NonNull
     public static AiVoiceSnapshot idle() {
         return new AiVoiceSnapshot(State.IDLE, List.of(), 0f, null,
-                VoiceDuplex.defaultMode(), false, AiAudioRouteSnapshot.speaker(), false);
+                VoiceDuplex.defaultMode(), false, AiAudioRouteSnapshot.speaker(), false,
+                false, AiAudioInputSource.PHONE_MIC);
     }
 
     /** AI 通话核心阶段枚举。 */
@@ -93,11 +117,26 @@ public record AiVoiceSnapshot(
     }
 
     /**
-     * 单次回合发言领域实体。
+     * 单次回合发言领域实体（支持纯文本、纯图片或图文混合）。
      *
      * @param finalTranscript 识别/生成结果是否已定稿；false 表示流式逐字推进中
      */
     public record Turn(@NonNull String id, boolean user, @NonNull String text,
-                       boolean finalTranscript, long atMillis) {
+                       boolean finalTranscript, long atMillis,
+                       @Nullable byte[] imageBytes, @Nullable String imageMimeType) {
+        public Turn(@NonNull String id, boolean user, @NonNull String text,
+                    boolean finalTranscript, long atMillis) {
+            this(id, user, text, finalTranscript, atMillis, null, null);
+        }
+
+        public Turn {
+            Objects.requireNonNull(id, "id");
+            text = text == null ? "" : text;
+            imageBytes = imageBytes != null && imageBytes.length > 0 ? imageBytes.clone() : null;
+        }
+
+        public boolean hasImage() {
+            return imageBytes != null && imageBytes.length > 0;
+        }
     }
 }

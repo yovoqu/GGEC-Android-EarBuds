@@ -50,6 +50,10 @@
     <string name="ai_call_output_mute">静音</string>
     <string name="ai_call_mic_label">麦克风</string>
     <string name="ai_call_mic_muted_label">已静音</string>
+    <string name="ai_call_input_bluetooth">蓝牙设备</string>
+    <string name="ai_call_input_phone_mic">手机麦克风</string>
+    <string name="ai_call_input_mute">静音</string>
+    <string name="ai_call_subtitle_image_desc">图片消息</string>
     <string name="ai_call_duplex_full">全双工</string>
     <string name="ai_call_duplex_half">半双工</string>
     <string name="ai_call_duplex_full_hint">已开启全双工 · 支持随时插话</string>

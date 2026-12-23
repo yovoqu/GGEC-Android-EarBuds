@@ -11,7 +11,7 @@ import java.util.List;
  * 领域模型 -> 表现层数据映射器 (Domain to UI Mapper)。
  *
  * <p>纯函数无状态转换，实现领域实体与 UI 模型的强隔离与高内聚，
- * 过滤空文本并完成角色枚举类型投影。
+ * 过滤既无文本也无图片的空回合，支持图片消息透传与角色枚举类型投影。
  */
 public final class AiSubtitleMapper {
 
@@ -25,14 +25,16 @@ public final class AiSubtitleMapper {
         List<AiSubtitleItem> items = new ArrayList<>(domainTurns.size());
         for (AiVoiceSnapshot.Turn turn : domainTurns) {
             String normalized = normalizeText(turn.text(), turn.finalTranscript());
-            if (normalized.isEmpty()) {
+            if (normalized.isEmpty() && !turn.hasImage()) {
                 continue;
             }
             items.add(new AiSubtitleItem(
                     turn.id(),
                     turn.user() ? AiSubtitleItem.Speaker.USER : AiSubtitleItem.Speaker.AI,
                     normalized,
-                    turn.finalTranscript()
+                    turn.finalTranscript(),
+                    turn.imageBytes(),
+                    turn.imageMimeType()
             ));
         }
         return List.copyOf(items);

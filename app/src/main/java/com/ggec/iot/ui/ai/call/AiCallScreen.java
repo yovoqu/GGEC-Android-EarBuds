@@ -19,6 +19,7 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.port.AiAudioRoute;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.design.AppTokens;
@@ -39,6 +40,7 @@ public final class AiCallScreen {
         void onToggleSubtitles();
         void onToggleDuplex();
         void onToggleMicMute();
+        void onSelectInputSource(@NonNull AiAudioInputSource source);
         void onSelectAudioRoute(@NonNull AiAudioRoute route);
         void onStartCall();
         void onHangUp();
@@ -46,6 +48,9 @@ public final class AiCallScreen {
         void onAction(@NonNull AiCallUiState.Action action);
     }
 
+    private static final int MENU_INPUT_BLUETOOTH = 1;
+    private static final int MENU_INPUT_PHONE_MIC = 2;
+    private static final int MENU_INPUT_MUTED = 3;
     private static final int MENU_OUTPUT_BLUETOOTH = 11;
     private static final int MENU_OUTPUT_EARPIECE = 12;
     private static final int MENU_OUTPUT_SPEAKER = 13;
@@ -135,8 +140,12 @@ public final class AiCallScreen {
         // 2. 底部悬浮玻璃胶囊控制舱
         controlsView = new AiCallControlsView(context, theme, new AiCallControlsView.Listener() {
             @Override
-            public void onToggleMicMute() {
-                listener.onToggleMicMute();
+            public void onMicButtonClicked(@NonNull View anchor) {
+                if (latestState != null && latestState.privateStreamCapable()) {
+                    showInputSourceMenu(anchor);
+                } else {
+                    listener.onToggleMicMute();
+                }
             }
 
             @Override
@@ -388,6 +397,50 @@ public final class AiCallScreen {
             ambientAnimator.cancel();
             ambientAnimator = null;
         }
+    }
+
+    private void showInputSourceMenu(@NonNull View anchor) {
+        Context context = theme.context;
+        AiCallUiState state = latestState;
+        AiAudioInputSource current = state != null ? state.inputSource() : AiAudioInputSource.BLUETOOTH_DEVICE;
+
+        YoMenu.Item btItem = YoMenu.Item.of(
+                        MENU_INPUT_BLUETOOTH,
+                        context.getString(R.string.ai_call_input_bluetooth))
+                .startIcon(R.drawable.ic_ai_call_bluetooth)
+                .selected(current == AiAudioInputSource.BLUETOOTH_DEVICE)
+                .selectIcon(current == AiAudioInputSource.BLUETOOTH_DEVICE);
+
+        YoMenu.Item phoneMicItem = YoMenu.Item.of(
+                        MENU_INPUT_PHONE_MIC,
+                        context.getString(R.string.ai_call_input_phone_mic))
+                .startIcon(R.drawable.ic_ai_call_mic)
+                .selected(current == AiAudioInputSource.PHONE_MIC)
+                .selectIcon(current == AiAudioInputSource.PHONE_MIC);
+
+        YoMenu.Item muteItem = YoMenu.Item.of(
+                        MENU_INPUT_MUTED,
+                        context.getString(R.string.ai_call_input_mute))
+                .startIcon(R.drawable.ic_ai_call_mic_off)
+                .selected(current == AiAudioInputSource.MUTED)
+                .selectIcon(current == AiAudioInputSource.MUTED);
+
+        YoMenu.create(context)
+                .addItem(btItem)
+                .addItem(phoneMicItem)
+                .addItem(muteItem)
+                .setAnchorView(anchor)
+                .setPlacement(YoMenu.Placement.TOP_LEFT)
+                .setOnItemClickListener(id -> {
+                    if (id == MENU_INPUT_BLUETOOTH) {
+                        listener.onSelectInputSource(AiAudioInputSource.BLUETOOTH_DEVICE);
+                    } else if (id == MENU_INPUT_PHONE_MIC) {
+                        listener.onSelectInputSource(AiAudioInputSource.PHONE_MIC);
+                    } else if (id == MENU_INPUT_MUTED) {
+                        listener.onSelectInputSource(AiAudioInputSource.MUTED);
+                    }
+                })
+                .show();
     }
 
     private void showSpeakerMenu(@NonNull View anchor) {

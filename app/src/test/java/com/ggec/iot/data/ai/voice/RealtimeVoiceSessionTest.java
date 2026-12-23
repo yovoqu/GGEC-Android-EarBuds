@@ -480,7 +480,7 @@ public class RealtimeVoiceSessionTest {
         link.audio(FakeAudioCapture.pcmTone(480, (short) 2000));
         assertEquals(AiVoiceSnapshot.State.SPEAKING, last().state());
 
-        Thread.sleep(750);
+        Thread.sleep(1300);
         assertEquals(AiVoiceSnapshot.State.LISTENING, last().state());
 
         session.setMicMuted(true);

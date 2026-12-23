@@ -1,15 +1,21 @@
 package com.ggec.iot.ui.ai.call.subtitle;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Outline;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.text.LineBreaker;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
@@ -24,7 +30,8 @@ import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
  * <p>遵循高内聚组件化原则：
  * <ul>
  *   <li><b>独立标头</b>：角色微型微光圆点指示灯与角色字标；</li>
- *   <li><b>自适应正文</b>：彻底移除一切固定定高硬编码，采用 {@code WRAP_CONTENT} 与自然排版折行；</li>
+ *   <li><b>图片缩略图</b>：支持 AI 记录仪/吊坠拍照回传图片消息展示（安全降采样与按 id 缓存）；</li>
+ *   <li><b>自适应正文</b>：采用 {@code WRAP_CONTENT} 与自然排版折行；</li>
  *   <li><b>严格基准线</b>：正文左边缘与标头垂直对齐，多行自然折行排版。</li>
  * </ul>
  * </p>
@@ -32,12 +39,19 @@ import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
 public final class AiSubtitleItemView extends LinearLayout {
 
     private static final float MESSAGE_TEXT_SIZE_SP = 14.5f;
+    private static final float IMAGE_MAX_WIDTH_DP = 160f;
+    private static final float IMAGE_HEIGHT_DP = 108f;
+    private static final float IMAGE_RADIUS_DP = 12f;
+    private static final int IMAGE_DECODE_MAX_PX = 480;
 
     private final AiTheme theme;
     private final View roleDot;
     private final TextView roleText;
+    private final ImageView imageView;
     private final TextView contentText;
     private boolean hasBound;
+    @Nullable
+    private String boundImageKey;
 
     public AiSubtitleItemView(@NonNull Context context, @NonNull AiTheme theme) {
         super(context);
@@ -64,7 +78,24 @@ public final class AiSubtitleItemView extends LinearLayout {
         addView(roleHeader, new LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 2. 消息正文：自适应高度包裹，多行自然折行
+        // 2. 图片消息缩略图（仅包含图片时可见）
+        imageView = new ImageView(context);
+        imageView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        imageView.setContentDescription(context.getString(R.string.ai_call_subtitle_image_desc));
+        int radiusPx = theme.dp(IMAGE_RADIUS_DP);
+        imageView.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radiusPx);
+            }
+        });
+        imageView.setClipToOutline(true);
+        imageView.setVisibility(GONE);
+        LayoutParams imgLp = new LayoutParams(theme.dp(IMAGE_MAX_WIDTH_DP), theme.dp(IMAGE_HEIGHT_DP));
+        imgLp.topMargin = theme.dp(4f);
+        addView(imageView, imgLp);
+
+        // 3. 消息正文：自适应高度包裹，多行自然折行
         contentText = theme.text(MESSAGE_TEXT_SIZE_SP, theme.text1);
         contentText.setLineSpacing(theme.dp(2f), 1.25f);
         contentText.setGravity(Gravity.START);
@@ -98,13 +129,58 @@ public final class AiSubtitleItemView extends LinearLayout {
         AppMotion.animateTextColor(contentText, isLast ? theme.text1 : theme.text2,
                 animate ? AppTokens.DURATION_EDGE : 0L);
 
+        // 图片缩略图绑定（按 id + 字节数缓存，避免流式字幕刷新时反复解码）
+        if (item.hasImage() && item.imageBytes() != null) {
+            String key = item.id() + ":" + item.imageBytes().length;
+            if (!key.equals(boundImageKey)) {
+                boundImageKey = key;
+                Bitmap bitmap = decodeSampled(item.imageBytes(), IMAGE_DECODE_MAX_PX);
+                if (bitmap != null) {
+                    imageView.setImageBitmap(bitmap);
+                    imageView.setVisibility(VISIBLE);
+                } else {
+                    imageView.setImageDrawable(null);
+                    imageView.setVisibility(GONE);
+                }
+            } else if (imageView.getDrawable() != null) {
+                imageView.setVisibility(VISIBLE);
+            }
+        } else {
+            boundImageKey = null;
+            imageView.setImageDrawable(null);
+            imageView.setVisibility(GONE);
+        }
+
         String displayText = item.text();
-        if (!item.isFinal() && !displayText.endsWith("…")) {
-            displayText = displayText + "…";
+        if (displayText.isEmpty() && item.hasImage()) {
+            contentText.setVisibility(GONE);
+            contentText.setText("");
+        } else {
+            if (!item.isFinal() && !displayText.endsWith("…")) {
+                displayText = displayText + "…";
+            }
+            contentText.setVisibility(VISIBLE);
+            if (!displayText.contentEquals(contentText.getText())) {
+                contentText.setText(displayText);
+            }
         }
-        if (!displayText.contentEquals(contentText.getText())) {
-            contentText.setText(displayText);
+    }
+
+    @Nullable
+    private static Bitmap decodeSampled(@NonNull byte[] bytes, int maxEdgePx) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            return null;
         }
+        int sample = 1;
+        while (bounds.outWidth / sample > maxEdgePx || bounds.outHeight / sample > maxEdgePx) {
+            sample *= 2;
+        }
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
     }
 
     private static GradientDrawable createDotDrawable(int color) {

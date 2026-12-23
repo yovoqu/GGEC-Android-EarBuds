@@ -437,10 +437,10 @@ public class VoiceCallReducerTest {
         assertEquals(VoiceCallState.LISTENING, model.state());
         assertFalse(has(silence, VoiceCallEffect.ScheduleOutputIdle.class));
 
-        // 助手文本先于音频到达：定稿用户回合，但保持 LISTENING、不进 THINKING 也不触发远端静音/15秒超时
+        // 助手文本先于音频到达：双轨并发下不强行截断用户回合，保持 LISTENING、不进 THINKING 也不触发远端静音/15秒超时
         VoiceCallReducer.Transition text = send(new VoiceCallEvent.AssistantText("挺好"), 1200);
         assertEquals(VoiceCallState.LISTENING, model.state());
-        assertTrue(model.turns().get(0).finalTranscript());
+        assertFalse(model.turns().get(0).finalTranscript());
         assertEquals(2, model.turns().size());
         assertFalse(model.turns().get(1).user());
         assertFalse(text.effects().contains(new VoiceCallEffect.SyncRemoteMute(true)));
@@ -455,14 +455,15 @@ public class VoiceCallReducerTest {
         assertFalse(model.uplinkEnabled());
         assertFalse("Live 模式不支持本地手动打断指令", model.interruptible());
 
-        // OutputIdle 后定稿助手回合、回到 LISTENING 并解除远端静音
-        VoiceCallReducer.Transition idle = send(new VoiceCallEvent.OutputIdle(), 1900);
+        // OutputIdle（距用户最后发言 >= 1100ms）后定稿双轨回合、回到 LISTENING 并解除远端静音
+        VoiceCallReducer.Transition idle = send(new VoiceCallEvent.OutputIdle(), 2400);
         assertEquals(VoiceCallState.LISTENING, model.state());
+        assertTrue(model.turns().get(0).finalTranscript());
         assertTrue(model.turns().get(1).finalTranscript());
         assertTrue(idle.effects().contains(new VoiceCallEffect.SyncRemoteMute(false)));
 
         // OutputIdle 之后才到达的尾部字幕增量：直接拼入上一条助手回合，不进 THINKING 也不锁麦
-        VoiceCallReducer.Transition trailingText = send(new VoiceCallEvent.AssistantText("的。"), 1950);
+        VoiceCallReducer.Transition trailingText = send(new VoiceCallEvent.AssistantText("的。"), 2450);
         assertEquals(VoiceCallState.LISTENING, model.state());
         assertEquals(2, model.turns().size());
         assertEquals("挺好的。", model.turns().get(1).text());
