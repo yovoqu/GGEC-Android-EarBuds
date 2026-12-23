@@ -5,6 +5,7 @@ import android.view.Surface;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.biz_ggec_record.model.RecordAiSessionState;
 import com.yovo.biz_ggec_record.model.RecordAudioCodec;
 import com.yovo.biz_ggec_record.model.RecordAvParams;
 import com.yovo.biz_ggec_record.model.RecordAvStatus;
@@ -226,6 +227,87 @@ public interface YoRecordClient {
 
     /** 删除设备端录音文件（CUSTOM CmdAudioFileDelete）。 */
     default void deleteRecordFile(@NonNull String filename) {
+    }
+
+    // -------------------------------------------------------------------------
+    // AI 对话会话（CG01 AI 吊坠协议 v1.04 §3.8）
+    // -------------------------------------------------------------------------
+
+    /** 最近一次 AI 会话状态快照。 */
+    @NonNull
+    default RecordAiSessionState aiSessionState() {
+        return RecordAiSessionState.empty();
+    }
+
+    /** 主动上报手机网络状态（AI CmdNetwork 2, IND U8，无设备应答）。 */
+    default void sendPhoneNetworkState(boolean online) {
+    }
+
+    /** 查询当前 AI 会话状态（AI CmdAiSessionStatus 3）。 */
+    default void refreshAiSessionStatus() {
+    }
+
+    /** 查询 AI 开关状态（AI CmdAiEnable 4 get）。 */
+    default void refreshAiEnable() {
+    }
+
+    /** 设置 AI 开关状态（AI CmdAiEnable 4 set）。 */
+    default void setAiEnable(boolean enabled) {
+    }
+
+    /** APP 主动通知设备结束当前 AI 会话（AI CmdAiSessionEnd 5）。 */
+    default void endAiSession() {
+    }
+
+    /**
+     * 应答设备端发起的 CmdAiSessionOpen（0）：ACK。
+     * 若无挂起请求则忽略。
+     */
+    default void acceptAiSessionOpen() {
+    }
+
+    /**
+     * 应答设备端发起的 CmdAiSessionOpen（0）：NCK 并携带错误码（如 ErrBusy=11 / ErrNotReady=16）。
+     * 若无挂起请求则忽略。
+     */
+    default void rejectAiSessionOpen(int errorCode) {
+    }
+
+    /**
+     * 设置是否由外部接管 CmdAiSessionOpen（0）的 ACK/NCK 决策。
+     * 为 false（默认）时，SDK 按当前状态自动应答（已在会话中→NCK ErrBusy，否则 ACK）。
+     */
+    default void setManualAiSessionOpenReply(boolean manual) {
+    }
+
+    /** AI 对话模式实时 PCM16 单声道音频流监听（不落盘）。 */
+    interface AiAudioStreamListener {
+        void onPcm16(@NonNull byte[] pcm16Mono, int sampleRateHz);
+    }
+
+    /** AI 拍照工具获取最新一帧 JPEG 的异步回调。 */
+    interface AiPhotoCallback {
+        void onPhoto(@NonNull byte[] jpegBytes);
+
+        void onFailure(@NonNull String reason);
+    }
+
+    /** 注册/注销 AI 对话模式实时上行 PCM16 监听。 */
+    default void setAiAudioStreamListener(@Nullable AiAudioStreamListener listener) {
+    }
+
+    /** 同步读取当前内存缓存的最新一张 JPEG 字节；尚无缓存返回 null。 */
+    @Nullable
+    default byte[] latestAiJpegBytes() {
+        return null;
+    }
+
+    /**
+     * 获取吊坠最近一张 JPEG 图片：
+     * 优先立即返回 AV 流内存缓存的最新一帧；若暂未收到首帧，短等下一帧到达（超时返回失败）。
+     */
+    default void captureLatestAiPhoto(@NonNull AiPhotoCallback callback) {
+        callback.onFailure("unsupported");
     }
 
     // -------------------------------------------------------------------------

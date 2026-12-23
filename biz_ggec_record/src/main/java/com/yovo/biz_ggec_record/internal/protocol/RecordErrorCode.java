@@ -6,6 +6,12 @@ package com.yovo.biz_ggec_record.internal.protocol;
  */
 public final class RecordErrorCode {
 
+    public static final int ERR_NONE = 0;
+    public static final int ERR_BUSY = 11;
+    public static final int ERR_BAD_PARAM = 12;
+    public static final int ERR_NOT_READY = 16;
+    public static final int ERR_FAILED = 21;
+
     private RecordErrorCode() {
     }
 

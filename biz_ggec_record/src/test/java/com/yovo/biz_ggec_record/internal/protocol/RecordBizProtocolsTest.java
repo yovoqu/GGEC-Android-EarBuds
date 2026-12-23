@@ -61,6 +61,32 @@ public class RecordBizProtocolsTest {
 
     @Test
     public void aiCodecAndParserRoundTrip() {
+        BfDecoded openAck = BfCodec.decode(BfCodec.encode(AiCommandCodec.aiSessionOpenAck(0x07, 0x12, 0x12)));
+        assertEquals(7, openAck.biz());
+        assertEquals(0, openAck.cmd());
+        assertEquals(BfFlags.CMD_TYPE_ACK, openAck.cmdType);
+        assertEquals(0x07, openAck.sid);
+
+        BfDecoded openNck = BfCodec.decode(BfCodec.encode(
+                AiCommandCodec.aiSessionOpenNck(0x08, 0x12, 0x12, RecordErrorCode.ERR_BUSY)));
+        assertTrue(openNck.nck);
+        assertEquals(RecordErrorCode.ERR_BUSY, openNck.errorCode);
+        assertEquals(0x08, openNck.sid);
+
+        RecordAiModels.SessionOpenReq openReq = (RecordAiModels.SessionOpenReq) AiCommandParser.parse(
+                0, utf8("{\"session_id\":42,\"av_type\":1}"));
+        assertEquals(42, openReq.sessionId());
+        assertEquals(1, openReq.avType());
+
+        BfDecoded stopAck = BfCodec.decode(BfCodec.encode(AiCommandCodec.aiSessionStopAck(0x09, 0x12, 0x12)));
+        assertEquals(1, stopAck.cmd());
+        assertEquals(BfFlags.CMD_TYPE_ACK, stopAck.cmdType);
+
+        RecordAiModels.SessionStopReq stopReq = (RecordAiModels.SessionStopReq) AiCommandParser.parse(
+                1, utf8("{\"session_id\":42,\"reason\":2}"));
+        assertEquals(42, stopReq.sessionId());
+        assertEquals(2, stopReq.reason());
+
         BfDecoded net = BfCodec.decode(BfCodec.encode(AiCommandCodec.network(true)));
         assertEquals(7, net.biz());
         assertEquals(2, net.cmd());
@@ -70,13 +96,21 @@ public class RecordBizProtocolsTest {
         RecordAiModels.NetworkState netState = (RecordAiModels.NetworkState) AiCommandParser.parse(2, new byte[]{1});
         assertTrue(netState.online());
 
+        BfDecoded statusGet = BfCodec.decode(BfCodec.encode(AiCommandCodec.aiSessionStatusGet()));
+        assertEquals(3, statusGet.cmd());
+        assertEquals(BfFlags.CMD_TYPE_REQ, statusGet.cmdType);
+        RecordAiModels.SessionStatus sessionStatus =
+                (RecordAiModels.SessionStatus) AiCommandParser.parse(3, new byte[]{1});
+        assertEquals(1, sessionStatus.status());
+
         BfDecoded enableSet = BfCodec.decode(BfCodec.encode(AiCommandCodec.aiEnableSet(false)));
         assertEquals(BfFlags.REQ_TYPE_SETTER, enableSet.reqType);
         RecordAiModels.AiEnabled aiEnabled = (RecordAiModels.AiEnabled) AiCommandParser.parse(4, new byte[]{0});
         assertFalse(aiEnabled.enabled());
 
-        RecordAiModels.TextEvent reqText = (RecordAiModels.TextEvent) AiCommandParser.parse(0, utf8("hello"));
-        assertEquals("hello", reqText.text());
+        BfDecoded endReq = BfCodec.decode(BfCodec.encode(AiCommandCodec.aiSessionEnd()));
+        assertEquals(5, endReq.cmd());
+        assertEquals(BfFlags.CMD_TYPE_REQ, endReq.cmdType);
     }
 
     @Test

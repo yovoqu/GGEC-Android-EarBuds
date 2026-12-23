@@ -128,11 +128,11 @@ public final class RecordCommandTable {
         put(m, Biz.CAMERA, 11, "AVParams");
         put(m, Biz.CAMERA, 12, "AVStart");
         put(m, Biz.CAMERA, 13, "AVStatus");
-        // AI (7)
-        put(m, Biz.AI, 0, "CmdRequest");
-        put(m, Biz.AI, 1, "CmdResponse");
+        // AI (7) - CG01 AI Pendant Spec v1.04 §3.8
+        put(m, Biz.AI, 0, "CmdAiSessionOpen");
+        put(m, Biz.AI, 1, "CmdAiSessionStop");
         put(m, Biz.AI, 2, "CmdNetwork");
-        put(m, Biz.AI, 3, "CmdTimeoutSeconds");
+        put(m, Biz.AI, 3, "CmdAiSessionStatus");
         put(m, Biz.AI, 4, "CmdAiEnable");
         put(m, Biz.AI, 5, "CmdAiSessionEnd");
         return Collections.unmodifiableMap(m);

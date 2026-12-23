@@ -32,6 +32,9 @@ import com.yovo.biz_ggec_record.internal.protocol.BfFlags;
 import com.yovo.biz_ggec_record.internal.protocol.BfFrame;
 import com.yovo.biz_ggec_record.internal.protocol.BfMediaDemuxer;
 import com.yovo.biz_ggec_record.internal.protocol.RecordCommandTable.Biz;
+import com.yovo.biz_ggec_record.internal.protocol.RecordErrorCode;
+import com.yovo.biz_ggec_record.internal.protocol.aicmd.AiCommandCodec;
+import com.yovo.biz_ggec_record.internal.protocol.aicmd.AiCommandParser;
 import com.yovo.biz_ggec_record.internal.protocol.basecmd.BaseCommandCodec;
 import com.yovo.biz_ggec_record.internal.protocol.basecmd.BaseCommandParser;
 import com.yovo.biz_ggec_record.internal.protocol.cameracmd.CameraCommandCodec;
@@ -41,6 +44,7 @@ import com.yovo.biz_ggec_record.internal.protocol.customcmd.CustomCommandParser;
 import com.yovo.biz_ggec_record.internal.protocol.otacmd.OtaCommandCodec;
 import com.yovo.biz_ggec_record.internal.protocol.devcmd.DevCommandCodec;
 import com.yovo.biz_ggec_record.internal.protocol.devcmd.DevCommandParser;
+import com.yovo.biz_ggec_record.internal.protocol.model.RecordAiModels;
 import com.yovo.biz_ggec_record.internal.protocol.model.RecordCameraModels;
 import com.yovo.biz_ggec_record.internal.protocol.model.RecordCustomModels;
 import com.yovo.biz_ggec_record.internal.protocol.model.RecordDevModels;
@@ -50,6 +54,7 @@ import com.yovo.biz_ggec_record.internal.protocol.wificmd.WifiCommandParser;
 import com.yovo.biz_ggec_record.internal.rtsp.RtspControlParser;
 import com.yovo.biz_ggec_record.internal.rtsp.RtspPreview;
 import com.yovo.biz_ggec_record.internal.video.VideoStreamDecoder;
+import com.yovo.biz_ggec_record.model.RecordAiSessionState;
 import com.yovo.biz_ggec_record.model.RecordAudioCodec;
 import com.yovo.biz_ggec_record.model.RecordAvParams;
 import com.yovo.biz_ggec_record.model.RecordAvStatus;
@@ -144,6 +149,24 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private volatile RecordWifiStatus wifiStatus = RecordWifiStatus.empty();
     @NonNull
     private volatile RecordDeviceRecordStatus recordStatus = new RecordDeviceRecordStatus(0, 0L, "");
+    @NonNull
+    private volatile RecordAiSessionState aiSessionState = RecordAiSessionState.empty();
+    @Nullable
+    private volatile Boolean lastKnownPhoneOnline;
+    private volatile boolean manualAiSessionOpenReply;
+
+    private record PendingAiOpenReq(int sid, int ver, int bizVer, int sessionId, int avType) {
+    }
+
+    @Nullable
+    private volatile PendingAiOpenReq pendingAiOpenReq;
+    @Nullable
+    private volatile AiAudioStreamListener aiAudioStreamListener;
+    private final Object aiPhotoLock = new Object();
+    @Nullable
+    private AiPhotoCallback pendingAiPhotoCallback;
+    private static final long AI_PHOTO_WAIT_TIMEOUT_MS = 3_000L;
+    private final Runnable aiPhotoTimeoutTask = this::onAiPhotoWaitTimeout;
     private final java.util.concurrent.ConcurrentLinkedQueue<String> pendingDeleteNames =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
 
@@ -251,6 +274,30 @@ public final class YoRecordClientImpl implements YoRecordClient {
                         session.onPendantJpegSaved(absolutePath);
                     }
                 }));
+        this.pendantMedia.setPcmFrameListener((pcm16Mono, sampleRateHz) -> {
+            if (!aiSessionState.isInSession()) {
+                return;
+            }
+            AiAudioStreamListener listener = aiAudioStreamListener;
+            if (listener != null) {
+                listener.onPcm16(pcm16Mono, sampleRateHz);
+            }
+        });
+        this.pendantMedia.setJpegFrameListener((jpegBytes, timestampMs, crcOk) -> {
+            if (!crcOk || jpegBytes.length == 0) {
+                return;
+            }
+            AiPhotoCallback pending;
+            synchronized (aiPhotoLock) {
+                pending = pendingAiPhotoCallback;
+                pendingAiPhotoCallback = null;
+            }
+            if (pending != null) {
+                mainHandler.removeCallbacks(aiPhotoTimeoutTask);
+                byte[] copy = jpegBytes.clone();
+                mainHandler.post(() -> pending.onPhoto(copy));
+            }
+        });
         this.rtspPreview = new RtspPreview(this.appContext);
         rtspPreview.setListener(new RtspPreview.Listener() {
             @Override
@@ -875,6 +922,153 @@ public final class YoRecordClientImpl implements YoRecordClient {
         enqueueProtocol(CustomCommandCodec.audioFileDelete(filename));
     }
 
+    @NonNull
+    @Override
+    public RecordAiSessionState aiSessionState() {
+        return aiSessionState;
+    }
+
+    @Override
+    public void sendPhoneNetworkState(boolean online) {
+        lastKnownPhoneOnline = online;
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        RecordLog.i(TAG, "TX AI CmdNetwork IND online=" + online);
+        sendProtocolFrameImmediate(AiCommandCodec.network(online), true);
+    }
+
+    @Override
+    public void refreshAiSessionStatus() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        RecordLog.i(TAG, "refreshAiSessionStatus: 下发 CmdAiSessionStatus GET");
+        enqueueProtocol(AiCommandCodec.aiSessionStatusGet());
+    }
+
+    @Override
+    public void refreshAiEnable() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        RecordLog.i(TAG, "refreshAiEnable: 下发 CmdAiEnable GET");
+        enqueueProtocol(AiCommandCodec.aiEnableGet());
+    }
+
+    @Override
+    public void setAiEnable(boolean enabled) {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        RecordLog.i(TAG, "setAiEnable: 下发 CmdAiEnable SET enabled=" + enabled);
+        enqueueProtocol(AiCommandCodec.aiEnableSet(enabled));
+    }
+
+    @Override
+    public void endAiSession() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        RecordLog.i(TAG, "endAiSession: 下发 CmdAiSessionEnd");
+        enqueueProtocol(AiCommandCodec.aiSessionEnd());
+    }
+
+    @Override
+    public void acceptAiSessionOpen() {
+        PendingAiOpenReq req;
+        synchronized (protocolLock) {
+            req = pendingAiOpenReq;
+            pendingAiOpenReq = null;
+        }
+        if (req == null) {
+            return;
+        }
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        RecordLog.i(TAG, "TX AI CmdAiSessionOpen ACK sid=" + req.sid()
+                + " sessionId=" + req.sessionId() + " avType=" + req.avType());
+        sendProtocolFrameImmediate(
+                AiCommandCodec.aiSessionOpenAck(req.sid(), req.ver(), req.bizVer()), false);
+        aiSessionState = aiSessionState.withSessionOpened(req.sessionId(), req.avType());
+        startPendantStreamOnly();
+        notifyAiSessionStatus(RecordAiSessionState.STATUS_ACTIVE);
+    }
+
+    @Override
+    public void rejectAiSessionOpen(int errorCode) {
+        PendingAiOpenReq req;
+        synchronized (protocolLock) {
+            req = pendingAiOpenReq;
+            pendingAiOpenReq = null;
+        }
+        if (req == null) {
+            return;
+        }
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        RecordLog.i(TAG, "TX AI CmdAiSessionOpen NCK sid=" + req.sid()
+                + " sessionId=" + req.sessionId() + " err=" + errorCode);
+        sendProtocolFrameImmediate(
+                AiCommandCodec.aiSessionOpenNck(req.sid(), req.ver(), req.bizVer(), errorCode),
+                false);
+    }
+
+    @Override
+    public void setManualAiSessionOpenReply(boolean manual) {
+        this.manualAiSessionOpenReply = manual;
+    }
+
+    @Override
+    public void setAiAudioStreamListener(@Nullable AiAudioStreamListener listener) {
+        this.aiAudioStreamListener = listener;
+    }
+
+    @Nullable
+    @Override
+    public byte[] latestAiJpegBytes() {
+        PendantMediaRecorder.LatestJpegFrame frame = pendantMedia.latestJpegFrame();
+        return frame != null ? frame.jpegBytes().clone() : null;
+    }
+
+    @Override
+    public void captureLatestAiPhoto(@NonNull AiPhotoCallback callback) {
+        Objects.requireNonNull(callback, "callback");
+        PendantMediaRecorder.LatestJpegFrame cached = pendantMedia.latestJpegFrame();
+        if (cached != null && cached.jpegBytes().length > 0) {
+            byte[] copy = cached.jpegBytes().clone();
+            mainHandler.post(() -> callback.onPhoto(copy));
+            return;
+        }
+        if (!isReady() || !link.isProtocolLink()) {
+            mainHandler.post(() -> callback.onFailure("Device is not connected"));
+            return;
+        }
+        AiPhotoCallback previous;
+        synchronized (aiPhotoLock) {
+            previous = pendingAiPhotoCallback;
+            pendingAiPhotoCallback = callback;
+        }
+        if (previous != null) {
+            mainHandler.post(() -> previous.onFailure("Superseded by newer photo request"));
+        }
+        mainHandler.removeCallbacks(aiPhotoTimeoutTask);
+        mainHandler.postDelayed(aiPhotoTimeoutTask, AI_PHOTO_WAIT_TIMEOUT_MS);
+    }
+
+    private void onAiPhotoWaitTimeout() {
+        AiPhotoCallback pending;
+        synchronized (aiPhotoLock) {
+            pending = pendingAiPhotoCallback;
+            pendingAiPhotoCallback = null;
+        }
+        if (pending != null) {
+            pending.onFailure("No image frame received from pendant within timeout");
+        }
+    }
+
     @Override
     public void requestMtu(int mtu) {
         if (!isReady()) {
@@ -1275,7 +1469,11 @@ public final class YoRecordClientImpl implements YoRecordClient {
      */
     private void syncPendantCaptureWithAvStatus(int status) {
         if (status == 1 || status == 2) {
-            startPendantCapture();
+            if (aiSessionState.isInSession()) {
+                startPendantStreamOnly();
+            } else {
+                startPendantCapture();
+            }
         } else if (status == 0 || status == 3) {
             boolean armed;
             synchronized (protocolLock) {
@@ -1285,6 +1483,20 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 scheduleAvStopDrain("AVStatus");
             }
         }
+    }
+
+    private void startPendantStreamOnly() {
+        synchronized (protocolLock) {
+            if (pendantCaptureArmed && pendantMedia.isSessionActive() && pendantMedia.isStreamOnly()) {
+                RecordLog.i(TAG, "startPendantStreamOnly: already active, skip");
+                return;
+            }
+            pendantCaptureArmed = true;
+            sharedNotifyDemuxer.reset();
+            protocolMediaDemuxer.reset();
+            mediaFrameLogCount = 0;
+        }
+        pendantMedia.startStreamOnly();
     }
 
     private void startPendantCapture() {
@@ -1493,9 +1705,10 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 ? androidId
                 : UUID.randomUUID().toString();
         String phoneModel = Build.MODEL != null ? Build.MODEL : "Android";
-        RecordLog.i(TAG, "Starting CG01 transport handshake (version + bond)");
+        RecordLog.i(TAG, "Starting CG01 transport handshake (version + bond + aiSessionStatus)");
         enqueueProtocolInternal(BaseCommandCodec.version(), null, true);
         enqueueProtocolInternal(BaseCommandCodec.bond(bondUuid, phoneModel, System.currentTimeMillis()), null, true);
+        enqueueProtocolInternal(AiCommandCodec.aiSessionStatusGet(), null, true);
     }
 
     private void resetProtocolSession() {
@@ -1518,6 +1731,19 @@ public final class YoRecordClientImpl implements YoRecordClient {
         avStatus = RecordAvStatus.empty();
         wifiStatus = RecordWifiStatus.empty();
         recordStatus = new RecordDeviceRecordStatus(0, 0L, "");
+        aiSessionState = RecordAiSessionState.empty();
+        synchronized (protocolLock) {
+            pendingAiOpenReq = null;
+        }
+        AiPhotoCallback pendingPhoto;
+        synchronized (aiPhotoLock) {
+            pendingPhoto = pendingAiPhotoCallback;
+            pendingAiPhotoCallback = null;
+        }
+        mainHandler.removeCallbacks(aiPhotoTimeoutTask);
+        if (pendingPhoto != null) {
+            mainHandler.post(() -> pendingPhoto.onFailure("Device disconnected"));
+        }
         pendingDeleteNames.clear();
         synchronized (downloadLock) {
             mediaDownloadArmed = false;
@@ -1634,6 +1860,11 @@ public final class YoRecordClientImpl implements YoRecordClient {
             RecordLog.i(TAG, "RX BF biz=" + decoded.biz() + " cmd=" + decoded.cmd()
                     + " cmdType=" + decoded.cmdType + " sid=" + decoded.sid
                     + " nck=" + decoded.nck + " err=" + decoded.errorCode);
+            if (!decoded.nck && decoded.cmdType == BfFlags.CMD_TYPE_REQ
+                    && decoded.biz() == Biz.AI.index) {
+                handleIncomingAiRequest(decoded);
+                continue;
+            }
             if (!decoded.nck && (decoded.cmdType == BfFlags.CMD_TYPE_ACK
                     || decoded.cmdType == BfFlags.CMD_TYPE_IND)) {
                 applyParsedProtocol(decoded);
@@ -1729,6 +1960,18 @@ public final class YoRecordClientImpl implements YoRecordClient {
         int cmd = decoded.cmd();
         if (biz == Biz.BASE.index) {
             BaseCommandParser.parse(cmd, decoded.data);
+            if (cmd == 1) {
+                // CmdBond ACK 完成后第一时间上报手机网络状态（§3.8.4）。
+                Boolean online = lastKnownPhoneOnline;
+                if (online != null) {
+                    RecordLog.i(TAG, "TX AI CmdNetwork IND after bond online=" + online);
+                    sendProtocolFrameImmediate(AiCommandCodec.network(online), true);
+                }
+            }
+            return;
+        }
+        if (biz == Biz.AI.index) {
+            applyParsedAi(cmd, decoded.data);
             return;
         }
         if (biz == Biz.CAMERA.index) {
@@ -1803,6 +2046,145 @@ public final class YoRecordClientImpl implements YoRecordClient {
             mainHandler.post(() -> session.onDeviceInfoUpdated(snapshot));
         }
         notifyControlEvent(new RecordControl.Event.DeviceInfoChanged(snapshot));
+    }
+
+    /** 直接发送无需设备应答的 BF 帧（IND 或回复设备 REQ 的 ACK/NCK），不阻塞请求队列。 */
+    private void sendProtocolFrameImmediate(@NonNull BfFrame frame, boolean stampSid) {
+        BfFrame toSend = frame;
+        if (stampSid) {
+            int nextSid;
+            synchronized (protocolLock) {
+                nextSid = protocolSid;
+                protocolSid = (protocolSid % 255) + 1;
+            }
+            toSend = BfFrame.build(frame.biz(), frame.cmd())
+                    .ver(frame.ver())
+                    .bizVer(frame.bizVer())
+                    .sid(nextSid)
+                    .dataType(frame.dataType())
+                    .cmdType(frame.cmdType())
+                    .reqType(frame.reqType())
+                    .bigData(frame.bigData())
+                    .data(frame.data())
+                    .build();
+        }
+        byte[] encoded = BfCodec.encode(toSend);
+        RecordLog.i(TAG, "TX BF immediate biz=" + toSend.biz() + " cmd=" + toSend.cmd()
+                + " cmdType=" + toSend.cmdType() + " sid=" + toSend.sid()
+                + " len=" + encoded.length);
+        link.writeBytes(encoded);
+    }
+
+    /** 处理设备端主动发起的 AI (biz 7) REQ（§3.8.2 CmdAiSessionOpen / §3.8.3 CmdAiSessionStop）。 */
+    private void handleIncomingAiRequest(@NonNull BfDecoded decoded) {
+        int cmd = decoded.cmd();
+        Object parsed = AiCommandParser.parse(cmd, decoded.data);
+        if (cmd == 0 && parsed instanceof RecordAiModels.SessionOpenReq req) {
+            RecordLog.i(TAG, "RX AI CmdAiSessionOpen REQ sid=" + decoded.sid
+                    + " sessionId=" + req.sessionId() + " avType=" + req.avType());
+            if (aiSessionState.isInSession()) {
+                RecordLog.w(TAG, "AI session already active, replying NCK(ERR_BUSY)");
+                sendProtocolFrameImmediate(
+                        AiCommandCodec.aiSessionOpenNck(
+                                decoded.sid, decoded.ver, decoded.bizVer, RecordErrorCode.ERR_BUSY),
+                        false);
+                return;
+            }
+            if (manualAiSessionOpenReply) {
+                synchronized (protocolLock) {
+                    pendingAiOpenReq = new PendingAiOpenReq(
+                            decoded.sid, decoded.ver, decoded.bizVer,
+                            req.sessionId(), req.avType());
+                }
+                for (RecordSessionObserver session : sessionObservers) {
+                    mainHandler.post(() -> session.onAiSessionOpenRequested(req.sessionId(), req.avType()));
+                }
+                notifyControlEvent(new RecordControl.Event.AiSessionOpenRequested(
+                        req.sessionId(), req.avType()));
+                return;
+            }
+            if (Boolean.FALSE.equals(lastKnownPhoneOnline)) {
+                RecordLog.w(TAG, "Phone offline, replying NCK(ERR_NOT_READY)");
+                sendProtocolFrameImmediate(
+                        AiCommandCodec.aiSessionOpenNck(
+                                decoded.sid, decoded.ver, decoded.bizVer, RecordErrorCode.ERR_NOT_READY),
+                        false);
+                return;
+            }
+            sendProtocolFrameImmediate(
+                    AiCommandCodec.aiSessionOpenAck(decoded.sid, decoded.ver, decoded.bizVer),
+                    false);
+            aiSessionState = aiSessionState.withSessionOpened(req.sessionId(), req.avType());
+            startPendantStreamOnly();
+            for (RecordSessionObserver session : sessionObservers) {
+                mainHandler.post(() -> session.onAiSessionOpenRequested(req.sessionId(), req.avType()));
+            }
+            notifyControlEvent(new RecordControl.Event.AiSessionOpenRequested(
+                    req.sessionId(), req.avType()));
+            notifyAiSessionStatus(RecordAiSessionState.STATUS_ACTIVE);
+            return;
+        }
+        if (cmd == 1 && parsed instanceof RecordAiModels.SessionStopReq req) {
+            RecordLog.i(TAG, "RX AI CmdAiSessionStop REQ sid=" + decoded.sid
+                    + " sessionId=" + req.sessionId() + " reason=" + req.reason());
+            sendProtocolFrameImmediate(
+                    AiCommandCodec.aiSessionStopAck(decoded.sid, decoded.ver, decoded.bizVer),
+                    false);
+            synchronized (protocolLock) {
+                pendingAiOpenReq = null;
+            }
+            aiSessionState = aiSessionState.withSessionStopped(req.reason());
+            stopPendantCaptureNow();
+            for (RecordSessionObserver session : sessionObservers) {
+                mainHandler.post(() -> session.onAiSessionStopRequested(req.sessionId(), req.reason()));
+            }
+            notifyControlEvent(new RecordControl.Event.AiSessionStopRequested(
+                    req.sessionId(), req.reason()));
+            notifyAiSessionStatus(RecordAiSessionState.STATUS_IDLE);
+        }
+    }
+
+    /** AI (biz 7) ACK/IND 解析：CmdAiSessionStatus(3)、CmdAiEnable(4)、CmdAiSessionEnd(5)。 */
+    private void applyParsedAi(int cmd, @Nullable byte[] data) {
+        if (cmd == 5) {
+            RecordLog.i(TAG, "Parsed CmdAiSessionEnd ACK");
+            aiSessionState = aiSessionState.withStatus(RecordAiSessionState.STATUS_IDLE);
+            stopPendantCaptureNow();
+            notifyAiSessionStatus(RecordAiSessionState.STATUS_IDLE);
+            return;
+        }
+        Object parsed = AiCommandParser.parse(cmd, data);
+        if (parsed instanceof RecordAiModels.SessionStatus ss) {
+            RecordLog.i(TAG, "Parsed CmdAiSessionStatus: status=" + ss.status());
+            aiSessionState = aiSessionState.withStatus(ss.status());
+            if (ss.status() == RecordAiSessionState.STATUS_ACTIVE) {
+                startPendantStreamOnly();
+            } else {
+                synchronized (protocolLock) {
+                    pendingAiOpenReq = null;
+                }
+                if (pendantMedia.isStreamOnly()) {
+                    stopPendantCaptureNow();
+                }
+            }
+            notifyAiSessionStatus(ss.status());
+            return;
+        }
+        if (parsed instanceof RecordAiModels.AiEnabled ae) {
+            RecordLog.i(TAG, "Parsed CmdAiEnable: enabled=" + ae.enabled());
+            aiSessionState = aiSessionState.withAiEnabled(ae.enabled());
+            for (RecordSessionObserver session : sessionObservers) {
+                mainHandler.post(() -> session.onAiEnableUpdated(ae.enabled()));
+            }
+            notifyControlEvent(new RecordControl.Event.AiEnableChanged(ae.enabled()));
+        }
+    }
+
+    private void notifyAiSessionStatus(int status) {
+        for (RecordSessionObserver session : sessionObservers) {
+            mainHandler.post(() -> session.onAiSessionStatusUpdated(status));
+        }
+        notifyControlEvent(new RecordControl.Event.AiSessionStatusChanged(status));
     }
 
     private void applyParsedCamera(int cmd, @Nullable byte[] data) {

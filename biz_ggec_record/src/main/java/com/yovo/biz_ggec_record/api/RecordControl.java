@@ -114,5 +114,17 @@ public final class RecordControl {
 
         record RecordStatusChanged(@NonNull RecordDeviceRecordStatus status) implements Event {
         }
+
+        record AiSessionOpenRequested(int sessionId, int avType) implements Event {
+        }
+
+        record AiSessionStopRequested(int sessionId, int reason) implements Event {
+        }
+
+        record AiSessionStatusChanged(int status) implements Event {
+        }
+
+        record AiEnableChanged(boolean enabled) implements Event {
+        }
     }
 }

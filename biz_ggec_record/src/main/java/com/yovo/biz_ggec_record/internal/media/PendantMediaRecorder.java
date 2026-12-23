@@ -54,6 +54,20 @@ public final class PendantMediaRecorder {
         void onJpegSaved(@NonNull String absolutePath, long timestampMs, int bytes, boolean crcOk);
     }
 
+    /** 实时流式 PCM16 单声道回调（AI 对话模式直接流式消费，无需落盘）。 */
+    public interface PcmFrameListener {
+        void onPcmFrame(@NonNull byte[] pcm16Mono, int sampleRateHz);
+    }
+
+    /** 实时流式 JPEG 帧回调（AI 对话模式更新内存最新图片缓存，无需落盘）。 */
+    public interface JpegFrameListener {
+        void onJpegFrame(@NonNull byte[] jpegBytes, long timestampMs, boolean crcOk);
+    }
+
+    /** 内存缓存的最近一张完整 JPEG 帧。 */
+    public record LatestJpegFrame(@NonNull byte[] jpegBytes, long timestampMs, boolean crcOk) {
+    }
+
     private final AudioCodecProviderPort codecs;
     private final MediaFrameReassembler frames = new MediaFrameReassembler();
     private final JpegAssembler jpeg = new JpegAssembler();
@@ -125,6 +139,13 @@ public final class PendantMediaRecorder {
     private OpusStatsListener statsListener;
     @Nullable
     private MediaSavedListener mediaSavedListener;
+    @Nullable
+    private volatile PcmFrameListener pcmFrameListener;
+    @Nullable
+    private volatile JpegFrameListener jpegFrameListener;
+    @Nullable
+    private volatile LatestJpegFrame latestJpegFrame;
+    private volatile boolean streamOnly;
 
     public PendantMediaRecorder(@NonNull AudioCodecProviderPort codecs) {
         this.codecs = codecs;
@@ -136,6 +157,24 @@ public final class PendantMediaRecorder {
 
     public void setMediaSavedListener(@Nullable MediaSavedListener listener) {
         this.mediaSavedListener = listener;
+    }
+
+    public void setPcmFrameListener(@Nullable PcmFrameListener listener) {
+        this.pcmFrameListener = listener;
+    }
+
+    public void setJpegFrameListener(@Nullable JpegFrameListener listener) {
+        this.jpegFrameListener = listener;
+    }
+
+    /** 最近一张拼装完成的 JPEG 帧（内存缓存，不依赖落盘）；无缓存返回 null。 */
+    @Nullable
+    public LatestJpegFrame latestJpegFrame() {
+        return latestJpegFrame;
+    }
+
+    public boolean isStreamOnly() {
+        return streamOnly;
     }
 
     public boolean isSessionActive() {
@@ -153,6 +192,13 @@ public final class PendantMediaRecorder {
 
     public void start(@NonNull File pcmFile) {
         worker.execute(() -> openLocked(pcmFile));
+    }
+
+    /**
+     * 纯流式模式（AI 对话期间使用）：只做 Opus 解码与 JPEG 内存最新帧缓存，不写任何本地文件。
+     */
+    public void startStreamOnly() {
+        worker.execute(this::openStreamOnlyLocked);
     }
 
     public void feed(@NonNull byte[] chunk) {
@@ -261,6 +307,7 @@ public final class PendantMediaRecorder {
         }
         // 先标记会话开始并清零，再开解码器，保证开盘前后的收包都计入 rxPackets。
         resetSessionCounters();
+        streamOnly = false;
         sessionActive = true;
         try {
             decoder = codecs.createDecoder();
@@ -282,8 +329,29 @@ public final class PendantMediaRecorder {
         RecordLog.i(TAG, "Opus 统计开始 packetBytes=由帧头len决定");
     }
 
+    private void openStreamOnlyLocked() {
+        closeLocked();
+        resetSessionCounters();
+        streamOnly = true;
+        sessionActive = true;
+        pcmFile = null;
+        writer = null;
+        opusOut = null;
+        try {
+            decoder = codecs.createDecoder();
+        } catch (RuntimeException e) {
+            RecordLog.w(TAG, "打开流式 Opus 解码失败: " + e.getMessage());
+            decoder = null;
+            return;
+        }
+        frames.reset();
+        jpeg.reset();
+        imageIndex = 0;
+        RecordLog.i(TAG, "Opus 流式模式开始（不落盘）");
+    }
+
     private void ingest(@NonNull byte[] chunk) {
-        if (decoder == null || writer == null) {
+        if (decoder == null || (!streamOnly && writer == null)) {
             return;
         }
         ingestFrames(frames.feed(chunk));
@@ -293,7 +361,7 @@ public final class PendantMediaRecorder {
         if (parsed.isEmpty()) {
             return;
         }
-        if (decoder == null || writer == null) {
+        if (decoder == null || (!streamOnly && writer == null)) {
             int audio = 0;
             int jpeg = 0;
             for (MediaFrame frame : parsed) {
@@ -440,7 +508,7 @@ public final class PendantMediaRecorder {
         }
         AudioDecoder current = decoder;
         AudioFileWriter sink = writer;
-        if (current == null || sink == null) {
+        if (current == null || (!streamOnly && sink == null)) {
             return;
         }
         byte[] pcm = decodeOpus(current, opus);
@@ -455,14 +523,44 @@ public final class PendantMediaRecorder {
             return;
         }
         decodeOk++;
-        sink.writePcm(pcm);
+        if (sink != null) {
+            sink.writePcm(pcm);
+        }
         pcmBytes += pcm.length;
+        PcmFrameListener pcmListener = pcmFrameListener;
+        if (pcmListener != null) {
+            byte[] mono = stereoToMonoPcm16(pcm);
+            if (mono.length > 0) {
+                pcmListener.onPcmFrame(mono, 16_000);
+            }
+        }
         if (decodeOk == 1 || (decodeOk % 50) == 0) {
-            RecordLog.i(TAG, "PCM 写入 ok=" + decodeOk
+            RecordLog.i(TAG, (streamOnly ? "PCM 流式解码" : "PCM 写入")
+                    + " ok=" + decodeOk
                     + " fail=" + decodeFail
                     + " pcmBytes=" + pcmBytes
                     + " lastPcm=" + pcm.length);
         }
+    }
+
+    /** 16-bit 小端立体声 PCM 下混为单声道（供 AI 语音上行管线消费）。 */
+    @NonNull
+    static byte[] stereoToMonoPcm16(@NonNull byte[] stereo) {
+        int frames = stereo.length / 4;
+        if (frames <= 0) {
+            return new byte[0];
+        }
+        byte[] mono = new byte[frames * 2];
+        for (int i = 0; i < frames; i++) {
+            int o = i * 4;
+            int left = (short) ((stereo[o] & 0xFF) | (stereo[o + 1] << 8));
+            int right = (short) ((stereo[o + 2] & 0xFF) | (stereo[o + 3] << 8));
+            int avg = (left + right) >> 1;
+            int mo = i * 2;
+            mono[mo] = (byte) (avg & 0xFF);
+            mono[mo + 1] = (byte) ((avg >> 8) & 0xFF);
+        }
+        return mono;
     }
 
     /**
@@ -638,8 +736,21 @@ public final class PendantMediaRecorder {
     }
 
     private void saveJpeg(@NonNull JpegAssembler.JpegImage image) {
+        byte[] bytes = image.jpeg();
+        if (bytes.length > 0 && image.crcOk()) {
+            latestJpegFrame = new LatestJpegFrame(bytes.clone(), image.timestampMs(), true);
+        }
+        JpegFrameListener frameListener = jpegFrameListener;
+        if (frameListener != null && bytes.length > 0) {
+            frameListener.onJpegFrame(bytes, image.timestampMs(), image.crcOk());
+        }
         File audio = pcmFile;
-        if (audio == null) {
+        if (streamOnly || audio == null) {
+            jpegSavedImages++;
+            RecordLog.i(TAG, "JPEG 流式帧已缓存 ts=" + image.timestampMs()
+                    + " bytes=" + bytes.length
+                    + " crcOk=" + image.crcOk()
+                    + " count=" + jpegSavedImages);
             return;
         }
         String suffix = image.crcOk()
@@ -675,6 +786,8 @@ public final class PendantMediaRecorder {
         boolean hadSession = sessionActive;
         writer = null;
         decoder = null;
+        streamOnly = false;
+        latestJpegFrame = null;
         closeOpusFile();
         if (sink != null) {
             sink.close();

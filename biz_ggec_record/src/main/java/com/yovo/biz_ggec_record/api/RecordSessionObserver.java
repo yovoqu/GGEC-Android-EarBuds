@@ -91,4 +91,20 @@ public interface RecordSessionObserver {
     /** 挂件 JPEG 图片已落盘（AV 调试媒体网格实时刷新）。 */
     default void onPendantJpegSaved(@NonNull String absolutePath) {
     }
+
+    /** AI CmdAiSessionOpen（0）：设备端请求打开 AI 会话。 */
+    default void onAiSessionOpenRequested(int sessionId, int avType) {
+    }
+
+    /** AI CmdAiSessionStop（1）：设备端请求结束 AI 会话。 */
+    default void onAiSessionStopRequested(int sessionId, int reason) {
+    }
+
+    /** AI CmdAiSessionStatus（3）：会话状态（0=无会话，1=会话中）。 */
+    default void onAiSessionStatusUpdated(int status) {
+    }
+
+    /** AI CmdAiEnable（4）：AI 开关状态。 */
+    default void onAiEnableUpdated(boolean enabled) {
+    }
 }
