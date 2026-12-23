@@ -499,10 +499,17 @@ public final class RtspPreviewActivity extends AppCompatActivity {
         String deviceSsid = status.ssid() == null ? "" : status.ssid().trim();
         String phoneSsid = ssidScanner == null ? null : ssidScanner.connectedSsid();
         if (phoneSsid == null || phoneSsid.isEmpty()) {
-            // 拿不到手机当前 WiFi：提示 + 按原逻辑起播。
+            // 手机开热点（设备连手机热点）或读不到手机 WiFi：都无法比对 ssid，
+            // 不拦截预览，仅提示后继续按设备 ip 起播。
             hideSwitchWifiHint();
-            YoToast.show(this, getString(R.string.record_rtsp_phone_wifi_unknown));
-            startPreviewFromIp(ip);
+            if (ssidScanner == null || !ssidScanner.isHotspotEnabled()) {
+                YoToast.show(this, getString(R.string.record_rtsp_phone_wifi_unknown));
+            }
+            liveCheckIp = ip;
+            liveStatusHandler.removeCallbacks(autoLiveTimeout);
+            liveStatusHandler.postDelayed(autoLiveTimeout, AUTO_LIVE_STATUS_TIMEOUT_MS);
+            updateActionButton();
+            control.refreshLiveStatus();
             return;
         }
         if (!deviceSsid.isEmpty() && !deviceSsid.equals(phoneSsid)) {
@@ -666,8 +673,12 @@ public final class RtspPreviewActivity extends AppCompatActivity {
         String deviceSsid = status.ssid() == null ? "" : status.ssid().trim();
         String phoneSsid = ssidScanner == null ? null : ssidScanner.connectedSsid();
         if (phoneSsid == null || phoneSsid.isEmpty()) {
-            YoToast.show(this, getString(R.string.record_rtsp_phone_wifi_unknown));
-            return false;
+            // 手机开热点 / 读不到手机 WiFi：无法比对，放行（设备 ip 已拿到）。
+            hideSwitchWifiHint();
+            if (ssidScanner == null || !ssidScanner.isHotspotEnabled()) {
+                YoToast.show(this, getString(R.string.record_rtsp_phone_wifi_unknown));
+            }
+            return true;
         }
         if (!deviceSsid.isEmpty() && !deviceSsid.equals(phoneSsid)) {
             showSwitchWifiHint(deviceSsid);

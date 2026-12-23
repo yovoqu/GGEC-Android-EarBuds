@@ -1465,7 +1465,10 @@ public final class YoRecordClientImpl implements YoRecordClient {
 
     /**
      * 设备端主动按键触发 AV 流（主动上报 CmdAVStatus）时也要驱动本地落盘：
-     * 1=启动中 / 2=录制中 → 开落盘（幂等）；0=未录制 / 3=停止中 → 静默收尾关闭文件。
+     * 1=启动中 / 2=录制中 → 开落盘（幂等）。
+     *
+     * <p>0/3 不做收尾：设备在 AV 流进行中（如刚传完一张图）也会上报 0/3，按“结束”处理会把
+     * 正在录的会话关掉，后续帧全被丢弃。真正结束以 CmdStop ACK / 媒体静默 / 断开为准。</p>
      */
     private void syncPendantCaptureWithAvStatus(int status) {
         if (status == 1 || status == 2) {
@@ -1473,14 +1476,6 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 startPendantStreamOnly();
             } else {
                 startPendantCapture();
-            }
-        } else if (status == 0 || status == 3) {
-            boolean armed;
-            synchronized (protocolLock) {
-                armed = pendantCaptureArmed;
-            }
-            if (armed) {
-                scheduleAvStopDrain("AVStatus");
             }
         }
     }
