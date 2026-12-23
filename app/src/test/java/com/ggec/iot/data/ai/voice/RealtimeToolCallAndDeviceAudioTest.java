@@ -96,14 +96,16 @@ public final class RealtimeToolCallAndDeviceAudioTest {
 
         MemorySettingsRepository settings = new MemorySettingsRepository(
                 AiFixtures.settings(null, AiFixtures.voice(AiVoiceModel.QWEN, "sk-test")));
+        FakeAudioRoutePort routePort = new FakeAudioRoutePort();
         RealtimeVoiceSession session = new RealtimeVoiceSession(
                 settings,
                 new FakeCredentialStore().withVoiceKey(AiVoiceModel.QWEN, "sk-test"),
                 new FakeAudioCapture(16_000),
-                new FakeAudioRoutePort(),
+                routePort,
                 new FakeAudioPlayback(),
                 recordingLink,
                 runtime,
+                false,
                 new ManualClock(),
                 Runnable::run,
                 timer,
@@ -112,21 +114,27 @@ public final class RealtimeToolCallAndDeviceAudioTest {
         session.start(snapshot -> {});
         assertEquals(1, openedConfig[0].tools().size());
         assertEquals("take_photo", openedConfig[0].tools().get(0).name());
+        assertEquals(0, routePort.activates);
 
         listenerRef[0].onOutput(new AiRealtimeOutput.ToolCall("call_1", "take_photo", "{}"));
 
         assertEquals(3, sent.size());
-        assertTrue(sent.get(0) instanceof AiRealtimeInput.Image);
-        assertArrayEquals(jpeg, ((AiRealtimeInput.Image) sent.get(0)).data());
-        assertTrue(sent.get(1) instanceof AiRealtimeInput.ToolOutput);
-        assertEquals("call_1", ((AiRealtimeInput.ToolOutput) sent.get(1)).callId());
+        assertTrue(sent.get(0) instanceof AiRealtimeInput.ToolOutput);
+        assertEquals("call_1", ((AiRealtimeInput.ToolOutput) sent.get(0)).callId());
+        assertTrue(sent.get(1) instanceof AiRealtimeInput.Image);
+        assertArrayEquals(jpeg, ((AiRealtimeInput.Image) sent.get(1)).data());
         assertTrue(sent.get(2) instanceof AiRealtimeInput.CreateResponse);
+
+        session.stop();
+        assertEquals(0, routePort.releases);
     }
 
     @Test
-    public void deviceStreamAudioCaptureForwardsPcmAndUnsubscribesOnStop() {
+    public void deviceStreamAudioCaptureForwardsPcmDisconnectAndUnsubscribesOnStop() {
         DeviceAiPort.PcmConsumer[] activeConsumer = new DeviceAiPort.PcmConsumer[1];
+        Consumer<DeviceAiPort.SessionEvent>[] sessionConsumer = new Consumer[1];
         boolean[] unsubscribed = {false};
+        boolean[] sessionUnsubscribed = {false};
         DeviceAiPort fakePort = new DeviceAiPort() {
             @NonNull @Override public AiAudioTransportMode audioTransportMode() {
                 return AiAudioTransportMode.DEVICE_PRIVATE_STREAM;
@@ -143,7 +151,11 @@ public final class RealtimeToolCallAndDeviceAudioTest {
                 };
             }
             @NonNull @Override public Subscription observeSessionEvents(@NonNull Consumer<SessionEvent> listener) {
-                return () -> {};
+                sessionConsumer[0] = listener;
+                return () -> {
+                    sessionConsumer[0] = null;
+                    sessionUnsubscribed[0] = true;
+                };
             }
             @Override public void setManualOpenReply(boolean manual) {}
             @Override public void acceptSessionOpen() {}
@@ -154,12 +166,15 @@ public final class RealtimeToolCallAndDeviceAudioTest {
 
         DeviceStreamAudioCapture capture = new DeviceStreamAudioCapture(fakePort);
         List<byte[]> received = new ArrayList<>();
+        List<AiFailureKind> failures = new ArrayList<>();
         capture.start(new AiAudioCapture.Listener() {
             @Override public void onPcm(@NonNull byte[] pcm16, int sampleRateHz) {
                 assertEquals(16_000, sampleRateHz);
                 received.add(pcm16);
             }
-            @Override public void onFailure(@NonNull AiFailureKind kind, @NonNull String detail) {}
+            @Override public void onFailure(@NonNull AiFailureKind kind, @NonNull String detail) {
+                failures.add(kind);
+            }
         });
 
         byte[] frame = {1, 2, 3, 4};
@@ -167,7 +182,11 @@ public final class RealtimeToolCallAndDeviceAudioTest {
         assertEquals(1, received.size());
         assertArrayEquals(frame, received.get(0));
 
+        sessionConsumer[0].accept(new DeviceAiPort.SessionEvent.Disconnected());
+        assertEquals(List.of(AiFailureKind.NETWORK), failures);
+
         capture.stop();
         assertTrue(unsubscribed[0]);
+        assertTrue(sessionUnsubscribed[0]);
     }
 }

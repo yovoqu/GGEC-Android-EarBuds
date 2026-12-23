@@ -40,6 +40,7 @@ public final class AiCallActivity extends AppCompatActivity {
     private AiCallScreen screen;
     private boolean finishing;
     private boolean deviceEndedSession;
+    private boolean boundToDeviceSession;
     private final DeviceAiSessionCoordinator.CallTerminationListener terminationListener = () -> {
         deviceEndedSession = true;
         exitPage();
@@ -113,11 +114,24 @@ public final class AiCallActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onNewIntent(@NonNull Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent.getBooleanExtra(EXTRA_AUTO_START_FROM_DEVICE, false)) {
+            deviceEndedSession = false;
+            finishing = false;
+            handleStartCall();
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         DeviceAiSessionCoordinator coordinator = container().ai().deviceAiCoordinator();
         if (coordinator != null) {
             coordinator.unregisterTerminationListener(terminationListener);
-            coordinator.onCallEnded(!deviceEndedSession);
+            if (!isChangingConfigurations() && boundToDeviceSession) {
+                coordinator.onCallEnded(!deviceEndedSession);
+            }
         }
         if (screen != null) {
             screen.destroy();
@@ -149,7 +163,7 @@ public final class AiCallActivity extends AppCompatActivity {
         if (!viewModel.isStarted()) {
             DeviceAiSessionCoordinator coordinator = container().ai().deviceAiCoordinator();
             if (coordinator != null) {
-                coordinator.onCallStarted();
+                boundToDeviceSession = coordinator.onCallStarted();
             }
             viewModel.start();
         }
@@ -162,8 +176,9 @@ public final class AiCallActivity extends AppCompatActivity {
         finishing = true;
         viewModel.hangUp();
         DeviceAiSessionCoordinator coordinator = container().ai().deviceAiCoordinator();
-        if (coordinator != null) {
+        if (coordinator != null && boundToDeviceSession) {
             coordinator.onCallEnded(!deviceEndedSession);
+            boundToDeviceSession = false;
         }
         finish();
     }
@@ -229,8 +244,9 @@ public final class AiCallActivity extends AppCompatActivity {
         public void onHangUp() {
             viewModel.hangUp();
             DeviceAiSessionCoordinator coordinator = container().ai().deviceAiCoordinator();
-            if (coordinator != null) {
+            if (coordinator != null && boundToDeviceSession) {
                 coordinator.onCallEnded(!deviceEndedSession);
+                boundToDeviceSession = false;
             }
         }
     }

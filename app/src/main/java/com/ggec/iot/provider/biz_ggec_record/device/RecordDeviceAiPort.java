@@ -160,6 +160,8 @@ public final class RecordDeviceAiPort implements DeviceAiPort {
             mapped = new SessionEvent.StopRequested(stop.sessionId(), stop.reason());
         } else if (event instanceof RecordControl.Event.AiSessionStatusChanged status) {
             mapped = new SessionEvent.StatusChanged(status.status());
+        } else if (event instanceof RecordControl.Event.AiSessionDisconnected) {
+            mapped = new SessionEvent.Disconnected();
         }
         if (mapped == null) {
             return;

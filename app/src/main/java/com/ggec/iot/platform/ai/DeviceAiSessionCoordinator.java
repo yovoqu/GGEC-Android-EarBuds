@@ -30,12 +30,18 @@ import java.util.function.Consumer;
 /**
  * 全局设备 AI 会话协调器：
  * <ul>
- *   <li>监听系统网络变化并向所有支持 AI 会话的设备同步联网状态（CmdNetwork）；</li>
- *   <li>响应设备主动发起的 AI 会话请求（CmdAiSessionOpen/Stop/Status），前台自动拉起 {@link AiCallActivity}；</li>
- *   <li>对外统一提供当前生效的 {@link AiAudioTransportMode} 与 {@link AiToolRuntime}，隔离具体设备实现。</li>
+ *   <li>显式会话状态机（{@code IDLE -> OPENING -> ACTIVE -> IDLE}）与触发设备绑定，
+ *       杜绝重复 OpenRequested 竞态与多设备串扰；</li>
+ *   <li>在回复设备 ACK 之前校验网络与前台状态：不可拉起时直接 NCK（ERR_NOT_READY），
+ *       绝不让设备在后台空推音频流；</li>
+ *   <li>监听系统网络变化并向所有支持 AI 会话的设备同步联网状态（CmdNetwork）。</li>
  * </ul>
  */
 public final class DeviceAiSessionCoordinator {
+
+    public enum SessionPhase {
+        IDLE, OPENING, ACTIVE
+    }
 
     public interface CallTerminationListener {
         void onDeviceEndedSession();
@@ -48,15 +54,19 @@ public final class DeviceAiSessionCoordinator {
     private final CopyOnWriteArrayList<CallTerminationListener> terminationListeners =
             new CopyOnWriteArrayList<>();
 
+    private final Object stateLock = new Object();
+    private SessionPhase phase = SessionPhase.IDLE;
+    @Nullable
+    private DeviceAiPort sessionBoundPort;
+
     @Nullable
     private ConnectivityManager connectivityManager;
     @Nullable
     private ConnectivityManager.NetworkCallback networkCallback;
     private volatile boolean phoneOnline = true;
-    private volatile boolean callActive;
-    private int startedActivityCount;
+    private volatile int startedActivityCount;
     @Nullable
-    private Activity topActivity;
+    private volatile Activity topActivity;
     private boolean started;
 
     private final Application.ActivityLifecycleCallbacks lifecycleCallbacks =
@@ -104,7 +114,7 @@ public final class DeviceAiSessionCoordinator {
         @NonNull
         @Override
         public List<AiToolSpec> tools() {
-            DeviceAiPort active = activeConnectedPort();
+            DeviceAiPort active = activeSessionPort();
             return active != null ? active.tools() : List.of();
         }
 
@@ -112,7 +122,7 @@ public final class DeviceAiSessionCoordinator {
         public void execute(@NonNull String name,
                             @NonNull String argumentsJson,
                             @NonNull Consumer<AiToolResult> callback) {
-            DeviceAiPort active = activeConnectedPort();
+            DeviceAiPort active = activeSessionPort();
             if (active == null) {
                 callback.accept(AiToolResult.error("No AI-capable device connected"));
                 return;
@@ -155,7 +165,28 @@ public final class DeviceAiSessionCoordinator {
         terminationListeners.clear();
         topActivity = null;
         startedActivityCount = 0;
-        callActive = false;
+        synchronized (stateLock) {
+            phase = SessionPhase.IDLE;
+            sessionBoundPort = null;
+        }
+    }
+
+    @NonNull
+    public SessionPhase sessionPhase() {
+        synchronized (stateLock) {
+            return phase;
+        }
+    }
+
+    /** 当前通话绑定的设备端口；若未显式绑定，回退到首个已连接的 AI 设备端口。 */
+    @Nullable
+    public DeviceAiPort activeSessionPort() {
+        synchronized (stateLock) {
+            if (sessionBoundPort != null) {
+                return sessionBoundPort;
+            }
+        }
+        return activeConnectedPort();
     }
 
     /** 当前已连接且具备 AI 扩展能力的设备端口；无则 null。 */
@@ -172,7 +203,7 @@ public final class DeviceAiSessionCoordinator {
     /** 当前通话应使用的上行音频传输模式。 */
     @NonNull
     public AiAudioTransportMode currentAudioTransportMode() {
-        DeviceAiPort active = activeConnectedPort();
+        DeviceAiPort active = activeSessionPort();
         return active != null ? active.audioTransportMode() : AiAudioTransportMode.SYSTEM_COMMUNICATION;
     }
 
@@ -190,62 +221,122 @@ public final class DeviceAiSessionCoordinator {
         terminationListeners.remove(listener);
     }
 
-    public void onCallStarted() {
-        callActive = true;
+    /**
+     * 标记通话正式开始。
+     *
+     * @return true 表示本次通话已绑定到一个具备 AI 扩展能力的设备端口
+     */
+    public boolean onCallStarted() {
+        synchronized (stateLock) {
+            if (sessionBoundPort == null) {
+                sessionBoundPort = activeConnectedPort();
+            }
+            phase = SessionPhase.ACTIVE;
+            return sessionBoundPort != null;
+        }
     }
 
     /**
      * 通话结束时调用。
      *
-     * @param notifyDevice true 表示由 App 主动挂断，需要向设备发送 CmdAiSessionEnd
+     * @param notifyDevice true 表示由 App 主动挂断，需要向绑定设备发送 CmdAiSessionEnd
      */
     public void onCallEnded(boolean notifyDevice) {
-        boolean wasActive = callActive;
-        callActive = false;
-        if (notifyDevice && wasActive) {
-            DeviceAiPort active = activeConnectedPort();
-            if (active != null) {
-                active.endSession();
-            }
+        DeviceAiPort bound;
+        boolean shouldNotify;
+        synchronized (stateLock) {
+            bound = sessionBoundPort;
+            shouldNotify = notifyDevice && bound != null && phase != SessionPhase.IDLE;
+            phase = SessionPhase.IDLE;
+            sessionBoundPort = null;
+        }
+        if (shouldNotify && bound.isConnected()) {
+            bound.endSession();
         }
     }
 
     private void onDeviceSessionEvent(@NonNull DeviceAiPort port,
                                       @NonNull DeviceAiPort.SessionEvent event) {
         if (event instanceof DeviceAiPort.SessionEvent.OpenRequested) {
-            if (!phoneOnline) {
-                port.rejectSessionOpen(DeviceAiPort.ERR_NOT_READY);
-                return;
-            }
-            if (callActive) {
-                port.rejectSessionOpen(DeviceAiPort.ERR_BUSY);
-                return;
-            }
-            port.acceptSessionOpen();
-            mainHandler.post(this::launchAiCallIfForeground);
+            handleOpenRequested(port);
             return;
         }
         if (event instanceof DeviceAiPort.SessionEvent.StopRequested
+                || event instanceof DeviceAiPort.SessionEvent.Disconnected
                 || (event instanceof DeviceAiPort.SessionEvent.StatusChanged status && status.status() == 0)) {
-            callActive = false;
-            mainHandler.post(() -> {
-                for (CallTerminationListener listener : terminationListeners) {
-                    listener.onDeviceEndedSession();
+            boolean shouldTerminate;
+            synchronized (stateLock) {
+                if (phase == SessionPhase.IDLE || sessionBoundPort != port) {
+                    return;
                 }
-            });
+                phase = SessionPhase.IDLE;
+                sessionBoundPort = null;
+                shouldTerminate = true;
+            }
+            if (shouldTerminate) {
+                mainHandler.post(() -> {
+                    for (CallTerminationListener listener : terminationListeners) {
+                        listener.onDeviceEndedSession();
+                    }
+                });
+            }
         }
     }
 
-    private void launchAiCallIfForeground() {
+    private void handleOpenRequested(@NonNull DeviceAiPort port) {
+        if (!phoneOnline) {
+            port.rejectSessionOpen(DeviceAiPort.ERR_NOT_READY);
+            return;
+        }
+        if (!isForeground()) {
+            // 前台策略：后台不强拉 Activity，同时必须回 NCK 避免设备空推音频流。
+            port.rejectSessionOpen(DeviceAiPort.ERR_NOT_READY);
+            return;
+        }
+        synchronized (stateLock) {
+            if (phase != SessionPhase.IDLE) {
+                port.rejectSessionOpen(DeviceAiPort.ERR_BUSY);
+                return;
+            }
+            phase = SessionPhase.OPENING;
+            sessionBoundPort = port;
+        }
+        port.acceptSessionOpen();
+        mainHandler.post(() -> launchAiCallOrRollback(port));
+    }
+
+    private boolean isForeground() {
+        Activity host = topActivity;
+        return startedActivityCount > 0 && host != null && !host.isFinishing() && !host.isDestroyed();
+    }
+
+    private void launchAiCallOrRollback(@NonNull DeviceAiPort port) {
         Activity host = topActivity;
         if (startedActivityCount <= 0 || host == null || host.isFinishing() || host.isDestroyed()) {
-            // 按约定：后台不强拉 Activity，仅前台自动打开 AiCallActivity。
+            rollbackOpening(port);
             return;
         }
-        if (host instanceof AiCallActivity) {
-            return;
+        try {
+            host.startActivity(AiCallActivity.intentFromDevice(host));
+        } catch (RuntimeException failed) {
+            rollbackOpening(port);
         }
-        host.startActivity(AiCallActivity.intentFromDevice(host));
+    }
+
+    private void rollbackOpening(@NonNull DeviceAiPort port) {
+        boolean rolledBack;
+        synchronized (stateLock) {
+            if (phase == SessionPhase.OPENING && sessionBoundPort == port) {
+                phase = SessionPhase.IDLE;
+                sessionBoundPort = null;
+                rolledBack = true;
+            } else {
+                rolledBack = false;
+            }
+        }
+        if (rolledBack && port.isConnected()) {
+            port.endSession();
+        }
     }
 
     private void startNetworkMonitor() {

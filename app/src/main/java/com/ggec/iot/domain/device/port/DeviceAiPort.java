@@ -72,5 +72,8 @@ public interface DeviceAiPort {
 
         record StatusChanged(int status) implements SessionEvent {
         }
+
+        record Disconnected() implements SessionEvent {
+        }
     }
 }
