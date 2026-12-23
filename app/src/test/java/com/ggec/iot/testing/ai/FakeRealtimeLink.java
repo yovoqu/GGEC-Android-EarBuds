@@ -23,8 +23,13 @@ public final class FakeRealtimeLink implements AiRealtimeLink {
     public int closes;
     public int cancels;
     public int clears;
+    public int commits;
+    public int createResponses;
     public int truncates;
     public final List<Boolean> remoteMutes = new ArrayList<>();
+    public final List<AiRealtimeInput.UpdateTurnDetection> turnDetectionUpdates = new ArrayList<>();
+    public final List<AiRealtimeInput.TextMessage> textMessages = new ArrayList<>();
+    public final List<AiRealtimeInput.ToolOutput> toolOutputs = new ArrayList<>();
     @Nullable
     public String truncatedItemId;
     public int truncatedContentIndex;
@@ -64,11 +69,12 @@ public final class FakeRealtimeLink implements AiRealtimeLink {
                 truncatedAudioEndMs = truncate.audioEndMs();
             }
             case AiRealtimeInput.Clear ignored -> clears++;
+            case AiRealtimeInput.Commit ignored -> commits++;
             case AiRealtimeInput.MuteInput mute -> remoteMutes.add(mute.muted());
-            case AiRealtimeInput.ToolOutput ignored -> {
-            }
-            case AiRealtimeInput.CreateResponse ignored -> {
-            }
+            case AiRealtimeInput.UpdateTurnDetection update -> turnDetectionUpdates.add(update);
+            case AiRealtimeInput.TextMessage message -> textMessages.add(message);
+            case AiRealtimeInput.ToolOutput tool -> toolOutputs.add(tool);
+            case AiRealtimeInput.CreateResponse ignored -> createResponses++;
             case AiRealtimeInput.Image ignored -> {
             }
         }

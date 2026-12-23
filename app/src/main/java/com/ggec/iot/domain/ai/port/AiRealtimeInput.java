@@ -56,6 +56,32 @@ public sealed interface AiRealtimeInput {
     record MuteInput(boolean muted) implements AiRealtimeInput {
     }
 
+    /** 手动提交当前上行音频缓冲（按住说话 PTT 或半双工显式断句时使用）。 */
+    record Commit() implements AiRealtimeInput {
+    }
+
+    /**
+     * 运行期动态同步服务端断句与插话策略（{@code session.update}）。
+     *
+     * @param allowBargeIn      全双工下允许服务端 VAD 主动打断生成；半双工为 false
+     * @param manualTurnControl true 表示关闭服务端 VAD（由客户端显式 Commit）
+     */
+    record UpdateTurnDetection(boolean allowBargeIn, boolean manualTurnControl)
+            implements AiRealtimeInput {
+    }
+
+    /**
+     * 向实时会话上下文注入一条文本消息（用于语音↔文本统一会话历史回放或通话中打字插话）。
+     */
+    record TextMessage(boolean assistant, @NonNull String text) implements AiRealtimeInput {
+        public TextMessage {
+            Objects.requireNonNull(text, "text");
+            if (text.isBlank()) {
+                throw new IllegalArgumentException("text must not be blank");
+            }
+        }
+    }
+
     /** 写回 Function Calling 工具执行结果（JSON 文本）。 */
     record ToolOutput(@NonNull String callId, @NonNull String output) implements AiRealtimeInput {
         public ToolOutput {

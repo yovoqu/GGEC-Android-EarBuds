@@ -251,6 +251,29 @@ public final class AiCallViewModel extends ViewModel {
         }
     }
 
+    /** 半双工 / 按住说话模式下显式提交当前发言并触发模型回复。 */
+    public void commitTurn() {
+        AiVoiceSession current;
+        synchronized (sessionLock) {
+            current = session;
+        }
+        if (current != null) {
+            current.commitTurn();
+        }
+    }
+
+    /** 通话中注入一条文本消息并请求语音回复（统一语音+文本交互）。 */
+    public void sendText(@NonNull String text) {
+        Objects.requireNonNull(text, "text");
+        AiVoiceSession current;
+        synchronized (sessionLock) {
+            current = session;
+        }
+        if (current != null) {
+            current.sendText(text);
+        }
+    }
+
     /** 挂断通话：彻底停止会话并释放通信路由。 */
     public void hangUp() {
         stopTimer();

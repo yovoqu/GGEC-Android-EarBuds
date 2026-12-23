@@ -238,7 +238,7 @@ public final class AiChatPage implements AiMessageActions {
     @Override
     public void onContinue() {
         content.jumpToEnd();
-        viewModel.send(activity.getString(R.string.ai_continue_prompt));
+        viewModel.continueGeneration();
     }
 
     /** 删掉一条回复无法找回，旁边的图标又很容易误触，所以先确认。 */

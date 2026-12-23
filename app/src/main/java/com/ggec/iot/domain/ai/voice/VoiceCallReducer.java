@@ -33,6 +33,9 @@ public final class VoiceCallReducer {
     /** 原生全双工下行语音停顿多久视为助手本段话结束，回到聆听。 */
     private static final long LIVE_OUTPUT_IDLE_MS = 550L;
 
+    /** 已取消响应 id 最多保留条数（防止长通话无界增长）。 */
+    private static final int MAX_CANCELLED_RESPONSES = 8;
+
     private VoiceCallReducer() {
     }
 
@@ -52,13 +55,44 @@ public final class VoiceCallReducer {
             int pendingUserIndex,
             @NonNull AiAudioRouteSnapshot audioRoute,
             boolean nativeFullDuplex,
-            @Nullable String userTurnId) {
+            @Nullable String userTurnId,
+            @Nullable String activeResponseId,
+            @NonNull List<String> cancelledResponseIds) {
+
+        public Model(
+                @NonNull VoiceCallState state,
+                @NonNull List<AiVoiceSnapshot.Turn> turns,
+                float level,
+                @Nullable AiFailure failure,
+                @Nullable String assistantTurnId,
+                long audioMicros,
+                int playbackSampleRateHz,
+                boolean micMuted,
+                boolean playbackStarted,
+                int turnsCreated,
+                @NonNull VoiceDuplex duplex,
+                boolean uplinkEnabled,
+                int pendingUserIndex,
+                @NonNull AiAudioRouteSnapshot audioRoute,
+                boolean nativeFullDuplex,
+                @Nullable String userTurnId) {
+            this(state, turns, level, failure, assistantTurnId, audioMicros, playbackSampleRateHz,
+                    micMuted, playbackStarted, turnsCreated, duplex, uplinkEnabled, pendingUserIndex,
+                    audioRoute, nativeFullDuplex, userTurnId, null, List.of());
+        }
 
         public Model {
             turns = List.copyOf(turns);
             level = Math.max(0f, Math.min(1f, level));
             duplex = Objects.requireNonNull(duplex, "duplex");
             audioRoute = Objects.requireNonNull(audioRoute, "audioRoute");
+            cancelledResponseIds = cancelledResponseIds == null
+                    ? List.of() : List.copyOf(cancelledResponseIds);
+        }
+
+        public boolean isCancelledResponse(@Nullable String responseId) {
+            return responseId != null && !responseId.isEmpty()
+                    && cancelledResponseIds.contains(responseId);
         }
 
         @NonNull
@@ -75,7 +109,8 @@ public final class VoiceCallReducer {
         public static Model initial(@NonNull VoiceDuplex duplex,
                                     @NonNull AiAudioRouteSnapshot audioRoute) {
             return new Model(VoiceCallState.IDLE, List.of(), 0f, null, null, 0L, 0,
-                    false, false, 0, duplex, false, -1, audioRoute, false, null);
+                    false, false, 0, duplex, false, -1, audioRoute, false, null,
+                    null, List.of());
         }
 
         public boolean terminal() {
@@ -104,7 +139,7 @@ public final class VoiceCallReducer {
             return new Model(state, turns, level, failure, assistantTurnId, audioMicros,
                     playbackSampleRateHz, micMuted, playbackStarted, turnsCreated,
                     nextDuplex, uplinkEnabled, pendingUserIndex, audioRoute,
-                    nativeFullDuplex, userTurnId);
+                    nativeFullDuplex, userTurnId, activeResponseId, cancelledResponseIds);
         }
 
         @NonNull
@@ -112,7 +147,17 @@ public final class VoiceCallReducer {
             return new Model(state, turns, level, failure, assistantTurnId, audioMicros,
                     playbackSampleRateHz, micMuted, playbackStarted, turnsCreated,
                     duplex, uplinkEnabled, pendingUserIndex, nextRoute,
-                    nativeFullDuplex, userTurnId);
+                    nativeFullDuplex, userTurnId, activeResponseId, cancelledResponseIds);
+        }
+
+        @NonNull
+        Model withResponseTracking(
+                @Nullable String nextActiveResponseId,
+                @NonNull List<String> nextCancelledResponseIds) {
+            return new Model(state, turns, level, failure, assistantTurnId, audioMicros,
+                    playbackSampleRateHz, micMuted, playbackStarted, turnsCreated,
+                    duplex, uplinkEnabled, pendingUserIndex, audioRoute,
+                    nativeFullDuplex, userTurnId, nextActiveResponseId, nextCancelledResponseIds);
         }
     }
 
@@ -162,6 +207,10 @@ public final class VoiceCallReducer {
             Model next = model.withDuplex(set.duplex());
             effects.add(new VoiceCallEffect.Publish());
             next = addGateEffect(model, next, effects);
+            if (!next.nativeFullDuplex() && isActiveCallState(next.state())) {
+                effects.add(new VoiceCallEffect.SyncRemoteTurnDetection(
+                        next.duplex() == VoiceDuplex.FULL_DUPLEX, false));
+            }
             return new Transition(next, effects);
         }
 
@@ -205,6 +254,46 @@ public final class VoiceCallReducer {
             return new Transition(next, effects);
         }
 
+        if (event instanceof VoiceCallEvent.InputCommitted committed) {
+            if (linkNotOpen(model) || model.nativeFullDuplex()) {
+                return same(model);
+            }
+            String itemId = committed.itemId();
+            if (itemId == null || itemId.isBlank() || hasTurnId(model.turns(), itemId)) {
+                return same(model);
+            }
+            List<AiVoiceSnapshot.Turn> turns = appendUserTurn(model.turns(), itemId, "", now);
+            Model next = new Model(model.state(), turns, model.level(), model.failure(),
+                    model.assistantTurnId(), model.audioMicros(), model.playbackSampleRateHz(),
+                    model.micMuted(), model.playbackStarted(), model.turnsCreated() + 1,
+                    model.duplex(), model.uplinkEnabled(), -1, model.audioRoute(),
+                    false, itemId, model.activeResponseId(), model.cancelledResponseIds());
+            return new Transition(next, effects);
+        }
+
+        if (event instanceof VoiceCallEvent.ResponseCreated created) {
+            if (linkNotOpen(model) || model.nativeFullDuplex()) {
+                return same(model);
+            }
+            String responseId = created.responseId();
+            if (model.isCancelledResponse(responseId)) {
+                return same(model);
+            }
+            VoiceCallState nextState = model.state() == VoiceCallState.LISTENING
+                    ? VoiceCallState.THINKING : model.state();
+            Model next = new Model(nextState, model.turns(), model.level(), model.failure(),
+                    model.assistantTurnId(), model.audioMicros(), model.playbackSampleRateHz(),
+                    model.micMuted(), model.playbackStarted(), model.turnsCreated(),
+                    model.duplex(), model.uplinkEnabled(), model.pendingUserIndex(),
+                    model.audioRoute(), false, model.userTurnId(),
+                    responseId, model.cancelledResponseIds());
+            if (nextState != model.state()) {
+                effects.add(new VoiceCallEffect.Publish());
+            }
+            next = addGateEffect(model, next, effects);
+            return new Transition(next, effects);
+        }
+
         if (event instanceof VoiceCallEvent.UserTranscriptDelta userDelta) {
             if (linkNotOpen(model)) {
                 return same(model);
@@ -219,13 +308,13 @@ public final class VoiceCallReducer {
                 turns = finalizeTurn(turns, assistantId);
                 assistantId = null;
             }
-            String userId = model.userTurnId();
+            String itemId = userDelta.itemId() != null && !userDelta.itemId().isBlank()
+                    ? userDelta.itemId() : null;
+            String userId = itemId != null ? itemId : model.userTurnId();
             int created = model.turnsCreated();
             if (userId == null) {
                 created++;
-                userId = userDelta.itemId() != null && !userDelta.itemId().isBlank()
-                        ? userDelta.itemId()
-                        : "user-" + created;
+                userId = "user-" + created;
                 turns = appendUserTurn(turns, userId, delta, now);
             } else {
                 Optional<List<AiVoiceSnapshot.Turn>> appended = appendUserText(turns, userId, delta);
@@ -233,9 +322,7 @@ public final class VoiceCallReducer {
                     turns = appended.get();
                 } else {
                     created++;
-                    userId = userDelta.itemId() != null && !userDelta.itemId().isBlank()
-                            ? userDelta.itemId()
-                            : "user-" + created;
+                    userId = itemId != null ? itemId : "user-" + created;
                     turns = appendUserTurn(turns, userId, delta, now);
                 }
             }
@@ -243,13 +330,17 @@ public final class VoiceCallReducer {
                     assistantId, model.audioMicros(), model.playbackSampleRateHz(),
                     model.micMuted(), model.playbackStarted(), created, model.duplex(),
                     model.uplinkEnabled(), model.pendingUserIndex(), model.audioRoute(),
-                    model.nativeFullDuplex(), userId);
+                    model.nativeFullDuplex(), userId,
+                    model.activeResponseId(), model.cancelledResponseIds());
             effects.add(new VoiceCallEffect.Publish());
             return new Transition(next, effects);
         }
 
         if (event instanceof VoiceCallEvent.AssistantText text) {
             if (linkNotOpen(model)) {
+                return same(model);
+            }
+            if (model.isCancelledResponse(text.responseId())) {
                 return same(model);
             }
             String delta = text.delta();
@@ -278,11 +369,13 @@ public final class VoiceCallReducer {
                 turns = appended.get();
             }
             VoiceCallState state = model.assistantActive() ? model.state() : VoiceCallState.THINKING;
+            String activeResponseId = model.activeResponseId() != null
+                    ? model.activeResponseId() : text.responseId();
             Model next = new Model(state, turns, model.level(), model.failure(), turnId,
                     model.audioMicros(), model.playbackSampleRateHz(), model.micMuted(),
                     model.playbackStarted(), created, model.duplex(), model.uplinkEnabled(),
                     model.pendingUserIndex(), model.audioRoute(),
-                    false, null);
+                    false, null, activeResponseId, model.cancelledResponseIds());
             effects.add(new VoiceCallEffect.Publish());
             next = addGateEffect(model, next, effects);
             return new Transition(next, effects);
@@ -290,6 +383,9 @@ public final class VoiceCallReducer {
 
         if (event instanceof VoiceCallEvent.AssistantAudio audio) {
             if (linkNotOpen(model)) {
+                return same(model);
+            }
+            if (model.isCancelledResponse(audio.responseId())) {
                 return same(model);
             }
             if (audio.pcm16().length == 0 || audio.sampleRateHz() <= 0) {
@@ -308,11 +404,13 @@ public final class VoiceCallReducer {
             long chunkMicros = samples * 1_000_000L / rate;
             VoiceCallState state = model.state() == VoiceCallState.DRAINING
                     ? VoiceCallState.DRAINING : VoiceCallState.SPEAKING;
+            String activeResponseId = model.activeResponseId() != null
+                    ? model.activeResponseId() : audio.responseId();
             Model next = new Model(state, model.turns(), model.level(), model.failure(),
                     model.assistantTurnId(), model.audioMicros() + chunkMicros, rate,
                     model.micMuted(), true, model.turnsCreated(), model.duplex(),
                     model.uplinkEnabled(), model.pendingUserIndex(), model.audioRoute(),
-                    false, model.userTurnId());
+                    false, model.userTurnId(), activeResponseId, model.cancelledResponseIds());
             if (state != model.state()) {
                 effects.add(new VoiceCallEffect.Publish());
             }
@@ -337,7 +435,10 @@ public final class VoiceCallReducer {
             return new Transition(next, effects);
         }
 
-        if (event instanceof VoiceCallEvent.ResponseDone) {
+        if (event instanceof VoiceCallEvent.ResponseDone done) {
+            if (model.isCancelledResponse(done.responseId())) {
+                return same(model);
+            }
             List<AiVoiceSnapshot.Turn> turns = finalizeTurn(model.turns(), model.assistantTurnId());
             if (model.audioMicros() > 0L) {
                 long playbackMillis = (model.audioMicros() + 999L) / 1_000L;
@@ -345,7 +446,8 @@ public final class VoiceCallReducer {
                         model.audioMicros(), model.playbackSampleRateHz(), model.micMuted(),
                         model.playbackStarted(), model.turnsCreated(), model.duplex(),
                         model.uplinkEnabled(), model.pendingUserIndex(), model.audioRoute(),
-                        model.nativeFullDuplex(), model.userTurnId());
+                        model.nativeFullDuplex(), model.userTurnId(),
+                        null, model.cancelledResponseIds());
                 effects.add(new VoiceCallEffect.ScheduleDrain(playbackMillis + DRAIN_TAIL_MS));
                 effects.add(new VoiceCallEffect.Publish());
                 return new Transition(next, effects);
@@ -354,7 +456,8 @@ public final class VoiceCallReducer {
                     model.playbackSampleRateHz(), model.micMuted(), model.playbackStarted(),
                     model.turnsCreated(), model.duplex(), model.uplinkEnabled(),
                     model.pendingUserIndex(), model.audioRoute(),
-                    model.nativeFullDuplex(), model.userTurnId());
+                    model.nativeFullDuplex(), model.userTurnId(),
+                    null, model.cancelledResponseIds());
             effects.add(new VoiceCallEffect.Publish());
             next = addGateEffect(model, next, effects);
             return new Transition(next, effects);
@@ -383,7 +486,8 @@ public final class VoiceCallReducer {
                             model.playbackSampleRateHz(), model.micMuted(),
                             model.playbackStarted(), model.turnsCreated(), model.duplex(),
                             model.uplinkEnabled(), model.pendingUserIndex(), model.audioRoute(),
-                            model.nativeFullDuplex(), model.userTurnId());
+                            model.nativeFullDuplex(), model.userTurnId(),
+                            model.activeResponseId(), model.cancelledResponseIds());
                     effects.add(new VoiceCallEffect.Publish());
                     return new Transition(next, effects);
                 }
@@ -409,7 +513,8 @@ public final class VoiceCallReducer {
                     model.assistantTurnId(), model.audioMicros(), model.playbackSampleRateHz(),
                     model.micMuted(), model.playbackStarted(), model.turnsCreated(),
                     model.duplex(), model.uplinkEnabled(), anchor, model.audioRoute(),
-                    model.nativeFullDuplex(), model.userTurnId());
+                    model.nativeFullDuplex(), model.userTurnId(),
+                    model.activeResponseId(), model.cancelledResponseIds());
             effects.add(new VoiceCallEffect.Publish());
             next = addGateEffect(model, next, effects);
             return new Transition(next, effects);
@@ -447,7 +552,8 @@ public final class VoiceCallReducer {
                     model.assistantTurnId(), model.audioMicros(), model.playbackSampleRateHz(),
                     model.micMuted(), model.playbackStarted(), created, model.duplex(),
                     model.uplinkEnabled(), -1, model.audioRoute(),
-                    model.nativeFullDuplex(), null);
+                    model.nativeFullDuplex(), null,
+                    model.activeResponseId(), model.cancelledResponseIds());
             effects.add(new VoiceCallEffect.Publish());
             return new Transition(next, effects);
         }
@@ -458,7 +564,8 @@ public final class VoiceCallReducer {
                     model.assistantTurnId(), model.audioMicros(), model.playbackSampleRateHz(),
                     muteEvent.micMuted(), model.playbackStarted(), model.turnsCreated(),
                     model.duplex(), model.uplinkEnabled(), model.pendingUserIndex(),
-                    model.audioRoute(), model.nativeFullDuplex(), model.userTurnId());
+                    model.audioRoute(), model.nativeFullDuplex(), model.userTurnId(),
+                    model.activeResponseId(), model.cancelledResponseIds());
             if (muteEvent.micMuted() != model.micMuted()) {
                 effects.add(new VoiceCallEffect.Publish());
             }
@@ -471,6 +578,52 @@ public final class VoiceCallReducer {
                 return same(model);
             }
             return stopAssistant(model, effects, true);
+        }
+
+        if (event instanceof VoiceCallEvent.CommitTurn) {
+            if (linkNotOpen(model) || model.nativeFullDuplex()
+                    || model.state() != VoiceCallState.LISTENING) {
+                return same(model);
+            }
+            int anchor = model.pendingUserIndex() >= 0
+                    ? model.pendingUserIndex()
+                    : model.turns().size();
+            Model next = new Model(VoiceCallState.THINKING, model.turns(), 0f, model.failure(),
+                    model.assistantTurnId(), model.audioMicros(), model.playbackSampleRateHz(),
+                    model.micMuted(), model.playbackStarted(), model.turnsCreated(),
+                    model.duplex(), model.uplinkEnabled(), anchor, model.audioRoute(),
+                    false, model.userTurnId(), model.activeResponseId(), model.cancelledResponseIds());
+            effects.add(new VoiceCallEffect.CommitUplink());
+            effects.add(new VoiceCallEffect.Publish());
+            next = addGateEffect(model, next, effects);
+            return new Transition(next, effects);
+        }
+
+        if (event instanceof VoiceCallEvent.SendText sendText) {
+            if (linkNotOpen(model) || model.nativeFullDuplex()) {
+                return same(model);
+            }
+            String text = sendText.text().trim();
+            if (text.isEmpty()) {
+                return same(model);
+            }
+            Model base = model;
+            if (base.interruptible()) {
+                Transition interrupted = stopAssistant(base, effects, true);
+                base = interrupted.model();
+            }
+            int created = base.turnsCreated() + 1;
+            String turnId = "user-" + created;
+            List<AiVoiceSnapshot.Turn> turns = new ArrayList<>(base.turns());
+            turns.add(new AiVoiceSnapshot.Turn(turnId, true, text, true, now));
+            Model next = new Model(VoiceCallState.THINKING, turns, 0f, null, null, 0L,
+                    base.playbackSampleRateHz(), base.micMuted(), base.playbackStarted(),
+                    created, base.duplex(), base.uplinkEnabled(), -1, base.audioRoute(),
+                    false, null, base.activeResponseId(), base.cancelledResponseIds());
+            effects.add(new VoiceCallEffect.SendTextMessage(false, text, true));
+            effects.add(new VoiceCallEffect.Publish());
+            next = addGateEffect(base, next, effects);
+            return new Transition(next, effects);
         }
 
         return same(model);
@@ -558,15 +711,35 @@ public final class VoiceCallReducer {
                                             boolean clearUplink) {
         boolean cancelGeneration = model.generating();
         effects.add(new VoiceCallEffect.StopAssistant(cancelGeneration, clearUplink));
+        List<String> cancelled = recordCancelled(model.cancelledResponseIds(), model.activeResponseId());
         Model next = new Model(VoiceCallState.LISTENING,
                 finalizeTurn(model.turns(), model.assistantTurnId()), 0f, model.failure(),
                 null, 0L, model.playbackSampleRateHz(), model.micMuted(),
                 model.playbackStarted(), model.turnsCreated(), model.duplex(),
                 model.uplinkEnabled(), model.pendingUserIndex(), model.audioRoute(),
-                model.nativeFullDuplex(), model.userTurnId());
+                model.nativeFullDuplex(), model.userTurnId(), null, cancelled);
         effects.add(new VoiceCallEffect.Publish());
         next = addGateEffect(model, next, effects);
         return new Transition(next, effects);
+    }
+
+    @NonNull
+    private static List<String> recordCancelled(
+            @NonNull List<String> existing,
+            @Nullable String responseId) {
+        if (responseId == null || responseId.isBlank() || existing.contains(responseId)) {
+            return existing;
+        }
+        List<String> next = new ArrayList<>(existing);
+        next.add(responseId);
+        while (next.size() > MAX_CANCELLED_RESPONSES) {
+            next.remove(0);
+        }
+        return List.copyOf(next);
+    }
+
+    private static boolean hasTurnId(@NonNull List<AiVoiceSnapshot.Turn> turns, @NonNull String id) {
+        return VoiceTurnLedger.hasTurnId(turns, id);
     }
 
     private static Model addGateEffect(@NonNull Model before, @NonNull Model after,
@@ -600,7 +773,8 @@ public final class VoiceCallReducer {
                 model.assistantTurnId(), model.audioMicros(), model.playbackSampleRateHz(),
                 model.micMuted(), model.playbackStarted(), model.turnsCreated(),
                 model.duplex(), wanted, model.pendingUserIndex(), model.audioRoute(),
-                model.nativeFullDuplex(), model.userTurnId());
+                model.nativeFullDuplex(), model.userTurnId(),
+                model.activeResponseId(), model.cancelledResponseIds());
     }
 
     /** 该不该允许上行推流。非活跃通话期或本地静音时关闭；其余由双工策略裁决。 */
@@ -623,7 +797,8 @@ public final class VoiceCallReducer {
                 finalizeActiveTurns(base.turns(), base.assistantTurnId(), base.userTurnId()),
                 level, failure, assistantTurnId, audioMicros, playbackSampleRateHz, base.micMuted(),
                 playbackStarted, base.turnsCreated(), base.duplex(), uplinkEnabled,
-                -1, base.audioRoute(), base.nativeFullDuplex(), null);
+                -1, base.audioRoute(), base.nativeFullDuplex(), null,
+                null, base.cancelledResponseIds());
     }
 
     @NonNull
@@ -631,8 +806,7 @@ public final class VoiceCallReducer {
             @NonNull List<AiVoiceSnapshot.Turn> turns,
             @Nullable String assistantTurnId,
             @Nullable String userTurnId) {
-        List<AiVoiceSnapshot.Turn> next = finalizeTurn(turns, assistantTurnId);
-        return finalizeTurn(next, userTurnId);
+        return VoiceTurnLedger.finalizeActiveTurns(turns, assistantTurnId, userTurnId);
     }
 
     @NonNull
@@ -663,33 +837,20 @@ public final class VoiceCallReducer {
     private static List<AiVoiceSnapshot.Turn> appendTurn(
             @NonNull List<AiVoiceSnapshot.Turn> turns, @NonNull String id,
             @NonNull String text, long now) {
-        List<AiVoiceSnapshot.Turn> next = new ArrayList<>(turns);
-        next.add(new AiVoiceSnapshot.Turn(id, false, text, false, now));
-        return next;
+        return VoiceTurnLedger.appendAssistant(turns, id, text, now);
     }
 
     @NonNull
     private static List<AiVoiceSnapshot.Turn> appendUserTurn(
             @NonNull List<AiVoiceSnapshot.Turn> turns, @NonNull String id,
             @NonNull String text, long now) {
-        List<AiVoiceSnapshot.Turn> next = new ArrayList<>(turns);
-        next.add(new AiVoiceSnapshot.Turn(id, true, text, false, now));
-        return next;
+        return VoiceTurnLedger.appendUser(turns, id, text, now);
     }
 
     @NonNull
     private static Optional<List<AiVoiceSnapshot.Turn>> appendUserText(
             @NonNull List<AiVoiceSnapshot.Turn> turns, @NonNull String id, @NonNull String delta) {
-        List<AiVoiceSnapshot.Turn> next = new ArrayList<>(turns);
-        for (int i = 0; i < next.size(); i++) {
-            AiVoiceSnapshot.Turn turn = next.get(i);
-            if (turn.id().equals(id) && turn.user()) {
-                next.set(i, new AiVoiceSnapshot.Turn(id, true, turn.text() + delta,
-                        false, turn.atMillis()));
-                return Optional.of(next);
-            }
-        }
-        return Optional.empty();
+        return VoiceTurnLedger.appendUserText(turns, id, delta);
     }
 
     @NonNull
@@ -697,62 +858,18 @@ public final class VoiceCallReducer {
             @NonNull List<AiVoiceSnapshot.Turn> turns, @NonNull String id,
             @NonNull String text, long now,
             int pendingUserIndex, @Nullable String assistantTurnId) {
-        List<AiVoiceSnapshot.Turn> next = new ArrayList<>(turns);
-        for (int i = 0; i < next.size(); i++) {
-            AiVoiceSnapshot.Turn existing = next.get(i);
-            if (existing.id().equals(id)) {
-                next.set(i, new AiVoiceSnapshot.Turn(id, true, text, true, existing.atMillis()));
-                return next;
-            }
-        }
-        AiVoiceSnapshot.Turn turn = new AiVoiceSnapshot.Turn(id, true, text, true, now);
-        if (pendingUserIndex >= 0) {
-            int insertAt = Math.min(pendingUserIndex, next.size());
-            next.add(insertAt, turn);
-            return next;
-        }
-        if (assistantTurnId != null) {
-            for (int i = 0; i < next.size(); i++) {
-                if (next.get(i).id().equals(assistantTurnId)) {
-                    next.add(i, turn);
-                    return next;
-                }
-            }
-        }
-        next.add(turn);
-        return next;
+        return VoiceTurnLedger.insertUserTurn(turns, id, text, now, pendingUserIndex, assistantTurnId);
     }
 
     @NonNull
     private static Optional<List<AiVoiceSnapshot.Turn>> appendText(
             @NonNull List<AiVoiceSnapshot.Turn> turns, @NonNull String id, @NonNull String delta) {
-        List<AiVoiceSnapshot.Turn> next = new ArrayList<>(turns);
-        for (int i = 0; i < next.size(); i++) {
-            AiVoiceSnapshot.Turn turn = next.get(i);
-            if (turn.id().equals(id) && !turn.user()) {
-                next.set(i, new AiVoiceSnapshot.Turn(id, false, turn.text() + delta,
-                        turn.finalTranscript(), turn.atMillis()));
-                return Optional.of(next);
-            }
-        }
-        return Optional.empty();
+        return VoiceTurnLedger.appendAssistantText(turns, id, delta);
     }
 
     @NonNull
     private static List<AiVoiceSnapshot.Turn> finalizeTurn(
             @NonNull List<AiVoiceSnapshot.Turn> turns, @Nullable String id) {
-        if (id == null) {
-            return turns;
-        }
-        List<AiVoiceSnapshot.Turn> next = new ArrayList<>(turns);
-        for (int i = 0; i < next.size(); i++) {
-            AiVoiceSnapshot.Turn turn = next.get(i);
-            if (turn.id().equals(id) && !turn.finalTranscript()) {
-                next.set(i, new AiVoiceSnapshot.Turn(id, turn.user(), turn.text(), true,
-                        turn.atMillis()));
-                return next;
-            }
-        }
-        return turns;
+        return VoiceTurnLedger.finalizeTurn(turns, id);
     }
 }

@@ -84,4 +84,23 @@ public sealed interface VoiceCallEffect {
     /** 将本地静音或半双工门禁变化同步给支持远端静音的会话协议。 */
     record SyncRemoteMute(boolean muted) implements VoiceCallEffect {
     }
+
+    /**
+     * 通话中切换双工模式时，通过 {@code session.update} 同步服务端断句与插话配置。
+     */
+    record SyncRemoteTurnDetection(boolean allowBargeIn, boolean manualTurnControl)
+            implements VoiceCallEffect {
+    }
+
+    /** 手动提交当前上行音频缓冲并请求模型开口（PTT / 半双工手动断句）。 */
+    record CommitUplink() implements VoiceCallEffect {
+    }
+
+    /** 向实时会话发送一条文本消息，可选立即触发模型回复。 */
+    record SendTextMessage(boolean assistant, @NonNull String text, boolean triggerResponse)
+            implements VoiceCallEffect {
+        public SendTextMessage {
+            Objects.requireNonNull(text, "text");
+        }
+    }
 }

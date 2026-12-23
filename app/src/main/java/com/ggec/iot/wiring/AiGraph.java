@@ -190,9 +190,10 @@ public final class AiGraph {
     public AiVoiceSessionFactory voiceSessions() {
         return initialDuplex -> {
             DeviceAiSessionCoordinator coordinator = deviceAiCoordinator;
-            DeviceAiPort activePort = coordinator != null ? coordinator.activeConnectedPort() : null;
-            AiAudioCapture capture = (activePort != null
-                    && activePort.audioTransportMode() == AiAudioTransportMode.DEVICE_PRIVATE_STREAM)
+            DeviceAiPort activePort = coordinator != null ? coordinator.activeSessionPort() : null;
+            boolean privateStream = activePort != null
+                    && activePort.audioTransportMode() == AiAudioTransportMode.DEVICE_PRIVATE_STREAM;
+            AiAudioCapture capture = privateStream
                     ? new DeviceStreamAudioCapture(activePort)
                     : new AndroidVoiceCapture(context);
             AiToolRuntime toolRuntime = coordinator != null
@@ -203,13 +204,16 @@ public final class AiGraph {
                     credentials,
                     capture,
                     audioRouter,
-                    new AndroidAudioPlayback(audioRouter),
+                    new AndroidAudioPlayback(audioRouter, privateStream),
                     new RealtimeLinkAdapter(),
                     toolRuntime,
+                    !privateStream,
                     clock,
                     voiceState,
                     voiceTimer,
-                    initialDuplex);
+                    initialDuplex,
+                    session.recentVoiceContext(8),
+                    session::importVoiceTurns);
         };
     }
 

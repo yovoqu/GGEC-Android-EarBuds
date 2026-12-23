@@ -71,6 +71,16 @@ public final class AiChatViewModel extends ViewModel {
         session.regenerate();
     }
 
+    /** 当回复因长度截断或手动停止未完成时，无缝继续生成并拼接到同一条消息。 */
+    public void continueGeneration() {
+        session.continueGeneration();
+    }
+
+    /** 编辑历史用户消息并从该节点分叉重新生成回复。 */
+    public void editAndResend(@NonNull String messageId, @NonNull String newText) {
+        session.editAndResend(messageId, newText);
+    }
+
     public void deleteMessage(@NonNull String messageId) {
         session.deleteMessage(messageId);
     }

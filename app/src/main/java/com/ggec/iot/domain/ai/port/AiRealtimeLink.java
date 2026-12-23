@@ -25,28 +25,36 @@ public interface AiRealtimeLink {
     void close();
 
     /**
-     * 连接参数只表达目标平台端点、密钥、模型、是否允许服务端插话打断、系统提示词与工具清单；
-     * 方言细节留在基础设施适配器内部解析。
+     * 连接参数表达目标平台端点、密钥、模型、是否允许服务端插话打断、系统提示词、工具清单、
+     * 可选音色与语义断句偏好；方言细节留在基础设施适配器内部解析。
      */
     record Config(@NonNull String baseUrl, @NonNull String apiKey, @NonNull String model,
                   boolean allowBargeIn, @Nullable String instructions,
-                  @NonNull List<AiToolSpec> tools) {
+                  @NonNull List<AiToolSpec> tools,
+                  @Nullable String voice,
+                  boolean semanticVad) {
         public Config {
             tools = tools == null ? List.of() : List.copyOf(tools);
         }
 
         public Config(@NonNull String baseUrl, @NonNull String apiKey, @NonNull String model,
+                      boolean allowBargeIn, @Nullable String instructions,
+                      @NonNull List<AiToolSpec> tools) {
+            this(baseUrl, apiKey, model, allowBargeIn, instructions, tools, null, true);
+        }
+
+        public Config(@NonNull String baseUrl, @NonNull String apiKey, @NonNull String model,
                       boolean allowBargeIn, @Nullable String instructions) {
-            this(baseUrl, apiKey, model, allowBargeIn, instructions, List.of());
+            this(baseUrl, apiKey, model, allowBargeIn, instructions, List.of(), null, true);
         }
 
         public Config(@NonNull String baseUrl, @NonNull String apiKey, @NonNull String model,
                       boolean allowBargeIn) {
-            this(baseUrl, apiKey, model, allowBargeIn, null, List.of());
+            this(baseUrl, apiKey, model, allowBargeIn, null, List.of(), null, true);
         }
 
         public Config(@NonNull String baseUrl, @NonNull String apiKey, @NonNull String model) {
-            this(baseUrl, apiKey, model, true, null, List.of());
+            this(baseUrl, apiKey, model, true, null, List.of(), null, true);
         }
     }
 

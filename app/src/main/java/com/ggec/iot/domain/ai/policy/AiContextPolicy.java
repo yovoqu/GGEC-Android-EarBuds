@@ -34,6 +34,26 @@ public final class AiContextPolicy {
         return turns;
     }
 
+    /**
+     * 读取可供语音会话或续写复用的历史上下文：允许以助手回复结尾，无可用消息时返回空列表。
+     */
+    public List<AiChatTurn> historyWindow(List<AiMessage> history, int maxMessages) {
+        List<AiChatTurn> turns = new ArrayList<>();
+        for (AiMessage message : history) {
+            if (!usable(message)) {
+                continue;
+            }
+            turns.add(new AiChatTurn(message.role(), message.text()));
+        }
+        if (maxMessages > 0 && turns.size() > maxMessages) {
+            turns = new ArrayList<>(turns.subList(turns.size() - maxMessages, turns.size()));
+        }
+        while (!turns.isEmpty() && turns.get(0).role() != AiRole.USER) {
+            turns.remove(0);
+        }
+        return List.copyOf(turns);
+    }
+
     private static boolean usable(AiMessage message) {
         if (message.text().isBlank()) {
             return false;

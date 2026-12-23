@@ -8,9 +8,13 @@ import com.ggec.iot.domain.ai.model.AiConversation;
 import com.ggec.iot.domain.ai.model.AiConversationSummary;
 import com.ggec.iot.domain.ai.model.AiFailure;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
+import com.ggec.iot.domain.ai.model.AiFinishReason;
 import com.ggec.iot.domain.ai.model.AiGenerationDefaults;
 import com.ggec.iot.domain.ai.model.AiMessage;
+import com.ggec.iot.domain.ai.model.AiMessageStatus;
+import com.ggec.iot.domain.ai.model.AiRole;
 import com.ggec.iot.domain.ai.model.AiSettings;
+import com.ggec.iot.domain.ai.voice.AiVoiceSnapshot;
 import com.ggec.iot.domain.ai.policy.AiContextPolicy;
 import com.ggec.iot.domain.ai.policy.AiMessageRecovery;
 import com.ggec.iot.domain.ai.policy.AiTitlePolicy;
@@ -119,6 +123,43 @@ public final class AiChatSession {
     /** 重新生成最后一条助手回复；最后一条是用户消息时（例如上次中途被杀）直接补发。 */
     public void regenerate() {
         executor.execute(this::doRegenerate);
+    }
+
+    /**
+     * 继续生成：当最后一条助手消息因达到输出上限（{@link AiFinishReason#LENGTH}）或被手动停止
+     * （{@link AiMessageStatus#STOPPED}）而未完成时，无缝续写并追加到同一条回复中。
+     */
+    public void continueGeneration() {
+        executor.execute(this::doContinueGeneration);
+    }
+
+    /**
+     * 编辑指定历史用户消息并从该节点分叉重发：截断其后的旧回复并生成新回答。
+     */
+    public void editAndResend(String userMessageId, String newText) {
+        executor.execute(() -> doEditAndResend(userMessageId, newText));
+    }
+
+    /**
+     * 统一语音↔文本会话：将实时语音通话中定稿的对话轮次落盘到当前对话线程。
+     */
+    public void importVoiceTurns(List<AiVoiceSnapshot.Turn> turns, @Nullable String modelLabel) {
+        if (turns == null || turns.isEmpty()) {
+            return;
+        }
+        List<AiVoiceSnapshot.Turn> snapshotTurns = List.copyOf(turns);
+        executor.execute(() -> doImportVoiceTurns(snapshotTurns, modelLabel));
+    }
+
+    /**
+     * 读取当前对话最近的完整轮次（无锁快照），供语音通话建连后注入多轮上下文。
+     */
+    public List<AiChatTurn> recentVoiceContext(int maxTurns) {
+        if (maxTurns <= 0) {
+            return List.of();
+        }
+        AiChatState current = state;
+        return contextPolicy.historyWindow(current.conversation().messages(), maxTurns);
     }
 
     public void deleteMessage(String messageId) {
@@ -258,6 +299,122 @@ public final class AiChatSession {
         beginRun(active.get());
     }
 
+    private void doContinueGeneration() {
+        ensureStarted();
+        if (activeToken != 0) {
+            return;
+        }
+        List<AiMessage> messages = new ArrayList<>(conversation.messages());
+        if (messages.isEmpty()) {
+            return;
+        }
+        AiMessage last = messages.get(messages.size() - 1);
+        if (last.user() || (last.finishReason() != AiFinishReason.LENGTH
+                && last.status() != AiMessageStatus.STOPPED)) {
+            return;
+        }
+        snapshot = settings.load();
+        Optional<AiActiveModel> active = snapshot.textModel();
+        if (active.isEmpty()) {
+            publish();
+            return;
+        }
+        List<AiMessage> historyBeforeResume = List.copyOf(messages);
+        long now = clock.now();
+        AiMessage resuming = new AiMessage(
+                last.id(), AiRole.ASSISTANT, last.text(), last.reasoning(),
+                AiMessageStatus.STREAMING, null, AiFinishReason.STOP,
+                last.modelLabel() != null ? last.modelLabel() : active.get().model().id(),
+                last.createdAtMillis(), last.elapsedMillis(), last.usage());
+        messages.set(messages.size() - 1, resuming);
+        conversation = conversation.withMessages(messages, now);
+        persist();
+        beginContinueRun(active.get(), resuming.id(), historyBeforeResume);
+    }
+
+    private void beginContinueRun(AiActiveModel active, String messageId, List<AiMessage> historyBeforeResume) {
+        AiChatPreferences preferences = snapshot.preferences();
+        AiChatRequest request;
+        try {
+            List<AiChatTurn> baseTurns = new ArrayList<>(
+                    contextPolicy.historyWindow(historyBeforeResume, AiGenerationDefaults.CONTEXT_MESSAGES));
+            baseTurns.add(new AiChatTurn(AiRole.USER, "Continue from where you stopped without repeating."));
+            String system = preferences.systemPrompt().isBlank() ? null : preferences.systemPrompt();
+            request = new AiChatRequest(active.platform(), active.model().id(), system, baseTurns);
+        } catch (IllegalStateException ignored) {
+            failRun(messageId, AiFailureKind.UNKNOWN);
+            return;
+        }
+        launchStream(request, messageId);
+    }
+
+    private void doEditAndResend(String userMessageId, String raw) {
+        ensureStarted();
+        if (activeToken != 0) {
+            return;
+        }
+        String text = raw == null ? "" : raw.strip();
+        if (text.isEmpty()) {
+            return;
+        }
+        List<AiMessage> current = conversation.messages();
+        int index = indexOf(current, userMessageId);
+        if (index < 0 || !current.get(index).user()) {
+            return;
+        }
+        snapshot = settings.load();
+        Optional<AiActiveModel> active = snapshot.textModel();
+        if (active.isEmpty()) {
+            publish();
+            return;
+        }
+        long now = clock.now();
+        List<AiMessage> branched = new ArrayList<>(current.subList(0, index));
+        branched.add(AiMessage.user(userMessageId, text, now));
+        branched.add(AiMessage.assistantPlaceholder(ids.next(), active.get().model().id(), now));
+        conversation = conversation.withMessages(branched, now);
+        if (index == 0) {
+            conversation = conversation.withTitle(titlePolicy.titleFor(text));
+        }
+        persist();
+        beginRun(active.get());
+    }
+
+    private void doImportVoiceTurns(List<AiVoiceSnapshot.Turn> turns, @Nullable String modelLabel) {
+        ensureStarted();
+        List<AiMessage> existing = new ArrayList<>(conversation.messages());
+        String firstUserText = null;
+        int added = 0;
+        for (AiVoiceSnapshot.Turn turn : turns) {
+            String text = turn.text() == null ? "" : turn.text().strip();
+            if (text.isEmpty()) {
+                continue;
+            }
+            if (turn.user()) {
+                if (firstUserText == null) {
+                    firstUserText = text;
+                }
+                existing.add(AiMessage.user(ids.next(), text, turn.atMillis()));
+            } else {
+                existing.add(new AiMessage(
+                        ids.next(), AiRole.ASSISTANT, text, null,
+                        AiMessageStatus.COMPLETE, null, AiFinishReason.STOP,
+                        modelLabel, turn.atMillis(), 0L, null));
+            }
+            added++;
+        }
+        if (added == 0) {
+            return;
+        }
+        long now = clock.now();
+        conversation = conversation.withMessages(existing, now);
+        if (conversation.untitled() && firstUserText != null) {
+            conversation = conversation.withTitle(titlePolicy.titleFor(firstUserText));
+        }
+        persist();
+        publish();
+    }
+
     private void beginRun(AiActiveModel active) {
         AiChatPreferences preferences = snapshot.preferences();
         List<AiMessage> all = conversation.messages();
@@ -274,6 +431,10 @@ public final class AiChatSession {
             failRun(messageId, AiFailureKind.UNKNOWN);
             return;
         }
+        launchStream(request, messageId);
+    }
+
+    private void launchStream(AiChatRequest request, String messageId) {
         long token = ++generation;
         activeToken = token;
         runStartedAt = clock.now();

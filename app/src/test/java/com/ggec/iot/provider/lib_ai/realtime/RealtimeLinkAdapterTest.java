@@ -5,8 +5,11 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.ggec.iot.domain.ai.model.AiToolSpec;
 import com.ggec.iot.domain.ai.port.AiRealtimeLink;
 import com.yovo.lib_ai.realtime.YoRealtimeConfig;
+
+import java.util.List;
 import com.yovo.lib_ai.realtime.YoRealtimeDialect;
 import com.yovo.lib_ai.realtime.YoRealtimeNoiseReduction;
 import com.yovo.lib_ai.realtime.YoRealtimeTurnDetection;
@@ -76,5 +79,15 @@ public final class RealtimeLinkAdapterTest {
         YoRealtimeConfig blank = RealtimeLinkAdapter.toSdkConfig(new AiRealtimeLink.Config(
                 "https://api.openai.com", "sk-live", "gpt-live-1.1", true, "   "));
         assertTrue(blank.instructions().contains("helpful voice assistant"));
+    }
+
+    @Test
+    public void liveModelRoutesToToolCapableGaModelWhenToolsAreAttached() {
+        AiToolSpec photoTool = new AiToolSpec("capture_photo", "拍照", "{\"type\":\"object\"}");
+        YoRealtimeConfig withTools = RealtimeLinkAdapter.toSdkConfig(new AiRealtimeLink.Config(
+                "https://api.openai.com", "sk-live", "gpt-live-1.1", true, null, List.of(photoTool)));
+        assertEquals(YoRealtimeDialect.OPENAI_GA, withTools.dialect());
+        assertEquals("gpt-realtime", withTools.model());
+        assertEquals(1, withTools.tools().size());
     }
 }

@@ -1,5 +1,6 @@
 package com.ggec.iot.platform.ai.voice;
 
+import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioTrack;
 
@@ -29,6 +30,7 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
     private final Object lock = new Object();
     private final Deque<Chunk> queue = new ArrayDeque<>();
     private final AndroidAudioRouter router;
+    private final boolean mediaUsage;
     private final AndroidAudioRouter.VolumeListener volumeListener = this::applyVolume;
 
     /** 排队的一段音频：除了字节，还要记住它属于哪一条回答，截断才能落到正确的 item 上。 */
@@ -38,11 +40,12 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
     // 以下字段由 lock 保护。
     @Nullable
     private AudioTrack track;
-    /** 播放进度：只记真正写进 AudioTrack 的字节，用来算打断时的截断毫秒。 */
+    /** 播放进度：结合硬件 PlaybackHeadPosition 与写入字节数，精准计算打断时的已听毫秒。 */
     @Nullable
     private String playedItemId;
     private int playedContentIndex;
     private long playedBytes;
+    private long itemStartHeadFrames = -1L;
     private int playedSampleRateHz = DEFAULT_SAMPLE_RATE_HZ;
     @Nullable
     private Thread writer;
@@ -51,7 +54,16 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
     private boolean running;
 
     public AndroidAudioPlayback(@NonNull AndroidAudioRouter router) {
+        this(router, false);
+    }
+
+    /**
+     * @param mediaUsage true 时使用 {@code USAGE_MEDIA}（A2DP 高音质播放，如 AI 吊坠私有协议流模式）；
+     *                   false 时使用 {@code USAGE_VOICE_COMMUNICATION}（系统 HFP/通话模式）。
+     */
+    public AndroidAudioPlayback(@NonNull AndroidAudioRouter router, boolean mediaUsage) {
         this.router = Objects.requireNonNull(router, "router");
+        this.mediaUsage = mediaUsage;
     }
 
     @Override
@@ -104,13 +116,26 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
             if (playedItemId == null || playedBytes <= 0) {
                 playedItemId = null;
                 playedBytes = 0;
+                itemStartHeadFrames = -1L;
                 return null;
             }
+            long writtenFrames = playedBytes / 2L;
+            long heardFrames = writtenFrames;
+            AudioTrack active = track;
+            if (active != null
+                    && active.getState() == AudioTrack.STATE_INITIALIZED
+                    && itemStartHeadFrames >= 0L) {
+                long head = active.getPlaybackHeadPosition() & 0xFFFFFFFFL;
+                if (head >= itemStartHeadFrames) {
+                    heardFrames = Math.min(writtenFrames, head - itemStartHeadFrames);
+                }
+            }
             int elapsedMs = (int) Math.min(Integer.MAX_VALUE,
-                    playedBytes / 2L * 1000L / Math.max(1, playedSampleRateHz));
+                    heardFrames * 1000L / Math.max(1, playedSampleRateHz));
             Heard heard = new Heard(playedItemId, playedContentIndex, elapsedMs);
             playedItemId = null;
             playedBytes = 0;
+            itemStartHeadFrames = -1L;
             return heard;
         }
     }
@@ -163,7 +188,7 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
             if (!playbackOpen) {
                 return;
             }
-            AudioTrack created = buildTrack(rate, volume);
+            AudioTrack created = buildTrack(rate, volume, mediaUsage);
             track = created;
             playedSampleRateHz = rate;
             running = true;
@@ -175,12 +200,18 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
     }
 
     @NonNull
-    private static AudioTrack buildTrack(int rate, float volume) {
+    private static AudioTrack buildTrack(int rate, float volume, boolean mediaUsage) {
         int minBufferBytes = AudioTrack.getMinBufferSize(
                 rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
         int bufferBytes = Math.max(minBufferBytes > 0 ? minBufferBytes : rate, 4096) * 2;
+        AudioAttributes attributes = mediaUsage
+                ? new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                : AndroidAudioRouter.buildVoiceAudioAttributes();
         AudioTrack created = new AudioTrack.Builder()
-                .setAudioAttributes(AndroidAudioRouter.buildVoiceAudioAttributes())
+                .setAudioAttributes(attributes)
                 .setAudioFormat(new AudioFormat.Builder()
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .setSampleRate(rate)
@@ -269,6 +300,9 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
                     playedItemId = id;
                     playedContentIndex = chunk.contentIndex();
                     playedBytes = 0;
+                    itemStartHeadFrames = active.getState() == AudioTrack.STATE_INITIALIZED
+                            ? (active.getPlaybackHeadPosition() & 0xFFFFFFFFL)
+                            : -1L;
                 }
                 if (id != null) {
                     playedBytes += written;

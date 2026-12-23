@@ -6,10 +6,12 @@ import androidx.annotation.Nullable;
 import com.ggec.iot.domain.ai.model.AiFailure;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
 import com.ggec.iot.domain.ai.model.AiToolSpec;
+import com.ggec.iot.domain.ai.policy.VoiceInstructionPolicy;
 import com.ggec.iot.domain.ai.port.AiRealtimeInput;
 import com.ggec.iot.domain.ai.port.AiRealtimeLink;
 import com.ggec.iot.domain.ai.port.AiRealtimeOutput;
 import com.ggec.iot.provider.lib_ai.platform.LibAiFailures;
+import com.yovo.lib_ai.realtime.YoChatGptRealtime;
 import com.yovo.lib_ai.realtime.YoRealtime;
 import com.yovo.lib_ai.realtime.YoRealtimeConfig;
 import com.yovo.lib_ai.realtime.YoRealtimeDialect;
@@ -33,12 +35,11 @@ import java.util.Objects;
  */
 public final class RealtimeLinkAdapter implements AiRealtimeLink {
 
-    /** 通用产品级语音助手指令（跨服务商一致；具体方言的音色/转写/降噪由 lib_ai 按方言自决）。 */
-    private static final String DEFAULT_VOICE_INSTRUCTIONS =
-            "You are a helpful voice assistant on a phone. Speak briefly and clearly in the user's language.";
-
     @Nullable
     private volatile YoRealtime.Connection current;
+    @Nullable
+    private volatile YoRealtimeDialect activeDialect;
+    private volatile boolean activeSemanticVad = true;
     private volatile int outputSampleRateHz = YoRealtimeConfig.DEFAULT_WIRE_SAMPLE_RATE_HZ;
     private volatile boolean closed;
     private volatile boolean failureReported;
@@ -70,6 +71,8 @@ public final class RealtimeLinkAdapter implements AiRealtimeLink {
             return;
         }
 
+        activeDialect = realtime.dialect();
+        activeSemanticVad = config.semanticVad();
         try {
             current = YoRealtime.open(realtime, output -> deliver(output, listener, config.apiKey()));
         } catch (RuntimeException broken) {
@@ -86,7 +89,10 @@ public final class RealtimeLinkAdapter implements AiRealtimeLink {
             return;
         }
         try {
-            link.send(toSdk(input));
+            YoRealtimeInput sdkInput = toSdk(input, activeDialect, activeSemanticVad);
+            if (sdkInput != null) {
+                link.send(sdkInput);
+            }
         } catch (RuntimeException lost) {
             // 上行失败由 SDK 的 Failed 输出上报。
         }
@@ -95,6 +101,7 @@ public final class RealtimeLinkAdapter implements AiRealtimeLink {
     @Override
     public void close() {
         closed = true;
+        activeDialect = null;
         YoRealtime.Connection link = current;
         current = null;
         if (link != null) {
@@ -104,18 +111,23 @@ public final class RealtimeLinkAdapter implements AiRealtimeLink {
 
     @NonNull
     static YoRealtimeConfig toSdkConfig(@NonNull Config config) {
-        YoRealtimeDialect dialect = YoRealtimeDialect.infer(config.baseUrl(), config.model());
-        String rawInstructions = config.instructions();
-        String instructions = rawInstructions != null && !rawInstructions.trim().isEmpty()
-                ? rawInstructions.trim()
-                : DEFAULT_VOICE_INSTRUCTIONS;
+        String effectiveModel = YoChatGptRealtime.resolveModelForCapabilities(
+                config.baseUrl(), config.model(), !config.tools().isEmpty());
+        YoRealtimeDialect dialect = YoRealtimeDialect.infer(config.baseUrl(), effectiveModel);
+        String instructions = VoiceInstructionPolicy.resolveInstructions(config.instructions());
+        YoRealtimeTurnDetection turnDetection = config.semanticVad()
+                ? YoRealtimeTurnDetection.semanticVadFor(dialect, config.allowBargeIn())
+                : YoRealtimeTurnDetection.serverVadFor(dialect, config.allowBargeIn());
         YoRealtimeConfig.Builder builder = YoRealtimeConfig.builder()
                 .baseUrl(config.baseUrl())
                 .apiKey(config.apiKey())
-                .model(config.model())
+                .model(effectiveModel)
                 .dialect(dialect)
-                .turnDetection(YoRealtimeTurnDetection.serverVadFor(dialect, config.allowBargeIn()))
+                .turnDetection(turnDetection)
                 .instructions(instructions);
+        if (config.voice() != null && !config.voice().isBlank()) {
+            builder.voice(config.voice().trim());
+        }
         if (!config.tools().isEmpty()) {
             List<YoRealtimeTool> sdkTools = new ArrayList<>(config.tools().size());
             for (AiToolSpec spec : config.tools()) {
@@ -132,15 +144,37 @@ public final class RealtimeLinkAdapter implements AiRealtimeLink {
         return builder.applyDialectDefaults().build();
     }
 
-    @NonNull
-    private static YoRealtimeInput toSdk(@NonNull AiRealtimeInput input) {
+    @Nullable
+    private static YoRealtimeInput toSdk(
+            @NonNull AiRealtimeInput input,
+            @Nullable YoRealtimeDialect dialect,
+            boolean semanticVad) {
         return switch (input) {
             case AiRealtimeInput.Audio audio -> new YoRealtimeInput.Audio(audio.pcm16());
             case AiRealtimeInput.Cancel ignored -> new YoRealtimeInput.Cancel();
             case AiRealtimeInput.Truncate truncate -> new YoRealtimeInput.Truncate(
                     truncate.itemId(), truncate.contentIndex(), truncate.audioEndMs());
             case AiRealtimeInput.Clear ignored -> new YoRealtimeInput.Clear();
+            case AiRealtimeInput.Commit ignored -> new YoRealtimeInput.Commit();
             case AiRealtimeInput.MuteInput mute -> new YoRealtimeInput.MuteInput(mute.muted());
+            case AiRealtimeInput.UpdateTurnDetection update -> {
+                if (dialect == null || !dialect.supportsDynamicSessionUpdate()) {
+                    yield null;
+                }
+                YoRealtimeTurnDetection next = update.manualTurnControl()
+                        ? new YoRealtimeTurnDetection.Disabled()
+                        : (semanticVad
+                                ? YoRealtimeTurnDetection.semanticVadFor(dialect, update.allowBargeIn())
+                                : YoRealtimeTurnDetection.serverVadFor(dialect, update.allowBargeIn()));
+                yield YoRealtimeInput.UpdateSession.turnDetection(next);
+            }
+            case AiRealtimeInput.TextMessage message -> {
+                if (dialect != null && !dialect.supportsTextInjection()) {
+                    yield null;
+                }
+                yield new YoRealtimeInput.TextMessage(
+                        message.assistant() ? "assistant" : "user", message.text());
+            }
             case AiRealtimeInput.ToolOutput tool ->
                     new YoRealtimeInput.ToolOutput(tool.callId(), tool.output());
             case AiRealtimeInput.CreateResponse ignored -> new YoRealtimeInput.CreateResponse();
@@ -165,19 +199,24 @@ public final class RealtimeLinkAdapter implements AiRealtimeLink {
                     emit(listener, new AiRealtimeOutput.UserSpeechStarted());
             case YoRealtimeOutput.SpeechStopped ignored ->
                     emit(listener, new AiRealtimeOutput.UserSpeechStopped());
+            case YoRealtimeOutput.InputCommitted committed ->
+                    emit(listener, new AiRealtimeOutput.InputCommitted(committed.itemId()));
+            case YoRealtimeOutput.ResponseCreated created ->
+                    emit(listener, new AiRealtimeOutput.ResponseCreated(created.responseId()));
             case YoRealtimeOutput.AssistantText text -> {
                 if (!text.delta().isEmpty()) {
-                    emit(listener, new AiRealtimeOutput.AssistantText(text.delta()));
+                    emit(listener, new AiRealtimeOutput.AssistantText(text.delta(), text.responseId()));
                 }
             }
             case YoRealtimeOutput.AssistantAudio audio -> {
                 if (audio.pcm16().length > 0) {
                     emit(listener, new AiRealtimeOutput.AssistantAudio(
                             audio.pcm16(), outputSampleRateHz,
-                            audio.itemId(), audio.contentIndex()));
+                            audio.itemId(), audio.contentIndex(), audio.responseId()));
                 }
             }
-            case YoRealtimeOutput.ResponseDone ignored -> emit(listener, new AiRealtimeOutput.ResponseDone());
+            case YoRealtimeOutput.ResponseDone done ->
+                    emit(listener, new AiRealtimeOutput.ResponseDone(done.responseId()));
             case YoRealtimeOutput.UserTranscript user -> {
                 if (!user.transcript().isBlank()) {
                     emit(listener, new AiRealtimeOutput.UserTranscript(

@@ -32,8 +32,21 @@ public sealed interface AiRealtimeOutput {
         }
     }
 
+    /** 服务端开始生成一轮新响应，用于多轮与打断场景的响应隔离。 */
+    record ResponseCreated(@Nullable String responseId) implements AiRealtimeOutput {
+    }
+
+    /** 服务端已提交一段用户音频缓冲，携带 itemId 供字幕有序占位。 */
+    record InputCommitted(@Nullable String itemId) implements AiRealtimeOutput {
+    }
+
     /** 助手文字增量。 */
-    record AssistantText(@NonNull String delta) implements AiRealtimeOutput {
+    record AssistantText(@NonNull String delta, @Nullable String responseId)
+            implements AiRealtimeOutput {
+        public AssistantText(@NonNull String delta) {
+            this(delta, null);
+        }
+
         public AssistantText {
             Objects.requireNonNull(delta, "delta");
         }
@@ -45,9 +58,16 @@ public sealed interface AiRealtimeOutput {
      * @param sampleRateHz 播放这段字节要用的速率
      * @param itemId       服务端给这一条回答的 id；打断时用它定位要截断的条目。老网关可能为空。
      * @param contentIndex 同一 item 内的音频序号
+     * @param responseId   所属响应 id，用于过滤已打断响应的在途残余音频
      */
     record AssistantAudio(@NonNull byte[] pcm16, int sampleRateHz,
-                          @Nullable String itemId, int contentIndex) implements AiRealtimeOutput {
+                          @Nullable String itemId, int contentIndex,
+                          @Nullable String responseId) implements AiRealtimeOutput {
+        public AssistantAudio(@NonNull byte[] pcm16, int sampleRateHz,
+                              @Nullable String itemId, int contentIndex) {
+            this(pcm16, sampleRateHz, itemId, contentIndex, null);
+        }
+
         public AssistantAudio {
             Objects.requireNonNull(pcm16, "pcm16");
             if (sampleRateHz <= 0) {
@@ -78,7 +98,10 @@ public sealed interface AiRealtimeOutput {
         }
     }
 
-    record ResponseDone() implements AiRealtimeOutput {
+    record ResponseDone(@Nullable String responseId) implements AiRealtimeOutput {
+        public ResponseDone() {
+            this(null);
+        }
     }
 
     /** 模型请求执行一个 Function Calling 工具。 */

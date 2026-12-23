@@ -28,6 +28,14 @@ public interface AiVoiceSession {
     /** 用户插话：立刻停止正在生成的回答并回到聆听。 */
     void interrupt();
 
+    /** 半双工 / 按住说话模式下显式提交当前发言并触发回复。 */
+    default void commitTurn() {
+    }
+
+    /** 通话中注入一条文本消息并请求模型语音回复。 */
+    default void sendText(@NonNull String text) {
+    }
+
     /** 挂断：停止上行管线、取消请求、释放播放与系统音频路由。必须幂等。 */
     void stop();
 

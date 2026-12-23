@@ -5,6 +5,7 @@ import androidx.annotation.Nullable;
 
 import com.ggec.iot.domain.ai.model.AiFailure;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
+import com.ggec.iot.domain.ai.model.AiRole;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiToolResult;
 import com.ggec.iot.domain.ai.model.AiVoiceConfig;
@@ -12,6 +13,7 @@ import com.ggec.iot.domain.ai.port.AiAudioCapture;
 import com.ggec.iot.domain.ai.port.AiAudioPlayback;
 import com.ggec.iot.domain.ai.port.AiAudioRoute;
 import com.ggec.iot.domain.ai.port.AiAudioRoutePort;
+import com.ggec.iot.domain.ai.port.AiChatTurn;
 import com.ggec.iot.domain.ai.port.AiClock;
 import com.ggec.iot.domain.ai.port.AiCredentialStore;
 import com.ggec.iot.domain.ai.port.AiRealtimeInput;
@@ -28,13 +30,16 @@ import com.ggec.iot.domain.ai.voice.VoiceCallState;
 import com.ggec.iot.domain.ai.voice.VoiceCallTrace;
 import com.ggec.iot.domain.ai.voice.VoiceDuplex;
 
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 
 /**
  * 语音通话 actor：串行处理 {@link VoiceCallEvent}，调用纯 {@link VoiceCallReducer}
@@ -58,6 +63,7 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
     private final AiAudioPlayback playback;
     private final AiRealtimeLink link;
     private final AiToolRuntime toolRuntime;
+    private final boolean useCommunicationRoute;
     private final AiClock clock;
     /** 所有状态字段只在它的线程上读写。 */
     private final Executor executor;
@@ -68,6 +74,9 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
     private final ScheduledExecutorService timer;
     private final long connectingTimeoutMillis;
     private final long thinkingTimeoutMillis;
+    private final List<AiChatTurn> initialContext;
+    @Nullable
+    private final BiConsumer<List<AiVoiceSnapshot.Turn>, String> onPersistTurns;
     private final VoiceCallTrace trace = new VoiceCallTrace();
 
     private final AudioUplinkPipeline uplink;
@@ -79,6 +88,11 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
     private Listener listener;
     private boolean observingRoute;
     private VoiceCallReducer.Model model;
+    @Nullable
+    private String activeModelLabel;
+    private boolean turnsPersisted;
+    /** 本轮并行 Function Calling 尚未返回结果的 callId 集合，全部到齐后再统一发 CreateResponse。 */
+    private final Set<String> pendingToolCalls = new LinkedHashSet<>();
     @Nullable
     private ScheduledFuture<?> drainFuture;
     @Nullable
@@ -99,7 +113,7 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
             @NonNull Executor executor,
             @NonNull ScheduledExecutorService timer,
             @NonNull VoiceDuplex duplex) {
-        this(settings, credentials, capture, routePort, playback, link, AiToolRuntime.NONE,
+        this(settings, credentials, capture, routePort, playback, link, AiToolRuntime.NONE, true,
                 clock, executor, timer, duplex, CONNECTING_TIMEOUT_MS, THINKING_TIMEOUT_MS);
     }
 
@@ -115,8 +129,46 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
             @NonNull Executor executor,
             @NonNull ScheduledExecutorService timer,
             @NonNull VoiceDuplex duplex) {
-        this(settings, credentials, capture, routePort, playback, link, toolRuntime,
+        this(settings, credentials, capture, routePort, playback, link, toolRuntime, true,
                 clock, executor, timer, duplex, CONNECTING_TIMEOUT_MS, THINKING_TIMEOUT_MS);
+    }
+
+    public RealtimeVoiceSession(
+            @NonNull AiSettingsRepository settings,
+            @NonNull AiCredentialStore credentials,
+            @NonNull AiAudioCapture capture,
+            @NonNull AiAudioRoutePort routePort,
+            @NonNull AiAudioPlayback playback,
+            @NonNull AiRealtimeLink link,
+            @NonNull AiToolRuntime toolRuntime,
+            boolean useCommunicationRoute,
+            @NonNull AiClock clock,
+            @NonNull Executor executor,
+            @NonNull ScheduledExecutorService timer,
+            @NonNull VoiceDuplex duplex) {
+        this(settings, credentials, capture, routePort, playback, link, toolRuntime,
+                useCommunicationRoute, clock, executor, timer, duplex,
+                CONNECTING_TIMEOUT_MS, THINKING_TIMEOUT_MS, List.of(), null);
+    }
+
+    public RealtimeVoiceSession(
+            @NonNull AiSettingsRepository settings,
+            @NonNull AiCredentialStore credentials,
+            @NonNull AiAudioCapture capture,
+            @NonNull AiAudioRoutePort routePort,
+            @NonNull AiAudioPlayback playback,
+            @NonNull AiRealtimeLink link,
+            @NonNull AiToolRuntime toolRuntime,
+            boolean useCommunicationRoute,
+            @NonNull AiClock clock,
+            @NonNull Executor executor,
+            @NonNull ScheduledExecutorService timer,
+            @NonNull VoiceDuplex duplex,
+            @NonNull List<AiChatTurn> initialContext,
+            @Nullable BiConsumer<List<AiVoiceSnapshot.Turn>, String> onPersistTurns) {
+        this(settings, credentials, capture, routePort, playback, link, toolRuntime,
+                useCommunicationRoute, clock, executor, timer, duplex,
+                CONNECTING_TIMEOUT_MS, THINKING_TIMEOUT_MS, initialContext, onPersistTurns);
     }
 
     /** 单测可直接用它把 THINKING 超时压到毫秒级；生产只走上面构造器。 */
@@ -132,11 +184,11 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
             @NonNull ScheduledExecutorService timer,
             @NonNull VoiceDuplex duplex,
             long thinkingTimeoutMillis) {
-        this(settings, credentials, capture, routePort, playback, link, AiToolRuntime.NONE,
+        this(settings, credentials, capture, routePort, playback, link, AiToolRuntime.NONE, true,
                 clock, executor, timer, duplex, CONNECTING_TIMEOUT_MS, thinkingTimeoutMillis);
     }
 
-    /** 单测可直接用它把 CONNECTING / THINKING 超时压到毫秒级；生产只走 10/11 参构造器。 */
+    /** 单测可直接用它把 CONNECTING / THINKING 超时压到毫秒级；生产只走 10/11/12 参构造器。 */
     RealtimeVoiceSession(
             @NonNull AiSettingsRepository settings,
             @NonNull AiCredentialStore credentials,
@@ -150,7 +202,7 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
             @NonNull VoiceDuplex duplex,
             long connectingTimeoutMillis,
             long thinkingTimeoutMillis) {
-        this(settings, credentials, capture, routePort, playback, link, AiToolRuntime.NONE,
+        this(settings, credentials, capture, routePort, playback, link, AiToolRuntime.NONE, true,
                 clock, executor, timer, duplex, connectingTimeoutMillis, thinkingTimeoutMillis);
     }
 
@@ -162,12 +214,35 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
             @NonNull AiAudioPlayback playback,
             @NonNull AiRealtimeLink link,
             @NonNull AiToolRuntime toolRuntime,
+            boolean useCommunicationRoute,
             @NonNull AiClock clock,
             @NonNull Executor executor,
             @NonNull ScheduledExecutorService timer,
             @NonNull VoiceDuplex duplex,
             long connectingTimeoutMillis,
             long thinkingTimeoutMillis) {
+        this(settings, credentials, capture, routePort, playback, link, toolRuntime,
+                useCommunicationRoute, clock, executor, timer, duplex,
+                connectingTimeoutMillis, thinkingTimeoutMillis, List.of(), null);
+    }
+
+    RealtimeVoiceSession(
+            @NonNull AiSettingsRepository settings,
+            @NonNull AiCredentialStore credentials,
+            @NonNull AiAudioCapture capture,
+            @NonNull AiAudioRoutePort routePort,
+            @NonNull AiAudioPlayback playback,
+            @NonNull AiRealtimeLink link,
+            @NonNull AiToolRuntime toolRuntime,
+            boolean useCommunicationRoute,
+            @NonNull AiClock clock,
+            @NonNull Executor executor,
+            @NonNull ScheduledExecutorService timer,
+            @NonNull VoiceDuplex duplex,
+            long connectingTimeoutMillis,
+            long thinkingTimeoutMillis,
+            @NonNull List<AiChatTurn> initialContext,
+            @Nullable BiConsumer<List<AiVoiceSnapshot.Turn>, String> onPersistTurns) {
         if (connectingTimeoutMillis <= 0L) {
             throw new IllegalArgumentException("connectingTimeoutMillis must be positive");
         }
@@ -180,11 +255,14 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
         this.playback = Objects.requireNonNull(playback, "playback");
         this.link = Objects.requireNonNull(link, "link");
         this.toolRuntime = Objects.requireNonNull(toolRuntime, "toolRuntime");
+        this.useCommunicationRoute = useCommunicationRoute;
         this.clock = Objects.requireNonNull(clock, "clock");
         this.executor = Objects.requireNonNull(executor, "executor");
         this.timer = Objects.requireNonNull(timer, "timer");
         this.connectingTimeoutMillis = connectingTimeoutMillis;
         this.thinkingTimeoutMillis = thinkingTimeoutMillis;
+        this.initialContext = List.copyOf(Objects.requireNonNull(initialContext, "initialContext"));
+        this.onPersistTurns = onPersistTurns;
         this.model = VoiceCallReducer.Model.initial(
                 Objects.requireNonNull(duplex, "duplex"),
                 routePort.snapshot());
@@ -241,6 +319,17 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
     }
 
     @Override
+    public void commitTurn() {
+        dispatch(() -> apply(new VoiceCallEvent.CommitTurn()));
+    }
+
+    @Override
+    public void sendText(@NonNull String text) {
+        Objects.requireNonNull(text, "text");
+        dispatch(() -> apply(new VoiceCallEvent.SendText(text)));
+    }
+
+    @Override
     public void stop() {
         dispatch(this::doStop);
     }
@@ -252,7 +341,7 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
             return;
         }
         listener = target;
-        if (!observingRoute) {
+        if (useCommunicationRoute && !observingRoute) {
             routePort.addObserver(routeObserver);
             observingRoute = true;
         }
@@ -267,6 +356,7 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
             return;
         }
         apply(new VoiceCallEvent.Start());
+        activeModelLabel = plan.model();
         try {
             boolean allowBargeIn = model.duplex() == VoiceDuplex.FULL_DUPLEX;
             link.open(new AiRealtimeLink.Config(
@@ -279,8 +369,10 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
     }
 
     private void doStop() {
+        persistVoiceTurnsOnce();
         apply(new VoiceCallEvent.Stop());
         stopRouteObservation();
+        pendingToolCalls.clear();
         listener = null;
         cancelConnectingTimeout();
         cancelThinkingTimeout();
@@ -288,19 +380,53 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
         cancelOutputIdle();
     }
 
+    private void persistVoiceTurnsOnce() {
+        if (turnsPersisted || onPersistTurns == null) {
+            return;
+        }
+        turnsPersisted = true;
+        List<AiVoiceSnapshot.Turn> turns = model.turns();
+        if (turns.isEmpty()) {
+            return;
+        }
+        try {
+            onPersistTurns.accept(turns, activeModelLabel);
+        } catch (RuntimeException broken) {
+            recordFailure("persistVoiceTurns", broken);
+        }
+    }
+
+    private void hydrateInitialContext() {
+        if (initialContext.isEmpty() || model.nativeFullDuplex()) {
+            return;
+        }
+        for (AiChatTurn turn : initialContext) {
+            String text = turn.text() == null ? "" : turn.text().strip();
+            if (!text.isEmpty()) {
+                sendLink(new AiRealtimeInput.TextMessage(turn.role() == AiRole.ASSISTANT, text));
+            }
+        }
+    }
+
     private void onLinkOutput(@NonNull AiRealtimeOutput output) {
         switch (output) {
-            case AiRealtimeOutput.Opened opened ->
-                    apply(new VoiceCallEvent.Opened(
-                            opened.inputSampleRateHz(), opened.nativeFullDuplex()));
+            case AiRealtimeOutput.Opened opened -> {
+                apply(new VoiceCallEvent.Opened(
+                        opened.inputSampleRateHz(), opened.nativeFullDuplex()));
+                hydrateInitialContext();
+            }
+            case AiRealtimeOutput.InputCommitted committed ->
+                    apply(new VoiceCallEvent.InputCommitted(committed.itemId()));
+            case AiRealtimeOutput.ResponseCreated created ->
+                    apply(new VoiceCallEvent.ResponseCreated(created.responseId()));
             case AiRealtimeOutput.AssistantText text ->
-                    apply(new VoiceCallEvent.AssistantText(text.delta()));
+                    apply(new VoiceCallEvent.AssistantText(text.delta(), text.responseId()));
             case AiRealtimeOutput.AssistantAudio audio -> {
                 boolean audible = !model.nativeFullDuplex()
                         || PcmLevelMeter.isAudible(audio.pcm16());
                 apply(new VoiceCallEvent.AssistantAudio(
                         audio.pcm16(), audio.sampleRateHz(), audio.itemId(),
-                        audio.contentIndex(), audible));
+                        audio.contentIndex(), audible, audio.responseId()));
             }
             case AiRealtimeOutput.UserSpeechStarted ignored ->
                     apply(new VoiceCallEvent.SpeechStarted());
@@ -310,9 +436,13 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
                     apply(new VoiceCallEvent.UserTranscript(transcript.transcript(), transcript.itemId()));
             case AiRealtimeOutput.UserTranscriptDelta delta ->
                     apply(new VoiceCallEvent.UserTranscriptDelta(delta.delta(), delta.itemId()));
-            case AiRealtimeOutput.ResponseDone ignored -> apply(new VoiceCallEvent.ResponseDone());
+            case AiRealtimeOutput.ResponseDone done ->
+                    apply(new VoiceCallEvent.ResponseDone(done.responseId()));
             case AiRealtimeOutput.ToolCall toolCall -> handleToolCall(toolCall);
-            case AiRealtimeOutput.Failed failed -> apply(new VoiceCallEvent.Failed(failed.failure()));
+            case AiRealtimeOutput.Failed failed -> {
+                persistVoiceTurnsOnce();
+                apply(new VoiceCallEvent.Failed(failed.failure()));
+            }
         }
     }
 
@@ -320,6 +450,7 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
         if (model.terminal()) {
             return;
         }
+        pendingToolCalls.add(toolCall.callId());
         try {
             toolRuntime.execute(toolCall.name(), toolCall.arguments(),
                     result -> dispatch(() -> deliverToolResult(toolCall.callId(), result)));
@@ -330,13 +461,19 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
 
     private void deliverToolResult(@NonNull String callId, @NonNull AiToolResult result) {
         if (model.terminal()) {
+            pendingToolCalls.clear();
             return;
         }
+        // 严格顺序：function_call_output 必须紧跟 function_call，再附带图片上下文；
+        // 多工具并发调用时等本批全部 callId 返回后再统一触发一次 CreateResponse，避免冲突。
+        sendLink(new AiRealtimeInput.ToolOutput(callId, result.outputJson()));
         if (result.hasImage() && result.imageBytes() != null && result.imageMimeType() != null) {
             sendLink(new AiRealtimeInput.Image(result.imageBytes(), result.imageMimeType()));
         }
-        sendLink(new AiRealtimeInput.ToolOutput(callId, result.outputJson()));
-        sendLink(new AiRealtimeInput.CreateResponse());
+        pendingToolCalls.remove(callId);
+        if (pendingToolCalls.isEmpty()) {
+            sendLink(new AiRealtimeInput.CreateResponse());
+        }
     }
 
     // ---- actor ----
@@ -440,12 +577,18 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
                 cancelOutputIdle();
                 playback.start(start.sampleRateHz());
             } else if (effect instanceof VoiceCallEffect.ActivateAudioRoute) {
-                routePort.activate();
+                if (useCommunicationRoute) {
+                    routePort.activate();
+                }
             } else if (effect instanceof VoiceCallEffect.SelectAudioRoute selectRoute) {
-                routePort.selectRoute(selectRoute.route());
+                if (useCommunicationRoute) {
+                    routePort.selectRoute(selectRoute.route());
+                }
             } else if (effect instanceof VoiceCallEffect.ReleaseAudioRoute) {
                 stopRouteObservation();
-                routePort.release();
+                if (useCommunicationRoute) {
+                    routePort.release();
+                }
             } else if (effect instanceof VoiceCallEffect.PlayAudio audio) {
                 playback.write(audio.pcm16(), audio.itemId(), audio.contentIndex());
             } else if (effect instanceof VoiceCallEffect.StopAssistant stop) {
@@ -463,6 +606,17 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
                         Math.max(0L, idle.delayMillis()), TimeUnit.MILLISECONDS);
             } else if (effect instanceof VoiceCallEffect.SyncRemoteMute mute) {
                 sendLink(new AiRealtimeInput.MuteInput(mute.muted()));
+            } else if (effect instanceof VoiceCallEffect.SyncRemoteTurnDetection sync) {
+                sendLink(new AiRealtimeInput.UpdateTurnDetection(
+                        sync.allowBargeIn(), sync.manualTurnControl()));
+            } else if (effect instanceof VoiceCallEffect.CommitUplink) {
+                sendLink(new AiRealtimeInput.Commit());
+                sendLink(new AiRealtimeInput.CreateResponse());
+            } else if (effect instanceof VoiceCallEffect.SendTextMessage message) {
+                sendLink(new AiRealtimeInput.TextMessage(message.assistant(), message.text()));
+                if (message.triggerResponse()) {
+                    sendLink(new AiRealtimeInput.CreateResponse());
+                }
             } else if (effect instanceof VoiceCallEffect.StopPlayback) {
                 cancelDrain();
                 cancelOutputIdle();

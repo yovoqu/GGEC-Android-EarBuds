@@ -7,6 +7,8 @@ import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.media.audiofx.AcousticEchoCanceler;
+import android.media.audiofx.AutomaticGainControl;
+import android.media.audiofx.NoiseSuppressor;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -130,13 +132,34 @@ public final class AndroidVoiceCapture implements AiAudioCapture {
             int sampleRateHz,
             @NonNull Listener listener) {
         AcousticEchoCanceler aec = null;
+        NoiseSuppressor ns = null;
+        AutomaticGainControl agc = null;
         AtomicBoolean failureSent = new AtomicBoolean();
         try {
+            int sessionId = recorder.getAudioSessionId();
             if (AcousticEchoCanceler.isAvailable()) {
                 try {
-                    aec = AcousticEchoCanceler.create(recorder.getAudioSessionId());
+                    aec = AcousticEchoCanceler.create(sessionId);
                     if (aec != null) {
                         aec.setEnabled(true);
+                    }
+                } catch (RuntimeException ignored) {
+                }
+            }
+            if (NoiseSuppressor.isAvailable()) {
+                try {
+                    ns = NoiseSuppressor.create(sessionId);
+                    if (ns != null) {
+                        ns.setEnabled(true);
+                    }
+                } catch (RuntimeException ignored) {
+                }
+            }
+            if (AutomaticGainControl.isAvailable()) {
+                try {
+                    agc = AutomaticGainControl.create(sessionId);
+                    if (agc != null) {
+                        agc.setEnabled(true);
                     }
                 } catch (RuntimeException ignored) {
                 }
@@ -183,6 +206,18 @@ public final class AndroidVoiceCapture implements AiAudioCapture {
             if (aec != null) {
                 try {
                     aec.release();
+                } catch (RuntimeException ignored) {
+                }
+            }
+            if (ns != null) {
+                try {
+                    ns.release();
+                } catch (RuntimeException ignored) {
+                }
+            }
+            if (agc != null) {
+                try {
+                    agc.release();
                 } catch (RuntimeException ignored) {
                 }
             }

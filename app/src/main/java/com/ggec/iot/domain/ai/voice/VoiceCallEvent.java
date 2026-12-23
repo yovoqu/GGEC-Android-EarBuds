@@ -39,6 +39,14 @@ public sealed interface VoiceCallEvent {
     record SpeechStopped() implements VoiceCallEvent {
     }
 
+    /** 服务端已提交一段用户语音缓冲，携带 itemId 供多轮字幕按序占位。 */
+    record InputCommitted(@Nullable String itemId) implements VoiceCallEvent {
+    }
+
+    /** 服务端开始生成新一轮响应，用于多轮与打断场景的响应隔离。 */
+    record ResponseCreated(@Nullable String responseId) implements VoiceCallEvent {
+    }
+
     /** 用户发言转写文本（整句定稿）。 */
     record UserTranscript(@NonNull String transcript, @Nullable String itemId)
             implements VoiceCallEvent {
@@ -56,7 +64,11 @@ public sealed interface VoiceCallEvent {
     }
 
     /** 助手文字增量。 */
-    record AssistantText(@NonNull String delta) implements VoiceCallEvent {
+    record AssistantText(@NonNull String delta, @Nullable String responseId)
+            implements VoiceCallEvent {
+        public AssistantText(@NonNull String delta) {
+            this(delta, null);
+        }
     }
 
     /**
@@ -66,13 +78,20 @@ public sealed interface VoiceCallEvent {
      * @param itemId       服务端给这一条回答的 id，打断时用它定位要截断的条目；老网关可能为空
      * @param contentIndex 同一 item 内的音频序号
      * @param audible      该块音频是否包含可听语音能量（连续流协议下区分有效说话与静音填充）
+     * @param responseId   所属响应 id，用于过滤已打断响应的在途残余帧
      */
     record AssistantAudio(@NonNull byte[] pcm16, int sampleRateHz,
                           @Nullable String itemId, int contentIndex,
-                          boolean audible) implements VoiceCallEvent {
+                          boolean audible, @Nullable String responseId) implements VoiceCallEvent {
+        public AssistantAudio(@NonNull byte[] pcm16, int sampleRateHz,
+                              @Nullable String itemId, int contentIndex,
+                              boolean audible) {
+            this(pcm16, sampleRateHz, itemId, contentIndex, audible, null);
+        }
+
         public AssistantAudio(@NonNull byte[] pcm16, int sampleRateHz,
                               @Nullable String itemId, int contentIndex) {
-            this(pcm16, sampleRateHz, itemId, contentIndex, true);
+            this(pcm16, sampleRateHz, itemId, contentIndex, true, null);
         }
     }
 
@@ -81,7 +100,10 @@ public sealed interface VoiceCallEvent {
     }
 
     /** 服务端说这一轮生成完了。不代表本地播完了。 */
-    record ResponseDone() implements VoiceCallEvent {
+    record ResponseDone(@Nullable String responseId) implements VoiceCallEvent {
+        public ResponseDone() {
+            this(null);
+        }
     }
 
     /** 本地播放队列已排空。 */
@@ -125,6 +147,17 @@ public sealed interface VoiceCallEvent {
 
     /** 用户主动插话。 */
     record Interrupt() implements VoiceCallEvent {
+    }
+
+    /** 半双工 / 按住说话（PTT）模式下用户显式提交本句结束。 */
+    record CommitTurn() implements VoiceCallEvent {
+    }
+
+    /** 通话中注入一条文本消息并请求模型回复（统一语音+文本交互）。 */
+    record SendText(@NonNull String text) implements VoiceCallEvent {
+        public SendText {
+            Objects.requireNonNull(text, "text");
+        }
     }
 
     /** 挂断。 */
