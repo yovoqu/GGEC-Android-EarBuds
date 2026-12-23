@@ -1,7 +1,9 @@
 package com.yovo.lib_ai.realtime;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -63,6 +65,44 @@ public sealed interface YoRealtimeInput {
 
     /** 通知服务端静音或取消静音上行输入（OpenAI Live Sessions 生效，其余方言忽略）。 */
     record MuteInput(boolean muted) implements YoRealtimeInput {
+    }
+
+    /**
+     * 运行期动态更新会话参数（{@code session.update}）。
+     * 用于通话中切换全双工/半双工（刷新 {@code turn_detection.interrupt_response}）、
+     * 切换手动断句（PTT）或更新系统指令与工具集；为 {@code null} 的字段保持不变。
+     */
+    record UpdateSession(
+            @Nullable YoRealtimeTurnDetection turnDetection,
+            @Nullable String voice,
+            @Nullable String instructions,
+            @Nullable List<YoRealtimeTool> tools) implements YoRealtimeInput {
+        public UpdateSession {
+            tools = tools == null ? null : List.copyOf(tools);
+        }
+
+        @NonNull
+        public static UpdateSession turnDetection(@NonNull YoRealtimeTurnDetection turnDetection) {
+            return new UpdateSession(Objects.requireNonNull(turnDetection, "turnDetection"),
+                    null, null, null);
+        }
+    }
+
+    /**
+     * 向实时会话注入一条文本消息（{@code conversation.item.create}）。
+     * 支持统一会话上下文回放（{@code role = "user" | "assistant"}）以及通话中打字插话。
+     */
+    record TextMessage(@NonNull String role, @NonNull String text) implements YoRealtimeInput {
+        public TextMessage {
+            Objects.requireNonNull(role, "role");
+            Objects.requireNonNull(text, "text");
+            if (role.isBlank()) {
+                throw new IllegalArgumentException("role must not be blank");
+            }
+            if (text.isBlank()) {
+                throw new IllegalArgumentException("text must not be blank");
+            }
+        }
     }
 
     /**

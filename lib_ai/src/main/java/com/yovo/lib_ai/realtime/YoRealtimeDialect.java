@@ -54,6 +54,31 @@ public enum YoRealtimeDialect {
         return this == OPENAI_LIVE;
     }
 
+    /** 是否支持运行期下发 {@code session.update} 动态调整断句/指令/工具。 */
+    public boolean supportsDynamicSessionUpdate() {
+        return this != OPENAI_LIVE;
+    }
+
+    /** 是否支持实时会话内 Function Calling 工具调用与结果回写。 */
+    public boolean supportsTools() {
+        return this != OPENAI_LIVE;
+    }
+
+    /** 是否支持实时会话内注入图片帧上下文。 */
+    public boolean supportsImageInput() {
+        return this != OPENAI_LIVE;
+    }
+
+    /** 是否支持向实时会话注入文本消息或历史上下文。 */
+    public boolean supportsTextInjection() {
+        return this != OPENAI_LIVE;
+    }
+
+    /** 是否支持手动提交音频缓冲（PTT）与显式打断/截断指令。 */
+    public boolean supportsManualTurnControl() {
+        return this != OPENAI_LIVE;
+    }
+
     /** 该方言默认的上行线速率（Hz）。 */
     public int defaultInputSampleRateHz() {
         return this == QWEN

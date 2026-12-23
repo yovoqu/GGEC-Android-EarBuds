@@ -24,6 +24,13 @@ public final class YoChatGptRealtime {
     /** OpenAI Live Sessions 稳定默认模型。 */
     public static final String DEFAULT_MODEL = "gpt-live-1.1";
 
+    /** OpenAI Realtime GA 推荐模型（支持完整工具调用、图片上下文、语义断句与动态 session.update）。 */
+    public static final String DEFAULT_GA_MODEL = "gpt-realtime";
+
+    /** OpenAI Realtime / Live 官方音色清单（按推荐顺序）。 */
+    private static final List<String> OFFICIAL_VOICES = List.of(
+            "marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse");
+
     private static final List<YoRealtimeDialect> DIALECTS = List.of(
             YoRealtimeDialect.OPENAI_LIVE,
             YoRealtimeDialect.OPENAI_GA,
@@ -40,6 +47,38 @@ public final class YoChatGptRealtime {
     @NonNull
     public static String defaultModel() {
         return DEFAULT_MODEL;
+    }
+
+    @NonNull
+    public static String defaultGaModel() {
+        return DEFAULT_GA_MODEL;
+    }
+
+    /** ChatGPT 实时语音官方可选音色列表，首项为默认推荐音色。 */
+    @NonNull
+    public static List<String> voices() {
+        return OFFICIAL_VOICES;
+    }
+
+    /**
+     * 按会话能力需求解析实际应连接的模型：当会话携带工具调用（Function Calling）或视觉上下文，
+     * 且所选模型属于暂不支持工具的 {@link YoRealtimeDialect#OPENAI_LIVE} 方言时，
+     * 自动路由到支持完整工具与多模态上下文的 {@link #DEFAULT_GA_MODEL}。
+     */
+    @NonNull
+    public static String resolveModelForCapabilities(
+            @NonNull String baseUrl,
+            @NonNull String model,
+            boolean requiresTools) {
+        Objects.requireNonNull(baseUrl, "baseUrl");
+        Objects.requireNonNull(model, "model");
+        if (requiresTools) {
+            YoRealtimeDialect dialect = YoRealtimeDialect.infer(baseUrl, model);
+            if (dialect == YoRealtimeDialect.OPENAI_LIVE && !dialect.supportsTools()) {
+                return DEFAULT_GA_MODEL;
+            }
+        }
+        return model;
     }
 
     /**

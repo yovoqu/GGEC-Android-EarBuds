@@ -1,6 +1,7 @@
 package com.yovo.lib_ai.realtime;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.yovo.lib_ai.models.YoServiceEndpoints;
 
@@ -56,6 +57,26 @@ final class OpenAiRealtimeBetaProtocol extends BaseRealtimeProtocol {
         }
         putTools(session, config);
         return session;
+    }
+
+    @Nullable
+    @Override
+    protected JSONObject encodeSessionPatch(@NonNull YoRealtimeInput.UpdateSession update)
+            throws JSONException {
+        JSONObject session = new JSONObject();
+        if (update.turnDetection() != null) {
+            session.put("turn_detection", encodeTurn(update.turnDetection(), false));
+        }
+        if (update.voice() != null) {
+            session.put("voice", update.voice());
+        }
+        if (update.instructions() != null) {
+            session.put("instructions", update.instructions());
+        }
+        if (update.tools() != null) {
+            putToolList(session, update.tools());
+        }
+        return session.length() > 0 ? session : null;
     }
 
     @NonNull

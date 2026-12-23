@@ -79,6 +79,21 @@ public sealed interface YoRealtimeTurnDetection {
     }
 
     /**
+     * 根据方言构建语义断句（Semantic VAD）配置：对齐官方 ChatGPT 语音体验，
+     * 结合语义意图动态延长思考停顿，避免用户在思考换气时被模型抢话。
+     */
+    @NonNull
+    static YoRealtimeTurnDetection semanticVadFor(@NonNull YoRealtimeDialect dialect, boolean allowBargeIn) {
+        return switch (dialect) {
+            case QWEN -> new YoRealtimeTurnDetection.Qwen(
+                    YoRealtimeTurnDetection.Qwen.SEMANTIC_VAD, 0.5, 800, null);
+            case OPENAI_LIVE -> new YoRealtimeTurnDetection.Native();
+            case OPENAI_GA, OPENAI_BETA -> new YoRealtimeTurnDetection.OpenAi(
+                    Kind.SEMANTIC_VAD, null, null, null, "auto", Boolean.TRUE, allowBargeIn);
+        };
+    }
+
+    /**
      * OpenAI Realtime 的断句配置（beta 与 GA 共用字段集，差别只在 JSON 嵌套位置）。
      *
      * @param threshold      激活阈值，取值 [0, 1]；越高越抗噪

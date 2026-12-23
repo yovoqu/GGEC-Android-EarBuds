@@ -56,6 +56,22 @@ final class RealtimeWireCodec {
         return id.isEmpty() ? null : id;
     }
 
+    @Nullable
+    static String responseIdOf(@NonNull JSONObject frame) {
+        String id = frame.optString("response_id", "");
+        if (!id.isEmpty()) {
+            return id;
+        }
+        JSONObject response = frame.optJSONObject("response");
+        if (response != null) {
+            id = response.optString("id", "");
+            if (!id.isEmpty()) {
+                return id;
+            }
+        }
+        return null;
+    }
+
     static int contentIndexOf(@NonNull JSONObject frame) {
         if (!frame.has("content_index") || frame.isNull("content_index")) {
             return 0;

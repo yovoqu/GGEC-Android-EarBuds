@@ -34,6 +34,8 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
     static final String TYPE_SESSION_UPDATED = "session.updated";
     static final String TYPE_SPEECH_STARTED = "input_audio_buffer.speech_started";
     static final String TYPE_SPEECH_STOPPED = "input_audio_buffer.speech_stopped";
+    static final String TYPE_INPUT_COMMITTED = "input_audio_buffer.committed";
+    static final String TYPE_RESPONSE_CREATED = "response.created";
     static final String TYPE_AUDIO_DELTA = "response.audio.delta";
     static final String TYPE_TRANSCRIPT_DELTA = "response.audio_transcript.delta";
     static final String TYPE_TEXT_DELTA = "response.text.delta";
@@ -42,6 +44,7 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
     static final String TYPE_OUTPUT_TEXT_DELTA = "response.output_text.delta";
     static final String TYPE_TRANSLATION_DELTA = "response.translation.delta";
     static final String TYPE_OUTPUT_TRANSLATION_DELTA = "response.output_translation.delta";
+    static final String TYPE_INPUT_TRANSCRIPT_DELTA = "conversation.item.input_audio_transcription.delta";
     static final String TYPE_INPUT_TRANSCRIPT = "conversation.item.input_audio_transcription.completed";
     static final String TYPE_FUNCTION_CALL_DONE = "response.function_call_arguments.done";
     static final String TYPE_RESPONSE_DONE = "response.done";
@@ -87,17 +90,30 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
             case TYPE_SESSION_UPDATED -> new InboundAction.Handshake(List.of(), true, false);
             case TYPE_SPEECH_STARTED -> new InboundAction.Emit(new YoRealtimeOutput.SpeechStarted());
             case TYPE_SPEECH_STOPPED -> new InboundAction.Emit(new YoRealtimeOutput.SpeechStopped());
+            case TYPE_INPUT_COMMITTED -> new InboundAction.Emit(
+                    new YoRealtimeOutput.InputCommitted(RealtimeWireCodec.itemIdOf(frame)));
+            case TYPE_RESPONSE_CREATED -> new InboundAction.Emit(
+                    new YoRealtimeOutput.ResponseCreated(RealtimeWireCodec.responseIdOf(frame)));
             case TYPE_AUDIO_DELTA, TYPE_OUTPUT_AUDIO_DELTA ->
                     new InboundAction.Emit(new YoRealtimeOutput.AssistantAudio(
                             RealtimeWireCodec.decodeAudioDelta(frame, text, type),
                             RealtimeWireCodec.itemIdOf(frame),
-                            RealtimeWireCodec.contentIndexOf(frame)));
+                            RealtimeWireCodec.contentIndexOf(frame),
+                            RealtimeWireCodec.responseIdOf(frame)));
             case TYPE_TRANSCRIPT_DELTA, TYPE_TEXT_DELTA,
                     TYPE_OUTPUT_AUDIO_TRANSCRIPT_DELTA, TYPE_OUTPUT_TEXT_DELTA -> {
                 String delta = frame.optString("delta", "");
                 yield delta.isEmpty()
                         ? InboundAction.Ignore.INSTANCE
-                        : new InboundAction.Emit(new YoRealtimeOutput.AssistantText(delta));
+                        : new InboundAction.Emit(new YoRealtimeOutput.AssistantText(
+                                delta, RealtimeWireCodec.responseIdOf(frame)));
+            }
+            case TYPE_INPUT_TRANSCRIPT_DELTA -> {
+                String delta = frame.optString("delta", "");
+                yield delta.isEmpty()
+                        ? InboundAction.Ignore.INSTANCE
+                        : new InboundAction.Emit(new YoRealtimeOutput.UserTranscriptDelta(
+                                delta, RealtimeWireCodec.itemIdOf(frame)));
             }
             case TYPE_INPUT_TRANSCRIPT -> {
                 String transcript = frame.optString("transcript", "");
@@ -150,8 +166,44 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
                             .put("call_id", tool.callId())
                             .put("output", tool.output()));
             case YoRealtimeInput.Image image -> encodeImageInput(image);
+            case YoRealtimeInput.UpdateSession update -> encodeSessionUpdatePatch(update);
+            case YoRealtimeInput.TextMessage message -> encodeTextMessage(message);
             case YoRealtimeInput.MuteInput ignored -> null;
         };
+    }
+
+    @Nullable
+    private JSONObject encodeSessionUpdatePatch(@NonNull YoRealtimeInput.UpdateSession update)
+            throws JSONException {
+        JSONObject session = encodeSessionPatch(update);
+        if (session == null || session.length() == 0) {
+            return null;
+        }
+        return new JSONObject()
+                .put("type", TYPE_SESSION_UPDATE)
+                .put("session", session);
+    }
+
+    /** 子类按各自方言 schema 编码运行期 {@code session.update} 增量补丁。 */
+    @Nullable
+    protected abstract JSONObject encodeSessionPatch(@NonNull YoRealtimeInput.UpdateSession update)
+            throws JSONException;
+
+    @NonNull
+    protected JSONObject encodeTextMessage(@NonNull YoRealtimeInput.TextMessage message)
+            throws JSONException {
+        boolean assistant = "assistant".equalsIgnoreCase(message.role());
+        String contentType = assistant ? "text" : "input_text";
+        JSONObject content = new JSONObject()
+                .put("type", contentType)
+                .put("text", message.text());
+        JSONObject item = new JSONObject()
+                .put("type", "message")
+                .put("role", assistant ? "assistant" : "user")
+                .put("content", new JSONArray().put(content));
+        return new JSONObject()
+                .put("type", TYPE_ITEM_CREATE)
+                .put("item", item);
     }
 
     /**
@@ -287,11 +339,17 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
 
     protected static void putTools(@NonNull JSONObject session, @NonNull YoRealtimeConfig config)
             throws JSONException {
-        if (config.tools().isEmpty()) {
+        putToolList(session, config.tools());
+    }
+
+    protected static void putToolList(
+            @NonNull JSONObject session, @NonNull List<YoRealtimeTool> toolList)
+            throws JSONException {
+        if (toolList.isEmpty()) {
             return;
         }
         JSONArray tools = new JSONArray();
-        for (YoRealtimeTool tool : config.tools()) {
+        for (YoRealtimeTool tool : toolList) {
             JSONObject encoded = new JSONObject().put("type", "function").put("name", tool.name());
             RealtimeWireCodec.putIfPresent(encoded, "description", tool.description());
             encoded.put("parameters", tool.parameters());
@@ -321,6 +379,7 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
         }
         return new YoRealtimeOutput.ResponseDone(
                 status.isEmpty() ? null : status,
-                RealtimeWireCodec.readUsage(usage));
+                RealtimeWireCodec.readUsage(usage),
+                RealtimeWireCodec.responseIdOf(frame));
     }
 }

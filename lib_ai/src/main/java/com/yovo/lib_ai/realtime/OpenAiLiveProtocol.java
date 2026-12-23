@@ -150,6 +150,8 @@ final class OpenAiLiveProtocol implements RealtimeWireProtocol {
             case YoRealtimeInput.CreateResponse ignored -> null;
             case YoRealtimeInput.ToolOutput ignored -> null;
             case YoRealtimeInput.Image ignored -> null;
+            case YoRealtimeInput.UpdateSession ignored -> null;
+            case YoRealtimeInput.TextMessage ignored -> null;
         };
     }
 

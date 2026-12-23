@@ -1,6 +1,7 @@
 package com.yovo.lib_ai.realtime;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.yovo.lib_ai.models.YoServiceEndpoints;
 
@@ -47,6 +48,28 @@ final class QwenRealtimeProtocol extends BaseRealtimeProtocol {
             session.put("translation", new JSONObject().put("target_language", config.translationTarget()));
         }
         return session;
+    }
+
+    @Nullable
+    @Override
+    protected JSONObject encodeSessionPatch(@NonNull YoRealtimeInput.UpdateSession update)
+            throws JSONException {
+        JSONObject session = new JSONObject();
+        if (update.instructions() != null) {
+            session.put("instructions", update.instructions());
+        }
+        if (update.voice() != null) {
+            session.put("voice", update.voice());
+        }
+        if (update.turnDetection() != null) {
+            session.put("audio", new JSONObject()
+                    .put("input", new JSONObject()
+                            .put("turn_detection", encodeTurn(update.turnDetection(), false))));
+        }
+        if (update.tools() != null) {
+            putToolList(session, update.tools());
+        }
+        return session.length() > 0 ? session : null;
     }
 
     @NonNull

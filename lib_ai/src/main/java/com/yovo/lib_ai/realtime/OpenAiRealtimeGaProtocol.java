@@ -1,6 +1,7 @@
 package com.yovo.lib_ai.realtime;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.yovo.lib_ai.error.YoAiProtocolException;
 import com.yovo.lib_ai.models.YoServiceEndpoints;
@@ -46,6 +47,37 @@ final class OpenAiRealtimeGaProtocol extends BaseRealtimeProtocol {
         session.put("audio", new JSONObject().put("input", input).put("output", output));
         putTools(session, config);
         return session;
+    }
+
+    @Nullable
+    @Override
+    protected JSONObject encodeSessionPatch(@NonNull YoRealtimeInput.UpdateSession update)
+            throws JSONException {
+        JSONObject session = new JSONObject();
+        session.put("type", "realtime");
+        boolean changed = false;
+        if (update.instructions() != null) {
+            session.put("instructions", update.instructions());
+            changed = true;
+        }
+        JSONObject audio = new JSONObject();
+        if (update.turnDetection() != null) {
+            audio.put("input", new JSONObject()
+                    .put("turn_detection", encodeTurn(update.turnDetection(), true)));
+            changed = true;
+        }
+        if (update.voice() != null) {
+            audio.put("output", new JSONObject().put("voice", update.voice()));
+            changed = true;
+        }
+        if (audio.length() > 0) {
+            session.put("audio", audio);
+        }
+        if (update.tools() != null) {
+            putToolList(session, update.tools());
+            changed = true;
+        }
+        return changed ? session : null;
     }
 
     @NonNull

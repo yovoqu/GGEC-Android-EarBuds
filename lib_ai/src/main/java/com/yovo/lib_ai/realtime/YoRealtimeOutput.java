@@ -42,8 +42,20 @@ public sealed interface YoRealtimeOutput {
     record SpeechStopped() implements YoRealtimeOutput {
     }
 
+    /** 服务端开始生成一轮新响应（{@code response.created}），用于多轮与打断场景的响应隔离。 */
+    record ResponseCreated(@Nullable String responseId) implements YoRealtimeOutput {
+    }
+
+    /** 服务端已提交一段用户语音缓冲（{@code input_audio_buffer.committed}），用于按 {@code itemId} 预占用户字幕槽位。 */
+    record InputCommitted(@Nullable String itemId) implements YoRealtimeOutput {
+    }
+
     /** 助手文字增量（非全句）。 */
-    record AssistantText(@NonNull String delta) implements YoRealtimeOutput {
+    record AssistantText(@NonNull String delta, @Nullable String responseId) implements YoRealtimeOutput {
+        public AssistantText(@NonNull String delta) {
+            this(delta, null);
+        }
+
         public AssistantText {
             Objects.requireNonNull(delta, "delta");
         }
@@ -54,9 +66,15 @@ public sealed interface YoRealtimeOutput {
      *
      * @param itemId 服务端给这一条回答的 id，打断时用以定位截断条目；部分兼容网关可能为空
      * @param contentIndex 同一 item 内的音频内容序号
+     * @param responseId 所属响应的 id，用于过滤已取消响应的在途残余帧
      */
-    record AssistantAudio(@NonNull byte[] pcm16, @Nullable String itemId, int contentIndex)
+    record AssistantAudio(@NonNull byte[] pcm16, @Nullable String itemId, int contentIndex,
+                          @Nullable String responseId)
             implements YoRealtimeOutput {
+        public AssistantAudio(@NonNull byte[] pcm16, @Nullable String itemId, int contentIndex) {
+            this(pcm16, itemId, contentIndex, null);
+        }
+
         public AssistantAudio {
             Objects.requireNonNull(pcm16, "pcm16");
         }
@@ -87,7 +105,11 @@ public sealed interface YoRealtimeOutput {
     }
 
     /** 一轮回答结束。 */
-    record ResponseDone(@Nullable String status, @Nullable YoRealtimeUsage usage) implements YoRealtimeOutput {
+    record ResponseDone(@Nullable String status, @Nullable YoRealtimeUsage usage,
+                        @Nullable String responseId) implements YoRealtimeOutput {
+        public ResponseDone(@Nullable String status, @Nullable YoRealtimeUsage usage) {
+            this(status, usage, null);
+        }
     }
 
     /** 翻译增量（Qwen realtime 翻译模式）。 */
