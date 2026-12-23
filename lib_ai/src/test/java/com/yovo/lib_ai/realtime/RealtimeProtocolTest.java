@@ -38,6 +38,29 @@ public final class RealtimeProtocolTest {
     }
 
     @Test
+    public void imageInputEncodesPerDialectForOpenAiAndQwen() throws Exception {
+        byte[] jpeg = {(byte) 0xFF, (byte) 0xD8, 0x01, (byte) 0xFF, (byte) 0xD9};
+        String b64 = Base64.getEncoder().encodeToString(jpeg);
+
+        JSONObject openAi = RealtimeWireProtocol.forDialect(YoRealtimeDialect.OPENAI_GA)
+                .encodeInput(new YoRealtimeInput.Image(jpeg));
+        assertNotNull(openAi);
+        assertEquals("conversation.item.create", openAi.getString("type"));
+        JSONObject item = openAi.getJSONObject("item");
+        assertEquals("message", item.getString("type"));
+        assertEquals("user", item.getString("role"));
+        JSONObject part = item.getJSONArray("content").getJSONObject(0);
+        assertEquals("input_image", part.getString("type"));
+        assertEquals("data:image/jpeg;base64," + b64, part.getString("image_url"));
+
+        JSONObject qwen = RealtimeWireProtocol.forDialect(YoRealtimeDialect.QWEN)
+                .encodeInput(new YoRealtimeInput.Image(jpeg));
+        assertNotNull(qwen);
+        assertEquals("input_image_buffer.append", qwen.getString("type"));
+        assertEquals(b64, qwen.getString("image"));
+    }
+
+    @Test
     public void liveAudioAppendAndMuteUseLiveSessionFrameTypes() throws Exception {
         byte[] pcm = {0x00, 0x01, 0x02, (byte) 0xFF};
         RealtimeWireProtocol live = RealtimeWireProtocol.forDialect(YoRealtimeDialect.OPENAI_LIVE);

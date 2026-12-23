@@ -64,4 +64,27 @@ public sealed interface YoRealtimeInput {
     /** 通知服务端静音或取消静音上行输入（OpenAI Live Sessions 生效，其余方言忽略）。 */
     record MuteInput(boolean muted) implements YoRealtimeInput {
     }
+
+    /**
+     * 注入一张图片到实时会话上下文（如 AI 吊坠拍照画面）。
+     * OpenAI Realtime 编码为 {@code conversation.item.create(input_image)}，
+     * 通义 Omni-Realtime 编码为 {@code input_image_buffer.append}。
+     */
+    record Image(@NonNull byte[] data, @NonNull String mimeType) implements YoRealtimeInput {
+        public Image(@NonNull byte[] jpegBytes) {
+            this(jpegBytes, "image/jpeg");
+        }
+
+        public Image {
+            Objects.requireNonNull(data, "data");
+            Objects.requireNonNull(mimeType, "mimeType");
+            if (data.length == 0) {
+                throw new IllegalArgumentException("image data must not be empty");
+            }
+            if (mimeType.isBlank()) {
+                throw new IllegalArgumentException("mimeType is required");
+            }
+            data = data.clone();
+        }
+    }
 }

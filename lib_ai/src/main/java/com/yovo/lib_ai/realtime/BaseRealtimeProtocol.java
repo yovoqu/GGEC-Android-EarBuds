@@ -149,8 +149,28 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
                             .put("type", "function_call_output")
                             .put("call_id", tool.callId())
                             .put("output", tool.output()));
+            case YoRealtimeInput.Image image -> encodeImageInput(image);
             case YoRealtimeInput.MuteInput ignored -> null;
         };
+    }
+
+    /**
+     * 图片输入编码：OpenAI Realtime 默认走 {@code conversation.item.create} + {@code input_image}；
+     * 子类（如通义 Omni-Realtime）可覆写为专属事件格式。
+     */
+    @Nullable
+    protected JSONObject encodeImageInput(@NonNull YoRealtimeInput.Image image) throws JSONException {
+        String dataUrl = "data:" + image.mimeType() + ";base64," + RealtimeWireCodec.base64(image.data());
+        JSONObject content = new JSONObject()
+                .put("type", "input_image")
+                .put("image_url", dataUrl);
+        JSONObject item = new JSONObject()
+                .put("type", "message")
+                .put("role", "user")
+                .put("content", new JSONArray().put(content));
+        return new JSONObject()
+                .put("type", TYPE_ITEM_CREATE)
+                .put("item", item);
     }
 
     @Nullable

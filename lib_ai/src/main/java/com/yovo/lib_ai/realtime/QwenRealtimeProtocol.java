@@ -50,6 +50,14 @@ final class QwenRealtimeProtocol extends BaseRealtimeProtocol {
     }
 
     @NonNull
+    @Override
+    protected JSONObject encodeImageInput(@NonNull YoRealtimeInput.Image image) throws JSONException {
+        return new JSONObject()
+                .put("type", "input_image_buffer.append")
+                .put("image", RealtimeWireCodec.base64(image.data()));
+    }
+
+    @NonNull
     private static JSONObject encodeQwenFormat(@NonNull YoRealtimeAudioFormat format)
             throws JSONException {
         String type = switch (format.encoding()) {
