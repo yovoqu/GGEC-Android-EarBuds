@@ -15,6 +15,7 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.graphics.ColorUtils;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.widget.NestedScrollView;
@@ -23,14 +24,18 @@ import com.ggec.iot.R;
 import com.ggec.iot.ui.design.AppHeaderButton;
 import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
+import com.ggec.iot.ui.design.motion.RadarPulseView;
 import com.ggec.iot.ui.design.motion.ScrollEdgeController;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.component.DeviceCardView;
 import com.yohu.youi.api.platform.YoSystemBar;
 
 /**
- * 查找设备页视图：参考音频管家「查找设备」——居中耳机主图 + 设备名 + 说明 + 左右耳响铃两张半宽卡 +
- * 停止响铃。纯渲染，所有意图经 {@link Listener} 上送。
+ * 查找设备页视图：居中耳机主图（响铃时触发同心声波扩散）+ 设备名 + 状态提示 +
+ * 左右耳响铃高亮卡 + 停止响铃。纯渲染，所有意图经 {@link Listener} 上送。
  */
 public final class FindDeviceScreen {
 
@@ -50,10 +55,15 @@ public final class FindDeviceScreen {
 
     private final LinearLayout root;
     private final TextView nameView;
+    private final TextView subtitleView;
     private final LinearLayout leftCard;
+    private final TextView leftLabel;
     private final LinearLayout rightCard;
+    private final TextView rightLabel;
     private final LinearLayout stopCard;
     private View heroGlow;
+    private RadarPulseView soundWave;
+    private ImageView heroImage;
     @Nullable
     private ObjectAnimator glowPulse;
     private boolean glowActive;
@@ -98,12 +108,12 @@ public final class FindDeviceScreen {
         nameParams.topMargin = theme.dp(DeviceTheme.SPACE_L);
         content.addView(nameView, nameParams);
 
-        TextView subtitle = theme.text(DeviceTheme.TEXT_CALLOUT, theme.text3);
-        subtitle.setText(R.string.find_device_subtitle);
-        subtitle.setGravity(Gravity.CENTER_HORIZONTAL);
+        subtitleView = theme.text(DeviceTheme.TEXT_CALLOUT, theme.text3);
+        subtitleView.setText(R.string.find_device_subtitle);
+        subtitleView.setGravity(Gravity.CENTER_HORIZONTAL);
         LinearLayout.LayoutParams subtitleParams = matchWrap();
         subtitleParams.topMargin = theme.dp(DeviceTheme.SPACE_S);
-        content.addView(subtitle, subtitleParams);
+        content.addView(subtitleView, subtitleParams);
 
         TextView hint = theme.text(DeviceTheme.TEXT_SUBHEAD, theme.text3);
         hint.setText(R.string.find_device_hint);
@@ -118,8 +128,14 @@ public final class FindDeviceScreen {
         cardsParams.topMargin = theme.dp(DeviceTheme.SPACE_M);
         content.addView(cardsRow, cardsParams);
 
-        leftCard = ringCard(R.string.find_device_left, "L", listener::onRingLeft);
-        rightCard = ringCard(R.string.find_device_right, "R", listener::onRingRight);
+        leftLabel = theme.text(DeviceTheme.TEXT_TITLE, theme.text1, DeviceTheme.Weight.MEDIUM);
+        leftLabel.setText(R.string.find_device_left);
+        leftCard = ringCard(leftLabel, "L", listener::onRingLeft);
+
+        rightLabel = theme.text(DeviceTheme.TEXT_TITLE, theme.text1, DeviceTheme.Weight.MEDIUM);
+        rightLabel.setText(R.string.find_device_right);
+        rightCard = ringCard(rightLabel, "R", listener::onRingRight);
+
         LinearLayout.LayoutParams leftParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         leftParams.rightMargin = theme.dp(DeviceTheme.CARD_GAP);
@@ -159,14 +175,67 @@ public final class FindDeviceScreen {
     }
 
     public void render(@NonNull FindDeviceUiState state) {
+        boolean animate = root.isAttachedToWindow() && root.isLaidOut();
+        FindDevicePhase phase = state.phase();
+        boolean interactive = phase.isInteractive();
+        boolean leftRinging = phase.isRinging(FindDevicePhase.RingSide.LEFT);
+        boolean rightRinging = phase.isRinging(FindDevicePhase.RingSide.RIGHT);
+        boolean anyRinging = phase.isRinging();
+
         nameView.setText(state.name().isEmpty()
                 ? activity.getString(R.string.find_device_name_unknown)
                 : state.name());
-        setEnabled(leftCard, state.interactive());
-        setEnabled(rightCard, state.interactive());
-        setEnabled(stopCard, state.interactive());
-        glowActive = state.interactive();
+        subtitleView.setText(interactive
+                ? R.string.find_device_subtitle
+                : R.string.find_device_disconnected);
+
+        if (heroImage != null) {
+            AppMotion.animateAlpha(heroImage, interactive ? 1.0f : 0.45f,
+                    animate ? AppTokens.DURATION_NORMAL : 0L);
+        }
+        if (soundWave != null) {
+            soundWave.setActive(anyRinging);
+        }
+
+        leftLabel.setText(leftRinging ? R.string.find_device_left_ringing : R.string.find_device_left);
+        rightLabel.setText(rightRinging ? R.string.find_device_right_ringing : R.string.find_device_right);
+        styleRingCard(leftCard, leftLabel, leftRinging, interactive, animate);
+        styleRingCard(rightCard, rightLabel, rightRinging, interactive, animate);
+
+        setEnabled(stopCard, interactive);
+        HeightRevealAnimator.setExpanded(stopCard, anyRinging || interactive, animate);
+        SurfaceEdgeAnimator.apply(stopCard,
+                SurfaceEdgeSpec.rounded(
+                        anyRinging
+                                ? ColorUtils.setAlphaComponent(theme.alert, theme.dark ? 0x24 : 0x10)
+                                : theme.card,
+                        anyRinging ? theme.alert : theme.cardStroke,
+                        Math.max(1f, theme.base.dpf(anyRinging ? 1.3f : 1f)),
+                        theme.base.dpf(DeviceTheme.CARD_RADIUS),
+                        0f),
+                animate);
+
+        glowActive = interactive && !anyRinging;
         updateGlowPulse(glowActive);
+    }
+
+    private void styleRingCard(@NonNull LinearLayout card,
+                               @NonNull TextView label,
+                               boolean ringing,
+                               boolean interactive,
+                               boolean animate) {
+        setEnabled(card, interactive);
+        SurfaceEdgeSpec spec = SurfaceEdgeSpec.rounded(
+                ringing
+                        ? ColorUtils.setAlphaComponent(theme.brand, theme.dark ? 0x24 : 0x10)
+                        : theme.card,
+                ringing ? theme.brand : theme.cardStroke,
+                Math.max(1f, theme.base.dpf(ringing ? 1.4f : 1f)),
+                theme.base.dpf(DeviceTheme.CARD_RADIUS),
+                theme.base.dpf(ringing ? 3f : 0f));
+        SurfaceEdgeAnimator.apply(card, spec, animate);
+        AppMotion.animateTextColor(label, ringing ? theme.brand : theme.text1,
+                animate ? AppTokens.DURATION_EDGE : 0L);
     }
 
     private void setEnabled(@NonNull LinearLayout card, boolean enabled) {
@@ -241,20 +310,23 @@ public final class FindDeviceScreen {
                 theme.dp(200f), theme.dp(200f), Gravity.CENTER);
         hero.addView(glow, glowParams);
 
-        ImageView image = new ImageView(activity);
-        image.setImageResource(R.drawable.ic_device_earbuds_placeholder);
-        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        hero.addView(image, new FrameLayout.LayoutParams(
+        soundWave = new RadarPulseView(activity);
+        soundWave.setColor(theme.brand);
+        soundWave.setActive(false);
+        hero.addView(soundWave, new FrameLayout.LayoutParams(
+                theme.dp(200f), theme.dp(200f), Gravity.CENTER));
+
+        heroImage = new ImageView(activity);
+        heroImage.setImageResource(R.drawable.ic_device_earbuds_placeholder);
+        heroImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        hero.addView(heroImage, new FrameLayout.LayoutParams(
                 theme.dp(140f), theme.dp(140f), Gravity.CENTER));
         return hero;
     }
 
-    private LinearLayout ringCard(int labelRes, String badge, Runnable onClick) {
+    private LinearLayout ringCard(@NonNull TextView label, String badge, Runnable onClick) {
         LinearLayout card = DeviceCardView.pressable(activity, theme);
 
-        TextView label = theme.text(DeviceTheme.TEXT_TITLE, theme.text1,
-                DeviceTheme.Weight.MEDIUM);
-        label.setText(labelRes);
         card.addView(label, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 

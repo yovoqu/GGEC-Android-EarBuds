@@ -21,6 +21,7 @@ import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
 import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.ggec.iot.ui.design.motion.ScrollEdgeController;
+import com.ggec.iot.ui.design.motion.StatusPulseAnimator;
 import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
 import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
 import com.ggec.iot.ui.device.DeviceTheme;
@@ -247,11 +248,16 @@ public final class RecordScreen {
     public void render(@NonNull RecordUiState state) {
         boolean animate = root.isAttachedToWindow() && root.isLaidOut();
 
-        // 1. 连接状态：只渲染状态里的事实
+        // 1. 连接与录制/同步状态：活跃录制呈现红色呼吸点，同步呈现品牌蓝呼吸点
+        boolean recording = state.streamActive() || state.deviceRecordActive();
+        boolean syncing = state.syncing();
+        int dotColor = recording ? theme.alert
+                : (syncing ? theme.brand
+                : (state.connected() ? DeviceTheme.CONNECTED_GREEN : theme.hint));
         SurfaceEdgeAnimator.apply(connectionDot,
-                SurfaceEdgeSpec.oval(state.connected() ? DeviceTheme.CONNECTED_GREEN : theme.hint,
-                        0, 0f, 0f),
+                SurfaceEdgeSpec.oval(dotColor, 0, 0f, 0f),
                 animate);
+        StatusPulseAnimator.setPulsing(connectionDot, recording || syncing);
         connectionStatusText.setText(state.connected()
                 ? R.string.earbuds_record_status_connected
                 : R.string.earbuds_record_status_disconnected);
@@ -281,6 +287,7 @@ public final class RecordScreen {
     }
 
     public void destroy() {
+        StatusPulseAnimator.setPulsing(connectionDot, false);
         streamPanel.destroy();
         localPanel.destroy();
         components.close();

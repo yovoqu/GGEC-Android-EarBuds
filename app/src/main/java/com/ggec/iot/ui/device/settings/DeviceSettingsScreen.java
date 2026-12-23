@@ -18,7 +18,11 @@ import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
 import com.ggec.iot.ui.design.AppAmbientEmptyView;
 import com.ggec.iot.ui.design.AppHeaderButton;
 import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
 import com.ggec.iot.ui.design.motion.ScrollEdgeController;
+import com.ggec.iot.ui.design.motion.StatusPulseAnimator;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.settings.section.AboutSettingsView;
 import com.ggec.iot.ui.device.settings.section.AlignedSettingsView;
@@ -43,6 +47,8 @@ public final class DeviceSettingsScreen {
 
     private final LinearLayout root;
     private final TextView title;
+    private final LinearLayout reconnectingBanner;
+    private final View reconnectingDot;
     private final NestedScrollView scroll;
     private final AppAmbientEmptyView empty;
     private final LinearLayout content;
@@ -67,6 +73,24 @@ public final class DeviceSettingsScreen {
         headerBlock.addView(headerHairline);
         root.addView(headerBlock, matchWrap());
 
+        reconnectingBanner = new LinearLayout(activity);
+        reconnectingBanner.setOrientation(LinearLayout.HORIZONTAL);
+        reconnectingBanner.setGravity(Gravity.CENTER_VERTICAL);
+        reconnectingBanner.setBackgroundColor(theme.brandSoft);
+        reconnectingBanner.setPadding(theme.dp(DeviceTheme.PAGE_INSET), theme.dp(DeviceTheme.SPACE_S),
+                theme.dp(DeviceTheme.PAGE_INSET), theme.dp(DeviceTheme.SPACE_S));
+        reconnectingDot = new View(activity);
+        SurfaceEdgeAnimator.apply(reconnectingDot, SurfaceEdgeSpec.oval(theme.brand, 0, 0f, 0f), false);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(
+                theme.dp(DeviceTheme.STATUS_DOT), theme.dp(DeviceTheme.STATUS_DOT));
+        dotLp.setMarginEnd(theme.dp(DeviceTheme.SPACE_S));
+        reconnectingBanner.addView(reconnectingDot, dotLp);
+        TextView reconnectingLabel = theme.text(DeviceTheme.TEXT_CAPTION, theme.brand, DeviceTheme.Weight.MEDIUM);
+        reconnectingLabel.setText(R.string.device_settings_reconnecting);
+        reconnectingBanner.addView(reconnectingLabel, matchWrap());
+        reconnectingBanner.setVisibility(View.GONE);
+        root.addView(reconnectingBanner, matchWrap());
+
         FrameLayout host = new FrameLayout(activity);
         root.addView(host, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -85,7 +109,7 @@ public final class DeviceSettingsScreen {
 
         ScrollEdgeController.attach(scroll, headerBlock, headerHairline, 2f);
 
-        empty = buildEmptyState();
+        empty = buildEmptyState(listener);
         empty.setVisibility(View.GONE);
         host.addView(empty, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -126,7 +150,10 @@ public final class DeviceSettingsScreen {
     public void render(@NonNull DeviceSettingsUiState state) {
         title.setText(state.titleRes());
         boolean connected = state.connected();
+        boolean reconnecting = connected && !state.interactive();
         boolean animate = root.isAttachedToWindow() && root.isLaidOut();
+        StatusPulseAnimator.setPulsing(reconnectingDot, reconnecting);
+        HeightRevealAnimator.setExpanded(reconnectingBanner, reconnecting, animate);
         if (connected) {
             AppMotion.crossfadeSwitch(scroll, empty, animate);
             rows.render(state);
@@ -137,15 +164,17 @@ public final class DeviceSettingsScreen {
     }
 
     public void destroy() {
+        StatusPulseAnimator.setPulsing(reconnectingDot, false);
         rows.destroy();
     }
 
-    private AppAmbientEmptyView buildEmptyState() {
+    private AppAmbientEmptyView buildEmptyState(@NonNull Listener listener) {
         AppAmbientEmptyView view = new AppAmbientEmptyView(activity, theme.base);
         int padH = theme.dp(DeviceTheme.PAGE_INSET);
         view.setPadding(padH, 0, padH, theme.dp(DeviceTheme.SPACE_XL));
         view.setEmblem(R.drawable.ic_device_earbuds_placeholder, theme.brand, theme.brand);
         view.setTitle(R.string.device_empty_title);
+        view.setAction(R.string.device_settings_back_to_reconnect, v -> listener.onBack());
         return view;
     }
 

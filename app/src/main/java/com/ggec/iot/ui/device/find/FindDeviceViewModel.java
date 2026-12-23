@@ -19,7 +19,7 @@ import java.util.Objects;
 
 /**
  * 查找设备页状态机：单一订阅 {@link ObserveActiveDevice}，把「左耳响铃 / 右耳响铃 / 停止响铃」
- * 交给 {@link RunDeviceAction}。
+ * 交给 {@link RunDeviceAction}，并显式维护 {@link FindDevicePhase} 响铃状态。
  */
 public final class FindDeviceViewModel extends ViewModel {
 
@@ -30,8 +30,11 @@ public final class FindDeviceViewModel extends ViewModel {
             new MutableLiveData<>(FindDeviceUiState.idle());
     private final OneShotLiveData<DeviceFailure> failures = new OneShotLiveData<>();
 
+    private final Object lock = new Object();
     @Nullable
-    private volatile DeviceInfoSnapshot snapshot;
+    private DeviceInfoSnapshot snapshot;
+    @Nullable
+    private FindDevicePhase.RingSide ringingSide;
     @Nullable
     private Subscription subscription;
 
@@ -57,41 +60,66 @@ public final class FindDeviceViewModel extends ViewModel {
         }
         subscription = observeActive.execute(next -> {
             DeviceInfoSnapshot resolved = next.orElse(null);
-            snapshot = resolved;
-            publish(resolved);
+            synchronized (lock) {
+                snapshot = resolved;
+                if (resolved == null || !resolved.isLive()) {
+                    ringingSide = null;
+                }
+            }
+            publishCurrent();
         });
     }
 
     public void ringLeft() {
-        run(new DeviceAction.FindEar(DeviceAction.FindEar.Side.LEFT));
+        run(new DeviceAction.FindEar(DeviceAction.FindEar.Side.LEFT), FindDevicePhase.RingSide.LEFT);
     }
 
     public void ringRight() {
-        run(new DeviceAction.FindEar(DeviceAction.FindEar.Side.RIGHT));
+        run(new DeviceAction.FindEar(DeviceAction.FindEar.Side.RIGHT), FindDevicePhase.RingSide.RIGHT);
     }
 
     public void stop() {
-        run(new DeviceAction.StopFindAlert());
+        run(new DeviceAction.StopFindAlert(), null);
     }
 
-    private void run(@NonNull DeviceAction action) {
-        DeviceInfoSnapshot current = snapshot;
+    private void run(@NonNull DeviceAction action, @Nullable FindDevicePhase.RingSide targetSide) {
+        DeviceInfoSnapshot current;
+        synchronized (lock) {
+            current = snapshot;
+        }
         if (current == null || !current.isLive()) {
             return;
         }
         runAction.execute(action, result -> {
             if (result instanceof DeviceWriteResult.Failed failed) {
                 failures.postValue(failed.failure());
+                return;
             }
+            synchronized (lock) {
+                if (snapshot != null && snapshot.isLive()) {
+                    ringingSide = targetSide;
+                }
+            }
+            publishCurrent();
         });
     }
 
-    private void publish(@Nullable DeviceInfoSnapshot current) {
-        if (current == null) {
-            state.postValue(FindDeviceUiState.idle());
+    private void publishCurrent() {
+        DeviceInfoSnapshot current;
+        FindDevicePhase.RingSide side;
+        synchronized (lock) {
+            current = snapshot;
+            side = ringingSide;
+        }
+        if (current == null || !current.isLive()) {
+            String name = current == null ? "" : current.displayName();
+            state.postValue(new FindDeviceUiState(name, new FindDevicePhase.Disconnected()));
             return;
         }
-        state.postValue(new FindDeviceUiState(current.displayName(), current.isLive()));
+        FindDevicePhase phase = side != null
+                ? new FindDevicePhase.Ringing(side)
+                : new FindDevicePhase.Idle();
+        state.postValue(new FindDeviceUiState(current.displayName(), phase));
     }
 
     @Override
