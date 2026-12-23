@@ -83,11 +83,15 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
         JSONObject frame = RealtimeWireCodec.objectOf(text);
         String type = frame.optString("type", "");
         return switch (type) {
-            case TYPE_SESSION_CREATED -> new InboundAction.Handshake(
-                    List.of(encodeSessionUpdate(config)),
-                    !config.dialect().holdsAudioUntilConfigured(),
-                    true);
-            case TYPE_SESSION_UPDATED -> new InboundAction.Handshake(List.of(), true, false);
+            case TYPE_SESSION_CREATED -> {
+                boolean readyNow = !config.dialect().holdsAudioUntilConfigured();
+                yield new InboundAction.Handshake(
+                        List.of(encodeSessionUpdate(config)),
+                        readyNow,
+                        readyNow);
+            }
+            case TYPE_SESSION_UPDATED -> new InboundAction.Handshake(
+                    List.of(), true, config.dialect().holdsAudioUntilConfigured());
             case TYPE_SPEECH_STARTED -> new InboundAction.Emit(new YoRealtimeOutput.SpeechStarted());
             case TYPE_SPEECH_STOPPED -> new InboundAction.Emit(new YoRealtimeOutput.SpeechStopped());
             case TYPE_INPUT_COMMITTED -> new InboundAction.Emit(
@@ -189,11 +193,17 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
     protected abstract JSONObject encodeSessionPatch(@NonNull YoRealtimeInput.UpdateSession update)
             throws JSONException;
 
+    /** 各方言在 {@code conversation.item.create} 中表达助手文本的内容类型（GA 为 {@code output_text}，其余为 {@code text}）。 */
+    @NonNull
+    protected String assistantTextContentType() {
+        return "text";
+    }
+
     @NonNull
     protected JSONObject encodeTextMessage(@NonNull YoRealtimeInput.TextMessage message)
             throws JSONException {
         boolean assistant = "assistant".equalsIgnoreCase(message.role());
-        String contentType = assistant ? "text" : "input_text";
+        String contentType = assistant ? assistantTextContentType() : "input_text";
         JSONObject content = new JSONObject()
                 .put("type", contentType)
                 .put("text", message.text());

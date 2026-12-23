@@ -49,6 +49,12 @@ final class OpenAiRealtimeGaProtocol extends BaseRealtimeProtocol {
         return session;
     }
 
+    @NonNull
+    @Override
+    protected String assistantTextContentType() {
+        return "output_text";
+    }
+
     @Nullable
     @Override
     protected JSONObject encodeSessionPatch(@NonNull YoRealtimeInput.UpdateSession update)

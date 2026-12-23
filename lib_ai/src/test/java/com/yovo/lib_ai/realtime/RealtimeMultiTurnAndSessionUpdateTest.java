@@ -36,6 +36,43 @@ public final class RealtimeMultiTurnAndSessionUpdateTest {
         JSONArray content = item.getJSONArray("content");
         assertEquals("input_text", content.getJSONObject(0).getString("type"));
         assertEquals("继续刚才的话题", content.getJSONObject(0).getString("text"));
+
+        JSONObject assistantTextGa = OpenAiRealtimeGaProtocol.INSTANCE.encodeInput(
+                new YoRealtimeInput.TextMessage("assistant", "好的，刚才说到这里"));
+        assertNotNull(assistantTextGa);
+        assertEquals("output_text", assistantTextGa.getJSONObject("item")
+                .getJSONArray("content").getJSONObject(0).getString("type"));
+
+        JSONObject assistantTextBeta = OpenAiRealtimeBetaProtocol.INSTANCE.encodeInput(
+                new YoRealtimeInput.TextMessage("assistant", "好的"));
+        assertNotNull(assistantTextBeta);
+        assertEquals("text", assistantTextBeta.getJSONObject("item")
+                .getJSONArray("content").getJSONObject(0).getString("type"));
+    }
+
+    @Test
+    public void gaEmitsOpenedOnlyAfterSessionUpdated() throws Exception {
+        YoRealtimeConfig config = YoRealtimeConfig.builder()
+                .baseUrl("https://api.openai.com")
+                .apiKey("sk-test")
+                .model("gpt-realtime")
+                .dialect(YoRealtimeDialect.OPENAI_GA)
+                .build();
+
+        RealtimeWireProtocol.InboundAction created = OpenAiRealtimeGaProtocol.INSTANCE.onTextFrame(
+                "{\"type\":\"session.created\"}", config);
+        RealtimeWireProtocol.InboundAction.Handshake h1 =
+                (RealtimeWireProtocol.InboundAction.Handshake) created;
+        assertFalse(h1.markReady());
+        assertFalse(h1.emitOpened());
+        assertEquals(1, h1.replyFrames().size());
+
+        RealtimeWireProtocol.InboundAction updated = OpenAiRealtimeGaProtocol.INSTANCE.onTextFrame(
+                "{\"type\":\"session.updated\"}", config);
+        RealtimeWireProtocol.InboundAction.Handshake h2 =
+                (RealtimeWireProtocol.InboundAction.Handshake) updated;
+        assertTrue(h2.markReady());
+        assertTrue(h2.emitOpened());
     }
 
     @Test

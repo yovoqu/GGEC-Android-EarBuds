@@ -86,7 +86,7 @@ public sealed interface YoRealtimeTurnDetection {
     static YoRealtimeTurnDetection semanticVadFor(@NonNull YoRealtimeDialect dialect, boolean allowBargeIn) {
         return switch (dialect) {
             case QWEN -> new YoRealtimeTurnDetection.Qwen(
-                    YoRealtimeTurnDetection.Qwen.SEMANTIC_VAD, 0.5, 800, null);
+                    YoRealtimeTurnDetection.Qwen.SERVER_VAD, 0.5, 800, null);
             case OPENAI_LIVE -> new YoRealtimeTurnDetection.Native();
             case OPENAI_GA, OPENAI_BETA -> new YoRealtimeTurnDetection.OpenAi(
                     Kind.SEMANTIC_VAD, null, null, null, "auto", Boolean.TRUE, allowBargeIn);

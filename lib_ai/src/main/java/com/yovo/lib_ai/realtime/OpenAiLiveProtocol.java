@@ -41,7 +41,9 @@ final class OpenAiLiveProtocol implements RealtimeWireProtocol {
     static final String TYPE_INPUT_AUDIO_UNMUTE = "session.input_audio.unmute";
     static final String TYPE_OUTPUT_AUDIO_DELTA = "session.output_audio.delta";
     static final String TYPE_INPUT_TRANSCRIPT_DELTA = "session.input_transcript.delta";
+    static final String TYPE_INPUT_TRANSCRIPT_DONE = "session.input_transcript.done";
     static final String TYPE_OUTPUT_TRANSCRIPT_DELTA = "session.output_transcript.delta";
+    static final String TYPE_OUTPUT_TRANSCRIPT_DONE = "session.output_transcript.done";
     static final String TYPE_ERROR = "error";
     static final String TYPE_SESSION_ERROR = "session.error";
 
@@ -110,7 +112,8 @@ final class OpenAiLiveProtocol implements RealtimeWireProtocol {
                 String delta = frame.optString("delta", "");
                 yield delta.isEmpty()
                         ? InboundAction.Ignore.INSTANCE
-                        : new InboundAction.Emit(new YoRealtimeOutput.AssistantText(delta));
+                        : new InboundAction.Emit(new YoRealtimeOutput.AssistantText(
+                                delta, RealtimeWireCodec.responseIdOf(frame)));
             }
             case TYPE_INPUT_TRANSCRIPT_DELTA -> {
                 String delta = frame.optString("delta", "");
@@ -119,6 +122,14 @@ final class OpenAiLiveProtocol implements RealtimeWireProtocol {
                         : new InboundAction.Emit(new YoRealtimeOutput.UserTranscriptDelta(
                                 delta, RealtimeWireCodec.itemIdOf(frame)));
             }
+            case TYPE_INPUT_TRANSCRIPT_DONE -> {
+                String transcript = frame.optString("transcript", "");
+                yield transcript.isEmpty()
+                        ? InboundAction.Ignore.INSTANCE
+                        : new InboundAction.Emit(new YoRealtimeOutput.UserTranscript(
+                                transcript, RealtimeWireCodec.itemIdOf(frame)));
+            }
+            case TYPE_OUTPUT_TRANSCRIPT_DONE -> InboundAction.Ignore.INSTANCE;
             case TYPE_SESSION_CLOSED, TYPE_SESSION_ENDED -> {
                 String reason = frame.optString("reason", "");
                 YoRealtimeUsage usage = RealtimeWireCodec.readUsage(frame.optJSONObject("usage"));
@@ -130,7 +141,12 @@ final class OpenAiLiveProtocol implements RealtimeWireProtocol {
                         ? InboundAction.Ignore.INSTANCE
                         : new InboundAction.Emit(failed);
             }
-            default -> InboundAction.Ignore.INSTANCE;
+            default -> {
+                if (!type.isEmpty()) {
+                    YoAiDiagnostics.d("YoRealtime", "live unhandled type=" + type);
+                }
+                yield InboundAction.Ignore.INSTANCE;
+            }
         };
     }
 

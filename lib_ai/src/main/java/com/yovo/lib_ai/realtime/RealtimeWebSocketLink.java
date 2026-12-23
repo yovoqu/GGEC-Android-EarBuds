@@ -56,6 +56,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean gracefulClosed = new AtomicBoolean();
     private final AtomicBoolean sessionReady = new AtomicBoolean();
+    private final AtomicBoolean openedEmitted = new AtomicBoolean();
     private final AtomicBoolean serverErrorSeen = new AtomicBoolean();
     private final AtomicReference<WebSocket> socket = new AtomicReference<>();
 
@@ -192,6 +193,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         try {
             JSONObject frame = wire.encodeInput(input);
             if (frame != null) {
+                YoAiDiagnostics.d(TAG, "TX control type=" + frame.optString("type", "unknown"));
                 sendFrame(frame);
             }
         } catch (JSONException exception) {
@@ -280,15 +282,17 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             }
             case RealtimeWireProtocol.InboundAction.Handshake handshake -> {
                 for (JSONObject reply : handshake.replyFrames()) {
+                    YoAiDiagnostics.i(TAG, "TX handshake type=" + reply.optString("type", "unknown"));
                     if (!sendFrame(reply)) {
                         terminate(false, YoAiErrorKind.NETWORK, "握手响应帧发送失败");
                         return;
                     }
                 }
                 if (handshake.markReady() && sessionReady.compareAndSet(false, true)) {
+                    YoAiDiagnostics.i(TAG, "session ready, flushing buffered audio bytes=" + pendingAudioBytes);
                     flushBufferedAudio();
                 }
-                if (handshake.emitOpened()) {
+                if (handshake.emitOpened() && openedEmitted.compareAndSet(false, true)) {
                     serverErrorSeen.set(false);
                     post(new YoRealtimeOutput.Opened(
                             snapshot.inputWireFormat().sampleRateHz(),

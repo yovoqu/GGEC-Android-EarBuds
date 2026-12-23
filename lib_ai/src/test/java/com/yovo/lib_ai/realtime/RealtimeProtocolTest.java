@@ -228,10 +228,10 @@ public final class RealtimeProtocolTest {
 
         assertEquals(1, created.replyFrames().size());
         assertFalse(created.markReady());
-        assertTrue(created.emitOpened());
+        assertFalse(created.emitOpened());
         assertTrue(updated.replyFrames().isEmpty());
         assertTrue(updated.markReady());
-        assertFalse(updated.emitOpened());
+        assertTrue(updated.emitOpened());
     }
 
     @Test
