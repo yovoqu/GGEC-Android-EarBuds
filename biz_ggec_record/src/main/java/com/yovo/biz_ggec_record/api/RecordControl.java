@@ -126,5 +126,8 @@ public final class RecordControl {
 
         record AiEnableChanged(boolean enabled) implements Event {
         }
+
+        record AiSessionDisconnected() implements Event {
+        }
     }
 }

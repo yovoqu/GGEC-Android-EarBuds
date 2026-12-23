@@ -107,4 +107,8 @@ public interface RecordSessionObserver {
     /** AI CmdAiEnable（4）：AI 开关状态。 */
     default void onAiEnableUpdated(boolean enabled) {
     }
+
+    /** AI 会话期间设备链路断开。 */
+    default void onAiSessionDisconnected() {
+    }
 }

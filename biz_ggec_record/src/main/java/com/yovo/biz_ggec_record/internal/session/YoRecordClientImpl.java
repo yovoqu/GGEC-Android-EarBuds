@@ -132,6 +132,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private final BfMediaDemuxer protocolMediaDemuxer = new BfMediaDemuxer();
     private final Object protocolLock = new Object();
     private final ArrayDeque<QueuedProtocol> protocolQueue = new ArrayDeque<>();
+    private final ArrayDeque<BfFrame> noReplyOutbox = new ArrayDeque<>();
     private boolean protocolInFlight;
     @Nullable
     private QueuedProtocol protocolInFlightItem;
@@ -934,8 +935,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
         if (!isReady() || !link.isProtocolLink()) {
             return;
         }
-        RecordLog.i(TAG, "TX AI CmdNetwork IND online=" + online);
-        sendProtocolFrameImmediate(AiCommandCodec.network(online), true);
+        RecordLog.i(TAG, "Queue AI CmdNetwork IND online=" + online);
+        enqueueNoReply(AiCommandCodec.network(online));
     }
 
     @Override
@@ -989,6 +990,11 @@ public final class YoRecordClientImpl implements YoRecordClient {
         }
         RecordLog.i(TAG, "TX AI CmdAiSessionOpen ACK sid=" + req.sid()
                 + " sessionId=" + req.sessionId() + " avType=" + req.avType());
+        if (req.avType() == RecordAiSessionState.AV_TYPE_REUSE_AV
+                && avStatus.status() != 1 && avStatus.status() != 2) {
+            RecordLog.i(TAG, "CmdAiSessionOpen av_type=1 and AV stream idle, sending CmdAVStart");
+            enqueueProtocol(CameraCommandCodec.avStart());
+        }
         sendProtocolFrameImmediate(
                 AiCommandCodec.aiSessionOpenAck(req.sid(), req.ver(), req.bizVer()), false);
         aiSessionState = aiSessionState.withSessionOpened(req.sessionId(), req.avType());
@@ -1487,8 +1493,6 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 return;
             }
             pendantCaptureArmed = true;
-            sharedNotifyDemuxer.reset();
-            protocolMediaDemuxer.reset();
             mediaFrameLogCount = 0;
         }
         pendantMedia.startStreamOnly();
@@ -1709,14 +1713,20 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private void resetProtocolSession() {
         mainHandler.removeCallbacks(protocolTimeoutTask);
         List<QueuedProtocol> cancelled = new java.util.ArrayList<>();
+        boolean hadAiSession = aiSessionState.isInSession();
+        boolean hadPendingOpen;
         synchronized (protocolLock) {
             if (protocolInFlightItem != null) {
                 cancelled.add(protocolInFlightItem);
             }
             cancelled.addAll(protocolQueue);
             protocolQueue.clear();
+            noReplyOutbox.clear();
             protocolInFlight = false;
             protocolInFlightItem = null;
+            pendantCaptureArmed = false;
+            hadPendingOpen = pendingAiOpenReq != null;
+            pendingAiOpenReq = null;
             sharedNotifyDemuxer.reset();
             protocolMediaDemuxer.reset();
             mediaFrameLogCount = 0;
@@ -1727,9 +1737,6 @@ public final class YoRecordClientImpl implements YoRecordClient {
         wifiStatus = RecordWifiStatus.empty();
         recordStatus = new RecordDeviceRecordStatus(0, 0L, "");
         aiSessionState = RecordAiSessionState.empty();
-        synchronized (protocolLock) {
-            pendingAiOpenReq = null;
-        }
         AiPhotoCallback pendingPhoto;
         synchronized (aiPhotoLock) {
             pendingPhoto = pendingAiPhotoCallback;
@@ -1740,6 +1747,12 @@ public final class YoRecordClientImpl implements YoRecordClient {
             mainHandler.post(() -> pendingPhoto.onFailure("Device disconnected"));
         }
         pendingDeleteNames.clear();
+        if (hadAiSession || hadPendingOpen) {
+            for (RecordSessionObserver session : sessionObservers) {
+                mainHandler.post(session::onAiSessionDisconnected);
+            }
+            notifyControlEvent(new RecordControl.Event.AiSessionDisconnected());
+        }
         synchronized (downloadLock) {
             mediaDownloadArmed = false;
             pendingDownloadDir = null;
@@ -1817,15 +1830,37 @@ public final class YoRecordClientImpl implements YoRecordClient {
         }
     }
 
-    private void drainProtocolQueue() {
-        QueuedProtocol next;
+    private void enqueueNoReply(@NonNull BfFrame frame) {
         synchronized (protocolLock) {
-            if (protocolInFlight || protocolQueue.isEmpty() || !isReady()) {
+            noReplyOutbox.addLast(frame);
+        }
+        drainProtocolQueue();
+    }
+
+    private void drainProtocolQueue() {
+        List<BfFrame> noReplyBatch = null;
+        QueuedProtocol next = null;
+        synchronized (protocolLock) {
+            if (protocolInFlight || !isReady()) {
                 return;
             }
-            next = protocolQueue.pollFirst();
-            protocolInFlight = true;
-            protocolInFlightItem = next;
+            if (!noReplyOutbox.isEmpty()) {
+                noReplyBatch = new java.util.ArrayList<>(noReplyOutbox);
+                noReplyOutbox.clear();
+            }
+            if (!protocolQueue.isEmpty()) {
+                next = protocolQueue.pollFirst();
+                protocolInFlight = true;
+                protocolInFlightItem = next;
+            }
+        }
+        if (noReplyBatch != null) {
+            for (BfFrame ind : noReplyBatch) {
+                sendProtocolFrameImmediate(ind, true);
+            }
+        }
+        if (next == null) {
+            return;
         }
         BfFrame frame = next.frame();
         byte[] encoded = BfCodec.encode(frame);
@@ -1956,11 +1991,13 @@ public final class YoRecordClientImpl implements YoRecordClient {
         if (biz == Biz.BASE.index) {
             BaseCommandParser.parse(cmd, decoded.data);
             if (cmd == 1) {
-                // CmdBond ACK 完成后第一时间上报手机网络状态（§3.8.4）。
+                // CmdBond ACK 完成后排入无应答队列，由 drainProtocolQueue 串行发送（§3.8.4）。
                 Boolean online = lastKnownPhoneOnline;
                 if (online != null) {
-                    RecordLog.i(TAG, "TX AI CmdNetwork IND after bond online=" + online);
-                    sendProtocolFrameImmediate(AiCommandCodec.network(online), true);
+                    RecordLog.i(TAG, "Queue AI CmdNetwork IND after bond online=" + online);
+                    synchronized (protocolLock) {
+                        noReplyOutbox.addLast(AiCommandCodec.network(online));
+                    }
                 }
             }
             return;
