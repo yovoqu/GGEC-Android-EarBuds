@@ -75,7 +75,12 @@ public final class ScanUiMapper {
             case ScanPhase.Scanning ignored -> R.string.device_scan_searching;
             case ScanPhase.Stopped ignored -> R.string.device_scan_empty_title;
             case ScanPhase.Connecting ignored -> R.string.device_scan_empty_title;
-            case ScanPhase.Failed ignored -> R.string.device_scan_empty_title;
+            case ScanPhase.Failed failed -> switch (failed.failure()) {
+                case BLUETOOTH_DISABLED -> R.string.device_scan_error_bluetooth_disabled;
+                case PERMISSION_DENIED -> R.string.device_scan_error_permission;
+                case LOCATION_DISABLED -> R.string.device_scan_error_location_disabled;
+                default -> R.string.device_scan_empty_title;
+            };
         };
     }
 

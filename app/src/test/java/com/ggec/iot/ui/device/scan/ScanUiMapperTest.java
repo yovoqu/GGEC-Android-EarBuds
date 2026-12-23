@@ -6,6 +6,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.device.model.DeviceFailure;
 import com.ggec.iot.domain.device.model.ScanResult;
 
 import org.junit.Test;
@@ -136,6 +137,16 @@ public class ScanUiMapperTest {
         assertTrue(idle.filterOptions().isEmpty());
         assertEquals("", idle.selectedFilterModelId());
         assertTrue(idle.results().isEmpty());
+    }
+
+    @Test
+    public void failedPhaseMapsBluetoothAndPermissionErrorsExplicitly() {
+        assertEquals(R.string.device_scan_error_bluetooth_disabled,
+                ScanUiMapper.emptyTitleRes(new ScanPhase.Failed(DeviceFailure.BLUETOOTH_DISABLED), OPTIONS));
+        assertEquals(R.string.device_scan_error_permission,
+                ScanUiMapper.emptyTitleRes(new ScanPhase.Failed(DeviceFailure.PERMISSION_DENIED), OPTIONS));
+        assertEquals(R.string.device_scan_error_location_disabled,
+                ScanUiMapper.emptyTitleRes(new ScanPhase.Failed(DeviceFailure.LOCATION_DISABLED), OPTIONS));
     }
 
     @Test

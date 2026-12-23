@@ -9,6 +9,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.graphics.Insets;
@@ -23,6 +24,9 @@ import com.ggec.iot.ui.design.AppHeaderButton;
 import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
 import com.ggec.iot.ui.design.motion.ScrollEdgeController;
+import com.ggec.iot.ui.design.motion.StatusPulseAnimator;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
+import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.yohu.youi.api.controls.YoButton;
 import com.yohu.youi.api.platform.YoSystemBar;
@@ -33,7 +37,7 @@ import java.util.List;
  * 扫描连接页视图：只做骨架装配与渲染。
  *
  * <p>筛选下拉的渲染状态在 {@link ScanFilterController}，列表行绑定在 {@link ScanDeviceAdapter}；
- * 本类只搭标题栏/状态行/列表/空态/主按钮，并把 {@link ScanUiState} 投影到它们上面。</p>
+ * 本类负责雷达波纹空态扫描、呼吸状态条、列表交错滑入与失败轻抖反馈。</p>
  */
 public final class ScanScreen {
 
@@ -53,6 +57,8 @@ public final class ScanScreen {
     private final YoComponents components = new YoComponents();
 
     private final LinearLayout root;
+    private final LinearLayout statusRow;
+    private final View statusDot;
     private final TextView status;
     private final RecyclerView recyclerView;
     private final ScanDeviceAdapter adapter;
@@ -64,6 +70,10 @@ public final class ScanScreen {
     private int lastActionTextRes;
     @StringRes
     private int lastEmptyTitleRes;
+    @StringRes
+    private int lastEmptyBodyRes;
+    @Nullable
+    private ScanPhase lastPhase;
 
     public ScanScreen(@NonNull AppCompatActivity activity, @NonNull Listener listener) {
         this.activity = activity;
@@ -84,17 +94,28 @@ public final class ScanScreen {
         headerBlock.addView(headerHairline);
         root.addView(headerBlock, matchWrap());
 
-        status = theme.text(DeviceTheme.TEXT_SUBHEAD, theme.text3);
-        status.setPadding(theme.dp(DeviceTheme.PAGE_INSET), theme.dp(DeviceTheme.SPACE_S),
+        statusRow = new LinearLayout(activity);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        statusRow.setPadding(theme.dp(DeviceTheme.PAGE_INSET), theme.dp(DeviceTheme.SPACE_S),
                 theme.dp(DeviceTheme.PAGE_INSET), theme.dp(DeviceTheme.SPACE_S));
-        status.setVisibility(View.GONE);
-        root.addView(status, matchWrap());
+        statusDot = new View(activity);
+        SurfaceEdgeAnimator.apply(statusDot, SurfaceEdgeSpec.oval(theme.brand, 0, 0f, 0f), false);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(
+                theme.dp(DeviceTheme.STATUS_DOT), theme.dp(DeviceTheme.STATUS_DOT));
+        dotLp.setMarginEnd(theme.dp(DeviceTheme.SPACE_S));
+        statusRow.addView(statusDot, dotLp);
+
+        status = theme.text(DeviceTheme.TEXT_SUBHEAD, theme.text3);
+        statusRow.addView(status, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        statusRow.setVisibility(View.GONE);
+        root.addView(statusRow, matchWrap());
 
         FrameLayout contentContainer = new FrameLayout(activity);
         recyclerView = new RecyclerView(activity);
         recyclerView.setLayoutManager(new LinearLayoutManager(activity));
         recyclerView.setClipToPadding(false);
-        // RV 尺寸固定为 MATCH_PARENT，内容变化不改变自身大小：开启后避免每次 submitList 触发 requestLayout。
         recyclerView.setHasFixedSize(true);
         recyclerView.setPadding(0, 0, 0, theme.dp(DeviceTheme.SPACE_S));
         recyclerView.setItemAnimator(new ScanCardAnimator(theme.dp(ScanListMotion.APPEAR_OFFSET_DP)));
@@ -137,7 +158,7 @@ public final class ScanScreen {
         ViewCompat.requestApplyInsets(root);
 
         filter.render(idle);
-        renderEmptyState(idle.emptyTitleRes());
+        renderEmptyState(idle.emptyTitleRes(), idle.emptyBodyRes(), false);
     }
 
     @NonNull
@@ -146,12 +167,19 @@ public final class ScanScreen {
     }
 
     public void destroy() {
+        emptyState.setRadarActive(false);
+        StatusPulseAnimator.setPulsing(statusDot, false);
         recyclerView.setAdapter(null);
         components.close();
     }
 
     public void render(@NonNull ScanUiState state) {
-        boolean connecting = state.phase().connecting();
+        ScanPhase phase = state.phase();
+        boolean scanning = phase.scanning();
+        boolean connecting = phase.connecting();
+        boolean failed = phase instanceof ScanPhase.Failed;
+        boolean justFailed = failed && !(lastPhase instanceof ScanPhase.Failed);
+
         adapter.setConnecting(connecting);
         action.setEnabled(!connecting);
         filter.render(state);
@@ -165,32 +193,49 @@ public final class ScanScreen {
         boolean animate = root.isAttachedToWindow() && root.isLaidOut();
         List<ScanItem> results = state.results();
         if (results.isEmpty()) {
-            HeightRevealAnimator.setExpanded(status, false, animate);
+            StatusPulseAnimator.setPulsing(statusDot, false);
+            HeightRevealAnimator.setExpanded(statusRow, false, animate);
             if (!adapter.getCurrentList().isEmpty()) {
                 adapter.submitList(List.of());
             }
             AppMotion.crossfadeSwitch(emptyState, recyclerView, animate);
-            renderEmptyState(state.emptyTitleRes());
+            renderEmptyState(state.emptyTitleRes(), state.emptyBodyRes(), scanning);
+            if (justFailed && animate) {
+                AppMotion.shakeError(emptyState);
+            }
+            lastPhase = phase;
             return;
         }
 
+        emptyState.setRadarActive(false);
         String nextStatus = state.statusCount() > 0
                 ? activity.getString(state.statusTextRes(), state.statusCount())
                 : activity.getString(state.statusTextRes());
         if (!nextStatus.contentEquals(status.getText())) {
             status.setText(nextStatus);
         }
-        HeightRevealAnimator.setExpanded(status, true, animate);
+        int dotColor = (scanning || connecting) ? theme.brand : (failed ? theme.alert : theme.hint);
+        SurfaceEdgeAnimator.apply(statusDot, SurfaceEdgeSpec.oval(dotColor, 0, 0f, 0f), animate);
+        StatusPulseAnimator.setPulsing(statusDot, scanning || connecting);
+        HeightRevealAnimator.setExpanded(statusRow, true, animate);
 
         AppMotion.crossfadeSwitch(recyclerView, emptyState, animate);
         adapter.submitList(results);
+        lastPhase = phase;
     }
 
-    private void renderEmptyState(@StringRes int titleRes) {
+    private void renderEmptyState(@StringRes int titleRes,
+                                  @StringRes int bodyRes,
+                                  boolean radarActive) {
         if (titleRes != lastEmptyTitleRes) {
             lastEmptyTitleRes = titleRes;
             emptyState.setTitle(titleRes);
         }
+        if (bodyRes != lastEmptyBodyRes) {
+            lastEmptyBodyRes = bodyRes;
+            emptyState.setFootnote(bodyRes);
+        }
+        emptyState.setRadarActive(radarActive);
         emptyState.playEntranceOnce();
     }
 
