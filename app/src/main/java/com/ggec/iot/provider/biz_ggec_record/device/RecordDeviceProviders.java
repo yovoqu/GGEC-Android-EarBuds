@@ -22,6 +22,7 @@ import java.util.Objects;
 public final class RecordDeviceProviders {
 
     private final RecordRuntime runtime;
+    private final RecordDeviceAiPort aiPort;
     private final RecordDeviceDriver driver;
     private final RecordPortAdapter portAdapter;
 
@@ -29,7 +30,8 @@ public final class RecordDeviceProviders {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         RecordCapabilityCatalogAdapter catalog = new RecordCapabilityCatalogAdapter();
         RecordAvRecordPort record = new RecordAvRecordPort();
-        this.driver = new RecordDeviceDriver(runtime, catalog, record);
+        this.aiPort = new RecordDeviceAiPort(runtime);
+        this.driver = new RecordDeviceDriver(runtime, catalog, record, aiPort);
         this.portAdapter = new RecordPortAdapter(runtime);
     }
 
@@ -54,6 +56,7 @@ public final class RecordDeviceProviders {
     }
 
     public void close() {
+        aiPort.close();
         driver.close();
         runtime.close();
     }

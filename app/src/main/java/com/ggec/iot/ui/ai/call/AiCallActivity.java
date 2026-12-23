@@ -17,7 +17,9 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.lifecycle.ViewModelProvider;
 
+import com.ggec.iot.domain.ai.model.AiAudioTransportMode;
 import com.ggec.iot.domain.ai.port.AiAudioRoute;
+import com.ggec.iot.platform.ai.DeviceAiSessionCoordinator;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.settings.AiSettingsActivity;
 import com.ggec.iot.ui.common.YoUi;
@@ -32,9 +34,16 @@ import com.ggec.iot.wiring.AppContainer;
  */
 public final class AiCallActivity extends AppCompatActivity {
 
+    private static final String EXTRA_AUTO_START_FROM_DEVICE = "extra_auto_start_from_device";
+
     private AiCallViewModel viewModel;
     private AiCallScreen screen;
     private boolean finishing;
+    private boolean deviceEndedSession;
+    private final DeviceAiSessionCoordinator.CallTerminationListener terminationListener = () -> {
+        deviceEndedSession = true;
+        exitPage();
+    };
 
     private final ActivityResultLauncher<String> microphone = registerForActivityResult(
             new ActivityResultContracts.RequestPermission(), granted -> {
@@ -48,6 +57,15 @@ public final class AiCallActivity extends AppCompatActivity {
     @NonNull
     public static Intent intent(@NonNull Context context) {
         return new Intent(context, AiCallActivity.class);
+    }
+
+    /** 由设备端（如 AI 吊坠长按唤醒）触发进入通话页：自动启动通话。 */
+    @NonNull
+    public static Intent intentFromDevice(@NonNull Context context) {
+        Intent intent = intent(context);
+        intent.putExtra(EXTRA_AUTO_START_FROM_DEVICE, true);
+        intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        return intent;
     }
 
     @Override
@@ -84,10 +102,23 @@ public final class AiCallActivity extends AppCompatActivity {
                 exitPage();
             }
         });
+
+        DeviceAiSessionCoordinator coordinator = container().ai().deviceAiCoordinator();
+        if (coordinator != null) {
+            coordinator.registerTerminationListener(terminationListener);
+        }
+        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_AUTO_START_FROM_DEVICE, false)) {
+            handleStartCall();
+        }
     }
 
     @Override
     protected void onDestroy() {
+        DeviceAiSessionCoordinator coordinator = container().ai().deviceAiCoordinator();
+        if (coordinator != null) {
+            coordinator.unregisterTerminationListener(terminationListener);
+            coordinator.onCallEnded(!deviceEndedSession);
+        }
         if (screen != null) {
             screen.destroy();
         }
@@ -104,7 +135,10 @@ public final class AiCallActivity extends AppCompatActivity {
     }
 
     private void handleStartCall() {
-        if (hasMicrophone()) {
+        DeviceAiSessionCoordinator coordinator = container().ai().deviceAiCoordinator();
+        boolean privateStream = coordinator != null
+                && coordinator.currentAudioTransportMode() == AiAudioTransportMode.DEVICE_PRIVATE_STREAM;
+        if (privateStream || hasMicrophone()) {
             startCall();
             return;
         }
@@ -113,6 +147,10 @@ public final class AiCallActivity extends AppCompatActivity {
 
     private void startCall() {
         if (!viewModel.isStarted()) {
+            DeviceAiSessionCoordinator coordinator = container().ai().deviceAiCoordinator();
+            if (coordinator != null) {
+                coordinator.onCallStarted();
+            }
             viewModel.start();
         }
     }
@@ -123,6 +161,10 @@ public final class AiCallActivity extends AppCompatActivity {
         }
         finishing = true;
         viewModel.hangUp();
+        DeviceAiSessionCoordinator coordinator = container().ai().deviceAiCoordinator();
+        if (coordinator != null) {
+            coordinator.onCallEnded(!deviceEndedSession);
+        }
         finish();
     }
 
@@ -186,6 +228,10 @@ public final class AiCallActivity extends AppCompatActivity {
         @Override
         public void onHangUp() {
             viewModel.hangUp();
+            DeviceAiSessionCoordinator coordinator = container().ai().deviceAiCoordinator();
+            if (coordinator != null) {
+                coordinator.onCallEnded(!deviceEndedSession);
+            }
         }
     }
 }

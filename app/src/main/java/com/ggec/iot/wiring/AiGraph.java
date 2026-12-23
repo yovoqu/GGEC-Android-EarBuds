@@ -26,17 +26,23 @@ import com.ggec.iot.data.ai.store.SeededSecretStore;
 import com.ggec.iot.data.store.DocumentStore;
 import com.ggec.iot.data.store.FileDocumentStore;
 import com.ggec.iot.provider.lib_ai.realtime.RealtimeLinkAdapter;
+import com.ggec.iot.data.ai.voice.DeviceStreamAudioCapture;
 import com.ggec.iot.data.ai.voice.RealtimeVoiceSession;
 import com.ggec.iot.domain.ai.chat.AiChatSession;
+import com.ggec.iot.domain.ai.model.AiAudioTransportMode;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.policy.AiApiKeyPolicy;
 import com.ggec.iot.domain.ai.policy.AiBaseUrlPolicy;
 import com.ggec.iot.domain.ai.policy.AiModelIdPolicy;
+import com.ggec.iot.domain.ai.port.AiAudioCapture;
 import com.ggec.iot.domain.ai.port.AiClock;
 import com.ggec.iot.domain.ai.port.AiConversationRepository;
 import com.ggec.iot.domain.ai.port.AiCredentialStore;
 import com.ggec.iot.domain.ai.port.AiIdGenerator;
 import com.ggec.iot.domain.ai.port.AiSettingsRepository;
+import com.ggec.iot.domain.ai.port.AiToolRuntime;
+import com.ggec.iot.domain.device.port.DeviceAiPort;
+import com.ggec.iot.platform.ai.DeviceAiSessionCoordinator;
 import com.ggec.iot.domain.ai.usecase.AddManualModel;
 import com.ggec.iot.domain.ai.usecase.FetchPlatformModels;
 import com.ggec.iot.domain.ai.usecase.FetchVoiceModels;
@@ -104,6 +110,8 @@ public final class AiGraph {
     private final AndroidAudioRouter audioRouter;
     private final AiIdGenerator ids;
     private final ViewModelProvider.Factory factory = new Factory();
+    @androidx.annotation.Nullable
+    private volatile DeviceAiSessionCoordinator deviceAiCoordinator;
 
     public AiGraph(@NonNull Context context, @NonNull AppExecutors executors) {
         this.context = context;
@@ -164,23 +172,45 @@ public final class AiGraph {
         return new AiChatViewModel(session, new AiChatUiMapper());
     }
 
+    /** 注入设备 AI 会话协调器（由 {@link AppContainer} 在装配期绑定）。 */
+    public void attachDeviceAiCoordinator(@NonNull DeviceAiSessionCoordinator coordinator) {
+        this.deviceAiCoordinator = coordinator;
+    }
+
+    @androidx.annotation.Nullable
+    public DeviceAiSessionCoordinator deviceAiCoordinator() {
+        return deviceAiCoordinator;
+    }
+
     /**
-     * 通话页的会话工厂。音频采集、播放与路由统一走系统标准通信通道，
-     * 由共享 {@link #audioRouter} 协调并由通话执行器串行调度。
+     * 通话页的会话工厂：根据当前活跃设备的 {@link AiAudioTransportMode} 自动选择
+     * 系统通信麦（HFP）或设备私有协议音频流（如 AI 吊坠），并注入该设备的 Function Calling 工具。
      */
     @NonNull
     public AiVoiceSessionFactory voiceSessions() {
-        return initialDuplex -> new RealtimeVoiceSession(
-                settings,
-                credentials,
-                new AndroidVoiceCapture(context),
-                audioRouter,
-                new AndroidAudioPlayback(audioRouter),
-                new RealtimeLinkAdapter(),
-                clock,
-                voiceState,
-                voiceTimer,
-                initialDuplex);
+        return initialDuplex -> {
+            DeviceAiSessionCoordinator coordinator = deviceAiCoordinator;
+            DeviceAiPort activePort = coordinator != null ? coordinator.activeConnectedPort() : null;
+            AiAudioCapture capture = (activePort != null
+                    && activePort.audioTransportMode() == AiAudioTransportMode.DEVICE_PRIVATE_STREAM)
+                    ? new DeviceStreamAudioCapture(activePort)
+                    : new AndroidVoiceCapture(context);
+            AiToolRuntime toolRuntime = coordinator != null
+                    ? coordinator.activeToolRuntime()
+                    : AiToolRuntime.NONE;
+            return new RealtimeVoiceSession(
+                    settings,
+                    credentials,
+                    capture,
+                    audioRouter,
+                    new AndroidAudioPlayback(audioRouter),
+                    new RealtimeLinkAdapter(),
+                    toolRuntime,
+                    clock,
+                    voiceState,
+                    voiceTimer,
+                    initialDuplex);
+        };
     }
 
     private final class Factory implements ViewModelProvider.Factory {

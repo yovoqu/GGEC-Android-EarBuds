@@ -65,6 +65,12 @@ public final class FakeRealtimeLink implements AiRealtimeLink {
             }
             case AiRealtimeInput.Clear ignored -> clears++;
             case AiRealtimeInput.MuteInput mute -> remoteMutes.add(mute.muted());
+            case AiRealtimeInput.ToolOutput ignored -> {
+            }
+            case AiRealtimeInput.CreateResponse ignored -> {
+            }
+            case AiRealtimeInput.Image ignored -> {
+            }
         }
     }
 

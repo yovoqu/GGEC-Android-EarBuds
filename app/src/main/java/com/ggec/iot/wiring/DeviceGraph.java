@@ -16,6 +16,7 @@ import com.ggec.iot.domain.device.center.DeviceManagementCenter;
 import com.ggec.iot.domain.device.center.DeviceScanner;
 import com.ggec.iot.domain.device.center.strategy.DeviceSyncStrategyRegistry;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
+import com.ggec.iot.domain.device.port.DeviceAiPort;
 import com.ggec.iot.domain.device.port.DeviceRosterRepository;
 import com.ggec.iot.domain.device.port.ScanPermissionPort;
 import com.ggec.iot.domain.device.port.ScanPermissionRequest;
@@ -161,6 +162,22 @@ public final class DeviceGraph {
     @NonNull
     public RecordScanPort recordScanPort() {
         return recordProviders.recordScanPort();
+    }
+
+    /** 所有支持 AI 扩展能力的设备端口（由 {@link AppContainer} 注入全局 AI 会话协调器）。 */
+    @NonNull
+    public List<DeviceAiPort> deviceAiPorts() {
+        List<DeviceAiPort> ports = new java.util.ArrayList<>();
+        for (com.ggec.iot.domain.device.port.DeviceDriverPort driver : List.of(
+                wyProviders.driver(),
+                hsProviders.driver(),
+                recordProviders.driver())) {
+            DeviceAiPort port = driver.aiPort();
+            if (port != null) {
+                ports.add(port);
+            }
+        }
+        return List.copyOf(ports);
     }
 
     @NonNull

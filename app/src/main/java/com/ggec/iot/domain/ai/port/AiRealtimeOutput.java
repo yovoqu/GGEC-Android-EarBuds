@@ -81,6 +81,16 @@ public sealed interface AiRealtimeOutput {
     record ResponseDone() implements AiRealtimeOutput {
     }
 
+    /** 模型请求执行一个 Function Calling 工具。 */
+    record ToolCall(@NonNull String callId, @NonNull String name, @NonNull String arguments)
+            implements AiRealtimeOutput {
+        public ToolCall {
+            Objects.requireNonNull(callId, "callId");
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(arguments, "arguments");
+        }
+    }
+
     record Failed(@NonNull AiFailure failure) implements AiRealtimeOutput {
         public Failed {
             Objects.requireNonNull(failure, "failure");

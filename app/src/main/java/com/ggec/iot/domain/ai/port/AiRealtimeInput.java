@@ -55,4 +55,34 @@ public sealed interface AiRealtimeInput {
     /** 通知服务端静音或取消静音上行输入（支持原生全双工协议时生效）。 */
     record MuteInput(boolean muted) implements AiRealtimeInput {
     }
+
+    /** 写回 Function Calling 工具执行结果（JSON 文本）。 */
+    record ToolOutput(@NonNull String callId, @NonNull String output) implements AiRealtimeInput {
+        public ToolOutput {
+            Objects.requireNonNull(callId, "callId");
+            Objects.requireNonNull(output, "output");
+            if (callId.isBlank()) {
+                throw new IllegalArgumentException("callId must not be blank");
+            }
+        }
+    }
+
+    /** 请求模型立即生成一轮回复（通常在写回 ToolOutput / Image 后调用）。 */
+    record CreateResponse() implements AiRealtimeInput {
+    }
+
+    /** 向实时对话上下文注入一张图片（例如 AI 吊坠拍摄的最新画面）。 */
+    record Image(@NonNull byte[] data, @NonNull String mimeType) implements AiRealtimeInput {
+        public Image {
+            Objects.requireNonNull(data, "data");
+            Objects.requireNonNull(mimeType, "mimeType");
+            if (data.length == 0) {
+                throw new IllegalArgumentException("image data must not be empty");
+            }
+            if (mimeType.isBlank()) {
+                throw new IllegalArgumentException("mimeType must not be blank");
+            }
+            data = data.clone();
+        }
+    }
 }

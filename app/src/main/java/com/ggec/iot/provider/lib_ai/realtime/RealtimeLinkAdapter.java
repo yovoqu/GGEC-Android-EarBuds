@@ -5,6 +5,7 @@ import androidx.annotation.Nullable;
 
 import com.ggec.iot.domain.ai.model.AiFailure;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
+import com.ggec.iot.domain.ai.model.AiToolSpec;
 import com.ggec.iot.domain.ai.port.AiRealtimeInput;
 import com.ggec.iot.domain.ai.port.AiRealtimeLink;
 import com.ggec.iot.domain.ai.port.AiRealtimeOutput;
@@ -14,8 +15,14 @@ import com.yovo.lib_ai.realtime.YoRealtimeConfig;
 import com.yovo.lib_ai.realtime.YoRealtimeDialect;
 import com.yovo.lib_ai.realtime.YoRealtimeInput;
 import com.yovo.lib_ai.realtime.YoRealtimeOutput;
+import com.yovo.lib_ai.realtime.YoRealtimeTool;
 import com.yovo.lib_ai.realtime.YoRealtimeTurnDetection;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -102,15 +109,27 @@ public final class RealtimeLinkAdapter implements AiRealtimeLink {
         String instructions = rawInstructions != null && !rawInstructions.trim().isEmpty()
                 ? rawInstructions.trim()
                 : DEFAULT_VOICE_INSTRUCTIONS;
-        return YoRealtimeConfig.builder()
+        YoRealtimeConfig.Builder builder = YoRealtimeConfig.builder()
                 .baseUrl(config.baseUrl())
                 .apiKey(config.apiKey())
                 .model(config.model())
                 .dialect(dialect)
                 .turnDetection(YoRealtimeTurnDetection.serverVadFor(dialect, config.allowBargeIn()))
-                .instructions(instructions)
-                .applyDialectDefaults()
-                .build();
+                .instructions(instructions);
+        if (!config.tools().isEmpty()) {
+            List<YoRealtimeTool> sdkTools = new ArrayList<>(config.tools().size());
+            for (AiToolSpec spec : config.tools()) {
+                JSONObject params;
+                try {
+                    params = new JSONObject(spec.parametersJson());
+                } catch (JSONException ignored) {
+                    params = new JSONObject();
+                }
+                sdkTools.add(YoRealtimeTool.function(spec.name(), spec.description(), params));
+            }
+            builder.tools(sdkTools);
+        }
+        return builder.applyDialectDefaults().build();
     }
 
     @NonNull
@@ -122,6 +141,11 @@ public final class RealtimeLinkAdapter implements AiRealtimeLink {
                     truncate.itemId(), truncate.contentIndex(), truncate.audioEndMs());
             case AiRealtimeInput.Clear ignored -> new YoRealtimeInput.Clear();
             case AiRealtimeInput.MuteInput mute -> new YoRealtimeInput.MuteInput(mute.muted());
+            case AiRealtimeInput.ToolOutput tool ->
+                    new YoRealtimeInput.ToolOutput(tool.callId(), tool.output());
+            case AiRealtimeInput.CreateResponse ignored -> new YoRealtimeInput.CreateResponse();
+            case AiRealtimeInput.Image image ->
+                    new YoRealtimeInput.Image(image.data(), image.mimeType());
         };
     }
 
@@ -166,8 +190,9 @@ public final class RealtimeLinkAdapter implements AiRealtimeLink {
                             delta.delta(), delta.itemId()));
                 }
             }
-            case YoRealtimeOutput.ToolCall ignored -> {
-            }
+            case YoRealtimeOutput.ToolCall toolCall ->
+                    emit(listener, new AiRealtimeOutput.ToolCall(
+                            toolCall.callId(), toolCall.name(), toolCall.arguments()));
             case YoRealtimeOutput.TranslationDelta ignored -> {
             }
             case YoRealtimeOutput.Failed failed -> failOnce(listener, new AiFailure(

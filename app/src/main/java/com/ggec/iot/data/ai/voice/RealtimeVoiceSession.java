@@ -6,6 +6,7 @@ import androidx.annotation.Nullable;
 import com.ggec.iot.domain.ai.model.AiFailure;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
 import com.ggec.iot.domain.ai.model.AiSettings;
+import com.ggec.iot.domain.ai.model.AiToolResult;
 import com.ggec.iot.domain.ai.model.AiVoiceConfig;
 import com.ggec.iot.domain.ai.port.AiAudioCapture;
 import com.ggec.iot.domain.ai.port.AiAudioPlayback;
@@ -17,6 +18,7 @@ import com.ggec.iot.domain.ai.port.AiRealtimeInput;
 import com.ggec.iot.domain.ai.port.AiRealtimeLink;
 import com.ggec.iot.domain.ai.port.AiRealtimeOutput;
 import com.ggec.iot.domain.ai.port.AiSettingsRepository;
+import com.ggec.iot.domain.ai.port.AiToolRuntime;
 import com.ggec.iot.domain.ai.voice.AiVoiceSession;
 import com.ggec.iot.domain.ai.voice.AiVoiceSnapshot;
 import com.ggec.iot.domain.ai.voice.VoiceCallEffect;
@@ -55,6 +57,7 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
     private final AiAudioRoutePort routePort;
     private final AiAudioPlayback playback;
     private final AiRealtimeLink link;
+    private final AiToolRuntime toolRuntime;
     private final AiClock clock;
     /** 所有状态字段只在它的线程上读写。 */
     private final Executor executor;
@@ -96,8 +99,24 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
             @NonNull Executor executor,
             @NonNull ScheduledExecutorService timer,
             @NonNull VoiceDuplex duplex) {
-        this(settings, credentials, capture, routePort, playback, link, clock, executor, timer,
-                duplex, CONNECTING_TIMEOUT_MS, THINKING_TIMEOUT_MS);
+        this(settings, credentials, capture, routePort, playback, link, AiToolRuntime.NONE,
+                clock, executor, timer, duplex, CONNECTING_TIMEOUT_MS, THINKING_TIMEOUT_MS);
+    }
+
+    public RealtimeVoiceSession(
+            @NonNull AiSettingsRepository settings,
+            @NonNull AiCredentialStore credentials,
+            @NonNull AiAudioCapture capture,
+            @NonNull AiAudioRoutePort routePort,
+            @NonNull AiAudioPlayback playback,
+            @NonNull AiRealtimeLink link,
+            @NonNull AiToolRuntime toolRuntime,
+            @NonNull AiClock clock,
+            @NonNull Executor executor,
+            @NonNull ScheduledExecutorService timer,
+            @NonNull VoiceDuplex duplex) {
+        this(settings, credentials, capture, routePort, playback, link, toolRuntime,
+                clock, executor, timer, duplex, CONNECTING_TIMEOUT_MS, THINKING_TIMEOUT_MS);
     }
 
     /** 单测可直接用它把 THINKING 超时压到毫秒级；生产只走上面构造器。 */
@@ -113,11 +132,11 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
             @NonNull ScheduledExecutorService timer,
             @NonNull VoiceDuplex duplex,
             long thinkingTimeoutMillis) {
-        this(settings, credentials, capture, routePort, playback, link, clock, executor, timer,
-                duplex, CONNECTING_TIMEOUT_MS, thinkingTimeoutMillis);
+        this(settings, credentials, capture, routePort, playback, link, AiToolRuntime.NONE,
+                clock, executor, timer, duplex, CONNECTING_TIMEOUT_MS, thinkingTimeoutMillis);
     }
 
-    /** 单测可直接用它把 CONNECTING / THINKING 超时压到毫秒级；生产只走 10 参构造器。 */
+    /** 单测可直接用它把 CONNECTING / THINKING 超时压到毫秒级；生产只走 10/11 参构造器。 */
     RealtimeVoiceSession(
             @NonNull AiSettingsRepository settings,
             @NonNull AiCredentialStore credentials,
@@ -125,6 +144,24 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
             @NonNull AiAudioRoutePort routePort,
             @NonNull AiAudioPlayback playback,
             @NonNull AiRealtimeLink link,
+            @NonNull AiClock clock,
+            @NonNull Executor executor,
+            @NonNull ScheduledExecutorService timer,
+            @NonNull VoiceDuplex duplex,
+            long connectingTimeoutMillis,
+            long thinkingTimeoutMillis) {
+        this(settings, credentials, capture, routePort, playback, link, AiToolRuntime.NONE,
+                clock, executor, timer, duplex, connectingTimeoutMillis, thinkingTimeoutMillis);
+    }
+
+    RealtimeVoiceSession(
+            @NonNull AiSettingsRepository settings,
+            @NonNull AiCredentialStore credentials,
+            @NonNull AiAudioCapture capture,
+            @NonNull AiAudioRoutePort routePort,
+            @NonNull AiAudioPlayback playback,
+            @NonNull AiRealtimeLink link,
+            @NonNull AiToolRuntime toolRuntime,
             @NonNull AiClock clock,
             @NonNull Executor executor,
             @NonNull ScheduledExecutorService timer,
@@ -142,6 +179,7 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
         this.routePort = Objects.requireNonNull(routePort, "routePort");
         this.playback = Objects.requireNonNull(playback, "playback");
         this.link = Objects.requireNonNull(link, "link");
+        this.toolRuntime = Objects.requireNonNull(toolRuntime, "toolRuntime");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.executor = Objects.requireNonNull(executor, "executor");
         this.timer = Objects.requireNonNull(timer, "timer");
@@ -233,7 +271,7 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
             boolean allowBargeIn = model.duplex() == VoiceDuplex.FULL_DUPLEX;
             link.open(new AiRealtimeLink.Config(
                             plan.baseUrl(), plan.apiKey(), plan.model(),
-                            allowBargeIn, plan.instructions()),
+                            allowBargeIn, plan.instructions(), toolRuntime.tools()),
                     linkListener);
         } catch (RuntimeException broken) {
             apply(new VoiceCallEvent.Failed(classify(broken)));
@@ -273,8 +311,32 @@ public final class RealtimeVoiceSession implements AiVoiceSession {
             case AiRealtimeOutput.UserTranscriptDelta delta ->
                     apply(new VoiceCallEvent.UserTranscriptDelta(delta.delta(), delta.itemId()));
             case AiRealtimeOutput.ResponseDone ignored -> apply(new VoiceCallEvent.ResponseDone());
+            case AiRealtimeOutput.ToolCall toolCall -> handleToolCall(toolCall);
             case AiRealtimeOutput.Failed failed -> apply(new VoiceCallEvent.Failed(failed.failure()));
         }
+    }
+
+    private void handleToolCall(@NonNull AiRealtimeOutput.ToolCall toolCall) {
+        if (model.terminal()) {
+            return;
+        }
+        try {
+            toolRuntime.execute(toolCall.name(), toolCall.arguments(),
+                    result -> dispatch(() -> deliverToolResult(toolCall.callId(), result)));
+        } catch (RuntimeException broken) {
+            deliverToolResult(toolCall.callId(), AiToolResult.error(detailOf(broken)));
+        }
+    }
+
+    private void deliverToolResult(@NonNull String callId, @NonNull AiToolResult result) {
+        if (model.terminal()) {
+            return;
+        }
+        if (result.hasImage() && result.imageBytes() != null && result.imageMimeType() != null) {
+            sendLink(new AiRealtimeInput.Image(result.imageBytes(), result.imageMimeType()));
+        }
+        sendLink(new AiRealtimeInput.ToolOutput(callId, result.outputJson()));
+        sendLink(new AiRealtimeInput.CreateResponse());
     }
 
     // ---- actor ----
