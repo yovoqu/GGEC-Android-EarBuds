@@ -209,9 +209,10 @@ public final class FindDeviceScreen {
                         anyRinging
                                 ? ColorUtils.setAlphaComponent(theme.alert, theme.dark ? 0x24 : 0x10)
                                 : theme.card,
-                        anyRinging ? theme.alert : theme.cardStroke,
-                        Math.max(1f, theme.base.dpf(anyRinging ? 1.3f : 1f)),
-                        theme.base.dpf(DeviceTheme.CARD_RADIUS),
+                        anyRinging ? theme.alert : (theme.base.dark ? theme.base.stroke : 0),
+                        anyRinging ? Math.max(1f, theme.base.dpf(1.2f))
+                                : (theme.base.dark ? Math.max(1f, theme.base.dpf(0.75f)) : 0f),
+                        theme.base.dpf(16f),
                         0f),
                 animate);
 
@@ -229,10 +230,11 @@ public final class FindDeviceScreen {
                 ringing
                         ? ColorUtils.setAlphaComponent(theme.brand, theme.dark ? 0x24 : 0x10)
                         : theme.card,
-                ringing ? theme.brand : theme.cardStroke,
-                Math.max(1f, theme.base.dpf(ringing ? 1.4f : 1f)),
-                theme.base.dpf(DeviceTheme.CARD_RADIUS),
-                theme.base.dpf(ringing ? 3f : 0f));
+                ringing ? theme.brand : (theme.base.dark ? theme.base.stroke : 0),
+                ringing ? Math.max(1f, theme.base.dpf(1.25f))
+                        : (theme.base.dark ? Math.max(1f, theme.base.dpf(0.75f)) : 0f),
+                theme.base.dpf(16f),
+                0f);
         SurfaceEdgeAnimator.apply(card, spec, animate);
         AppMotion.animateTextColor(label, ringing ? theme.brand : theme.text1,
                 animate ? AppTokens.DURATION_EDGE : 0L);
@@ -304,7 +306,7 @@ public final class FindDeviceScreen {
                 ViewGroup.LayoutParams.MATCH_PARENT, theme.dp(200f)));
 
         View glow = new View(activity);
-        glow.setBackground(theme.radialGlow(theme.brandSoft, 200f));
+        glow.setVisibility(View.GONE);
         heroGlow = glow;
         FrameLayout.LayoutParams glowParams = new FrameLayout.LayoutParams(
                 theme.dp(200f), theme.dp(200f), Gravity.CENTER);

@@ -203,19 +203,14 @@ public final class AboutSettingsView implements SettingsSectionView {
         card.setGravity(Gravity.CENTER_HORIZONTAL);
         card.setPadding(theme.dp(AppTokens.SPACE_20), theme.dp(AppTokens.SPACE_24),
                 theme.dp(AppTokens.SPACE_20), theme.dp(AppTokens.SPACE_20));
-        card.setBackground(theme.roundedStroke(theme.card, AppTokens.RADIUS_XL,
-                theme.cardStroke, 0.5f));
-        card.setElevation(theme.dp(2f));
-        card.setOutlineSpotShadowColor(ColorUtils.setAlphaComponent(
-                theme.brand, theme.dark ? 0x30 : 0x14));
-        card.setOutlineAmbientShadowColor(ColorUtils.setAlphaComponent(
-                theme.text1, theme.dark ? 0x20 : 0x0A));
+        card.setBackground(theme.base.dark
+                ? theme.roundedStroke(theme.card, 16f, theme.base.stroke, 0.75f)
+                : theme.rounded(theme.card, 16f));
 
         int emblemPx = theme.dp(EMBLEM_SIZE_DP);
         FrameLayout emblem = new FrameLayout(activity);
-        emblem.setBackground(theme.circle(ColorUtils.setAlphaComponent(
-                theme.brand, theme.dark ? 0x2E : 0x16)));
-        ImageView icon = theme.icon(R.drawable.ic_device_earbuds_placeholder, theme.brand);
+        emblem.setBackground(theme.circle(theme.base.surfaceTile));
+        ImageView icon = theme.icon(R.drawable.ic_device_earbuds_placeholder, theme.text1);
         int iconPx = theme.dp(EMBLEM_ICON_DP);
         emblem.addView(icon, new FrameLayout.LayoutParams(iconPx, iconPx, Gravity.CENTER));
         card.addView(emblem, new LinearLayout.LayoutParams(emblemPx, emblemPx));

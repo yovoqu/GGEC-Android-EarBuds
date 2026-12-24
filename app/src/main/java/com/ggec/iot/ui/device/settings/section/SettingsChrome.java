@@ -38,8 +38,9 @@ final class SettingsChrome {
     LinearLayout card() {
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(theme.roundedStroke(theme.card, DeviceTheme.RADIUS_SHEET,
-                theme.cardStroke, 1f));
+        card.setBackground(theme.base.dark
+                ? theme.roundedStroke(theme.card, 16f, theme.base.stroke, 0.75f)
+                : theme.rounded(theme.card, 16f));
         card.setPadding(theme.dp(DeviceTheme.SPACE_L), theme.dp(DeviceTheme.SPACE_M),
                 theme.dp(DeviceTheme.SPACE_L), theme.dp(DeviceTheme.SPACE_M));
         return card;

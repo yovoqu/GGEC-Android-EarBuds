@@ -252,8 +252,7 @@ public final class RecordScreen {
         boolean recording = state.streamActive() || state.deviceRecordActive();
         boolean syncing = state.syncing();
         int dotColor = recording ? theme.alert
-                : (syncing ? theme.brand
-                : (state.connected() ? DeviceTheme.CONNECTED_GREEN : theme.hint));
+                : ((syncing || state.connected()) ? theme.brand : theme.hint);
         SurfaceEdgeAnimator.apply(connectionDot,
                 SurfaceEdgeSpec.oval(dotColor, 0, 0f, 0f),
                 animate);

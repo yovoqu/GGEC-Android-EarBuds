@@ -55,8 +55,10 @@ public final class ScanDeviceCard {
         card.setPadding(theme.dp(DeviceTheme.SPACE_L), theme.dp(DeviceTheme.SPACE_M),
                 theme.dp(DeviceTheme.SPACE_L), theme.dp(DeviceTheme.SPACE_M));
         card.setBackground(theme.base.pressable(
-                theme.roundedStroke(theme.card, DeviceTheme.RADIUS_SHEET, theme.cardStroke, 1f),
-                DeviceTheme.RADIUS_SHEET));
+                theme.base.dark
+                        ? theme.roundedStroke(theme.card, 16f, theme.base.stroke, 0.75f)
+                        : theme.rounded(theme.card, 16f),
+                16f));
         card.setClickable(true);
         card.setFocusable(true);
         card.setOnClickListener(v -> {
@@ -158,17 +160,16 @@ public final class ScanDeviceCard {
 
     private void applyConnectingState(@NonNull ScanItem result, boolean anyConnecting, boolean animate) {
         boolean connecting = result.connecting();
-        int strokeColor = connecting ? theme.base.brandBorder : theme.cardStroke;
-        float strokeDp = connecting ? 1.4f : 1f;
-        float elevDp = connecting ? 3f : 0f;
+        int strokeColor = connecting ? theme.base.brandBorder
+                : (theme.base.dark ? theme.base.stroke : 0);
+        float strokeWidth = connecting ? Math.max(1f, theme.base.dpf(1.25f))
+                : (theme.base.dark ? Math.max(1f, theme.base.dpf(0.75f)) : 0f);
         SurfaceEdgeSpec edgeSpec = SurfaceEdgeSpec.rounded(
                 theme.card,
                 strokeColor,
-                Math.max(1f, theme.base.dpf(strokeDp)),
-                theme.base.dpf(DeviceTheme.RADIUS_SHEET),
-                theme.base.dpf(elevDp))
-                .withShadows(ColorUtils.setAlphaComponent(
-                        connecting ? theme.brand : theme.text1, theme.dark ? 0x38 : 0x14), 0);
+                strokeWidth,
+                theme.base.dpf(16f),
+                0f);
         SurfaceEdgeAnimator.apply(view, edgeSpec, animate);
 
         AppMotion.setVisibilityScaleFade(chevron, !connecting, animate);
