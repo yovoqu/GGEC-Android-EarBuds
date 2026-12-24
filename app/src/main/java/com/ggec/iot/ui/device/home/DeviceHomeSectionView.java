@@ -127,7 +127,9 @@ final class DeviceHomeSectionView {
     private LinearLayout buildGroupedCard(@NonNull List<DeviceHomeUiState.Card> cards) {
         LinearLayout groupCard = new LinearLayout(context);
         groupCard.setOrientation(LinearLayout.VERTICAL);
-        groupCard.setBackground(theme.roundedStroke(theme.card, 20f, theme.base.stroke, 1f));
+        groupCard.setBackground(theme.base.dark
+                ? theme.roundedStroke(theme.card, 16f, theme.base.stroke, 0.75f)
+                : theme.rounded(theme.card, 16f));
         groupCard.setClipToOutline(true);
 
         for (int i = 0; i < cards.size(); i++) {

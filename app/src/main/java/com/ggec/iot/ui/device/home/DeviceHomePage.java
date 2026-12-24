@@ -191,62 +191,45 @@ public final class DeviceHomePage {
         bodyHost.setClipToPadding(false);
         contentColumn.addView(bodyHost, DeviceLayouts.matchWrap());
 
-        // 槽位 A：离线 / 失败行动卡（单一主行动按钮，零重复扫描入口）
+        // 槽位 A：离线 / 失败操作（无背景板、无冗余引导文案，仅保留克制主按钮）
         offlinePanel = new LinearLayout(activity);
         offlinePanel.setOrientation(LinearLayout.VERTICAL);
+        offlinePanel.setGravity(Gravity.CENTER_HORIZONTAL);
         offlinePanel.setVisibility(View.GONE);
-        LinearLayout offlineCard = new LinearLayout(activity);
-        offlineCard.setOrientation(LinearLayout.VERTICAL);
-        offlineCard.setGravity(Gravity.CENTER_HORIZONTAL);
-        offlineCard.setPadding(theme.dp(18f), theme.dp(16f), theme.dp(18f), theme.dp(18f));
-        offlineCard.setBackground(theme.roundedStroke(theme.card, 20f, theme.base.stroke, 1f));
+        int side = theme.dp(DeviceTheme.PAGE_INSET);
+        offlinePanel.setPadding(side, theme.dp(DeviceTheme.SPACE_L), side, 0);
 
-        offlineMessageView = theme.text(DeviceTheme.TEXT_CAPTION, theme.text3);
+        offlineMessageView = theme.text(DeviceTheme.TEXT_CAPTION, theme.alert);
         offlineMessageView.setGravity(Gravity.CENTER);
-        offlineMessageView.setPadding(theme.dp(12f), theme.dp(6f), theme.dp(12f), theme.dp(6f));
-        offlineCard.addView(offlineMessageView, DeviceLayouts.matchWrap());
+        offlineMessageView.setVisibility(View.GONE);
+        LinearLayout.LayoutParams msgLp = DeviceLayouts.matchWrap();
+        msgLp.bottomMargin = theme.dp(DeviceTheme.SPACE_M);
+        offlinePanel.addView(offlineMessageView, msgLp);
 
         offlinePrimaryBtn = buildMattePillButton();
-        LinearLayout.LayoutParams primaryLp = DeviceLayouts.matchWrap();
-        primaryLp.topMargin = theme.dp(12f);
-        offlineCard.addView(offlinePrimaryBtn, primaryLp);
-
-        offlinePanel.addView(offlineCard,
-                DeviceLayouts.pageInset(theme, DeviceTheme.SPACE_M, 0f));
+        offlinePanel.addView(offlinePrimaryBtn, DeviceLayouts.matchWrap());
         bodyHost.addView(offlinePanel, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
 
-        // 槽位 B：连接中
+        // 槽位 B：连接中（无多余白框与冗余文案，仅保留简洁取消按钮 + 轻量骨架）
         connectingPanel = new LinearLayout(activity);
         connectingPanel.setOrientation(LinearLayout.VERTICAL);
+        connectingPanel.setGravity(Gravity.CENTER_HORIZONTAL);
         connectingPanel.setVisibility(View.GONE);
 
-        LinearLayout cancelCard = new LinearLayout(activity);
-        cancelCard.setOrientation(LinearLayout.HORIZONTAL);
-        cancelCard.setGravity(Gravity.CENTER_VERTICAL);
-        cancelCard.setPadding(theme.dp(16f), theme.dp(12f), theme.dp(12f), theme.dp(12f));
-        cancelCard.setBackground(theme.roundedStroke(theme.card, 18f, theme.base.stroke, 1f));
-        TextView connectingHint = theme.text(DeviceTheme.TEXT_CAPTION, theme.text2);
-        connectingHint.setText(R.string.device_home_connecting_hint);
-        cancelCard.addView(connectingHint, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView cancelBtn = theme.text(AppTokens.TEXT_CAPTION, theme.text2, DeviceTheme.Weight.MEDIUM);
+        TextView cancelBtn = theme.text(DeviceTheme.TEXT_SUBHEAD, theme.text2, DeviceTheme.Weight.MEDIUM);
         cancelBtn.setText(R.string.device_home_cancel_connect);
-        cancelBtn.setPadding(theme.dp(14f), theme.dp(7f), theme.dp(14f), theme.dp(7f));
+        cancelBtn.setGravity(Gravity.CENTER);
+        cancelBtn.setMinimumHeight(theme.dp(44f));
         cancelBtn.setBackground(theme.base.pressable(
-                theme.rounded(theme.base.surfaceTile, AppTokens.RADIUS_PILL), AppTokens.RADIUS_PILL));
+                theme.rounded(theme.base.surfaceTile, 12f), 12f));
         cancelBtn.setClickable(true);
         cancelBtn.setFocusable(true);
         AppMotion.attachPressFeedback(cancelBtn, AppTokens.PRESS_SCALE_PILL);
         cancelBtn.setOnClickListener(v -> listener.onCancelConnect());
-        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cancelLp.setMarginStart(theme.dp(10f));
-        cancelCard.addView(cancelBtn, cancelLp);
+        LinearLayout.LayoutParams cancelLp = DeviceLayouts.pageInset(theme, DeviceTheme.SPACE_L, 0f);
+        connectingPanel.addView(cancelBtn, cancelLp);
 
-        connectingPanel.addView(cancelCard,
-                DeviceLayouts.pageInset(theme, DeviceTheme.SPACE_M, 0f));
         skeletonView = new DeviceHomeSkeletonView(activity, theme);
         skeletonView.view().setVisibility(View.VISIBLE);
         connectingPanel.addView(skeletonView.view(), DeviceLayouts.matchWrap());
@@ -389,12 +372,11 @@ public final class DeviceHomePage {
         boolean failed = phase.isFailed();
 
         SurfaceEdgeAnimator.apply(headerStatusPill, statusPillSpec(online, connecting, failed), animate);
-        int dotColor = online ? theme.confirm
-                : (connecting ? theme.brand : (failed ? theme.alert : theme.hint));
+        int dotColor = (online || connecting) ? theme.brand : (failed ? theme.alert : theme.hint);
         SurfaceEdgeAnimator.apply(headerStatusDot, SurfaceEdgeSpec.oval(dotColor, 0, 0f, 0f), animate);
         StatusPulseAnimator.setPulsing(headerStatusDot, connecting || syncing);
 
-        int labelColor = online ? theme.text1
+        int labelColor = online ? theme.brand
                 : (connecting ? theme.brand : (failed ? theme.alert : theme.text3));
         AppMotion.animateTextColor(headerStatusLabel, labelColor, animate ? AppTokens.DURATION_EDGE : 0L);
         if (lastStatusTextRes != state.statusTextRes()) {
@@ -406,9 +388,7 @@ public final class DeviceHomePage {
     @NonNull
     private SurfaceEdgeSpec statusPillSpec(boolean online, boolean connecting, boolean failed) {
         int bg;
-        if (online) {
-            bg = ColorUtils.setAlphaComponent(theme.confirm, theme.base.dark ? 0x24 : 0x16);
-        } else if (connecting) {
+        if (online || connecting) {
             bg = ColorUtils.setAlphaComponent(theme.brand, theme.base.dark ? 0x26 : 0x14);
         } else if (failed) {
             bg = ColorUtils.setAlphaComponent(theme.alert, theme.base.dark ? 0x24 : 0x14);
@@ -450,16 +430,13 @@ public final class DeviceHomePage {
         if (phase instanceof DeviceHomePhase.ConnectFailed failed) {
             offlineMessageView.setText(DeviceFailureText.message(failed.failure()));
             offlineMessageView.setTextColor(theme.alert);
-            offlineMessageView.setBackground(theme.rounded(
-                    ColorUtils.setAlphaComponent(theme.alert, theme.base.dark ? 0x24 : 0x12), 10f));
+            offlineMessageView.setVisibility(View.VISIBLE);
             offlinePrimaryBtn.setText(R.string.device_home_retry_connect);
             if (justFailed && animate) {
                 AppMotion.shakeError(offlineMessageView);
             }
         } else {
-            offlineMessageView.setText(R.string.device_home_disconnected_hint);
-            offlineMessageView.setTextColor(theme.text3);
-            offlineMessageView.setBackground(null);
+            offlineMessageView.setVisibility(View.GONE);
             offlinePrimaryBtn.setText(R.string.device_home_reconnect);
         }
         offlinePrimaryBtn.setOnClickListener(v -> {
@@ -518,9 +495,9 @@ public final class DeviceHomePage {
     private TextView buildMattePillButton() {
         TextView btn = theme.text(DeviceTheme.TEXT_SUBHEAD, theme.onBrand, DeviceTheme.Weight.MEDIUM);
         btn.setGravity(Gravity.CENTER);
-        btn.setMinimumHeight(theme.dp(46f));
-        GradientDrawable bg = theme.rounded(theme.brand, AppTokens.RADIUS_PILL);
-        btn.setBackground(theme.base.pressable(bg, AppTokens.RADIUS_PILL));
+        btn.setMinimumHeight(theme.dp(48f));
+        GradientDrawable bg = theme.rounded(theme.brand, 12f);
+        btn.setBackground(theme.base.pressable(bg, 12f));
         btn.setClickable(true);
         btn.setFocusable(true);
         AppMotion.attachPressFeedback(btn, AppTokens.PRESS_SCALE_PILL);

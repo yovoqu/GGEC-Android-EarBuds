@@ -136,13 +136,14 @@
     <string name="device_battery_right">右耳</string>
     <string name="device_battery_case">充电盒</string>
     <string name="device_battery_device">整机电量</string>
+    <string name="device_battery_unknown_pill">电量 --</string>
     <string name="device_charging_on">充电中</string>
     <string name="device_wear_unknown">未知</string>
     <string name="device_wear_none">未佩戴</string>
     <string name="device_state_idle">未连接</string>
     <string name="device_state_connecting">连接中</string>
-    <string name="device_connect_in_progress">正在连接…</string>
-    <string name="device_state_syncing">已连接 · 同步中</string>
+    <string name="device_connect_in_progress">连接中</string>
+    <string name="device_state_syncing">同步中</string>
     <string name="device_state_ready">已连接</string>
     <string name="device_state_disconnected">已断开</string>
     <string name="device_home_reconnect">一键回连</string>

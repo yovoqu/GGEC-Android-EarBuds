@@ -81,16 +81,10 @@ final class DeviceSwitcherSheet {
         int padH = theme.dp(20f);
         container.setPadding(padH, theme.dp(8f), padH, theme.dp(20f));
 
-        // 标题行
+        // 标题行（精简去冗余副标题）
         TextView title = theme.text(DeviceTheme.TEXT_HEADLINE, theme.text1, DeviceTheme.Weight.BOLD);
         title.setText(R.string.device_switcher_title);
         container.addView(title, DeviceLayouts.matchWrap());
-
-        TextView subtitle = theme.text(DeviceTheme.TEXT_CAPTION, theme.text3);
-        subtitle.setText(R.string.device_switcher_subtitle);
-        LinearLayout.LayoutParams subLp = DeviceLayouts.matchWrap();
-        subLp.topMargin = theme.dp(4f);
-        container.addView(subtitle, subLp);
 
         // 可滚动设备列表
         NestedScrollView scroll = new NestedScrollView(activity);
@@ -117,8 +111,8 @@ final class DeviceSwitcherSheet {
         addBtn.setText(R.string.device_switcher_add_new);
         addBtn.setGravity(Gravity.CENTER);
         addBtn.setMinimumHeight(theme.dp(48f));
-        GradientDrawable btnBg = theme.rounded(theme.brand, AppTokens.RADIUS_PILL);
-        addBtn.setBackground(theme.base.pressable(btnBg, AppTokens.RADIUS_PILL));
+        GradientDrawable btnBg = theme.rounded(theme.brand, 12f);
+        addBtn.setBackground(theme.base.pressable(btnBg, 12f));
         addBtn.setClickable(true);
         addBtn.setFocusable(true);
         AppMotion.attachPressFeedback(addBtn, AppTokens.PRESS_SCALE_PILL);
@@ -158,12 +152,11 @@ final class DeviceSwitcherSheet {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(theme.dp(14f), theme.dp(14f), theme.dp(14f), theme.dp(14f));
         int bgColor = connected
-                ? ColorUtils.setAlphaComponent(theme.confirm, theme.base.dark ? 0x1E : 0x10)
+                ? ColorUtils.setAlphaComponent(theme.brand, theme.base.dark ? 0x20 : 0x10)
                 : theme.base.surfaceTile;
-        int strokeColor = connected
-                ? ColorUtils.setAlphaComponent(theme.confirm, 0x55)
-                : (connecting ? ColorUtils.setAlphaComponent(theme.brand, 0x55)
-                : ColorUtils.setAlphaComponent(theme.text1, theme.base.dark ? 0x18 : 0x0A));
+        int strokeColor = (connected || connecting)
+                ? ColorUtils.setAlphaComponent(theme.brand, 0x44)
+                : ColorUtils.setAlphaComponent(theme.text1, theme.base.dark ? 0x18 : 0x0A);
         GradientDrawable bg = theme.roundedStroke(bgColor, 16f, strokeColor, 1f);
         row.setBackground(theme.base.pressable(bg, 16f));
         row.setClickable(true);
@@ -211,13 +204,11 @@ final class DeviceSwitcherSheet {
 
         // 右侧状态胶囊或删除按钮
         if (connected || connecting) {
-            TextView badge = theme.text(AppTokens.TEXT_MICRO,
-                    connected ? theme.confirm : theme.brand, DeviceTheme.Weight.MEDIUM);
+            TextView badge = theme.text(AppTokens.TEXT_MICRO, theme.brand, DeviceTheme.Weight.MEDIUM);
             badge.setText(connected ? R.string.device_state_ready : R.string.device_connect_in_progress);
             badge.setPadding(theme.dp(10f), theme.dp(4f), theme.dp(10f), theme.dp(4f));
             badge.setBackground(theme.rounded(
-                    ColorUtils.setAlphaComponent(connected ? theme.confirm : theme.brand,
-                            theme.base.dark ? 0x26 : 0x16),
+                    ColorUtils.setAlphaComponent(theme.brand, theme.base.dark ? 0x26 : 0x16),
                     AppTokens.RADIUS_PILL));
             row.addView(badge, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));

@@ -510,20 +510,21 @@ public final class DeviceHomeDualConnectionView {
             boolean connected = device.connected();
             PairedDeviceView.PairedDeviceType resolvedType = effectiveType(device);
 
-            int strokeColor = ColorUtils.setAlphaComponent(
-                    connected ? theme.confirm : theme.text1,
-                    connected ? (theme.base.dark ? 0x48 : 0x38) : (theme.base.dark ? 0x18 : 0x0A));
+            int strokeColor = connected
+                    ? ColorUtils.setAlphaComponent(theme.brand, theme.base.dark ? 0x38 : 0x26)
+                    : (theme.base.dark ? theme.base.stroke : 0);
+            float strokeWidth = (connected || theme.base.dark) ? Math.max(1f, theme.base.dpf(0.75f)) : 0f;
             SurfaceEdgeSpec cardSpec = SurfaceEdgeSpec.rounded(
                     theme.card,
                     strokeColor,
-                    Math.max(1f, theme.base.dpf(1f)),
-                    theme.base.dpf(18f),
+                    strokeWidth,
+                    theme.base.dpf(16f),
                     0f);
             SurfaceEdgeAnimator.apply(card, cardSpec, animate);
 
             if (interactive) {
                 if (card.getForeground() == null) {
-                    card.setForeground(theme.pressable(18f));
+                    card.setForeground(theme.pressable(16f));
                 }
                 card.setClickable(true);
                 card.setFocusable(true);
@@ -570,7 +571,7 @@ public final class DeviceHomeDualConnectionView {
                 }
             }
 
-            int statusColor = connected ? theme.confirm : theme.text3;
+            int statusColor = connected ? theme.brand : theme.text3;
             btIcon.setColorFilter(statusColor, PorterDuff.Mode.SRC_IN);
             String statusLabel = resolveConnectionStatusLabel(device);
             if (!statusLabel.contentEquals(statusText.getText())) {

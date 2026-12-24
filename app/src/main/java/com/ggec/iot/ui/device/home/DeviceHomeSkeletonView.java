@@ -41,7 +41,7 @@ final class DeviceHomeSkeletonView {
         root.addView(titleBar, new LinearLayout.LayoutParams(theme.dp(88f), theme.dp(14f)));
 
         // 整列功能卡占位
-        ShimmerPlaceholderView fullCard = createBlock(context, base, highlight, DeviceTheme.CARD_RADIUS);
+        ShimmerPlaceholderView fullCard = createBlock(context, base, highlight, 16f);
         LinearLayout.LayoutParams fullLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, theme.dp(64f));
         fullLp.topMargin = theme.dp(DeviceTheme.SPACE_M);
@@ -53,12 +53,12 @@ final class DeviceHomeSkeletonView {
         LinearLayout.LayoutParams rowLp = DeviceLayouts.matchWrap();
         rowLp.topMargin = theme.dp(DeviceTheme.CARD_GAP);
 
-        ShimmerPlaceholderView leftHalf = createBlock(context, base, highlight, DeviceTheme.CARD_RADIUS);
+        ShimmerPlaceholderView leftHalf = createBlock(context, base, highlight, 16f);
         LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, theme.dp(64f), 1f);
         leftLp.rightMargin = theme.dp(DeviceTheme.CARD_GAP);
         row.addView(leftHalf, leftLp);
 
-        ShimmerPlaceholderView rightHalf = createBlock(context, base, highlight, DeviceTheme.CARD_RADIUS);
+        ShimmerPlaceholderView rightHalf = createBlock(context, base, highlight, 16f);
         row.addView(rightHalf, new LinearLayout.LayoutParams(0, theme.dp(64f), 1f));
         root.addView(row, rowLp);
     }
