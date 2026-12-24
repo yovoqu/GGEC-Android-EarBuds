@@ -68,32 +68,23 @@ public final class DeviceCardView {
         return card;
     }
 
-    /** 深碳黑焦点卡（Signature Carbon Spotlight Card）：用于 AI 语音助手等核心差异化入口。 */
+    /** 焦点入口卡：遵循 de-ai-ui 去反色黑框模板，保持纯白中性表面 + 单主色微图标强调。 */
     @NonNull
     public static View spotlight(@NonNull Context context, @NonNull DeviceTheme theme,
                                  @NonNull CharSequence title, @DrawableRes int iconRes,
                                  @NonNull Runnable onClick) {
-        int cardBg = theme.base.dark ? DesignPrimitives.SAND_DARK_SURFACE : DesignPrimitives.MATTE_INK_LIGHT;
-        int fgColor = DesignPrimitives.MATTE_INK_DARK;
-        int badgeBg = ColorUtils.setAlphaComponent(DesignPrimitives.WHITE, 0x14);
-        int chevronColor = ColorUtils.setAlphaComponent(DesignPrimitives.WHITE, 0x70);
-
         LinearLayout card = baseCard(context, theme);
-        card.setMinimumHeight(theme.dp(72f));
-        GradientDrawable bg = theme.roundedStroke(
-                cardBg, 20f,
-                theme.base.dark ? theme.base.stroke : 0,
-                theme.base.dark ? 1f : 0f);
-        card.setBackground(theme.base.pressable(bg, 20f));
+        card.setBackground(rippleBackground(context, theme));
         card.setClickable(true);
         card.setFocusable(true);
         card.setOnClickListener(v -> onClick.run());
         AppMotion.attachPressFeedback(card, AppTokens.PRESS_SCALE_CARD);
 
-        card.addView(iconBadge(context, theme, iconRes, badgeBg, theme.brand), badgeParams(theme));
-        card.addView(label(context, theme, title, fgColor), labelParams());
+        card.addView(iconBadge(context, theme, iconRes, theme.brandSoft, theme.brand),
+                badgeParams(theme));
+        card.addView(label(context, theme, title, theme.text1), labelParams());
 
-        ImageView chevron = theme.icon(R.drawable.ic_ai_chevron_down, chevronColor);
+        ImageView chevron = theme.icon(R.drawable.ic_ai_chevron_down, theme.hint);
         chevron.setRotation(-90f);
         LinearLayout.LayoutParams chevronLp = new LinearLayout.LayoutParams(
                 theme.dp(14f), theme.dp(14f));
@@ -219,11 +210,13 @@ public final class DeviceCardView {
 
     @NonNull
     private static Drawable rippleBackground(@NonNull Context context, @NonNull DeviceTheme theme) {
-        return YoRipple.create(context)
-                .setCornerRadius(20f)
-                .setBackgroundColor(theme.card)
-                .setBorder(1f, theme.base.stroke)
-                .build();
+        YoRipple.Builder builder = YoRipple.create(context)
+                .setCornerRadius(16f)
+                .setBackgroundColor(theme.card);
+        if (theme.base.dark) {
+            builder.setBorder(0.75f, theme.base.stroke);
+        }
+        return builder.build();
     }
 
     @NonNull

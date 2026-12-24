@@ -140,7 +140,7 @@ public final class AppTheme {
             this.text2 = colors.textSecondary();
             this.text3 = colors.textTertiary();
             this.hint = colors.textQuaternary();
-            this.brand = dark ? DesignPrimitives.APPLE_BLUE_DARK : DesignPrimitives.APPLE_BLUE_LIGHT;
+            this.brand = colors.brand();
             this.onBrand = MEDIA_WHITE;
             this.divider = dark ? DesignPrimitives.SAND_DARK_BORDER : DesignPrimitives.SNOW_BORDER;
             this.alert = colors.alert();

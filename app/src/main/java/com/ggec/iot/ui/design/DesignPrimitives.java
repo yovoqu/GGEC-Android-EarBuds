@@ -29,11 +29,9 @@ public final class DesignPrimitives {
     public static final int SAND_DARK_TONAL = 0xFF2C2C2E;      // iOS dark tertiarySystemGroupedBackground
     public static final int SAND_DARK_BORDER = 0xFF38383A;     // iOS dark separator
 
-    // ---- Apple HIG 文本与系统蓝品牌色 ----
+    // ---- 文本与语义色（品牌色统一来自 YoColors.brand() 宇宙蓝 #0A59F7） ----
     public static final int MATTE_INK_LIGHT = 0xFF1C1C1E;      // iOS label
     public static final int MATTE_INK_DARK = 0xFFF2F2F7;       // iOS dark label
-    public static final int APPLE_BLUE_LIGHT = 0xFF007AFF;     // iOS systemBlue
-    public static final int APPLE_BLUE_DARK = 0xFF0A84FF;      // iOS dark systemBlue
     public static final int ONLINE_EMERALD_LIGHT = 0xFF34C759; // iOS systemGreen
     public static final int ONLINE_EMERALD_DARK = 0xFF30D158;
 
