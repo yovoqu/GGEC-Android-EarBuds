@@ -89,6 +89,27 @@ final class WyNearbyRegistry {
         }
     }
 
+    /**
+     * 仅在设备已存在于注册表时更新其显示名称（不改动 RSSI 窗口与发现顺序）。
+     *
+     * @return 若实际修改了名称则返回 {@code true}
+     */
+    boolean updateNameIfPresent(@NonNull String address, @NonNull String name) {
+        String key = address.trim().toUpperCase(Locale.US);
+        String next = name.trim();
+        if (next.isEmpty()) {
+            return false;
+        }
+        synchronized (lock) {
+            Entry entry = entries.get(key);
+            if (entry == null || next.equals(entry.name)) {
+                return false;
+            }
+            entry.name = next;
+            return true;
+        }
+    }
+
     @NonNull
     List<WyScan.Found> getFoundDevices() {
         List<Entry> list;
