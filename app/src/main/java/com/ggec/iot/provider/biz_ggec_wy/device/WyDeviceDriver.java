@@ -8,10 +8,12 @@ import com.ggec.iot.domain.device.model.ConnectSettlement;
 import com.ggec.iot.domain.device.model.ConnectionState;
 import com.ggec.iot.domain.device.model.ControlValue;
 import com.ggec.iot.domain.device.model.DeviceAction;
+import com.ggec.iot.domain.device.model.DeviceFacts;
 import com.ggec.iot.domain.device.model.DeviceFailure;
 import com.ggec.iot.domain.device.model.DeviceSnapshot;
 import com.ggec.iot.domain.device.model.DeviceState;
 import com.ggec.iot.domain.device.model.DeviceTarget;
+import com.ggec.iot.domain.device.model.DeviceInfoItem;
 import com.ggec.iot.domain.device.model.DeviceWriteResult;
 import com.ggec.iot.domain.device.model.RefreshScope;
 import com.ggec.iot.domain.device.model.ScanResult;
@@ -285,14 +287,11 @@ public final class WyDeviceDriver implements DeviceDriverPort {
             return new DeviceSnapshot(
                     conn,
                     targetModelId.isEmpty() ? null : targetModelId,
-                    BatterySnapshot.unknown(),
-                    WearState.UNKNOWN,
-                    "",
+                    DeviceFacts.unknown(),
                     bleAddress,
                     radios.bleName(),
                     radios.classicAddress(),
                     radios.classicName(),
-                    DeviceSnapshot.UNKNOWN_EAR_COLOR,
                     DeviceState.empty(),
                     Optional.empty(),
                     List.of());
@@ -302,17 +301,29 @@ public final class WyDeviceDriver implements DeviceDriverPort {
         for (Map.Entry<WyDevice.Capability, WyControl.Value> entry : snap.values().entrySet()) {
             mapped.put(entry.getKey().name(), WyValueMapper.toControlValue(entry.getValue()));
         }
+        WyDevice.Info info = snap.deviceInfo();
+        List<DeviceInfoItem> attributes = new ArrayList<>();
+        for (WyDevice.Info.InfoItem item : info.attributes()) {
+            attributes.add(new DeviceInfoItem(item.key(), item.label(), item.value()));
+        }
+        List<DeviceInfoItem> versions = new ArrayList<>();
+        for (WyDevice.Info.InfoItem item : info.versions()) {
+            versions.add(new DeviceInfoItem(item.key(), item.label(), item.value()));
+        }
+        DeviceFacts facts = new DeviceFacts(
+                new BatterySnapshot(bat.leftLevel(), bat.rightLevel(), bat.caseLevel(), bat.caseCharging()),
+                WearState.UNKNOWN,
+                DeviceFacts.UNKNOWN_INT,
+                attributes,
+                versions);
         return new DeviceSnapshot(
                 conn,
                 targetModelId.isEmpty() ? null : targetModelId,
-                new BatterySnapshot(bat.leftLevel(), bat.rightLevel(), bat.caseLevel(), bat.caseCharging()),
-                WearState.UNKNOWN,
-                snap.deviceInfo().firmware(),
+                facts,
                 bleAddress,
                 radios.bleName(),
                 radios.classicAddress(),
                 radios.classicName(),
-                DeviceSnapshot.UNKNOWN_EAR_COLOR,
                 new DeviceState(mapped),
                 Optional.empty(),
                 List.of());

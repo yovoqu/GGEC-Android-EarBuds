@@ -23,6 +23,7 @@ import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.component.DeviceInsets;
 import com.ggec.iot.ui.device.component.DeviceLayouts;
+import com.ggec.iot.ui.device.DeviceFormats;
 import com.ggec.iot.ui.device.settings.DeviceSettingRow;
 import com.ggec.iot.ui.device.settings.DeviceSettingsUiState;
 import com.yohu.youi.api.containers.YoList;
@@ -96,6 +97,8 @@ public final class AboutSettingsView implements SettingsSectionView {
         content.removeAllViews();
 
         List<DeviceSettingRow.Info> deviceInfos = new ArrayList<>();
+        List<DeviceSettingRow.Attribute> attributeInfos = new ArrayList<>();
+        List<DeviceSettingRow.Version> versionInfos = new ArrayList<>();
         List<DeviceSettingRow.Info> bluetoothInfos = new ArrayList<>();
         boolean hasRename = false;
         boolean hasReboot = false;
@@ -103,7 +106,7 @@ public final class AboutSettingsView implements SettingsSectionView {
         boolean hasForget = false;
 
         String modelValue = "";
-        String firmwareValue = "";
+        String primaryVersionBadge = "";
         String classicName = "";
         String bleName = "";
 
@@ -112,9 +115,6 @@ public final class AboutSettingsView implements SettingsSectionView {
                 int titleRes = info.titleRes();
                 if (titleRes == R.string.device_row_model) {
                     modelValue = info.value();
-                    deviceInfos.add(info);
-                } else if (titleRes == R.string.device_row_firmware) {
-                    firmwareValue = info.value();
                     deviceInfos.add(info);
                 } else if (titleRes == R.string.device_row_classic_name) {
                     classicName = info.value();
@@ -127,6 +127,15 @@ public final class AboutSettingsView implements SettingsSectionView {
                     bluetoothInfos.add(info);
                 } else {
                     deviceInfos.add(info);
+                }
+            } else if (row instanceof DeviceSettingRow.Attribute attr) {
+                attributeInfos.add(attr);
+            } else if (row instanceof DeviceSettingRow.Version version) {
+                versionInfos.add(version);
+                boolean knownValue = !version.value().isBlank()
+                        && !DeviceFormats.UNKNOWN.equals(version.value());
+                if (knownValue && primaryVersionBadge.isEmpty()) {
+                    primaryVersionBadge = version.value();
                 }
             } else if (row instanceof DeviceSettingRow.Action action) {
                 switch (action.kind()) {
@@ -143,27 +152,33 @@ public final class AboutSettingsView implements SettingsSectionView {
                 : (!bleName.isEmpty() ? bleName : modelValue);
 
         // 1. 顶部设备身份 Hero 卡
-        content.addView(buildHeroCard(heroTitle, modelValue, firmwareValue), heroCardParams());
+        content.addView(buildHeroCard(heroTitle, modelValue, primaryVersionBadge), heroCardParams());
 
-        // 2. 分组一：设备信息（含行内改名入口）
-        if (hasRename || !deviceInfos.isEmpty()) {
+        // 2. 分组一：设备信息（含行内改名入口 + 型号 + Biz 声明属性）
+        if (hasRename || !deviceInfos.isEmpty() || !attributeInfos.isEmpty()) {
             addSectionHeader(R.string.about_section_device_info);
-            addDeviceInfoList(hasRename, heroTitle, deviceInfos, state.interactive());
+            addDeviceInfoList(hasRename, heroTitle, deviceInfos, attributeInfos, state.interactive());
         }
 
-        // 3. 分组二：蓝牙连接信息
+        // 3. 分组二：版本信息（数量与内容完全由 Biz 侧提供）
+        if (!versionInfos.isEmpty()) {
+            addSectionHeader(R.string.about_section_version);
+            addVersionList(versionInfos);
+        }
+
+        // 4. 分组三：蓝牙连接信息
         if (!bluetoothInfos.isEmpty()) {
             addSectionHeader(R.string.about_section_bluetooth);
             addInfoList(bluetoothInfos);
         }
 
-        // 4. 分组三：设备维护（重启 / 清除配对）
+        // 5. 分组四：设备维护（重启 / 清除配对）
         if (hasReboot || hasClearPairing) {
             addSectionHeader(R.string.about_section_maintenance);
             addMaintenanceList(hasReboot, hasClearPairing, state.interactive());
         }
 
-        // 5. 底部独立警示区：移除设备
+        // 6. 底部独立警示区：移除设备
         if (hasForget) {
             content.addView(buildForgetCard(state.interactive()), forgetCardParams());
         }
@@ -185,6 +200,10 @@ public final class AboutSettingsView implements SettingsSectionView {
         for (DeviceSettingRow row : state.rows()) {
             if (row instanceof DeviceSettingRow.Info info) {
                 sb.append("I:").append(info.titleRes());
+            } else if (row instanceof DeviceSettingRow.Attribute attr) {
+                sb.append("AT:").append(attr.key());
+            } else if (row instanceof DeviceSettingRow.Version version) {
+                sb.append("V:").append(version.key());
             } else if (row instanceof DeviceSettingRow.Action action) {
                 sb.append("A:").append(action.kind());
             } else {
@@ -271,6 +290,7 @@ public final class AboutSettingsView implements SettingsSectionView {
     private void addDeviceInfoList(boolean hasRename,
                                    @NonNull String currentName,
                                    @NonNull List<DeviceSettingRow.Info> infos,
+                                   @NonNull List<DeviceSettingRow.Attribute> attributes,
                                    boolean interactive) {
         YoList list = YoList.create(activity).build();
         components.own(list::destroy);
@@ -294,6 +314,22 @@ public final class AboutSettingsView implements SettingsSectionView {
             list.addItem(ListPrefixSpec.none(),
                     ListTextSpec.of(activity.getString(info.titleRes())),
                     ListSuffixSpec.text(info.value(), theme.text2));
+        }
+        for (DeviceSettingRow.Attribute attr : attributes) {
+            list.addItem(ListPrefixSpec.none(),
+                    ListTextSpec.of(attr.label()),
+                    ListSuffixSpec.text(attr.value(), theme.text2));
+        }
+        content.addView(list.getView(), DeviceLayouts.matchWrap());
+    }
+
+    private void addVersionList(@NonNull List<DeviceSettingRow.Version> versions) {
+        YoList list = YoList.create(activity).build();
+        components.own(list::destroy);
+        for (DeviceSettingRow.Version version : versions) {
+            list.addItem(ListPrefixSpec.none(),
+                    ListTextSpec.of(version.label()),
+                    ListSuffixSpec.text(version.value(), theme.text2));
         }
         content.addView(list.getView(), DeviceLayouts.matchWrap());
     }

@@ -5,49 +5,54 @@ import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 
 import com.ggec.iot.R;
-import com.ggec.iot.domain.device.model.DeviceExtras;
-import com.ggec.iot.domain.device.model.DeviceSnapshot;
+import com.ggec.iot.domain.device.model.DeviceFacts;
+import com.ggec.iot.domain.device.model.DeviceIdentity;
+import com.ggec.iot.domain.device.model.DeviceInfoItem;
+import com.ggec.iot.domain.device.model.DeviceInfoSnapshot;
 import com.ggec.iot.ui.device.DeviceFormats;
 
 import java.util.ArrayList;
 import java.util.List;
 
-/** 关于页只展示设备真实上报且非空的事实，不展示空值占位。 */
+/**
+ * 关于页设备信息行构造器（直接消费单一真相源 {@link DeviceInfoSnapshot}）。
+ *
+ * <p>架构原则：</p>
+ * <ul>
+ *   <li>基础身份信息（型号、蓝牙名称/地址）来自 {@code DeviceRecord}。</li>
+ *   <li>设备属性（{@link DeviceFacts#attributes()}）与版本信息（{@link DeviceFacts#versions()}）
+ *       完全由 Biz 侧决定展示哪些条目与顺序；已声明但尚未获取到数值的条目统一以
+ *       {@link DeviceFormats#UNKNOWN}（{@code "--"}）展示。</li>
+ * </ul>
+ */
 public final class AboutInfoRows {
 
     private AboutInfoRows() {
     }
 
     @NonNull
-    public static List<DeviceSettingRow> build(@NonNull DeviceSnapshot snapshot) {
+    public static List<DeviceSettingRow> build(@NonNull DeviceInfoSnapshot snapshot) {
         List<DeviceSettingRow> rows = new ArrayList<>();
-        DeviceExtras extras = snapshot.extras();
-        addIfPresent(rows, R.string.device_row_model, snapshot.modelId());
-        addIfPresent(rows, R.string.device_row_ble_name, snapshot.bleName());
-        addIfPresent(rows, R.string.device_row_firmware, snapshot.firmware());
-        if (extras.buildNo() > 0) {
-            rows.add(new DeviceSettingRow.Info(R.string.device_row_build_no,
-                    String.valueOf(extras.buildNo())));
+        DeviceFacts facts = snapshot.facts();
+        DeviceIdentity identity = snapshot.identity();
+
+        addIfPresent(rows, R.string.device_row_model, snapshot.id().modelId());
+        for (DeviceInfoItem attr : facts.attributes()) {
+            if (!attr.label().isBlank()) {
+                rows.add(new DeviceSettingRow.Attribute(
+                        attr.key(), attr.label(), DeviceFormats.textOrUnknown(attr.value().trim())));
+            }
         }
-        addIfPresent(rows, R.string.device_row_isp_version, extras.ispVersion());
-        if (extras.ispBuildNo() > 0) {
-            rows.add(new DeviceSettingRow.Info(R.string.device_row_isp_build_no,
-                    String.valueOf(extras.ispBuildNo())));
+        for (DeviceInfoItem version : facts.versions()) {
+            if (!version.label().isBlank()) {
+                rows.add(new DeviceSettingRow.Version(
+                        version.key(), version.label(), DeviceFormats.textOrUnknown(version.value().trim())));
+            }
         }
-        addIfPresent(rows, R.string.device_row_emmc_fw, extras.emmcFirmware());
-        addIfPresent(rows, R.string.device_row_ble_address, snapshot.bleAddress());
-        addIfPresent(rows, R.string.device_row_classic_name, snapshot.classicName());
-        addIfPresent(rows, R.string.device_row_classic_address, snapshot.classicAddress());
-        if (snapshot.earColor() >= 0) {
-            rows.add(new DeviceSettingRow.Info(R.string.device_row_color,
-                    DeviceFormats.earColor(snapshot.earColor())));
-        }
-        addIfPresent(rows, R.string.device_row_sn, extras.serialNumber());
-        if (extras.hasStorage()) {
-            rows.add(new DeviceSettingRow.Info(R.string.device_row_storage,
-                    DeviceFormats.storageMb(extras.storageUsedMb(), extras.storageTotalMb(),
-                            extras.storageFreeMb())));
-        }
+        addIfPresent(rows, R.string.device_row_ble_name, identity.bleName());
+        addIfPresent(rows, R.string.device_row_ble_address, snapshot.id().address());
+        addIfPresent(rows, R.string.device_row_classic_name, identity.classicName());
+        addIfPresent(rows, R.string.device_row_classic_address, identity.classicAddress());
         return List.copyOf(rows);
     }
 

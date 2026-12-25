@@ -220,18 +220,10 @@
     <string name="device_row_record_stop">结束本地录音</string>
     <string name="device_row_record_sync">同步最后一条录音</string>
     <string name="device_row_model">产品型号</string>
-    <string name="device_row_firmware">固件版本</string>
     <string name="device_row_ble_name">BLE 名称</string>
     <string name="device_row_ble_address">BLE 地址</string>
     <string name="device_row_classic_name">经典蓝牙名称</string>
     <string name="device_row_classic_address">经典蓝牙地址</string>
-    <string name="device_row_color">颜色</string>
-    <string name="device_row_sn">设备序列号</string>
-    <string name="device_row_storage">存储空间</string>
-    <string name="device_row_build_no">版本号</string>
-    <string name="device_row_isp_version">ISP 版本</string>
-    <string name="device_row_isp_build_no">ISP 构建号</string>
-    <string name="device_row_emmc_fw">eMMC 固件版本</string>
     <string name="device_row_clear_pairing">清除配对</string>
 
 
@@ -312,6 +304,7 @@
     <string name="gesture_reset_confirm_title">恢复默认手势</string>
     <string name="gesture_reset_confirm_message">确定将所有手势控制恢复为出厂默认配置吗？</string>
     <string name="about_section_device_info">设备信息</string>
+    <string name="about_section_version">版本信息</string>
     <string name="about_section_bluetooth">蓝牙连接信息</string>
     <string name="about_section_maintenance">设备维护</string>
     <string name="about_row_device_name">设备名称</string>

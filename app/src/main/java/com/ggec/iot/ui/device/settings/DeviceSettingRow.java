@@ -73,8 +73,16 @@ public sealed interface DeviceSettingRow {
         }
     }
 
-    /** 设备事实行（固件、地址等），不来自能力。 */
+    /** 固定身份信息行（型号、蓝牙名称与地址），不来自能力。 */
     record Info(int titleRes, String value) implements Entry {
+    }
+
+    /** 抽象设备属性行：展示数量、标题与取值全部由 Biz 侧提供，APP 不感知具体协议字段。 */
+    record Attribute(String key, String label, String value) implements Entry {
+    }
+
+    /** 抽象版本信息行：展示数量、标题与取值全部由 Biz 侧提供，APP 不感知具体协议字段。 */
+    record Version(String key, String label, String value) implements Entry {
     }
 
     /** 页面级说明行：只用来把「本页为什么是空的」说清楚（例如缺这款机型的描述）。 */

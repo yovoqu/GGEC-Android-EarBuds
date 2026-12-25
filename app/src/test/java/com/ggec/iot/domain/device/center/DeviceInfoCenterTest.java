@@ -7,6 +7,7 @@ import com.ggec.iot.domain.device.model.ControlValue;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
 import com.ggec.iot.domain.device.model.DeviceCapabilityKind;
 import com.ggec.iot.domain.device.model.DeviceCapabilityView;
+import com.ggec.iot.domain.device.model.DeviceFacts;
 import com.ggec.iot.domain.device.model.DeviceFailure;
 import com.ggec.iot.domain.device.model.DeviceFormFactor;
 import com.ggec.iot.domain.device.model.DeviceId;
@@ -16,6 +17,7 @@ import com.ggec.iot.domain.device.model.DeviceProfileView;
 import com.ggec.iot.domain.device.model.DeviceRecord;
 import com.ggec.iot.domain.device.model.DeviceSnapshot;
 import com.ggec.iot.domain.device.model.DeviceState;
+import com.ggec.iot.domain.device.model.DeviceInfoItem;
 import com.ggec.iot.domain.device.model.DeviceWriteResult;
 import com.ggec.iot.domain.device.model.RecordOrigin;
 import com.ggec.iot.domain.device.model.RefreshScope;
@@ -101,18 +103,23 @@ public final class DeviceInfoCenterTest {
         assertEquals("我的耳机", center.current().displayName());
 
         // 模拟设备主动上报电量和控制值
+        DeviceFacts facts = new DeviceFacts(
+                new BatterySnapshot(85, 90, 100, true),
+                WearState.NOT_WORN,
+                DeviceFacts.UNKNOWN_INT,
+                List.of(),
+                List.of(new DeviceInfoItem("firmware", "固件版本", "1.2.3")));
         DeviceSnapshot report = new DeviceSnapshot(
                 ConnectionState.READY, "WY01",
-                new BatterySnapshot(85, 90, 100, true),
-                WearState.NOT_WORN, "1.2.3",
+                facts,
                 "11:22:33:44:55:66", "WY01", "11:22:33:44:55:66", "WY01",
-                2, new DeviceState(Map.of("EQ_MODE", new ControlValue.Choice("1"))),
+                new DeviceState(Map.of("EQ_MODE", new ControlValue.Choice("1"))),
                 Optional.empty(), List.of());
         center.onDriverSnapshot(report);
 
         DeviceInfoSnapshot live = center.current();
         assertEquals(85, live.facts().battery().left());
-        assertEquals("1.2.3", live.facts().firmware());
+        assertEquals(List.of(new DeviceInfoItem("firmware", "固件版本", "1.2.3")), live.facts().versions());
         assertEquals(Optional.of(new ControlValue.Choice("1")), live.state().value("EQ_MODE"));
 
         // 断连：清空全部实时态，仅保留静态身份与别名
@@ -122,7 +129,7 @@ public final class DeviceInfoCenterTest {
         assertEquals(RecordOrigin.ARCHIVED, archived.origin());
         assertEquals(SyncPhase.IDLE, archived.syncPhase());
         assertEquals(BatterySnapshot.unknown(), archived.facts().battery());
-        assertEquals("", archived.facts().firmware());
+        assertTrue(archived.facts().versions().isEmpty());
         assertTrue(archived.state().values().isEmpty());
         assertEquals("我的耳机", archived.displayName());
     }

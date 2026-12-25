@@ -8,10 +8,12 @@ import com.ggec.iot.domain.device.model.ConnectSettlement;
 import com.ggec.iot.domain.device.model.ConnectionState;
 import com.ggec.iot.domain.device.model.ControlValue;
 import com.ggec.iot.domain.device.model.DeviceAction;
+import com.ggec.iot.domain.device.model.DeviceFacts;
 import com.ggec.iot.domain.device.model.DeviceFailure;
 import com.ggec.iot.domain.device.model.DeviceSnapshot;
 import com.ggec.iot.domain.device.model.DeviceState;
 import com.ggec.iot.domain.device.model.DeviceTarget;
+import com.ggec.iot.domain.device.model.DeviceInfoItem;
 import com.ggec.iot.domain.device.model.DeviceWriteResult;
 import com.ggec.iot.domain.device.model.DualConnectionView;
 import com.ggec.iot.domain.device.model.RecordFileView;
@@ -299,31 +301,39 @@ public final class HsDeviceDriver implements DeviceDriverPort {
             return new DeviceSnapshot(
                     conn,
                     targetModelId.isEmpty() ? null : targetModelId,
-                    BatterySnapshot.unknown(),
-                    WearState.UNKNOWN,
-                    "",
+                    DeviceFacts.unknown(),
                     targetRadios.bleAddress(),
                     targetRadios.bleName(),
                     targetRadios.classicAddress(),
                     targetRadios.classicName(),
-                    DeviceSnapshot.UNKNOWN_EAR_COLOR,
                     DeviceState.empty(),
                     Optional.empty(),
                     List.of());
         }
         HsDevice.Info info = snap.deviceInfo();
+        List<DeviceInfoItem> attributes = new ArrayList<>();
+        for (HsDevice.Info.InfoItem item : info.attributes()) {
+            attributes.add(new DeviceInfoItem(item.key(), item.label(), item.value()));
+        }
+        List<DeviceInfoItem> versions = new ArrayList<>();
+        for (HsDevice.Info.InfoItem item : info.versions()) {
+            versions.add(new DeviceInfoItem(item.key(), item.label(), item.value()));
+        }
+        DeviceFacts facts = new DeviceFacts(
+                toBattery(snap.battery()),
+                wearStateOf(info.earInCase()),
+                DeviceFacts.UNKNOWN_INT,
+                attributes,
+                versions);
         Optional<DualConnectionView> dual = snap.dualConnection().map(HsValueMapper::toDualConnectionView);
         return new DeviceSnapshot(
                 conn,
                 targetModelId.isEmpty() ? null : targetModelId,
-                toBattery(snap.battery()),
-                wearStateOf(info.earInCase()),
-                info.firmware(),
+                facts,
                 targetRadios.bleAddress(),
                 targetRadios.bleName(),
                 targetRadios.classicAddress(),
                 targetRadios.classicName(),
-                info.earColor(),
                 toDeviceState(snap.values()),
                 dual,
                 recordFiles);

@@ -8,21 +8,27 @@ import com.ggec.iot.domain.device.model.ControlValue;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
 import com.ggec.iot.domain.device.model.DeviceCapabilityKind;
 import com.ggec.iot.domain.device.model.DeviceCapabilityView;
+import com.ggec.iot.domain.device.model.DeviceFacts;
+import com.ggec.iot.domain.device.model.DeviceId;
+import com.ggec.iot.domain.device.model.DeviceIdentity;
+import com.ggec.iot.domain.device.model.DeviceInfoSnapshot;
+import com.ggec.iot.domain.device.model.DeviceLiveState;
 import com.ggec.iot.domain.device.model.DeviceProfileView;
-import com.ggec.iot.domain.device.model.DeviceSnapshot;
+import com.ggec.iot.domain.device.model.DeviceRecord;
 import com.ggec.iot.domain.device.model.DeviceState;
+import com.ggec.iot.domain.device.model.DeviceInfoItem;
 import com.ggec.iot.domain.device.model.DualConnectionView;
 import com.ggec.iot.domain.device.model.RecordFileView;
+import com.ggec.iot.domain.device.model.RecordOrigin;
+import com.ggec.iot.domain.device.model.SyncPhase;
 import com.ggec.iot.domain.device.model.WearState;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-/** 界面测试用来声明能力描述和快照。数据是测试输入，不是一套模拟设备。 */
+/** 界面测试用来声明能力描述和设备信息快照。数据是测试输入，不是一套模拟设备。 */
 public final class DeviceProfileFixtures {
-
-    public static final int UNKNOWN_EAR_COLOR = -1;
 
     private DeviceProfileFixtures() {
     }
@@ -61,41 +67,54 @@ public final class DeviceProfileFixtures {
         return new DeviceState(Map.of(capabilityId, value));
     }
 
-    public static DeviceSnapshot ready(String modelId, DeviceState state) {
+    public static DeviceInfoSnapshot ready(String modelId, DeviceState state) {
         return snapshot(ConnectionState.READY, modelId, WearState.NOT_WORN, state,
                 Optional.empty(), List.of());
     }
 
-    public static DeviceSnapshot ready(String modelId, DeviceState state,
-                                       Optional<DualConnectionView> dualConnection,
-                                       List<RecordFileView> recordFiles) {
+    public static DeviceInfoSnapshot ready(String modelId, DeviceState state,
+                                           Optional<DualConnectionView> dualConnection,
+                                           List<RecordFileView> recordFiles) {
         return snapshot(ConnectionState.READY, modelId, WearState.NOT_WORN, state,
                 dualConnection, recordFiles);
     }
 
-    public static DeviceSnapshot connecting(String modelId) {
-        return new DeviceSnapshot(ConnectionState.CONNECTING, modelId,
-                BatterySnapshot.unknown(), WearState.NOT_WORN, "", "AA:BB:CC:00:00:09", "", "", "",
-                UNKNOWN_EAR_COLOR, new DeviceState(Map.of()), Optional.empty(), List.of());
+    public static DeviceInfoSnapshot connecting(String modelId) {
+        DeviceId id = new DeviceId(modelId, "AA:BB:CC:00:00:09");
+        DeviceRecord record = new DeviceRecord(id, new DeviceIdentity("", "", ""), "", 0L);
+        return new DeviceInfoSnapshot(id, record, null, RecordOrigin.ARCHIVED,
+                DeviceLiveState.empty(ConnectionState.CONNECTING));
     }
 
-    public static DeviceSnapshot connecting(String modelId, DeviceState state, WearState wear) {
-        return snapshot(ConnectionState.CONNECTING, modelId, wear, state,
-                Optional.empty(), List.of());
+    public static DeviceInfoSnapshot idle() {
+        return null;
     }
 
-    public static DeviceSnapshot idle() {
-        return new DeviceSnapshot(ConnectionState.IDLE, "", BatterySnapshot.unknown(),
-                WearState.UNKNOWN, "", "", "", "", "", UNKNOWN_EAR_COLOR, new DeviceState(Map.of()),
-                Optional.empty(), List.of());
-    }
-
-    private static DeviceSnapshot snapshot(ConnectionState connection, String modelId,
-                                           WearState wearState, DeviceState state,
-                                           Optional<DualConnectionView> dualConnection,
-                                           List<RecordFileView> recordFiles) {
-        return new DeviceSnapshot(connection, modelId,
-                new BatterySnapshot(80, 70, -1, true), wearState, "1.2.0.5",
-                "AA:BB:CC:00:00:04", modelId + "-display", "", "", 3, state, dualConnection, recordFiles);
+    private static DeviceInfoSnapshot snapshot(ConnectionState connection, String modelId,
+                                               WearState wearState, DeviceState state,
+                                               Optional<DualConnectionView> dualConnection,
+                                               List<RecordFileView> recordFiles) {
+        DeviceId id = new DeviceId(modelId, "AA:BB:CC:00:00:04");
+        DeviceRecord record = new DeviceRecord(id,
+                new DeviceIdentity(modelId + "-display", "", ""), "", 0L);
+        DeviceFacts facts = new DeviceFacts(
+                new BatterySnapshot(80, 70, -1, true),
+                wearState,
+                DeviceFacts.UNKNOWN_INT,
+                List.of(new DeviceInfoItem("ear_color", "颜色", "3")),
+                List.of(new DeviceInfoItem("firmware", "固件版本", "1.2.0.5")));
+        DeviceLiveState live = new DeviceLiveState(
+                connection,
+                connection == ConnectionState.READY ? SyncPhase.SYNCED : SyncPhase.IDLE,
+                facts,
+                state,
+                dualConnection,
+                recordFiles);
+        return new DeviceInfoSnapshot(
+                id,
+                record,
+                null,
+                connection == ConnectionState.READY ? RecordOrigin.LIVE : RecordOrigin.ARCHIVED,
+                live);
     }
 }

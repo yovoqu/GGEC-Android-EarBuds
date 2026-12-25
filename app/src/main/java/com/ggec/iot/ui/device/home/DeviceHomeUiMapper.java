@@ -8,7 +8,7 @@ import com.ggec.iot.R;
 import com.ggec.iot.domain.device.model.BatterySnapshot;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
 import com.ggec.iot.domain.device.model.DeviceEntry;
-import com.ggec.iot.domain.device.model.DeviceExtras;
+import com.ggec.iot.domain.device.model.DeviceFacts;
 import com.ggec.iot.domain.device.model.DeviceFailure;
 import com.ggec.iot.domain.device.model.DeviceFormFactor;
 import com.ggec.iot.domain.device.model.DeviceId;
@@ -137,7 +137,7 @@ public final class DeviceHomeUiMapper {
                     "", "", choices, List.of(), Optional.empty(),
                     BatterySnapshot.unknown(), List.of(),
                     DeviceHeroVisuals.resolve(DeviceFormFactor.EARBUDS, null),
-                    DeviceExtras.UNKNOWN_INT,
+                    DeviceFacts.UNKNOWN_INT,
                     R.string.device_state_idle, false,
                     R.string.device_home_empty_title,
                     R.string.device_home_empty_body);
@@ -245,7 +245,7 @@ public final class DeviceHomeUiMapper {
                 BatterySnapshot.unknown(),
                 batterySlots,
                 heroVisual,
-                DeviceExtras.UNKNOWN_INT,
+                DeviceFacts.UNKNOWN_INT,
                 R.string.device_connect_in_progress,
                 false,
                 R.string.device_home_empty_title,
@@ -274,7 +274,7 @@ public final class DeviceHomeUiMapper {
                 BatterySnapshot.unknown(),
                 batterySlots,
                 heroVisual,
-                DeviceExtras.UNKNOWN_INT,
+                DeviceFacts.UNKNOWN_INT,
                 R.string.device_state_idle,
                 false,
                 R.string.device_home_empty_title,

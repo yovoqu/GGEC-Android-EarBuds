@@ -8,7 +8,6 @@ import androidx.lifecycle.ViewModel;
 
 import com.ggec.iot.domain.device.model.ConnectionState;
 import com.ggec.iot.domain.device.model.DeviceInfoSnapshot;
-import com.ggec.iot.domain.device.model.DeviceSnapshot;
 import com.ggec.iot.domain.device.model.PlaybackOutput;
 import com.ggec.iot.domain.device.model.RecordMode;
 import com.ggec.iot.domain.device.model.RecordOutcome;
@@ -127,8 +126,7 @@ public final class RecordViewModel extends ViewModel {
         this.uiState = new MutableLiveData<>(mapper.map(state));
 
         this.deviceSubscription = observeActive.execute(maybeInfo ->
-                onDeviceSnapshot(maybeInfo.map(DeviceInfoSnapshot::toDeviceSnapshot)
-                        .orElseGet(DeviceSnapshot::idle)));
+                onDeviceInfo(maybeInfo.orElse(null)));
         dispatch(new RecordEvent.LocalFilesReloadRequested());
     }
 
@@ -369,15 +367,15 @@ public final class RecordViewModel extends ViewModel {
         }
     }
 
-    private void onDeviceSnapshot(@NonNull DeviceSnapshot snapshot) {
-        if (snapshot.connection() == ConnectionState.READY) {
+    private void onDeviceInfo(@Nullable DeviceInfoSnapshot info) {
+        if (info != null && info.connection() == ConnectionState.READY) {
+            String modelId = info.id().modelId();
             activeDuplexSupported = catalog != null
-                    && snapshot.modelId() != null
-                    && catalog.model(snapshot.modelId())
+                    && catalog.model(modelId)
                             .map(p -> p.supports(DeviceCapabilityIds.ACTIVE_DUPLEX))
                             .orElse(false);
             dispatch(new RecordEvent.Connected(
-                    recordPort.supportedModes(), snapshot.recordFiles()));
+                    recordPort.supportedModes(), info.recordFiles()));
         } else {
             activeDuplexSupported = false;
             dispatch(new RecordEvent.Disconnected());

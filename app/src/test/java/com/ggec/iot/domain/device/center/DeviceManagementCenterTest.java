@@ -4,6 +4,7 @@ import com.ggec.iot.domain.device.center.strategy.DeviceSyncStrategyRegistry;
 import com.ggec.iot.domain.device.model.BatterySnapshot;
 import com.ggec.iot.domain.device.model.ConnectSettlement;
 import com.ggec.iot.domain.device.model.ConnectionState;
+import com.ggec.iot.domain.device.model.DeviceFacts;
 import com.ggec.iot.domain.device.model.DeviceFailure;
 import com.ggec.iot.domain.device.model.DeviceFormFactor;
 import com.ggec.iot.domain.device.model.DeviceId;
@@ -14,6 +15,7 @@ import com.ggec.iot.domain.device.model.DeviceRoster;
 import com.ggec.iot.domain.device.model.DeviceSnapshot;
 import com.ggec.iot.domain.device.model.DeviceState;
 import com.ggec.iot.domain.device.model.DeviceTarget;
+import com.ggec.iot.domain.device.model.DeviceInfoItem;
 import com.ggec.iot.domain.device.model.WearState;
 import com.ggec.iot.domain.device.port.DeviceRosterRepository;
 import com.ggec.iot.domain.device.port.Subscription;
@@ -102,10 +104,13 @@ public final class DeviceManagementCenterTest {
 
         hsDriver.emitSnapshot(new DeviceSnapshot(
                 ConnectionState.READY, "HS02",
-                new BatterySnapshot(70, 75, 80, false),
-                WearState.UNKNOWN, "2.0.0",
+                new DeviceFacts(
+                        new BatterySnapshot(70, 75, 80, false),
+                        WearState.UNKNOWN, DeviceFacts.UNKNOWN_INT,
+                        List.of(new DeviceInfoItem("ear_color", "颜色", "1")),
+                        List.of(new DeviceInfoItem("firmware", "固件版本", "2.0.0"))),
                 "AA:00:00:00:00:01", "HS02", "AA:00:00:00:00:02", "HS02 Classic",
-                1, DeviceState.empty(), Optional.empty(), List.of()));
+                DeviceState.empty(), Optional.empty(), List.of()));
 
         DeviceInfoSnapshot hsLive = center.centerOf(hsTarget.id()).orElseThrow().current();
         assertTrue(hsLive.isLive());
@@ -121,7 +126,7 @@ public final class DeviceManagementCenterTest {
         DeviceInfoSnapshot hsAfterSwitch = center.centerOf(hsTarget.id()).orElseThrow().current();
         assertFalse(hsAfterSwitch.isLive());
         assertEquals(BatterySnapshot.unknown(), hsAfterSwitch.facts().battery());
-        assertEquals("", hsAfterSwitch.facts().firmware());
+        assertTrue(hsAfterSwitch.facts().versions().isEmpty());
 
         // 重命名与遗忘
         center.rename(wyTarget.id(), "办公耳机");
@@ -178,10 +183,13 @@ public final class DeviceManagementCenterTest {
 
         hsDriver.emitSnapshot(new DeviceSnapshot(
                 ConnectionState.READY, "HS02",
-                new BatterySnapshot(85, 90, 60, false),
-                WearState.UNKNOWN, "2.1.0",
+                new DeviceFacts(
+                        new BatterySnapshot(85, 90, 60, false),
+                        WearState.UNKNOWN, DeviceFacts.UNKNOWN_INT,
+                        List.of(new DeviceInfoItem("ear_color", "颜色", "1")),
+                        List.of(new DeviceInfoItem("firmware", "固件版本", "2.1.0"))),
                 "AA:00:00:00:00:01", "HS02", "AA:00:00:00:00:02", "HS02 Classic",
-                1, DeviceState.empty(), Optional.empty(), List.of()));
+                DeviceState.empty(), Optional.empty(), List.of()));
         hsDriver.settleReady();
 
         assertTrue(readySettlement.get() instanceof ConnectSettlement.Ready);
@@ -190,7 +198,7 @@ public final class DeviceManagementCenterTest {
         DeviceInfoSnapshot live = center.currentActive().orElseThrow();
         assertTrue(live.isLive());
         assertEquals(85, live.facts().battery().left());
-        assertEquals("2.1.0", live.facts().firmware());
+        assertEquals(List.of(new DeviceInfoItem("firmware", "固件版本", "2.1.0")), live.facts().versions());
     }
 
     @Test

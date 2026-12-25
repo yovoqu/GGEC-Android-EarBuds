@@ -14,7 +14,6 @@ import com.ggec.iot.domain.device.model.DeviceFailure;
 import com.ggec.iot.domain.device.model.DeviceId;
 import com.ggec.iot.domain.device.model.DeviceInfoSnapshot;
 import com.ggec.iot.domain.device.model.DeviceProfileView;
-import com.ggec.iot.domain.device.model.DeviceSnapshot;
 import com.ggec.iot.domain.device.model.DeviceWriteResult;
 import com.ggec.iot.domain.device.model.RecordFileView;
 import com.ggec.iot.domain.device.port.DeviceCapabilityCatalog;
@@ -65,7 +64,6 @@ public final class DeviceSettingsViewModel extends ViewModel implements Settings
 
     @Nullable
     private DeviceInfoSnapshot activeInfo;
-    private DeviceSnapshot snapshot = DeviceSnapshot.idle();
     private Subscription subscription;
 
     public DeviceSettingsViewModel(@NonNull DeviceCapabilityGroup group,
@@ -312,12 +310,14 @@ public final class DeviceSettingsViewModel extends ViewModel implements Settings
     }
 
     private boolean isWritable() {
-        return currentSnapshot().connection() == ConnectionState.READY;
+        DeviceInfoSnapshot info = currentInfo();
+        return info != null && info.connection() == ConnectionState.READY;
     }
 
     /** 行级「同步最后一条」：载荷取当前快照里的第一条录音；没有录音时显式拒绝，不发空指令。 */
     private void transferNewestRecord() {
-        List<RecordFileView> files = currentSnapshot().recordFiles();
+        DeviceInfoSnapshot info = currentInfo();
+        List<RecordFileView> files = info != null ? info.recordFiles() : List.of();
         if (files.isEmpty()) {
             events.postValue(
                     new DeviceSettingsEvent.ActionUnsupported(
@@ -381,42 +381,38 @@ public final class DeviceSettingsViewModel extends ViewModel implements Settings
         return Map.copyOf(writes);
     }
 
-    private synchronized DeviceSnapshot currentSnapshot() {
-        return snapshot;
+    @Nullable
+    private synchronized DeviceInfoSnapshot currentInfo() {
+        return activeInfo;
     }
 
     private void onDeviceInfo(@NonNull Optional<DeviceInfoSnapshot> maybeNext) {
         DeviceInfoSnapshot nextInfo = maybeNext.orElse(null);
-        DeviceSnapshot next = nextInfo != null ? nextInfo.toDeviceSnapshot() : DeviceSnapshot.idle();
         synchronized (this) {
             boolean switched = activeInfo != null && nextInfo != null
                     && !activeInfo.id().equals(nextInfo.id());
             activeInfo = nextInfo;
-            snapshot = next;
-            if (next.connection() != ConnectionState.READY || switched) {
+            if (nextInfo == null || nextInfo.connection() != ConnectionState.READY || switched) {
                 writes.clear();
                 activeSeq.clear();
             } else {
                 // 设备快照已携带真源值时，清理冗余的 CONFIRMED 写入槽，确保界面永远以设备中心真源为准。
                 writes.entrySet().removeIf(entry ->
                         entry.getValue().state() == WriteState.CONFIRMED
-                                && next.state().value(entry.getKey()).isPresent());
+                                && nextInfo.state().value(entry.getKey()).isPresent());
             }
         }
         publish();
     }
 
     private void publish() {
-        DeviceInfoSnapshot info;
-        DeviceSnapshot current;
-        synchronized (this) {
-            info = activeInfo;
-            current = snapshot;
-        }
-        Optional<DeviceProfileView> profile = info != null && info.profile() != null
-                ? Optional.of(info.profile())
-                : (current.modelId() == null ? Optional.empty() : catalog.model(current.modelId()));
-        uiState.postValue(mapper.map(group, profile, current, currentWrites()));
+        DeviceInfoSnapshot info = currentInfo();
+        Optional<DeviceProfileView> profile = info == null
+                ? Optional.empty()
+                : (info.profile() != null
+                        ? Optional.of(info.profile())
+                        : catalog.model(info.id().modelId()));
+        uiState.postValue(mapper.map(group, profile, info, currentWrites()));
     }
 
     @Override

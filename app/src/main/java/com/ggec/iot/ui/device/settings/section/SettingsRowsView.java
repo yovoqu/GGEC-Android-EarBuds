@@ -120,6 +120,10 @@ public final class SettingsRowsView implements SettingsSectionView {
                 sb.append(a.kind());
             } else if (row instanceof DeviceSettingRow.Info info) {
                 sb.append(info.titleRes());
+            } else if (row instanceof DeviceSettingRow.Attribute attr) {
+                sb.append(attr.key());
+            } else if (row instanceof DeviceSettingRow.Version version) {
+                sb.append(version.key());
             } else if (row instanceof DeviceSettingRow.Notice n) {
                 sb.append(n.textRes());
             } else if (row instanceof DeviceSettingRow.Unsupported u) {
@@ -152,6 +156,12 @@ public final class SettingsRowsView implements SettingsSectionView {
             case DeviceSettingRow.Info info -> pendingBuilder.addItem(ListPrefixSpec.none(),
                     ListTextSpec.of(activity.getString(info.titleRes())),
                     ListSuffixSpec.text(info.value()));
+            case DeviceSettingRow.Attribute attr -> pendingBuilder.addItem(ListPrefixSpec.none(),
+                    ListTextSpec.of(attr.label()),
+                    ListSuffixSpec.text(attr.value()));
+            case DeviceSettingRow.Version version -> pendingBuilder.addItem(ListPrefixSpec.none(),
+                    ListTextSpec.of(version.label()),
+                    ListSuffixSpec.text(version.value()));
             case DeviceSettingRow.Notice notice -> pendingBuilder.addItem(ListPrefixSpec.none(),
                     ListTextSpec.colored(activity.getString(notice.textRes()), theme.text3),
                     ListSuffixSpec.none());
@@ -260,6 +270,10 @@ public final class SettingsRowsView implements SettingsSectionView {
             case DeviceSettingRow.Toggle toggle -> {
             }
             case DeviceSettingRow.Info info -> {
+            }
+            case DeviceSettingRow.Attribute attr -> {
+            }
+            case DeviceSettingRow.Version version -> {
             }
             case DeviceSettingRow.Notice notice -> {
             }

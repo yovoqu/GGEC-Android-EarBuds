@@ -3,11 +3,13 @@ package com.ggec.iot.testing.device;
 import com.ggec.iot.domain.device.model.BatterySnapshot;
 import com.ggec.iot.domain.device.model.ConnectionState;
 import com.ggec.iot.domain.device.model.ControlValue;
+import com.ggec.iot.domain.device.model.DeviceFacts;
 import com.ggec.iot.domain.device.model.DeviceId;
 import com.ggec.iot.domain.device.model.DeviceIdentity;
 import com.ggec.iot.domain.device.model.DeviceSnapshot;
 import com.ggec.iot.domain.device.model.DeviceState;
 import com.ggec.iot.domain.device.model.DeviceTarget;
+import com.ggec.iot.domain.device.model.DeviceInfoItem;
 import com.ggec.iot.domain.device.model.WearState;
 
 import java.util.List;
@@ -45,10 +47,17 @@ public final class DeviceFixtures {
 
     private static DeviceSnapshot snapshot(ConnectionState connection, String firmware,
                                            int leftBattery, DeviceState state) {
-        return new DeviceSnapshot(connection, ID.modelId(),
+        List<DeviceInfoItem> versions = firmware.isEmpty()
+                ? List.of()
+                : List.of(new DeviceInfoItem("firmware", "固件版本", firmware));
+        DeviceFacts facts = new DeviceFacts(
                 new BatterySnapshot(leftBattery, leftBattery, BatterySnapshot.UNKNOWN, false),
-                WearState.UNKNOWN, firmware,
+                WearState.UNKNOWN,
+                DeviceFacts.UNKNOWN_INT,
+                List.of(new DeviceInfoItem("ear_color", "颜色", "3")),
+                versions);
+        return new DeviceSnapshot(connection, ID.modelId(), facts,
                 ID.address(), "HS01", "11:22:33:44:55:66", "HS01",
-                3, state, Optional.empty(), List.of());
+                state, Optional.empty(), List.of());
     }
 }

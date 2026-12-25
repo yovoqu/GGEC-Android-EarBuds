@@ -6,7 +6,6 @@ import androidx.annotation.StringRes;
 
 import com.ggec.iot.domain.device.model.BatterySnapshot;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
-import com.ggec.iot.domain.device.model.DeviceExtras;
 import com.ggec.iot.domain.device.model.PairedDeviceView;
 
 import java.util.List;

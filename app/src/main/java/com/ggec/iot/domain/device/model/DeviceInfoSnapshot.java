@@ -12,6 +12,8 @@ import java.util.Optional;
  * <p>聚合该设备的静态身份记录（{@link DeviceRecord}）、机型能力目录（{@link DeviceProfileView}）、
  * 来源标记（{@link RecordOrigin}）与会话实时状态（{@link DeviceLiveState}）。
  * 当 {@code origin != RecordOrigin.LIVE} 时，{@code live} 必然为空态。</p>
+ *
+ * <p>所有上层界面与业务用例必须统一消费本快照，不存在第二套设备信息视图。</p>
  */
 public record DeviceInfoSnapshot(
         DeviceId id,
@@ -84,10 +86,6 @@ public record DeviceInfoSnapshot(
         return live.recordFiles();
     }
 
-    public DeviceExtras extras() {
-        return live.extras();
-    }
-
     /**
      * 设备展示名唯一优先级：用户别名 > 经典蓝牙名 > BLE 广播名 > 产品展示名 > 机型 ID。
      */
@@ -105,26 +103,5 @@ public record DeviceInfoSnapshot(
             return profile.displayName();
         }
         return id.modelId();
-    }
-
-    /**
-     * 投影为标准 {@link DeviceSnapshot}（用于兼容音频桥或底层快照消费方）。
-     */
-    public DeviceSnapshot toDeviceSnapshot() {
-        return new DeviceSnapshot(
-                live.connection(),
-                id.modelId(),
-                live.facts().battery(),
-                live.facts().wearState(),
-                live.facts().firmware(),
-                id.address(),
-                record.identity().bleName(),
-                record.identity().classicAddress(),
-                record.identity().classicName(),
-                live.facts().earColor(),
-                live.capabilities(),
-                live.dualConnection(),
-                live.recordFiles(),
-                live.extras());
     }
 }

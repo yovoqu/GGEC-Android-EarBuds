@@ -8,11 +8,12 @@ import com.ggec.iot.domain.device.model.ConnectSettlement;
 import com.ggec.iot.domain.device.model.ConnectionState;
 import com.ggec.iot.domain.device.model.ControlValue;
 import com.ggec.iot.domain.device.model.DeviceAction;
-import com.ggec.iot.domain.device.model.DeviceExtras;
+import com.ggec.iot.domain.device.model.DeviceFacts;
 import com.ggec.iot.domain.device.model.DeviceFailure;
 import com.ggec.iot.domain.device.model.DeviceSnapshot;
 import com.ggec.iot.domain.device.model.DeviceState;
 import com.ggec.iot.domain.device.model.DeviceTarget;
+import com.ggec.iot.domain.device.model.DeviceInfoItem;
 import com.ggec.iot.domain.device.model.DeviceWriteResult;
 import com.ggec.iot.domain.device.model.RefreshScope;
 import com.ggec.iot.domain.device.model.ScanResult;
@@ -285,18 +286,14 @@ public final class RecordDeviceDriver implements DeviceDriverPort {
             return new DeviceSnapshot(
                     conn,
                     targetModelId.isEmpty() ? null : targetModelId,
-                    BatterySnapshot.unknown(),
-                    WearState.UNKNOWN,
-                    "",
+                    DeviceFacts.unknown(),
                     targetAddress,
                     targetName,
                     "",
                     "",
-                    DeviceSnapshot.UNKNOWN_EAR_COLOR,
                     DeviceState.empty(),
                     Optional.empty(),
-                    List.of(),
-                    DeviceExtras.empty());
+                    List.of());
         }
         RecordDeviceInfo info = snap.deviceInfo();
         BatterySnapshot battery = info.battery() >= 0
@@ -307,32 +304,32 @@ public final class RecordDeviceDriver implements DeviceDriverPort {
             values.put(RecordDevice.Capability.HALL_DETECTION.name(),
                     new ControlValue.Toggle(info.hallDetection() == 1));
         }
-        DeviceExtras extras = new DeviceExtras(
-                info.sn(),
-                info.buildNo(),
-                info.ispVersion(),
-                info.ispBuildNo(),
-                info.emmcFirmware(),
-                info.storageTotalMb(),
-                info.storageUsedMb(),
-                info.storageFreeMb(),
-                info.temperature());
+        List<DeviceInfoItem> attributes = new ArrayList<>();
+        for (RecordDeviceInfo.InfoItem item : info.attributes()) {
+            attributes.add(new DeviceInfoItem(item.key(), item.label(), item.value()));
+        }
+        List<DeviceInfoItem> versions = new ArrayList<>();
+        for (RecordDeviceInfo.InfoItem item : info.versions()) {
+            versions.add(new DeviceInfoItem(item.key(), item.label(), item.value()));
+        }
+        DeviceFacts facts = new DeviceFacts(
+                battery,
+                WearState.UNKNOWN,
+                info.temperature(),
+                attributes,
+                versions);
         String btName = !info.btName().isEmpty() ? info.btName() : targetName;
         return new DeviceSnapshot(
                 conn,
                 targetModelId.isEmpty() ? null : targetModelId,
-                battery,
-                WearState.UNKNOWN,
-                info.firmware(),
+                facts,
                 targetAddress,
                 btName,
                 info.btAddr(),
                 btName,
-                DeviceSnapshot.UNKNOWN_EAR_COLOR,
                 new DeviceState(values),
                 Optional.empty(),
-                List.of(),
-                extras);
+                List.of());
     }
 
     private static ConnectionState toConnectionState(@Nullable RecordDevice.Snapshot snap) {

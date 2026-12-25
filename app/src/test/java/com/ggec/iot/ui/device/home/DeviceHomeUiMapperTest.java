@@ -11,8 +11,8 @@ import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
 import com.ggec.iot.domain.device.model.DeviceCapabilityKind;
 import com.ggec.iot.domain.device.model.DeviceCapabilityView;
 import com.ggec.iot.domain.device.model.DeviceEntry;
-import com.ggec.iot.domain.device.model.DeviceExtras;
 import com.ggec.iot.domain.device.model.DeviceFacts;
+import com.ggec.iot.domain.device.model.DeviceInfoItem;
 import com.ggec.iot.domain.device.model.DeviceFailure;
 import com.ggec.iot.domain.device.model.DeviceFormFactor;
 import com.ggec.iot.domain.device.model.DeviceId;
@@ -249,8 +249,7 @@ public final class DeviceHomeUiMapperTest {
                 DeviceFacts.unknown(),
                 DeviceState.empty(),
                 Optional.empty(),
-                List.of(),
-                DeviceExtras.empty());
+                List.of());
         DeviceInfoSnapshot snapshot = new DeviceInfoSnapshot(id, record, profile, RecordOrigin.LIVE, live);
         DeviceHomeUiMapper mapper = new DeviceHomeUiMapper(singleCatalog(profile));
 
@@ -292,14 +291,13 @@ public final class DeviceHomeUiMapperTest {
                 SyncPhase.SYNCED,
                 new DeviceFacts(
                         BatterySnapshot.wholeDevice(90, false),
-                        "1.0.0",
                         WearState.UNKNOWN,
-                        0,
-                        DeviceExtras.UNKNOWN_INT),
+                        DeviceFacts.UNKNOWN_INT,
+                        List.of(),
+                        List.of(new DeviceInfoItem("firmware", "固件版本", "1.0.0"))),
                 DeviceState.empty(),
                 Optional.empty(),
-                List.of(),
-                DeviceExtras.empty());
+                List.of());
         DeviceInfoSnapshot snapshot = new DeviceInfoSnapshot(
                 id, record, profile, RecordOrigin.LIVE, live);
         DeviceCapabilityCatalog catalog = singleCatalog(profile);

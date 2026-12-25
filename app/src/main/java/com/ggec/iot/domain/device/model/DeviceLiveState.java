@@ -13,8 +13,7 @@ public record DeviceLiveState(
         DeviceFacts facts,
         DeviceState capabilities,
         Optional<DualConnectionView> dualConnection,
-        List<RecordFileView> recordFiles,
-        DeviceExtras extras) {
+        List<RecordFileView> recordFiles) {
 
     public DeviceLiveState {
         Objects.requireNonNull(connection, "connection");
@@ -23,7 +22,6 @@ public record DeviceLiveState(
         Objects.requireNonNull(capabilities, "capabilities");
         Objects.requireNonNull(dualConnection, "dualConnection");
         recordFiles = List.copyOf(Objects.requireNonNull(recordFiles, "recordFiles"));
-        Objects.requireNonNull(extras, "extras");
     }
 
     public static DeviceLiveState empty(ConnectionState connection) {
@@ -33,8 +31,7 @@ public record DeviceLiveState(
                 DeviceFacts.unknown(),
                 DeviceState.empty(),
                 Optional.empty(),
-                List.of(),
-                DeviceExtras.empty());
+                List.of());
     }
 
     public DeviceLiveState withSyncPhase(SyncPhase nextPhase) {
@@ -44,8 +41,7 @@ public record DeviceLiveState(
                 facts,
                 capabilities,
                 dualConnection,
-                recordFiles,
-                extras);
+                recordFiles);
     }
 
     /**
@@ -56,20 +52,12 @@ public record DeviceLiveState(
         if (snapshot.connection() != ConnectionState.READY) {
             return empty(snapshot.connection());
         }
-        DeviceExtras nextExtras = snapshot.extras();
-        DeviceFacts nextFacts = new DeviceFacts(
-                snapshot.battery(),
-                snapshot.firmware(),
-                snapshot.wearState(),
-                snapshot.earColor(),
-                nextExtras.temperatureStatus());
         return new DeviceLiveState(
                 ConnectionState.READY,
                 syncPhase,
-                nextFacts,
+                snapshot.facts(),
                 snapshot.state(),
                 snapshot.dualConnection(),
-                snapshot.recordFiles(),
-                nextExtras);
+                snapshot.recordFiles());
     }
 }
