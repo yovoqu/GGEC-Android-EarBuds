@@ -60,7 +60,13 @@ public final class BfCodec {
         if (header == null || header.length < 8) {
             return -1;
         }
-        int dataType = header[7] & 0xF;
+        int flag = header[7] & 0xFF;
+        int dataType = BfFlags.dataType(flag);
+        int cmdType = BfFlags.cmdType(flag);
+        if (cmdType == BfFlags.CMD_TYPE_NCK && dataType == BfFlags.DATA_TYPE_NONE) {
+            // Spec §2.1: NCK carries a 1-byte error code even when flag is 0x20 (NCK + NONE).
+            return 9;
+        }
         if (!BfFlags.isVariableLength(dataType)) {
             return 8 + fixedDataLength(dataType);
         }
@@ -110,18 +116,18 @@ public final class BfCodec {
         boolean variable = BfFlags.isVariableLength(dataType);
 
         int dataStart = 8;
-        int dataLength = fixedDataLength(dataType);
+        boolean nck = cmdType == BfFlags.CMD_TYPE_NCK;
+        int dataLength = (nck && dataType == BfFlags.DATA_TYPE_NONE) ? 1 : fixedDataLength(dataType);
         if (variable) {
             if (bytes.length < 10) {
                 return BfDecoded.of(headOk, csOk, false, ver, sid, bizVer, bizCmd, flag, 0, true,
-                        cmdType == BfFlags.CMD_TYPE_NCK, false, 0, 0, 0, null, bytes.length);
+                        nck, false, 0, 0, 0, null, bytes.length);
             }
             dataLength = ((bytes[8] & 0xFF) << 8) | (bytes[9] & 0xFF);
             dataStart = 10;
         }
         boolean complete = bytes.length >= dataStart + dataLength;
 
-        boolean nck = cmdType == BfFlags.CMD_TYPE_NCK;
         if (nck) {
             int errorCode = bytes.length > dataStart ? (bytes[dataStart] & 0xFF) : -1;
             return BfDecoded.of(headOk, csOk, complete, ver, sid, bizVer, bizCmd, flag, dataLength,

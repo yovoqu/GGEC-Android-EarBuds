@@ -260,6 +260,19 @@ public interface YoRecordClient {
     }
 
     /**
+     * APP 主动发起 AI 语音对话时启动设备 AV 流（纯内存流式接收音频 + 缓存最新 JPEG，不落盘）。
+     * 若 AV 流尚未启动，会自动下发 {@code CmdAVStart}。
+     */
+    default void startAppAiStream() {
+    }
+
+    /**
+     * APP 主动结束 AI 语音对话时停止由本次 AI 会话启动的 AV 流与本地流式接收。
+     */
+    default void stopAppAiStream() {
+    }
+
+    /**
      * 应答设备端发起的 CmdAiSessionOpen（0）：ACK。
      * 若无挂起请求则忽略。
      */
@@ -285,6 +298,11 @@ public interface YoRecordClient {
         void onPcm16(@NonNull byte[] pcm16Mono, int sampleRateHz);
     }
 
+    /** AI 对话模式实时自适应 JPEG 图片流监听（每拼装完一张有效图片即推送）。 */
+    interface AiImageStreamListener {
+        void onJpeg(@NonNull byte[] jpegBytes, long timestampMs);
+    }
+
     /** AI 拍照工具获取最新一帧 JPEG 的异步回调。 */
     interface AiPhotoCallback {
         void onPhoto(@NonNull byte[] jpegBytes);
@@ -294,6 +312,10 @@ public interface YoRecordClient {
 
     /** 注册/注销 AI 对话模式实时上行 PCM16 监听。 */
     default void setAiAudioStreamListener(@Nullable AiAudioStreamListener listener) {
+    }
+
+    /** 注册/注销 AI 对话模式实时自适应 JPEG 图片流监听。 */
+    default void setAiImageStreamListener(@Nullable AiImageStreamListener listener) {
     }
 
     /** 同步读取当前内存缓存的最新一张 JPEG 字节；尚无缓存返回 null。 */

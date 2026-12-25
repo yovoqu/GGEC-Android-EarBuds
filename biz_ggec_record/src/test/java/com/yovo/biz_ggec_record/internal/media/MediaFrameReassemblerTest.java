@@ -46,11 +46,12 @@ public class MediaFrameReassemblerTest {
     }
 
     private static byte[] startPayload(int total, long ts) {
-        byte[] payload = new byte[12];
+        byte[] payload = new byte[PendantMediaProtocol.JPEG_START_PAYLOAD_BYTES];
         System.arraycopy(intBytes(total), 0, payload, 0, 4);
         for (int i = 7; i >= 0; i--) {
             payload[4 + (7 - i)] = (byte) ((ts >> (i * 8)) & 0xFF);
         }
+        System.arraycopy(intBytes(PendantMediaProtocol.JPEG_DATA_PAYLOAD_MAX_BYTES), 0, payload, 12, 4);
         return payload;
     }
 

@@ -89,4 +89,20 @@ public class BfCodecTest {
         frame[frame.length - 1] ^= 0x7F; // no payload, so flip header? this flips flag/cmd
         assertFalse(BfChecksum.verify(frame));
     }
+
+    @Test
+    public void nckWithFlag0x20HasLength9AndDecodesErrorCode() {
+        // Spec §2.1 NCK example: 42 46 <cs> 10 <sid> 10 <bizCmd> 20 <err>
+        byte[] body = bytes(0x10, 0x05, 0x10, 0xE0, 0x20, RecordErrorCode.ERR_NOT_READY);
+        int cs = BfChecksum.sum(body);
+        byte[] frame = bytes(0x42, 0x46, cs, 0x10, 0x05, 0x10, 0xE0, 0x20, RecordErrorCode.ERR_NOT_READY);
+
+        assertEquals(9, BfCodec.frameLength(frame));
+        BfDecoded d = BfCodec.decode(frame);
+        assertTrue(d.headOk);
+        assertTrue(d.csOk);
+        assertTrue(d.complete);
+        assertTrue(d.nck);
+        assertEquals(RecordErrorCode.ERR_NOT_READY, d.errorCode);
+    }
 }

@@ -138,8 +138,14 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private QueuedProtocol protocolInFlightItem;
     private int protocolSid = 1;
     private int mediaFrameLogCount;
-    /** AV 媒体落盘会话已开启（防止手动/设备自动上报重复 start）。 */
-    private boolean pendantCaptureArmed;
+    /** 显式媒体采集状态机（彻底取代旧版混杂布尔标志）。 */
+    private enum MediaCaptureMode {
+        IDLE,
+        AI_STREAM_ONLY,
+        DEBUG_FILE_RECORD
+    }
+
+    private MediaCaptureMode captureMode = MediaCaptureMode.IDLE;
     @NonNull
     private volatile RecordDeviceInfo deviceInfo = RecordDeviceInfo.empty();
     @NonNull
@@ -155,6 +161,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
     @Nullable
     private volatile Boolean lastKnownPhoneOnline;
     private volatile boolean manualAiSessionOpenReply;
+    private volatile boolean avStreamRequestedByHost;
 
     private record PendingAiOpenReq(int sid, int ver, int bizVer, int sessionId, int avType) {
     }
@@ -163,10 +170,12 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private volatile PendingAiOpenReq pendingAiOpenReq;
     @Nullable
     private volatile AiAudioStreamListener aiAudioStreamListener;
+    @Nullable
+    private volatile AiImageStreamListener aiImageStreamListener;
     private final Object aiPhotoLock = new Object();
     @Nullable
     private AiPhotoCallback pendingAiPhotoCallback;
-    private static final long AI_PHOTO_WAIT_TIMEOUT_MS = 3_000L;
+    private static final long AI_PHOTO_WAIT_TIMEOUT_MS = 4_000L;
     private final Runnable aiPhotoTimeoutTask = this::onAiPhotoWaitTimeout;
     private final java.util.concurrent.ConcurrentLinkedQueue<String> pendingDeleteNames =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
@@ -276,7 +285,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
                     }
                 }));
         this.pendantMedia.setPcmFrameListener((pcm16Mono, sampleRateHz) -> {
-            if (!aiSessionState.isInSession()) {
+            if (!aiSessionState.isInSession() && !isAvStreamActive()) {
                 return;
             }
             AiAudioStreamListener listener = aiAudioStreamListener;
@@ -286,7 +295,12 @@ public final class YoRecordClientImpl implements YoRecordClient {
         });
         this.pendantMedia.setJpegFrameListener((jpegBytes, timestampMs, crcOk) -> {
             if (!crcOk || jpegBytes.length == 0) {
+                RecordLog.w(TAG, "AI photo JPEG ignored crcOk=" + crcOk + " bytes=" + jpegBytes.length);
                 return;
+            }
+            AiImageStreamListener imageListener = aiImageStreamListener;
+            if (imageListener != null) {
+                imageListener.onJpeg(jpegBytes.clone(), timestampMs);
             }
             AiPhotoCallback pending;
             synchronized (aiPhotoLock) {
@@ -296,6 +310,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
             if (pending != null) {
                 mainHandler.removeCallbacks(aiPhotoTimeoutTask);
                 byte[] copy = jpegBytes.clone();
+                RecordLog.i(TAG, "captureLatestAiPhoto: received JPEG frame bytes=" + copy.length
+                        + " ts=" + timestampMs);
                 mainHandler.post(() -> pending.onPhoto(copy));
             }
         });
@@ -973,6 +989,39 @@ public final class YoRecordClientImpl implements YoRecordClient {
         }
         RecordLog.i(TAG, "endAiSession: 下发 CmdAiSessionEnd");
         enqueueProtocol(AiCommandCodec.aiSessionEnd());
+        stopHostStartedAvStreamIfNeeded();
+    }
+
+    @Override
+    public void startAppAiStream() {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        startPendantStreamOnlyIfIdle();
+        if (avStatus.status() != 1 && avStatus.status() != 2) {
+            RecordLog.i(TAG, "startAppAiStream: AV stream idle, sending CmdAVStart");
+            avStreamRequestedByHost = true;
+            enqueueProtocol(CameraCommandCodec.avStart());
+        }
+    }
+
+    @Override
+    public void stopAppAiStream() {
+        if (!aiSessionState.isInSession() && !isAvStreamActive()) {
+            stopPendantCaptureNow();
+        }
+        stopHostStartedAvStreamIfNeeded();
+    }
+
+    private void stopHostStartedAvStreamIfNeeded() {
+        if (!avStreamRequestedByHost) {
+            return;
+        }
+        avStreamRequestedByHost = false;
+        if (isReady() && link.isProtocolLink()) {
+            RecordLog.i(TAG, "Host stream ended: stopping host-initiated AV stream (CmdStop)");
+            enqueueProtocol(CameraCommandCodec.stop());
+        }
     }
 
     @Override
@@ -988,17 +1037,32 @@ public final class YoRecordClientImpl implements YoRecordClient {
         if (!isReady() || !link.isProtocolLink()) {
             return;
         }
+        completeAiSessionOpen(req, false);
+    }
+
+    /**
+     * 按固件 dev 分支 pendant_proto_ai.c 语义应答 CmdAiSessionOpen（3s 超时）：
+     * - av_type=1（PENDANT_AI_AV_REUSE）仅在固件已处于 STATE_RECORD_AV 时发出，直接立即回 ACK；
+     * - av_type=0（PENDANT_AI_AV_NEW）在 IDLE/CHARGING/MEET_RECORD 发出，回 ACK 后固件开启独立 Q&A 音频流。
+     * 绝不在 ACK 前阻塞等待 CmdAVStart，避免触发固件 3s 超时。
+     */
+    private void completeAiSessionOpen(@NonNull PendingAiOpenReq req, boolean notifyOpenRequested) {
         RecordLog.i(TAG, "TX AI CmdAiSessionOpen ACK sid=" + req.sid()
                 + " sessionId=" + req.sessionId() + " avType=" + req.avType());
-        if (req.avType() == RecordAiSessionState.AV_TYPE_REUSE_AV
-                && avStatus.status() != 1 && avStatus.status() != 2) {
-            RecordLog.i(TAG, "CmdAiSessionOpen av_type=1 and AV stream idle, sending CmdAVStart");
-            enqueueProtocol(CameraCommandCodec.avStart());
-        }
         sendProtocolFrameImmediate(
                 AiCommandCodec.aiSessionOpenAck(req.sid(), req.ver(), req.bizVer()), false);
         aiSessionState = aiSessionState.withSessionOpened(req.sessionId(), req.avType());
-        startPendantStreamOnly();
+        // 并行双轨：若 AV 文件录制已在运行则原地复用同一解码器并向 Agent 旁路扇出；仅在空闲独立 Q&A 时启纯流式解码。
+        if (!isAvStreamActive() && !pendantMedia.isSessionActive()) {
+            startPendantStreamOnlyIfIdle();
+        }
+        if (notifyOpenRequested) {
+            for (RecordSessionObserver session : sessionObservers) {
+                mainHandler.post(() -> session.onAiSessionOpenRequested(req.sessionId(), req.avType()));
+            }
+            notifyControlEvent(new RecordControl.Event.AiSessionOpenRequested(
+                    req.sessionId(), req.avType()));
+        }
         notifyAiSessionStatus(RecordAiSessionState.STATUS_ACTIVE);
     }
 
@@ -1030,6 +1094,21 @@ public final class YoRecordClientImpl implements YoRecordClient {
     @Override
     public void setAiAudioStreamListener(@Nullable AiAudioStreamListener listener) {
         this.aiAudioStreamListener = listener;
+        // 并行旁路订阅：绝不打断或切换正在进行的 AV 落盘录制。
+        if (listener != null && aiSessionState.isInSession() && !isAvStreamActive() && !pendantMedia.isSessionActive()) {
+            startPendantStreamOnlyIfIdle();
+        }
+    }
+
+    @Override
+    public void setAiImageStreamListener(@Nullable AiImageStreamListener listener) {
+        this.aiImageStreamListener = listener;
+        // 并行旁路订阅：绝不打断或切换正在进行的 AV 落盘录制。
+    }
+
+    private boolean isAvStreamActive() {
+        int s = avStatus.status();
+        return s == 1 || s == 2;
     }
 
     @Nullable
@@ -1042,16 +1121,32 @@ public final class YoRecordClientImpl implements YoRecordClient {
     @Override
     public void captureLatestAiPhoto(@NonNull AiPhotoCallback callback) {
         Objects.requireNonNull(callback, "callback");
+        RecordAvStatus currentAv = avStatus;
         PendantMediaRecorder.LatestJpegFrame cached = pendantMedia.latestJpegFrame();
         if (cached != null && cached.jpegBytes().length > 0) {
             byte[] copy = cached.jpegBytes().clone();
+            RecordLog.i(TAG, "captureLatestAiPhoto: cache hit bytes=" + copy.length
+                    + " ts=" + cached.timestampMs()
+                    + " avStatus=" + currentAv.status()
+                    + " avType=" + currentAv.avType());
             mainHandler.post(() -> callback.onPhoto(copy));
             return;
         }
         if (!isReady() || !link.isProtocolLink()) {
+            RecordLog.w(TAG, "captureLatestAiPhoto: device not connected");
             mainHandler.post(() -> callback.onFailure("Device is not connected"));
             return;
         }
+        if (currentAv.status() == 2 && currentAv.avType() == 1) {
+            RecordLog.w(TAG, "captureLatestAiPhoto: pendant in audio-only mode (av_type=1), failing immediately");
+            mainHandler.post(() -> callback.onFailure(
+                    "Pendant camera is covered or in audio-only mode (av_type=1)"));
+            return;
+        }
+        RecordLog.i(TAG, "captureLatestAiPhoto: cache miss, waiting up to "
+                + AI_PHOTO_WAIT_TIMEOUT_MS + "ms"
+                + " avStatus=" + currentAv.status()
+                + " avType=" + currentAv.avType());
         AiPhotoCallback previous;
         synchronized (aiPhotoLock) {
             previous = pendingAiPhotoCallback;
@@ -1071,7 +1166,17 @@ public final class YoRecordClientImpl implements YoRecordClient {
             pendingAiPhotoCallback = null;
         }
         if (pending != null) {
-            pending.onFailure("No image frame received from pendant within timeout");
+            RecordAvStatus currentAv = avStatus;
+            boolean audioOnly = currentAv.status() == 2 && currentAv.avType() == 1;
+            String reason = audioOnly
+                    ? "Pendant is in audio-only mode (av_type=1); no image frame received"
+                    : "No image frame received from pendant within timeout";
+            RecordLog.w(TAG, "captureLatestAiPhoto: timeout after "
+                    + AI_PHOTO_WAIT_TIMEOUT_MS + "ms"
+                    + " avStatus=" + currentAv.status()
+                    + " avType=" + currentAv.avType()
+                    + " reason=" + reason);
+            pending.onFailure(reason);
         }
     }
 
@@ -1476,23 +1581,30 @@ public final class YoRecordClientImpl implements YoRecordClient {
      * <p>0/3 不做收尾：设备在 AV 流进行中（如刚传完一张图）也会上报 0/3，按“结束”处理会把
      * 正在录的会话关掉，后续帧全被丢弃。真正结束以 CmdStop ACK / 媒体静默 / 断开为准。</p>
      */
+    /**
+     * 并行双轨架构：
+     * - 主轨（音视频落盘 & 音视频调试页刷新）：AV 状态为 1/2 时始终保持 {@link #startPendantCapture()}，绝不被 Agent 旁路劫持；
+     * - 旁轨（Agent 消费）：通过 {@code pcmFrameListener} / {@code jpegFrameListener} 对已解码帧只读扇出；
+     * - 仅在无 AV 流且无活跃录制会话的空闲独立 Q&A 场景下，才启动 {@link #startPendantStreamOnlyIfIdle()}。
+     */
     private void syncPendantCaptureWithAvStatus(int status) {
         if (status == 1 || status == 2) {
-            if (aiSessionState.isInSession()) {
-                startPendantStreamOnly();
+            if (pendantMedia.isSessionActive() && pendantMedia.isStreamOnly()) {
+                // 若此前处于空闲独立 Q&A 纯流式解码而现在真正进入 AV 流，平滑升级为完整落盘双轨。
+                startPendantCapture();
             } else {
                 startPendantCapture();
             }
         }
     }
 
-    private void startPendantStreamOnly() {
+    private void startPendantStreamOnlyIfIdle() {
         synchronized (protocolLock) {
-            if (pendantCaptureArmed && pendantMedia.isSessionActive() && pendantMedia.isStreamOnly()) {
-                RecordLog.i(TAG, "startPendantStreamOnly: already active, skip");
+            if (pendantMedia.isSessionActive()) {
+                RecordLog.i(TAG, "startPendantStreamOnlyIfIdle: active session already running, reusing parallel tap");
                 return;
             }
-            pendantCaptureArmed = true;
+            captureMode = MediaCaptureMode.AI_STREAM_ONLY;
             mediaFrameLogCount = 0;
         }
         pendantMedia.startStreamOnly();
@@ -1500,11 +1612,11 @@ public final class YoRecordClientImpl implements YoRecordClient {
 
     private void startPendantCapture() {
         synchronized (protocolLock) {
-            if (pendantCaptureArmed || pendantMedia.isSessionActive()) {
+            if (captureMode == MediaCaptureMode.DEBUG_FILE_RECORD && pendantMedia.isSessionActive() && !pendantMedia.isStreamOnly()) {
                 RecordLog.i(TAG, "startPendantCapture: already active, skip");
                 return;
             }
-            pendantCaptureArmed = true;
+            captureMode = MediaCaptureMode.DEBUG_FILE_RECORD;
             sharedNotifyDemuxer.reset();
             protocolMediaDemuxer.reset();
             mediaFrameLogCount = 0;
@@ -1515,7 +1627,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
 
     private void scheduleAvStopDrain(@NonNull String reason) {
         synchronized (protocolLock) {
-            pendantCaptureArmed = false;
+            captureMode = MediaCaptureMode.IDLE;
         }
         RecordLog.i(TAG, "已安排 AVStop 静默收尾 reason=" + reason
                 + " quietMs=" + AV_STOP_QUIET_MS
@@ -1526,7 +1638,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
 
     private void stopPendantCaptureNow() {
         synchronized (protocolLock) {
-            pendantCaptureArmed = false;
+            captureMode = MediaCaptureMode.IDLE;
         }
         pendantMedia.stop();
     }
@@ -1704,16 +1816,19 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 ? androidId
                 : UUID.randomUUID().toString();
         String phoneModel = Build.MODEL != null ? Build.MODEL : "Android";
-        RecordLog.i(TAG, "Starting CG01 transport handshake (version + bond + aiSessionStatus)");
+        RecordLog.i(TAG, "Starting CG01 transport handshake (version + bond + aiSessionStatus + aiEnable + avStatus)");
         enqueueProtocolInternal(BaseCommandCodec.version(), null, true);
         enqueueProtocolInternal(BaseCommandCodec.bond(bondUuid, phoneModel, System.currentTimeMillis()), null, true);
         enqueueProtocolInternal(AiCommandCodec.aiSessionStatusGet(), null, true);
+        enqueueProtocolInternal(AiCommandCodec.aiEnableGet(), null, true);
+        enqueueProtocolInternal(CameraCommandCodec.avStatus(), null, true);
     }
 
     private void resetProtocolSession() {
         mainHandler.removeCallbacks(protocolTimeoutTask);
         List<QueuedProtocol> cancelled = new java.util.ArrayList<>();
-        boolean hadAiSession = aiSessionState.isInSession();
+        boolean hadAiSession = aiSessionState.isInSession() || captureMode == MediaCaptureMode.AI_STREAM_ONLY;
+        avStreamRequestedByHost = false;
         boolean hadPendingOpen;
         synchronized (protocolLock) {
             if (protocolInFlightItem != null) {
@@ -1724,7 +1839,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
             noReplyOutbox.clear();
             protocolInFlight = false;
             protocolInFlightItem = null;
-            pendantCaptureArmed = false;
+            captureMode = MediaCaptureMode.IDLE;
             hadPendingOpen = pendingAiOpenReq != null;
             pendingAiOpenReq = null;
             sharedNotifyDemuxer.reset();
@@ -2143,17 +2258,10 @@ public final class YoRecordClientImpl implements YoRecordClient {
                         false);
                 return;
             }
-            sendProtocolFrameImmediate(
-                    AiCommandCodec.aiSessionOpenAck(decoded.sid, decoded.ver, decoded.bizVer),
-                    false);
-            aiSessionState = aiSessionState.withSessionOpened(req.sessionId(), req.avType());
-            startPendantStreamOnly();
-            for (RecordSessionObserver session : sessionObservers) {
-                mainHandler.post(() -> session.onAiSessionOpenRequested(req.sessionId(), req.avType()));
-            }
-            notifyControlEvent(new RecordControl.Event.AiSessionOpenRequested(
-                    req.sessionId(), req.avType()));
-            notifyAiSessionStatus(RecordAiSessionState.STATUS_ACTIVE);
+            completeAiSessionOpen(
+                    new PendingAiOpenReq(decoded.sid, decoded.ver, decoded.bizVer,
+                            req.sessionId(), req.avType()),
+                    true);
             return;
         }
         if (cmd == 1 && parsed instanceof RecordAiModels.SessionStopReq req) {
@@ -2166,7 +2274,10 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 pendingAiOpenReq = null;
             }
             aiSessionState = aiSessionState.withSessionStopped(req.reason());
-            stopPendantCaptureNow();
+            // AV 流仍在运行或宿主主动保流时，CmdAiSessionStop 仅代表本轮 Q&A 说话结束，不关闭 AV 流与媒体解码器。
+            if (!isAvStreamActive() && !avStreamRequestedByHost) {
+                stopPendantCaptureNow();
+            }
             for (RecordSessionObserver session : sessionObservers) {
                 mainHandler.post(() -> session.onAiSessionStopRequested(req.sessionId(), req.reason()));
             }
@@ -2181,7 +2292,10 @@ public final class YoRecordClientImpl implements YoRecordClient {
         if (cmd == 5) {
             RecordLog.i(TAG, "Parsed CmdAiSessionEnd ACK");
             aiSessionState = aiSessionState.withStatus(RecordAiSessionState.STATUS_IDLE);
-            stopPendantCaptureNow();
+            if (!isAvStreamActive() && !avStreamRequestedByHost) {
+                stopPendantCaptureNow();
+                stopHostStartedAvStreamIfNeeded();
+            }
             notifyAiSessionStatus(RecordAiSessionState.STATUS_IDLE);
             return;
         }
@@ -2190,13 +2304,18 @@ public final class YoRecordClientImpl implements YoRecordClient {
             RecordLog.i(TAG, "Parsed CmdAiSessionStatus: status=" + ss.status());
             aiSessionState = aiSessionState.withStatus(ss.status());
             if (ss.status() == RecordAiSessionState.STATUS_ACTIVE) {
-                startPendantStreamOnly();
+                if (!isAvStreamActive() && !pendantMedia.isSessionActive()) {
+                    startPendantStreamOnlyIfIdle();
+                }
             } else {
                 synchronized (protocolLock) {
                     pendingAiOpenReq = null;
                 }
-                if (pendantMedia.isStreamOnly()) {
-                    stopPendantCaptureNow();
+                if (!avStreamRequestedByHost && !isAvStreamActive()) {
+                    if (captureMode == MediaCaptureMode.AI_STREAM_ONLY) {
+                        stopPendantCaptureNow();
+                    }
+                    stopHostStartedAvStreamIfNeeded();
                 }
             }
             notifyAiSessionStatus(ss.status());
@@ -2248,8 +2367,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
             RecordAvStatus next = new RecordAvStatus(status.status(), status.avType(), status.duration());
             RecordLog.i(TAG, "Parsed AVStatus: status=" + next.status()
                     + " avType=" + next.avType() + " duration=" + next.duration());
-            syncPendantCaptureWithAvStatus(next.status());
             avStatus = next;
+            syncPendantCaptureWithAvStatus(next.status());
             for (RecordSessionObserver session : sessionObservers) {
                 mainHandler.post(() -> session.onAvStatusUpdated(next));
             }
