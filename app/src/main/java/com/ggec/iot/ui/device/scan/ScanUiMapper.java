@@ -25,7 +25,7 @@ public final class ScanUiMapper {
         boolean connecting = connectingAddress != null
                 && !connectingAddress.isEmpty()
                 && result.address().equalsIgnoreCase(connectingAddress);
-        return new ScanItem(result.modelId(), result.name(), result.address(),
+        return new ScanItem(result.modelId(), result.displayName(), result.address(),
                 result.rssi(), connecting, result.productId());
     }
 

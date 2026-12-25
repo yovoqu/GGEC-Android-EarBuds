@@ -556,6 +556,13 @@ public final class DeviceManagementCenter implements RecordPort {
                 DeviceTarget commitTarget = settledTarget != null
                         ? settledTarget
                         : new DeviceTarget(targetId, DeviceIdentity.unknown());
+                DeviceSnapshot liveSnap = driver.snapshot();
+                if (liveSnap != null) {
+                    DeviceIdentity liveIdentity = new DeviceIdentity(
+                            liveSnap.bleName(), liveSnap.classicAddress(), liveSnap.classicName());
+                    DeviceIdentity mergedId = mergeIdentity(commitTarget.identity(), liveIdentity);
+                    commitTarget = new DeviceTarget(commitTarget.id(), mergedId);
+                }
                 mergedRecord = upsertRosterRecord(commitTarget, clock.getAsLong(), true);
                 center = ensureCenterLocked(mergedRecord);
             } else {
@@ -602,8 +609,46 @@ public final class DeviceManagementCenter implements RecordPort {
             center.onDisconnected();
             publishViews();
         } else if (snapshot.connection() == ConnectionState.READY) {
+            syncLiveIdentityIfImproved(center.deviceId(), center, snapshot);
             center.onDriverSnapshot(snapshot);
         }
+    }
+
+    private void syncLiveIdentityIfImproved(DeviceId id,
+                                            DeviceInfoCenter center,
+                                            DeviceSnapshot snapshot) {
+        String liveClassicName = snapshot.classicName();
+        String liveClassicAddr = snapshot.classicAddress();
+        String liveBleName = snapshot.bleName();
+        if (liveClassicName.isEmpty() && liveClassicAddr.isEmpty() && liveBleName.isEmpty()) {
+            return;
+        }
+        DeviceRecord currentRecord = center.current().record();
+        DeviceIdentity prev = currentRecord.identity();
+        DeviceIdentity merged = mergeIdentity(prev, new DeviceIdentity(liveBleName, liveClassicAddr, liveClassicName));
+        if (merged.equals(prev)) {
+            return;
+        }
+        DeviceRecord updated;
+        synchronized (lock) {
+            long now = clock.getAsLong();
+            rosterRepo.update(roster -> roster.find(id)
+                    .map(r -> roster.upsert(r.withIdentity(merged, now), false))
+                    .orElse(roster));
+            updated = rosterRepo.current().find(id).orElse(null);
+        }
+        if (updated != null) {
+            center.updateRecord(updated);
+            publishViews();
+        }
+    }
+
+    @NonNull
+    private static DeviceIdentity mergeIdentity(@NonNull DeviceIdentity base, @NonNull DeviceIdentity live) {
+        return new DeviceIdentity(
+                !live.bleName().isEmpty() ? live.bleName() : base.bleName(),
+                !live.classicAddress().isEmpty() ? live.classicAddress() : base.classicAddress(),
+                !live.classicName().isEmpty() ? live.classicName() : base.classicName());
     }
 
     private DeviceRecord upsertRosterRecord(DeviceTarget target, long now, boolean makeActive) {

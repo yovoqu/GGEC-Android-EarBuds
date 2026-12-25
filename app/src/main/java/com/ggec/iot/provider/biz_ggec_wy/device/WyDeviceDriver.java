@@ -107,13 +107,15 @@ public final class WyDeviceDriver implements DeviceDriverPort {
     public void connect(@NonNull DeviceTarget target, @NonNull Consumer<ConnectSettlement> onSettled) {
         Objects.requireNonNull(target, "target");
         Objects.requireNonNull(onSettled, "onSettled");
+        String bleAddr = target.id().address();
         String classicAddr = target.identity().hasClassicAddress()
                 ? target.identity().classicAddress()
-                : target.id().address();
-        String classicName = !target.identity().classicName().isEmpty()
-                ? target.identity().classicName()
-                : target.identity().bleName();
-        WyDevice.Radios radios = new WyDevice.Radios(classicAddr, classicName);
+                : bleAddr;
+        WyDevice.Radios radios = new WyDevice.Radios(
+                bleAddr,
+                target.identity().bleName(),
+                classicAddr,
+                target.identity().classicName());
         synchronized (lock) {
             targetModelId = target.id().modelId();
             targetRadios = radios;
@@ -244,10 +246,11 @@ public final class WyDeviceDriver implements DeviceDriverPort {
     @NonNull
     private static ScanResult toScanResult(@NonNull WyScan.Found device) {
         WyDevice.Radios radios = device.radios();
+        String bleAddress = !radios.bleAddress().isEmpty() ? radios.bleAddress() : radios.classicAddress();
         return new ScanResult(
                 device.modelId(),
-                radios.classicName(),
-                radios.classicAddress(),
+                radios.bleName(),
+                bleAddress,
                 device.rssi(),
                 "",
                 radios.classicAddress(),
@@ -269,6 +272,15 @@ public final class WyDeviceDriver implements DeviceDriverPort {
     private DeviceSnapshot buildSnapshotLocked() {
         WyDevice.Snapshot snap = sessionSnapshot;
         ConnectionState conn = toConnectionState(snap);
+        WyDevice.Radios radios = targetRadios;
+        if (conn == ConnectionState.READY) {
+            WyDevice.Radios liveRadios = sdk.peer().radios();
+            if (!liveRadios.classicAddress().isEmpty()) {
+                radios = liveRadios;
+                targetRadios = liveRadios;
+            }
+        }
+        String bleAddress = !radios.bleAddress().isEmpty() ? radios.bleAddress() : radios.classicAddress();
         if (conn != ConnectionState.READY || snap == null) {
             return new DeviceSnapshot(
                     conn,
@@ -276,10 +288,10 @@ public final class WyDeviceDriver implements DeviceDriverPort {
                     BatterySnapshot.unknown(),
                     WearState.UNKNOWN,
                     "",
-                    targetRadios.classicAddress(),
-                    targetRadios.classicName(),
-                    targetRadios.classicAddress(),
-                    targetRadios.classicName(),
+                    bleAddress,
+                    radios.bleName(),
+                    radios.classicAddress(),
+                    radios.classicName(),
                     DeviceSnapshot.UNKNOWN_EAR_COLOR,
                     DeviceState.empty(),
                     Optional.empty(),
@@ -296,10 +308,10 @@ public final class WyDeviceDriver implements DeviceDriverPort {
                 new BatterySnapshot(bat.leftLevel(), bat.rightLevel(), bat.caseLevel(), bat.caseCharging()),
                 WearState.UNKNOWN,
                 snap.deviceInfo().firmware(),
-                targetRadios.classicAddress(),
-                targetRadios.classicName(),
-                targetRadios.classicAddress(),
-                targetRadios.classicName(),
+                bleAddress,
+                radios.bleName(),
+                radios.classicAddress(),
+                radios.classicName(),
                 DeviceSnapshot.UNKNOWN_EAR_COLOR,
                 new DeviceState(mapped),
                 Optional.empty(),

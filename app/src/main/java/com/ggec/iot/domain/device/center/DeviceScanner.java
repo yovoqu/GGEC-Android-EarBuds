@@ -31,6 +31,7 @@ public final class DeviceScanner {
     private Set<String> modelFilter = Set.of();
     private boolean scanning;
     private int scanGeneration;
+    private final Map<String, Integer> driverGenerations = new HashMap<>();
     private final Set<String> activeDriverIds = new HashSet<>();
     private final Set<String> finishedDriverIds = new HashSet<>();
     private final Map<String, List<ScanResult>> latestBatches = new HashMap<>();
@@ -44,24 +45,83 @@ public final class DeviceScanner {
         this.registry = Objects.requireNonNull(registry, "registry");
     }
 
+    /**
+     * 动态更新机型筛选规则：仅启停发生变化的驱动，已活跃且仍匹配的驱动直接就地下发新规则，
+     * 避免切 Tab 时频繁重启底层 BLE 扫描触发 Android 30 秒 5 次限流（SCAN_THROTTLED）。
+     */
     public void filterModels(@NonNull Set<String> modelIds) {
         Objects.requireNonNull(modelIds, "modelIds");
         Set<String> normalized = Set.copyOf(modelIds);
-        boolean restart;
-        Consumer<List<ScanResult>> results;
-        Consumer<DeviceFailure> failed;
-        Runnable finished;
-        Consumer<ScanResult> removed;
+        List<DeviceDriverPort> all = registry.allDrivers();
+        List<DeviceDriverPort> toStop = new ArrayList<>();
+        Map<DeviceDriverPort, Set<String>> toKeep = new LinkedHashMap<>();
+        Map<DeviceDriverPort, Set<String>> toStart = new LinkedHashMap<>();
+        Map<String, Integer> startGens = new HashMap<>();
+        Consumer<List<ScanResult>> resultsCallback = null;
+        List<ScanResult> mergedAfterKeep = null;
+        Runnable finishedCallback = null;
+
         synchronized (scanLock) {
             modelFilter = normalized;
-            restart = scanning;
-            results = batchResults;
-            failed = batchFailed;
-            finished = batchFinished;
-            removed = batchRemoved;
+            if (!scanning || batchResults == null || batchFailed == null || batchFinished == null || batchRemoved == null) {
+                return;
+            }
+            Set<String> nextActive = new HashSet<>();
+            for (DeviceDriverPort driver : all) {
+                Set<String> subset = matchedModelsFor(driver, normalized);
+                boolean matches = normalized.isEmpty() || !subset.isEmpty();
+                String id = driver.driverId();
+                boolean wasActive = activeDriverIds.contains(id);
+                if (matches) {
+                    nextActive.add(id);
+                    if (wasActive && !finishedDriverIds.contains(id)) {
+                        toKeep.put(driver, subset);
+                    } else {
+                        int gen = ++scanGeneration;
+                        driverGenerations.put(id, gen);
+                        startGens.put(id, gen);
+                        finishedDriverIds.remove(id);
+                        toStart.put(driver, subset);
+                    }
+                } else if (wasActive) {
+                    driverGenerations.remove(id);
+                    finishedDriverIds.remove(id);
+                    latestBatches.remove(id);
+                    toStop.add(driver);
+                }
+            }
+            activeDriverIds.clear();
+            activeDriverIds.addAll(nextActive);
+            if (activeDriverIds.isEmpty()) {
+                scanning = false;
+                finishedCallback = batchFinished;
+            } else {
+                resultsCallback = batchResults;
+                mergedAfterKeep = mergeBatchesLocked();
+            }
         }
-        if (restart && results != null && failed != null && finished != null && removed != null) {
-            startScanBatch(results, failed, finished, removed);
+
+        for (DeviceDriverPort driver : toStop) {
+            driver.stopScan();
+        }
+        for (Map.Entry<DeviceDriverPort, Set<String>> entry : toKeep.entrySet()) {
+            entry.getKey().filterModels(entry.getValue());
+        }
+        for (Map.Entry<DeviceDriverPort, Set<String>> entry : toStart.entrySet()) {
+            DeviceDriverPort driver = entry.getKey();
+            driver.filterModels(entry.getValue());
+            String driverId = driver.driverId();
+            int gen = startGens.get(driverId);
+            driver.startScanBatch(
+                    items -> onDriverResults(gen, driverId, items),
+                    failure -> onDriverFailed(gen, driverId, failure),
+                    () -> onDriverFinished(gen, driverId),
+                    removedItem -> onDriverRemoved(gen, driverId, removedItem));
+        }
+        if (finishedCallback != null) {
+            finishedCallback.run();
+        } else if (!toKeep.isEmpty() && resultsCallback != null && mergedAfterKeep != null) {
+            resultsCallback.accept(mergedAfterKeep);
         }
     }
 
@@ -86,6 +146,7 @@ public final class DeviceScanner {
             batchFailed = onFailed;
             batchFinished = onFinished;
             batchRemoved = onRemoved;
+            driverGenerations.clear();
             activeDriverIds.clear();
             finishedDriverIds.clear();
             latestBatches.clear();
@@ -95,7 +156,9 @@ public final class DeviceScanner {
                 if (!modelFilter.isEmpty() && subset.isEmpty()) {
                     continue;
                 }
-                activeDriverIds.add(driver.driverId());
+                String id = driver.driverId();
+                driverGenerations.put(id, generation);
+                activeDriverIds.add(id);
                 matched.add(driver);
                 subsets.put(driver, subset);
             }
@@ -132,6 +195,7 @@ public final class DeviceScanner {
         synchronized (scanLock) {
             scanGeneration++;
             scanning = false;
+            driverGenerations.clear();
             activeDriverIds.clear();
             finishedDriverIds.clear();
             latestBatches.clear();
@@ -147,11 +211,16 @@ public final class DeviceScanner {
         }
     }
 
+    private boolean isDriverGenerationCurrentLocked(int generation, String driverId) {
+        Integer expected = driverGenerations.get(driverId);
+        return scanning && expected != null && expected == generation && activeDriverIds.contains(driverId);
+    }
+
     private void onDriverResults(int generation, String driverId, List<ScanResult> items) {
         Consumer<List<ScanResult>> callback;
         List<ScanResult> merged;
         synchronized (scanLock) {
-            if (generation != scanGeneration || !scanning || !activeDriverIds.contains(driverId)) {
+            if (!isDriverGenerationCurrentLocked(generation, driverId)) {
                 return;
             }
             latestBatches.put(driverId, List.copyOf(items));
@@ -166,7 +235,7 @@ public final class DeviceScanner {
     private void onDriverFailed(int generation, String driverId, DeviceFailure failure) {
         Consumer<DeviceFailure> callback;
         synchronized (scanLock) {
-            if (generation != scanGeneration || !scanning || !activeDriverIds.contains(driverId)) {
+            if (!isDriverGenerationCurrentLocked(generation, driverId)) {
                 return;
             }
             callback = batchFailed;
@@ -179,7 +248,7 @@ public final class DeviceScanner {
     private void onDriverFinished(int generation, String driverId) {
         Runnable callback = null;
         synchronized (scanLock) {
-            if (generation != scanGeneration || !scanning || !activeDriverIds.contains(driverId)) {
+            if (!isDriverGenerationCurrentLocked(generation, driverId)) {
                 return;
             }
             finishedDriverIds.add(driverId);
@@ -196,7 +265,7 @@ public final class DeviceScanner {
     private void onDriverRemoved(int generation, String driverId, ScanResult removed) {
         Consumer<ScanResult> callback;
         synchronized (scanLock) {
-            if (generation != scanGeneration || !scanning || !activeDriverIds.contains(driverId)) {
+            if (!isDriverGenerationCurrentLocked(generation, driverId)) {
                 return;
             }
             List<ScanResult> prev = latestBatches.get(driverId);

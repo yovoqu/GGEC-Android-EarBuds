@@ -41,6 +41,9 @@ public final class DeviceScannerTest {
         private Runnable onFinished;
         private Consumer<List<ScanResult>> onResults;
         private boolean scanning;
+        int startCalls;
+        int stopCalls;
+        Set<String> lastFilter = Set.of();
 
         SyncStopDriver(String id, String modelId) {
             this.id = id;
@@ -112,6 +115,7 @@ public final class DeviceScannerTest {
 
         @Override
         public void filterModels(@NonNull Set<String> modelIds) {
+            this.lastFilter = Set.copyOf(modelIds);
         }
 
         @Override
@@ -119,6 +123,7 @@ public final class DeviceScannerTest {
                                    @NonNull Consumer<DeviceFailure> onFailed,
                                    @NonNull Runnable onFinished,
                                    @NonNull Consumer<ScanResult> onRemoved) {
+            this.startCalls++;
             this.scanning = true;
             this.onResults = onResults;
             this.onFinished = onFinished;
@@ -126,6 +131,7 @@ public final class DeviceScannerTest {
 
         @Override
         public void stopScan() {
+            this.stopCalls++;
             this.scanning = false;
             Runnable cb = this.onFinished;
             this.onFinished = null;
@@ -165,5 +171,24 @@ public final class DeviceScannerTest {
         hsDriver.emit(new ScanResult("HS02", "V12", "AA:BB:CC:DD:EE:FF", -40));
         assertEquals(1, received.size());
         assertEquals("HS02", received.get(0).get(0).modelId());
+    }
+
+    @Test
+    public void switchingFilterWithinActiveDriverUpdatesRuleInPlaceWithoutRestartingScan() {
+        SyncStopDriver wyDriver = new SyncStopDriver("wy", "WY01");
+        SyncStopDriver hsDriver = new SyncStopDriver("hs", "HS02");
+        DeviceScanner scanner = new DeviceScanner(new DeviceDriverRegistry(List.of(wyDriver, hsDriver)));
+
+        scanner.filterModels(Set.of());
+        scanner.startScanBatch(b -> { }, f -> { }, () -> { }, r -> { });
+        assertEquals(1, wyDriver.startCalls);
+        assertEquals(1, hsDriver.startCalls);
+
+        // 收窄到仅 WY01：wyDriver 保持活跃不重启，仅停止 hsDriver
+        scanner.filterModels(Set.of("WY01"));
+        assertEquals("已活跃且仍匹配的驱动不得重启扫描", 1, wyDriver.startCalls);
+        assertEquals(Set.of("WY01"), wyDriver.lastFilter);
+        assertEquals(2, hsDriver.stopCalls);
+        assertTrue(wyDriver.isScanning());
     }
 }
