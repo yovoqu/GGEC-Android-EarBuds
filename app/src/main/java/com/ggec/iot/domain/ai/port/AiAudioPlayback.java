@@ -36,6 +36,9 @@ public interface AiAudioPlayback {
      */
     Heard captureHeard();
 
+    /** 当前是否仍在播放缓冲或硬件音频输出队列中的声音。 */
+    boolean isPlaying();
+
     /** 停止并释放。幂等。 */
     void stop();
 

@@ -2,7 +2,7 @@ package com.ggec.iot.ui.ai.call.subtitle;
 
 import androidx.annotation.NonNull;
 
-import com.ggec.iot.domain.ai.voice.AiVoiceSnapshot;
+import com.ggec.iot.domain.ai.agent.AgentTurnView;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -18,12 +18,12 @@ public final class AiSubtitleMapper {
     private AiSubtitleMapper() {}
 
     @NonNull
-    public static List<AiSubtitleItem> fromDomainTurns(@NonNull List<AiVoiceSnapshot.Turn> domainTurns) {
-        if (domainTurns.isEmpty()) {
+    public static List<AiSubtitleItem> fromAgentTurns(@NonNull List<AgentTurnView> turns) {
+        if (turns.isEmpty()) {
             return List.of();
         }
-        List<AiSubtitleItem> items = new ArrayList<>(domainTurns.size());
-        for (AiVoiceSnapshot.Turn turn : domainTurns) {
+        List<AiSubtitleItem> items = new ArrayList<>(turns.size());
+        for (AgentTurnView turn : turns) {
             String normalized = normalizeText(turn.text(), turn.finalTranscript());
             if (normalized.isEmpty() && !turn.hasImage()) {
                 continue;

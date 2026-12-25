@@ -1,6 +1,6 @@
 package com.ggec.iot.ui.ai.chat;
 
-import com.ggec.iot.domain.ai.chat.AiChatState;
+import com.ggec.iot.domain.ai.agent.AgentTextView;
 import com.ggec.iot.domain.ai.model.AiActiveModel;
 import com.ggec.iot.domain.ai.model.AiFinishReason;
 import com.ggec.iot.domain.ai.model.AiMessage;
@@ -13,15 +13,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 把领域状态翻译成界面状态。这里只做判断和取舍，不接触任何视图；文字由页面按资源渲染。
+ * 把领域侧 {@link AgentTextView} 翻译成界面状态。纯函数无副作用。
  */
 public final class AiChatUiMapper {
 
-    /**
-     * @param reasoningOverrides 用户手动展开或折叠过的思考块，没有操作过的按默认规则：
-     *                           正文还没开始时展开，之后折叠
-     */
-    public AiChatUiState map(AiChatState state, Map<String, Boolean> reasoningOverrides) {
+    public AiChatUiState map(AgentTextView state, Map<String, Boolean> reasoningOverrides) {
         List<AiMessage> messages = state.conversation().messages();
         List<AiMessageUi> items = new ArrayList<>(messages.size());
         for (int i = 0; i < messages.size(); i++) {
@@ -39,7 +35,7 @@ public final class AiChatUiMapper {
                 state.voiceReady());
     }
 
-    private static AiChatUiState.Welcome welcome(AiChatState state) {
+    private static AiChatUiState.Welcome welcome(AgentTextView state) {
         if (!state.loaded() || !state.conversation().empty()) {
             return AiChatUiState.Welcome.NONE;
         }
@@ -50,7 +46,7 @@ public final class AiChatUiMapper {
         };
     }
 
-    private static AiMessageUi map(AiMessage message, boolean last, AiChatState state,
+    private static AiMessageUi map(AiMessage message, boolean last, AgentTextView state,
                                    Map<String, Boolean> reasoningOverrides) {
         boolean streaming = message.status() == AiMessageStatus.STREAMING;
         boolean showReasoning = state.preferences().showReasoning() && message.reasoning() != null;

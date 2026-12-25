@@ -45,6 +45,8 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
     private String playedItemId;
     private int playedContentIndex;
     private long playedBytes;
+    private long totalWrittenFrames;
+    private long lastEnqueuedAtMs;
     private long itemStartHeadFrames = -1L;
     private int playedSampleRateHz = DEFAULT_SAMPLE_RATE_HZ;
     @Nullable
@@ -84,6 +86,7 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
             }
             queue.addLast(new Chunk(pcm16.clone(), itemId, contentIndex));
             queuedBytes += pcm16.length;
+            lastEnqueuedAtMs = System.currentTimeMillis();
             while (queuedBytes > MAX_QUEUED_BYTES && !queue.isEmpty()) {
                 queuedBytes -= queue.removeFirst().pcm16().length;
             }
@@ -97,7 +100,11 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
         synchronized (lock) {
             queue.clear();
             queuedBytes = 0;
+            lastEnqueuedAtMs = 0L;
             active = track;
+            if (active != null && active.getState() == AudioTrack.STATE_INITIALIZED) {
+                totalWrittenFrames = active.getPlaybackHeadPosition() & 0xFFFFFFFFL;
+            }
         }
         if (active == null || active.getState() != AudioTrack.STATE_INITIALIZED) {
             return;
@@ -141,6 +148,31 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
     }
 
     @Override
+    public boolean isPlaying() {
+        synchronized (lock) {
+            if (!playbackOpen) {
+                return false;
+            }
+            if (!queue.isEmpty()) {
+                return true;
+            }
+            AudioTrack active = track;
+            if (active == null || active.getState() != AudioTrack.STATE_INITIALIZED) {
+                return false;
+            }
+            if (totalWrittenFrames <= 0L) {
+                return false;
+            }
+            long head = active.getPlaybackHeadPosition() & 0xFFFFFFFFL;
+            if (head < totalWrittenFrames) {
+                return true;
+            }
+            // 留出 250ms 蓝牙 A2DP/音频 HAL 尾音缓冲窗，避免末尾半个字被过早收起气泡。
+            return lastEnqueuedAtMs > 0L && (System.currentTimeMillis() - lastEnqueuedAtMs) < 250L;
+        }
+    }
+
+    @Override
     public void stop() {
         router.setVolumeListener(null);
         AudioTrack stopping;
@@ -150,6 +182,8 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
             running = false;
             queue.clear();
             queuedBytes = 0;
+            totalWrittenFrames = 0L;
+            lastEnqueuedAtMs = 0L;
             stopping = track;
             track = null;
             working = writer;
@@ -191,6 +225,8 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
             AudioTrack created = buildTrack(rate, volume, mediaUsage);
             track = created;
             playedSampleRateHz = rate;
+            totalWrittenFrames = 0L;
+            lastEnqueuedAtMs = 0L;
             running = true;
             writer = new Thread(this::drainQueue, "ai-voice-playback");
             writer.setDaemon(true);
@@ -307,6 +343,7 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
                 if (id != null) {
                     playedBytes += written;
                 }
+                totalWrittenFrames += written / 2L;
             }
         }
     }

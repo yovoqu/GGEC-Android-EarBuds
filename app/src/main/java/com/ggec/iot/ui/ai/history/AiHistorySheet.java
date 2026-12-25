@@ -29,7 +29,7 @@ import com.yohu.youi.api.feedback.YoToast;
  * 所以这里只借用 Sheet、Button、Dialog、Menu 这些组件，行本身按规格画，卡、分隔线、水波纹都在这一处。</p>
  *
  * <p>面板不判断"要不要真的删掉"：改名、删除、清空全部、切换都转交给 {@link AiHistoryViewModel}，
- * 由它再转给应用级的 {@link AiChatSession}。面板只负责问一句和画出来。</p>
+ * 由它再转给应用级的 {@code AgentHostPort}。面板只负责问一句和画出来。</p>
  */
 public final class AiHistorySheet {
 

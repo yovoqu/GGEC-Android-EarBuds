@@ -144,6 +144,8 @@
     <string name="ai_settings_voice_communication_mode">交流模式</string>
     <string name="ai_settings_voice_duplex_full">全双工</string>
     <string name="ai_settings_voice_duplex_half">半双工</string>
+    <string name="ai_settings_voice_bubble_show_user">气泡显示用户消息</string>
+    <string name="ai_settings_voice_bubble_show_user_desc">开启时同时上下显示用户与助手气泡，关闭仅显示助手回复</string>
     <string name="ai_model_category_text">文本</string>
     <string name="ai_model_category_vision">视觉</string>
     <string name="ai_model_category_omni">全模态</string>

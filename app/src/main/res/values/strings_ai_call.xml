@@ -67,8 +67,30 @@
 
     <!-- 语音对话模型选择页 -->
     <string name="ai_model_select_title">AI 对话</string>
+    <string name="ai_model_select_switch_title">AI 开关</string>
+    <string name="ai_model_select_switch_subtitle">控制设备 AI 唤醒与下方对话模型入口</string>
     <string name="ai_model_select_section">选择对话模型</string>
     <string name="ai_model_select_settings">AI 设置</string>
     <string name="ai_model_select_status_configured">已配置 Key</string>
     <string name="ai_model_select_status_unconfigured">未配置 Key</string>
+
+    <!-- AI 吊坠后台保活与悬浮球 -->
+    <string name="ai_companion_notif_channel">AI 吊坠陪伴服务</string>
+    <string name="ai_companion_notif_title">AI 吊坠已连接</string>
+    <string name="ai_companion_notif_listening">主动式感知监听中</string>
+    <string name="ai_companion_notif_qa">AI 问答对话中</string>
+    <string name="ai_floating_orb_desc">打开 AI 语音对话</string>
+    <string name="ai_orb_state_speaking">灵眸 · 正在回复</string>
+    <string name="ai_orb_state_thinking">灵眸 · 思考中</string>
+    <string name="ai_orb_state_qa">灵眸 · 聆听提问</string>
+    <string name="ai_orb_state_watching">灵眸 · 视觉感知中</string>
+    <string name="ai_orb_state_listening">灵眸 · 监听中</string>
+    <string name="ai_orb_state_connecting">灵眸 · 连接中</string>
+    <string name="ai_orb_state_muted">灵眸 · 已静音</string>
+    <string name="ai_orb_state_error">灵眸 · 连接异常</string>
+    <string name="ai_orb_action_mute">静音</string>
+    <string name="ai_orb_action_unmute">取消静音</string>
+    <string name="ai_orb_action_interrupt">打断</string>
+    <string name="ai_orb_action_stop">结束</string>
+    <string name="ai_orb_user_label">我</string>
 </resources>

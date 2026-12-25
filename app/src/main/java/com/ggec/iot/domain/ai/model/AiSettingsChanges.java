@@ -65,4 +65,10 @@ public final class AiSettingsChanges {
         Objects.requireNonNull(duplex, "duplex");
         return settings -> settings.withVoice(settings.voice().withDefaultDuplex(duplex));
     }
+
+    @NonNull
+    public static UnaryOperator<AiSettings> showUserBubbleWithReply(boolean enabled) {
+        return settings -> settings.withPreferences(
+                settings.preferences().withShowUserBubbleWithReply(enabled));
+    }
 }

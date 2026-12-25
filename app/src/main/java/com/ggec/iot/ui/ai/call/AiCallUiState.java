@@ -5,11 +5,12 @@ import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
+import com.ggec.iot.domain.ai.agent.AgentUiActivity;
 import com.ggec.iot.domain.ai.model.AiAudioInputSource;
-import com.ggec.iot.domain.ai.model.AiFailure;
+import com.ggec.iot.domain.ai.model.AiFailureKind;
 import com.ggec.iot.domain.ai.port.AiAudioRoute;
 import com.ggec.iot.domain.ai.port.AiAudioRouteSnapshot;
-import com.ggec.iot.domain.ai.voice.AiVoiceSnapshot;
 import com.ggec.iot.domain.ai.voice.VoiceDuplex;
 import com.ggec.iot.ui.ai.call.subtitle.AiSubtitleItem;
 import com.ggec.iot.ui.ai.common.AiMessages;
@@ -20,10 +21,6 @@ import java.util.Objects;
 
 /**
  * 通话页的完整界面状态：一帧渲染所需的全部数据（阶段、按钮、双工、双向音频路由、电平、字幕）。
- *
- * <p>页面只有这一条状态流，它同时也是通话的唯一状态真源：ViewModel 不另存字段副本，
- * 用户意图改的是本记录，渲染读的也是本记录。{@link #live()} 与 {@link #ended()} 由
- * {@link #phase()} 派生，不再作为独立字段。</p>
  */
 public record AiCallUiState(
         @NonNull Phase phase,
@@ -155,32 +152,37 @@ public record AiCallUiState(
     }
 
     @NonNull
-    public static AiCallUiState fromSnapshot(@NonNull AiVoiceSnapshot snapshot) {
-        Objects.requireNonNull(snapshot, "snapshot");
-        AiVoiceSnapshot.State state = snapshot.state();
-        boolean failed = state == AiVoiceSnapshot.State.FAILED;
-        AiFailure failure = snapshot.failure();
+    public static AiCallUiState fromRealtime(
+            @NonNull AgentRealtimeView realtime,
+            @NonNull AiAudioRouteSnapshot audioRoute,
+            boolean privateStreamCapable,
+            @NonNull AiAudioInputSource inputSource) {
+        Objects.requireNonNull(realtime, "realtime");
+        AgentUiActivity act = realtime.activity();
+        boolean failed = act == AgentUiActivity.ERROR;
+        AiFailureKind kind = realtime.errorKind();
+        boolean interruptible = act == AgentUiActivity.SPEAKING || act == AgentUiActivity.THINKING;
+        AiAudioInputSource effectiveInput = realtime.muted() ? AiAudioInputSource.MUTED : inputSource;
         return new AiCallUiState(
-                phase(state),
-                title(state),
-                failed && failure != null ? AiMessages.failure(failure.kind()) : null,
-                failed && failure != null
-                        ? (failure.kind().retryable() ? Action.RETRY : Action.SETTINGS)
+                phase(act, realtime.running()),
+                title(act, realtime.running()),
+                failed && kind != null ? AiMessages.failure(kind) : null,
+                failed && kind != null
+                        ? (kind.retryable() ? Action.RETRY : Action.SETTINGS)
                         : Action.NONE,
-                snapshot.interruptible(),
-                snapshot.micMuted(),
-                snapshot.audioRoute(),
+                interruptible,
+                realtime.muted(),
+                audioRoute,
                 0,
                 true,
-                snapshot.duplex(),
+                realtime.duplex(),
                 0f,
                 List.of(),
-                snapshot.privateStreamCapable(),
-                snapshot.inputSource()
+                privateStreamCapable,
+                effectiveInput
         );
     }
 
-    /** 会话是否在推进（连接中到说话中）；由 {@link #phase()} 单源派生。 */
     public boolean live() {
         return switch (phase) {
             case CONNECTING, LISTENING, THINKING, SPEAKING -> true;
@@ -188,7 +190,6 @@ public record AiCallUiState(
         };
     }
 
-    /** 会话是否已经收尾（失败或结束）；由 {@link #phase()} 单源派生。 */
     public boolean ended() {
         return switch (phase) {
             case OFFLINE -> true;
@@ -267,7 +268,13 @@ public record AiCallUiState(
                 privateStreamCapable, nextSource);
     }
 
-    /** 写入当前通话的双工模式。 */
+    @NonNull
+    public AiCallUiState withPrivateStreamCapable(boolean capable) {
+        return new AiCallUiState(phase, title, reason, action, interruptible, micMuted, audioRoute,
+                durationSeconds, captionsVisible, duplex, meter, subtitleItems,
+                capable, inputSource);
+    }
+
     @NonNull
     public AiCallUiState withDuplex(@NonNull VoiceDuplex value) {
         return new AiCallUiState(phase, title, reason, action, interruptible, micMuted, audioRoute,
@@ -275,7 +282,6 @@ public record AiCallUiState(
                 privateStreamCapable, inputSource);
     }
 
-    /** 输入电平（0..1），越界值夹紧，避免视图层再判一次。 */
     @NonNull
     public AiCallUiState withMeter(float value) {
         float clamped = Math.max(0f, Math.min(1f, value));
@@ -292,27 +298,27 @@ public record AiCallUiState(
     }
 
     @NonNull
-    private static Phase phase(@NonNull AiVoiceSnapshot.State state) {
-        return switch (state) {
-            case IDLE -> Phase.IDLE;
-            case CONNECTING -> Phase.CONNECTING;
-            case LISTENING -> Phase.LISTENING;
+    private static Phase phase(@NonNull AgentUiActivity act, boolean running) {
+        return switch (act) {
+            case IDLE -> running ? Phase.CONNECTING : Phase.OFFLINE;
+            case CONNECTING, SUSPENDED -> Phase.CONNECTING;
+            case OBSERVING, LISTENING, MUTED -> Phase.LISTENING;
             case THINKING -> Phase.THINKING;
             case SPEAKING -> Phase.SPEAKING;
-            case FAILED, ENDED -> Phase.OFFLINE;
+            case ERROR -> Phase.OFFLINE;
         };
     }
 
     @StringRes
-    private static int title(@NonNull AiVoiceSnapshot.State state) {
-        return switch (state) {
-            case IDLE -> R.string.ai_call_phase_idle;
-            case CONNECTING -> R.string.ai_call_phase_connecting;
-            case LISTENING -> R.string.ai_call_phase_listening;
+    private static int title(@NonNull AgentUiActivity act, boolean running) {
+        return switch (act) {
+            case IDLE -> running ? R.string.ai_call_phase_connecting : R.string.ai_call_phase_ended;
+            case CONNECTING, SUSPENDED -> R.string.ai_call_phase_connecting;
+            case OBSERVING, LISTENING -> R.string.ai_call_phase_listening;
+            case MUTED -> R.string.ai_orb_state_muted;
             case THINKING -> R.string.ai_call_phase_thinking;
             case SPEAKING -> R.string.ai_call_phase_speaking;
-            case FAILED -> R.string.ai_call_phase_failed;
-            case ENDED -> R.string.ai_call_phase_ended;
+            case ERROR -> R.string.ai_call_phase_failed;
         };
     }
 }

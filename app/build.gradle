@@ -88,6 +88,7 @@ androidComponents {
 dependencies {
     implementation project(':lib_common')
     implementation project(':lib_ai')
+    implementation project(':biz_agent')
     implementation project(':biz_appupdate')
     implementation project(':biz_ggec_hs')
     implementation project(':biz_ggec_wy')

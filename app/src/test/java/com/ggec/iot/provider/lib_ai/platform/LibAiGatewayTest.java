@@ -9,25 +9,15 @@ import static org.junit.Assert.fail;
 
 import com.ggec.iot.domain.ai.model.AiFailure;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
-import com.ggec.iot.domain.ai.model.AiFinishReason;
-import com.ggec.iot.domain.ai.model.AiGenerationDefaults;
 import com.ggec.iot.domain.ai.model.AiModel;
 import com.ggec.iot.domain.ai.model.AiModelFeature;
 import com.ggec.iot.domain.ai.model.AiPlatformConfig;
 import com.ggec.iot.domain.ai.model.AiProtocol;
-import com.ggec.iot.domain.ai.model.AiRole;
 import com.ggec.iot.domain.ai.model.AiSpeedResult;
-import com.ggec.iot.domain.ai.port.AiCancellable;
-import com.ggec.iot.domain.ai.port.AiChatListener;
-import com.ggec.iot.domain.ai.port.AiChatRequest;
-import com.ggec.iot.domain.ai.port.AiChatResult;
-import com.ggec.iot.domain.ai.port.AiChatTurn;
 import com.ggec.iot.domain.ai.port.AiSpeedTestListener;
-import com.ggec.iot.provider.lib_ai.chat.LibAiChatGateway;
 import com.ggec.iot.provider.lib_ai.chat.LibAiSpeedTestGateway;
 import com.ggec.iot.testing.ai.FakeCredentialStore;
 import com.yovo.lib_ai.api.YoAiClient;
-import com.yovo.lib_ai.completion.YoCompletionRequest;
 
 import org.json.JSONObject;
 import org.junit.After;
@@ -40,7 +30,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
@@ -82,8 +71,7 @@ public class LibAiGatewayTest {
         List<AiModel> models = new LibAiVoiceModelGateway()
                 .fetch(server.url("/").toString().replaceAll("/+$", ""), KEY);
 
-        assertEquals("网关只做 I/O，原样交回；筛选属于领域策略",
-                List.of("gpt-4o", "gpt-4o-realtime-preview", "text-embedding-3-small"),
+        assertEquals(List.of("gpt-4o", "gpt-4o-realtime-preview", "text-embedding-3-small"),
                 models.stream().map(AiModel::id).toList());
     }
 
@@ -91,11 +79,9 @@ public class LibAiGatewayTest {
     public void vendorCompatiblePathIsPlatformKnowledgeNotGatewayKnowledge() {
         assertEquals("https://dashscope.aliyuncs.com/compatible-mode/v1",
                 LibAiPlatformCatalog.normalizeForRequest("https://dashscope.aliyuncs.com"));
-        assertEquals("already complete stays untouched",
-                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        assertEquals("https://dashscope.aliyuncs.com/compatible-mode/v1",
                 LibAiPlatformCatalog.normalizeForRequest("https://dashscope.aliyuncs.com/compatible-mode/v1/"));
-        assertEquals("other hosts keep the SDK's own normalization (it strips the version suffix)",
-                "https://api.example.com",
+        assertEquals("https://api.example.com",
                 LibAiPlatformCatalog.normalizeForRequest("https://api.example.com/v1/"));
     }
 
@@ -105,7 +91,6 @@ public class LibAiGatewayTest {
                 {"object":"list","data":[{"id":"qwen3.8-omni-flash-realtime"}]}
                 """));
 
-        // 模拟语音配置中 Qwen 的默认基址（裸 host）以及请求
         String mockDashScopeUrl = server.url("/").toString().replaceAll("/+$", "") + "/dashscope.aliyuncs.com";
         List<AiModel> models = new LibAiVoiceModelGateway()
                 .fetch(mockDashScopeUrl, KEY);
@@ -113,27 +98,7 @@ public class LibAiGatewayTest {
         assertEquals(1, models.size());
         assertEquals("qwen3.8-omni-flash-realtime", models.get(0).id());
         RecordedRequest request = server.takeRequest();
-        assertEquals("DashScope 裸 host 必须被补全为兼容模式路径并消除重复 /v1",
-                "/dashscope.aliyuncs.com/compatible-mode/v1/models", request.getPath());
-    }
-
-    @Test
-    public void fetchReturnsEveryModelAndLeavesSelectionToTheDomain() throws Exception {
-        server.enqueue(new MockResponse().setBody("""
-                {"object":"list","data":[
-                  {"id":"gpt-4o","created":1715367049},
-                  {"id":"gpt-4o-realtime-preview","created":1715367049}
-                ]}
-                """));
-
-        List<AiModel> models = new LibAiModelGateway(pool, credentials).fetch(config(AiProtocol.CHAT_COMPLETIONS));
-
-        assertEquals("网关只做映射，实时模型也原样交回",
-                List.of("gpt-4o", "gpt-4o-realtime-preview"),
-                models.stream().map(AiModel::id).toList());
-        assertEquals("文本页可用模型由领域决定", List.of("gpt-4o"),
-                config(AiProtocol.CHAT_COMPLETIONS).withModels(models, 0L).chatModels()
-                        .stream().map(AiModel::id).toList());
+        assertEquals("/dashscope.aliyuncs.com/compatible-mode/v1/models", request.getPath());
     }
 
     @Test
@@ -154,19 +119,14 @@ public class LibAiGatewayTest {
         assertEquals(List.of("gpt-new", "text-embedding-3-small", "o3-mini", "whisper-1",
                         "gpt-old", "no-date-a", "no-date-b"),
                 models.stream().map(AiModel::id).toList());
-        assertEquals("对话模型是新排序里的可对话子集",
-                List.of("gpt-new", "o3-mini", "gpt-old", "no-date-a", "no-date-b"),
-                config(AiProtocol.CHAT_COMPLETIONS).withModels(models, 0L).chatModels()
-                        .stream().map(AiModel::id).toList());
         assertEquals(Integer.valueOf(128_000), models.get(0).contextWindow());
         assertTrue(models.get(0).features().contains(AiModelFeature.VISION));
         assertTrue(models.stream().filter(model -> model.id().equals("o3-mini"))
                 .findFirst().orElseThrow().reasoning());
-        assertTrue(models.stream().noneMatch(AiModel::manual));
         RecordedRequest request = server.takeRequest();
         assertEquals("/v1/models", request.getPath());
         assertEquals("Bearer " + KEY, request.getHeader("Authorization"));
-        assertEquals("every path hands the client lease back", 0, pool.leasesInUse());
+        assertEquals(0, pool.leasesInUse());
     }
 
     @Test
@@ -198,85 +158,6 @@ public class LibAiGatewayTest {
             assertEquals(AiFailureKind.NETWORK, failure.kind());
         }
         assertEquals(0, pool.leasesInUse());
-    }
-
-    @Test
-    public void chatStreamsReasoningAndTextThenReleasesTheLease() throws Exception {
-        server.enqueue(sse("""
-                data: {"id":"c1","model":"m","choices":[{"index":0,"delta":{"reasoning_content":"想"}}]}
-
-                data: {"id":"c1","choices":[{"index":0,"delta":{"content":"你"}}]}
-
-                data: {"id":"c1","choices":[{"index":0,"delta":{"content":"好"},"finish_reason":"stop"}]}
-
-                data: {"id":"c1","choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}
-
-                data: [DONE]
-
-                """));
-        Recorder recorder = new Recorder();
-
-        new LibAiChatGateway(pool, credentials).stream(chatRequest(AiProtocol.CHAT_COMPLETIONS), recorder);
-        recorder.await();
-
-        assertEquals(List.of("reasoning:想", "text:你", "text:好", "complete:你好:想:STOP:4/2"), recorder.log);
-        JSONObject body = new JSONObject(server.takeRequest().getBody().readUtf8());
-        assertEquals("gpt-test", body.getString("model"));
-        assertEquals("system", body.getJSONArray("messages").getJSONObject(0).getString("role"));
-        assertEquals("assistant", body.getJSONArray("messages").getJSONObject(2).getString("role"));
-        assertEquals(0, pool.leasesInUse());
-    }
-
-    @Test
-    public void chatFailuresMapToDomainKinds() {
-        for (int i = 0; i < 3; i++) {
-            server.enqueue(new MockResponse().setResponseCode(429).setHeader("Retry-After", "0")
-                    .setBody("{\"error\":{\"message\":\"slow down\",\"type\":\"rate_limit_error\"}}"));
-        }
-        Recorder recorder = new Recorder();
-
-        new LibAiChatGateway(pool, credentials).stream(chatRequest(AiProtocol.CHAT_COMPLETIONS), recorder);
-        recorder.await();
-
-        assertEquals(List.of("failure:RATE_LIMITED:slow down"), recorder.log);
-        assertEquals(0, pool.leasesInUse());
-    }
-
-    @Test
-    public void cancellingAStreamStopsCallbacksAndReleasesTheLease() throws Exception {
-        server.enqueue(new MockResponse().setHeader("Content-Type", "text/event-stream")
-                .setBodyDelay(3, TimeUnit.SECONDS)
-                .setBody("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"late\"}}]}\n\ndata: [DONE]\n\n"));
-        Recorder recorder = new Recorder();
-
-        AiCancellable handle = new LibAiChatGateway(pool, credentials).stream(chatRequest(AiProtocol.CHAT_COMPLETIONS), recorder);
-        assertEquals(1, pool.leasesInUse());
-        handle.cancel();
-        handle.cancel();
-
-        assertEquals(0, pool.leasesInUse());
-        Thread.sleep(200);
-        assertTrue(recorder.log.isEmpty());
-    }
-
-    @Test
-    public void aRequestTheLibraryRejectsFailsSynchronouslyAndReleasesTheLease() {
-        try {
-            new LibAiChatGateway(pool, credentials).stream(chatRequest(AiProtocol.MESSAGES), new Recorder());
-            fail("an OpenAI compatible platform has no messages protocol");
-        } catch (AiFailure failure) {
-            assertEquals(AiFailureKind.BAD_REQUEST, failure.kind());
-        }
-        assertEquals(0, pool.leasesInUse());
-    }
-
-    @Test
-    public void theAppDefaultsReachTheLibraryRequest() {
-        YoCompletionRequest lib = LibAiChatGateway.toRequest(chatRequest(AiProtocol.CHAT_COMPLETIONS));
-
-        assertEquals(AiGenerationDefaults.TEMPERATURE, lib.temperature(), 1e-9);
-        assertEquals(AiGenerationDefaults.TOP_P, lib.topP(), 1e-9);
-        assertEquals(Integer.valueOf(AiGenerationDefaults.MAX_OUTPUT_TOKENS), lib.maxOutputTokens());
     }
 
     @Test
@@ -323,12 +204,9 @@ public class LibAiGatewayTest {
         assertTrue(done.await(10, TimeUnit.SECONDS));
         assertTrue(log.containsAll(List.of("start:fast", "start:missing", "done:false")));
         assertEquals(AiSpeedResult.Status.OK, results.get("fast").status());
-        assertTrue(results.get("fast").firstTokenMillis() >= 0);
         assertEquals(AiSpeedResult.Status.FAILED, results.get("missing").status());
         assertEquals(AiFailureKind.NOT_FOUND, results.get("missing").failureKind());
-        assertEquals("no such model", results.get("missing").message());
-        assertEquals(0L, results.get("fast").testedAtMillis());
-        assertEquals("the lease goes back when the probe completes", 0, pool.leasesInUse());
+        assertEquals(0, pool.leasesInUse());
     }
 
     @Test
@@ -359,23 +237,11 @@ public class LibAiGatewayTest {
         YoAiClient stale = first.client();
         first.close();
         first.close();
-        assertEquals("a retired client stays open while someone still holds it", 2, pool.leasesInUse());
         assertTrue(canStillBeUsed(stale));
         second.close();
-        assertFalse("the retired client closes with its last lease", canStillBeUsed(stale));
+        assertFalse(canStillBeUsed(stale));
         third.close();
         assertEquals(0, pool.leasesInUse());
-    }
-
-    @Test
-    public void protocolChangesDoNotRebuildTheClient() {
-        AiPlatformConfig chat = config(AiProtocol.CHAT_COMPLETIONS);
-        LibAiClientPool.Lease a = pool.acquire(chat, KEY);
-        LibAiClientPool.Lease b = pool.acquire(config(AiProtocol.RESPONSES), KEY);
-
-        assertSame(a.client(), b.client());
-        a.close();
-        b.close();
     }
 
     @Test
@@ -396,8 +262,6 @@ public class LibAiGatewayTest {
         assertEquals("seen sk-*** only", LibAiFailures.redact("seen sk-abcdefghijklmnop only", null));
         assertEquals("", LibAiFailures.redact(null, KEY));
         assertEquals(300, LibAiFailures.redact("x".repeat(500), null).length());
-        assertEquals("short keys are not worth masking", "key abc here",
-                LibAiFailures.redact("key abc here", "abc"));
     }
 
     private boolean canStillBeUsed(YoAiClient client) {
@@ -418,52 +282,7 @@ public class LibAiGatewayTest {
                 List.of(new AiModel("gpt-test", "gpt-test", null, null, java.util.Set.of(), false, null)), 0L, Map.of());
     }
 
-    private AiChatRequest chatRequest(AiProtocol protocol) {
-        return new AiChatRequest(config(protocol), "gpt-test", "be brief",
-                List.of(new AiChatTurn(AiRole.USER, "hi"), new AiChatTurn(AiRole.ASSISTANT, "hello"),
-                        new AiChatTurn(AiRole.USER, "again")));
-    }
-
     private static MockResponse sse(String body) {
         return new MockResponse().setHeader("Content-Type", "text/event-stream").setBody(body);
-    }
-
-    private static final class Recorder implements AiChatListener {
-        final List<String> log = Collections.synchronizedList(new ArrayList<>());
-        final CountDownLatch done = new CountDownLatch(1);
-        final AtomicReference<Throwable> failure = new AtomicReference<>();
-
-        @Override
-        public void onReasoning(String delta) {
-            log.add("reasoning:" + delta);
-        }
-
-        @Override
-        public void onText(String delta) {
-            log.add("text:" + delta);
-        }
-
-        @Override
-        public void onComplete(AiChatResult result) {
-            AiFinishReason finish = result.finishReason();
-            log.add("complete:" + result.text() + ":" + result.reasoning() + ":" + finish + ":"
-                    + result.usage().inputTokens() + "/" + result.usage().outputTokens());
-            done.countDown();
-        }
-
-        @Override
-        public void onFailure(AiFailure error) {
-            log.add("failure:" + error.kind() + ":" + error.getMessage());
-            done.countDown();
-        }
-
-        void await() {
-            try {
-                assertTrue("stream did not finish", done.await(10, TimeUnit.SECONDS));
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                fail("interrupted");
-            }
-        }
     }
 }

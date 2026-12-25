@@ -23,11 +23,7 @@ import com.yohu.youi.api.controls.YoSegmentButton;
 import java.util.List;
 
 /**
- * 通话设置区：在 {@link YoList} 行内展示「交流模式」及右侧分段按钮（全双工 / 半双工）。
- *
- * <p>严格 MVVM 纯视图层：不接触任何领域枚举或业务文案分支，分段选项顺序、文案资源与当前选中项
- * 均由 {@code AiSettingsUiMapper} 映射进 {@link AiSettingsUiState.Voice}，
- * 本视图只负责渲染并通过 {@link Listener} 上送选中项的 {@code id}。</p>
+ * 通话设置区：在 {@link YoList} 行内展示「交流模式」分段（全双工 / 半双工）。
  */
 final class VoiceDuplexCard {
 

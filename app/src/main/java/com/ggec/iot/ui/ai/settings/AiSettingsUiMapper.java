@@ -55,8 +55,8 @@ public final class AiSettingsUiMapper {
         // 持久化状态与平台模板是页面级数据，由 ViewModel 用 withPersistence/withTemplates 叠加；
         // mapper 只把领域设置翻成界面状态，保持纯函数。
         return new AiSettingsUiState(loaded, false, mode, hint(mode), platforms(settings),
-                identity(settings), voice(settings.voice()), style(settings),
-                AiSettingsPersistenceStatus.SAVED, List.of());
+                identity(settings), voice(settings.voice()),
+                style(settings), AiSettingsPersistenceStatus.SAVED, List.of());
     }
 
     @NonNull

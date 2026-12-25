@@ -13,6 +13,8 @@ import java.util.Objects;
  */
 public record AiVoiceModelSelectUiState(
         boolean loaded,
+        boolean aiEnabled,
+        boolean showUserBubbleWithReply,
         @NonNull List<Option> options) {
 
     public AiVoiceModelSelectUiState {
@@ -36,6 +38,6 @@ public record AiVoiceModelSelectUiState(
 
     @NonNull
     public static AiVoiceModelSelectUiState empty() {
-        return new AiVoiceModelSelectUiState(false, List.of());
+        return new AiVoiceModelSelectUiState(false, true, true, List.of());
     }
 }

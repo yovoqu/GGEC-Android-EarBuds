@@ -3,19 +3,14 @@ package com.ggec.iot.domain.ai.model;
 import java.util.Objects;
 
 /**
- * 对话偏好：系统提示词、"要不要显示思考过程"，以及设置页最后停留的分段。
- *
- * <p>温度、top_p、最大输出、上下文条数曾经也在这里，现在统一由
- * {@link AiGenerationDefaults} 在发请求时给定。它们是产品参数，不是用户偏好：
- * 摆在设置页只会让人以为调了会不一样，而实际几乎没人会动。</p>
- *
- * <p>{@code lastSettingsMode} 是视图偏好，但它只有一份真源：跟着设置文档一起读写，
- * 不再有第二个系统偏好文件存放它。它不参与请求，也不影响任何模型选择。</p>
+ * 对话偏好：系统提示词、"要不要显示思考过程"、"悬浮球是否同时显示用户消息"，以及设置页最后停留的分段。
  */
 public record AiChatPreferences(
         String systemPrompt,
         /** 推理型模型返回的思考内容要不要在气泡里展开。 */
         boolean showReasoning,
+        /** 悬浮球对话时是否同时上下显示用户消息气泡与助手回复气泡（默认开启）。 */
+        boolean showUserBubbleWithReply,
         /** 设置页上次停在哪个分段。 */
         AiInteractionMode lastSettingsMode) {
 
@@ -25,7 +20,7 @@ public record AiChatPreferences(
     public static final int MAX_SYSTEM_PROMPT_LENGTH = 4000;
 
     public static final AiChatPreferences DEFAULT = new AiChatPreferences(
-            DEFAULT_SYSTEM_PROMPT, true, AiInteractionMode.defaultMode());
+            DEFAULT_SYSTEM_PROMPT, false, true, AiInteractionMode.defaultMode());
 
     public AiChatPreferences {
         Objects.requireNonNull(systemPrompt, "systemPrompt");
@@ -33,14 +28,18 @@ public record AiChatPreferences(
     }
 
     public AiChatPreferences withSystemPrompt(String systemPrompt) {
-        return new AiChatPreferences(systemPrompt, showReasoning, lastSettingsMode);
+        return new AiChatPreferences(systemPrompt, showReasoning, showUserBubbleWithReply, lastSettingsMode);
     }
 
     public AiChatPreferences withShowReasoning(boolean showReasoning) {
-        return new AiChatPreferences(systemPrompt, showReasoning, lastSettingsMode);
+        return new AiChatPreferences(systemPrompt, showReasoning, showUserBubbleWithReply, lastSettingsMode);
+    }
+
+    public AiChatPreferences withShowUserBubbleWithReply(boolean showUserBubbleWithReply) {
+        return new AiChatPreferences(systemPrompt, showReasoning, showUserBubbleWithReply, lastSettingsMode);
     }
 
     public AiChatPreferences withLastSettingsMode(AiInteractionMode lastSettingsMode) {
-        return new AiChatPreferences(systemPrompt, showReasoning, lastSettingsMode);
+        return new AiChatPreferences(systemPrompt, showReasoning, showUserBubbleWithReply, lastSettingsMode);
     }
 }

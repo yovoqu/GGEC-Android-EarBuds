@@ -51,6 +51,16 @@ public final class AiVoiceModelSelectActivity extends AppCompatActivity {
                     }
 
                     @Override
+                    public void onToggleAi(boolean enabled) {
+                        viewModel.setAiEnabled(enabled);
+                    }
+
+                    @Override
+                    public void onToggleShowUserBubble(boolean enabled) {
+                        viewModel.setShowUserBubbleWithReply(enabled);
+                    }
+
+                    @Override
                     public void onSelectModel(@NonNull String modelId) {
                         viewModel.selectModel(modelId);
                     }

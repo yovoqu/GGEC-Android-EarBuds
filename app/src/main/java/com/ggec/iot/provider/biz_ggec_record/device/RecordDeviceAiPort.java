@@ -38,10 +38,16 @@ public final class RecordDeviceAiPort implements DeviceAiPort {
     private final RecordRuntime runtime;
     private final YoRecordClient client;
     private final CopyOnWriteArrayList<PcmConsumer> audioConsumers = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<ImageConsumer> imageConsumers = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<Consumer<SessionEvent>> sessionListeners = new CopyOnWriteArrayList<>();
     private final YoRecordClient.AiAudioStreamListener pcmBridge = (pcm16Mono, sampleRateHz) -> {
         for (PcmConsumer consumer : audioConsumers) {
             consumer.onPcm16(pcm16Mono, sampleRateHz);
+        }
+    };
+    private final YoRecordClient.AiImageStreamListener imageBridge = (jpegBytes, timestampMs) -> {
+        for (ImageConsumer consumer : imageConsumers) {
+            consumer.onJpeg(jpegBytes, timestampMs);
         }
     };
     private final RecordControl.EventListener eventBridge = this::onRecordEvent;
@@ -61,6 +67,17 @@ public final class RecordDeviceAiPort implements DeviceAiPort {
     @Override
     public boolean isConnected() {
         return client.isReady();
+    }
+
+    @Override
+    public boolean isAvStreamActive() {
+        int status = client.avStatus().status();
+        return status == 1 || status == 2;
+    }
+
+    @Override
+    public boolean isAvVideoEnabled() {
+        return isAvStreamActive() && client.avStatus().avType() == 0;
     }
 
     @NonNull
@@ -114,6 +131,23 @@ public final class RecordDeviceAiPort implements DeviceAiPort {
 
     @NonNull
     @Override
+    public Subscription subscribeImageStream(@NonNull ImageConsumer consumer) {
+        Objects.requireNonNull(consumer, "consumer");
+        boolean wasEmpty = imageConsumers.isEmpty();
+        imageConsumers.addIfAbsent(consumer);
+        if (wasEmpty) {
+            client.setAiImageStreamListener(imageBridge);
+        }
+        return () -> {
+            imageConsumers.remove(consumer);
+            if (imageConsumers.isEmpty()) {
+                client.setAiImageStreamListener(null);
+            }
+        };
+    }
+
+    @NonNull
+    @Override
     public Subscription observeSessionEvents(@NonNull Consumer<SessionEvent> listener) {
         Objects.requireNonNull(listener, "listener");
         sessionListeners.addIfAbsent(listener);
@@ -141,14 +175,41 @@ public final class RecordDeviceAiPort implements DeviceAiPort {
     }
 
     @Override
+    public void startAppStream() {
+        client.startAppAiStream();
+    }
+
+    @Override
+    public void stopAppStream() {
+        client.stopAppAiStream();
+    }
+
+    @Override
+    public int aiEnableState() {
+        return client.aiSessionState().aiEnabled();
+    }
+
+    @Override
+    public void refreshAiEnable() {
+        client.refreshAiEnable();
+    }
+
+    @Override
+    public void setAiEnable(boolean enabled) {
+        client.setAiEnable(enabled);
+    }
+
+    @Override
     public void notifyNetworkState(boolean online) {
         client.sendPhoneNetworkState(online);
     }
 
     public void close() {
         audioConsumers.clear();
+        imageConsumers.clear();
         sessionListeners.clear();
         client.setAiAudioStreamListener(null);
+        client.setAiImageStreamListener(null);
         runtime.unwatchEvents(eventBridge);
     }
 
@@ -160,6 +221,12 @@ public final class RecordDeviceAiPort implements DeviceAiPort {
             mapped = new SessionEvent.StopRequested(stop.sessionId(), stop.reason());
         } else if (event instanceof RecordControl.Event.AiSessionStatusChanged status) {
             mapped = new SessionEvent.StatusChanged(status.status());
+        } else if (event instanceof RecordControl.Event.AiEnableChanged enable) {
+            mapped = new SessionEvent.AiEnableChanged(enable.enabled());
+        } else if (event instanceof RecordControl.Event.AvStatusChanged av) {
+            boolean active = av.status().status() == 1 || av.status().status() == 2;
+            boolean hasVideo = active && av.status().avType() == 0;
+            mapped = new SessionEvent.AvStreamChanged(active, hasVideo);
         } else if (event instanceof RecordControl.Event.AiSessionDisconnected) {
             mapped = new SessionEvent.Disconnected();
         }

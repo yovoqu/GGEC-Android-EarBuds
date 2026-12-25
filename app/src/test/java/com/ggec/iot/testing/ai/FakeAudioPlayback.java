@@ -58,6 +58,11 @@ public final class FakeAudioPlayback implements AiAudioPlayback {
     }
 
     @Override
+    public boolean isPlaying() {
+        return !written.isEmpty();
+    }
+
+    @Override
     public void stop() {
         stops++;
     }

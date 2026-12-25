@@ -57,10 +57,4 @@ public enum VoiceDuplex {
         }
         return Optional.empty();
     }
-
-    /** 返回该模式对应的独立运行期行为策略。 */
-    @NonNull
-    public VoiceDuplexStrategy strategy() {
-        return VoiceDuplexStrategy.forMode(this);
-    }
 }

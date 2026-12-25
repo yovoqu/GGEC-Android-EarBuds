@@ -5,7 +5,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.view.WindowManager;
-import com.yohu.youi.api.feedback.YoToast;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
@@ -18,20 +17,18 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.lifecycle.ViewModelProvider;
 
 import com.ggec.iot.domain.ai.model.AiAudioInputSource;
-import com.ggec.iot.domain.ai.model.AiAudioTransportMode;
 import com.ggec.iot.domain.ai.port.AiAudioRoute;
-import com.ggec.iot.platform.ai.DeviceAiSessionCoordinator;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.settings.AiSettingsActivity;
 import com.ggec.iot.ui.common.YoUi;
 import com.ggec.iot.wiring.AppContainer;
+import com.yohu.youi.api.feedback.YoToast;
 
 /**
  * 通话页宿主：只处理权限、生命周期和跨页面导航。
  *
- * <p>遵循严格 MVVM 架构：Activity 不持有业务逻辑与控制状态，也不决定「该不该渲染」——
- * 权限被拒是 {@link AiCallUiState.Phase#PERMISSION_DENIED} 这一帧状态，页面照常按状态渲染；
- * 所有状态由 {@link AiCallViewModel} 持有并通过 LiveData 发布，视图事件直接单向委托给 ViewModel。</p>
+ * <p>严格 MVVM + 零断连热交接：点击返回/关闭仅调用 {@link AiCallViewModel#detachUi()}，
+ * 若外设持续感知流仍在运行则无缝交回悬浮球；点击显式挂断才调用 {@link AiCallViewModel#hangUp()}。</p>
  */
 public final class AiCallActivity extends AppCompatActivity {
 
@@ -40,13 +37,7 @@ public final class AiCallActivity extends AppCompatActivity {
     private AiCallViewModel viewModel;
     private AiCallScreen screen;
     private boolean finishing;
-    private boolean deviceEndedSession;
-    private boolean boundToDeviceSession;
     private boolean pendingSwitchToPhoneMic;
-    private final DeviceAiSessionCoordinator.CallTerminationListener terminationListener = () -> {
-        deviceEndedSession = true;
-        exitPage();
-    };
 
     private final ActivityResultLauncher<String> microphone = registerForActivityResult(
             new ActivityResultContracts.RequestPermission(), granted -> {
@@ -69,7 +60,7 @@ public final class AiCallActivity extends AppCompatActivity {
         return new Intent(context, AiCallActivity.class);
     }
 
-    /** 由设备端（如 AI 吊坠长按唤醒）触发进入通话页：自动启动通话。 */
+    /** 由设备端或悬浮球进入通话页：自动启动或无缝接管活会话。 */
     @NonNull
     public static Intent intentFromDevice(@NonNull Context context) {
         Intent intent = intent(context);
@@ -96,15 +87,8 @@ public final class AiCallActivity extends AppCompatActivity {
         setContentView(screen.view());
 
         viewModel.uiState().observe(this, state -> {
-            if (!finishing) {
+            if (!finishing && state != null) {
                 screen.render(state);
-            }
-            if (state != null && state.ended() && boundToDeviceSession) {
-                DeviceAiSessionCoordinator activeCoordinator = container().ai().deviceAiCoordinator();
-                if (activeCoordinator != null) {
-                    activeCoordinator.onCallEnded(!deviceEndedSession);
-                }
-                boundToDeviceSession = false;
             }
         });
         viewModel.toasts().observe(this, messageRes -> {
@@ -120,11 +104,9 @@ public final class AiCallActivity extends AppCompatActivity {
             }
         });
 
-        DeviceAiSessionCoordinator coordinator = container().ai().deviceAiCoordinator();
-        if (coordinator != null) {
-            coordinator.registerTerminationListener(terminationListener);
-        }
-        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_AUTO_START_FROM_DEVICE, false)) {
+        boolean autoStart = getIntent() != null
+                && getIntent().getBooleanExtra(EXTRA_AUTO_START_FROM_DEVICE, false);
+        if (autoStart || viewModel.hasActiveRealtimeSession()) {
             handleStartCall();
         }
     }
@@ -134,7 +116,6 @@ public final class AiCallActivity extends AppCompatActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         if (intent.getBooleanExtra(EXTRA_AUTO_START_FROM_DEVICE, false)) {
-            deviceEndedSession = false;
             finishing = false;
             handleStartCall();
         }
@@ -142,12 +123,8 @@ public final class AiCallActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
-        DeviceAiSessionCoordinator coordinator = container().ai().deviceAiCoordinator();
-        if (coordinator != null) {
-            coordinator.unregisterTerminationListener(terminationListener);
-            if (!isChangingConfigurations() && boundToDeviceSession) {
-                coordinator.onCallEnded(!deviceEndedSession);
-            }
+        if (!isChangingConfigurations() && !finishing && viewModel != null) {
+            viewModel.detachUi();
         }
         if (screen != null) {
             screen.destroy();
@@ -165,10 +142,7 @@ public final class AiCallActivity extends AppCompatActivity {
     }
 
     private void handleStartCall() {
-        DeviceAiSessionCoordinator coordinator = container().ai().deviceAiCoordinator();
-        boolean privateStream = coordinator != null
-                && coordinator.currentAudioTransportMode() == AiAudioTransportMode.DEVICE_PRIVATE_STREAM;
-        if (privateStream || hasMicrophone()) {
+        if (viewModel.canUseExternalDeviceAudio() || viewModel.hasActiveRealtimeSession() || hasMicrophone()) {
             startCall();
             return;
         }
@@ -177,10 +151,6 @@ public final class AiCallActivity extends AppCompatActivity {
 
     private void startCall() {
         if (!viewModel.isStarted()) {
-            DeviceAiSessionCoordinator coordinator = container().ai().deviceAiCoordinator();
-            if (coordinator != null) {
-                boundToDeviceSession = coordinator.onCallStarted();
-            }
             viewModel.start();
         }
     }
@@ -190,12 +160,7 @@ public final class AiCallActivity extends AppCompatActivity {
             return;
         }
         finishing = true;
-        viewModel.hangUp();
-        DeviceAiSessionCoordinator coordinator = container().ai().deviceAiCoordinator();
-        if (coordinator != null && boundToDeviceSession) {
-            coordinator.onCallEnded(!deviceEndedSession);
-            boundToDeviceSession = false;
-        }
+        viewModel.detachUi();
         finish();
     }
 
@@ -229,7 +194,7 @@ public final class AiCallActivity extends AppCompatActivity {
         @Override
         public void onAction(@NonNull AiCallUiState.Action action) {
             if (action == AiCallUiState.Action.RETRY) {
-                handleStartCall();
+                viewModel.retry();
             } else if (action == AiCallUiState.Action.SETTINGS) {
                 exitPage();
                 startActivity(AiSettingsActivity.intent(AiCallActivity.this));
@@ -269,11 +234,6 @@ public final class AiCallActivity extends AppCompatActivity {
         @Override
         public void onHangUp() {
             viewModel.hangUp();
-            DeviceAiSessionCoordinator coordinator = container().ai().deviceAiCoordinator();
-            if (coordinator != null && boundToDeviceSession) {
-                coordinator.onCallEnded(!deviceEndedSession);
-                boundToDeviceSession = false;
-            }
         }
     }
 }

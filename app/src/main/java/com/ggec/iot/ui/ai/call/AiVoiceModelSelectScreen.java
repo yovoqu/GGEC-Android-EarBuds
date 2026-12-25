@@ -20,18 +20,19 @@ import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.design.AppHeaderButton;
 import com.ggec.iot.ui.design.AppLayouts;
 import com.ggec.iot.ui.design.AppSectionHeader;
-import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
+import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
 import com.ggec.iot.ui.design.motion.ScrollEdgeController;
 import com.yohu.youi.api.containers.YoList;
 import com.yohu.youi.api.containers.list.ListPrefixSpec;
 import com.yohu.youi.api.containers.list.ListSuffixSpec;
 import com.yohu.youi.api.containers.list.ListTextSpec;
+import com.yohu.youi.api.controls.YoSwitch;
 import com.yohu.youi.api.platform.YoSystemBar;
 
 import java.util.List;
 
 /**
- * 语音对话模型选择页视图：仅负责展示 ChatGPT / Qwen 两行入口并把点击动作转交给宿主。
+ * 语音对话模型选择页视图：上方展示常驻 AI 开关，打开时展开底部 ChatGPT / Qwen 模型入口，关闭时收回。
  */
 final class AiVoiceModelSelectScreen {
 
@@ -40,19 +41,33 @@ final class AiVoiceModelSelectScreen {
 
         void onOpenSettings();
 
+        void onToggleAi(boolean enabled);
+
+        void onToggleShowUserBubble(boolean enabled);
+
         void onSelectModel(@NonNull String modelId);
     }
 
     private final Context context;
     private final AiTheme theme;
+    private final Listener listener;
     private final LinearLayout root;
     private final LinearLayout column;
+    private final YoList aiSwitchList;
+    private final YoSwitch aiSwitch;
+    private final YoSwitch userBubbleSwitch;
+    private final LinearLayout modelSectionContainer;
     private final YoList list;
 
     @Nullable
     private List<AiVoiceModelSelectUiState.Option> currentOptions;
     @Nullable
     private String lastSignature;
+    @Nullable
+    private Boolean renderedAiEnabled;
+    @Nullable
+    private Boolean renderedShowUserBubble;
+    private boolean bindingSwitch;
 
     AiVoiceModelSelectScreen(@NonNull Context context,
                              @NonNull AiTheme theme,
@@ -60,6 +75,7 @@ final class AiVoiceModelSelectScreen {
                              @NonNull Listener listener) {
         this.context = context;
         this.theme = theme;
+        this.listener = listener;
 
         root = new LinearLayout(context);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -81,7 +97,49 @@ final class AiVoiceModelSelectScreen {
 
         ScrollEdgeController.attach(scroll, headerBlock, headerHairline, 0f);
 
-        column.addView(AppSectionHeader.titleOnly(theme.base, context,
+        aiSwitch = YoSwitch.create(context)
+                .setChecked(true)
+                .setOnCheckedChangeListener(checked -> {
+                    if (!bindingSwitch) {
+                        listener.onToggleAi(checked);
+                    }
+                })
+                .build();
+        components.own(aiSwitch::destroy);
+
+        aiSwitchList = YoList.create(context).build();
+        components.own(aiSwitchList::destroy);
+        aiSwitchList.addItem(
+                ListPrefixSpec.none(),
+                ListTextSpec.of(
+                        context.getString(R.string.ai_model_select_switch_title),
+                        context.getString(R.string.ai_model_select_switch_subtitle)),
+                ListSuffixSpec.custom(aiSwitch.getView()));
+
+        userBubbleSwitch = YoSwitch.create(context)
+                .setChecked(true)
+                .setOnCheckedChangeListener(checked -> {
+                    if (!bindingSwitch) {
+                        listener.onToggleShowUserBubble(checked);
+                    }
+                })
+                .build();
+        components.own(userBubbleSwitch::destroy);
+        aiSwitchList.addItem(
+                ListPrefixSpec.none(),
+                ListTextSpec.of(
+                        context.getString(R.string.ai_settings_voice_bubble_show_user),
+                        context.getString(R.string.ai_settings_voice_bubble_show_user_desc)),
+                ListSuffixSpec.custom(userBubbleSwitch.getView()));
+
+        LinearLayout.LayoutParams switchParams = AppLayouts.matchWrap();
+        switchParams.topMargin = theme.dp(AiTheme.SPACE_M);
+        column.addView(aiSwitchList.getView(), switchParams);
+
+        modelSectionContainer = new LinearLayout(context);
+        modelSectionContainer.setOrientation(LinearLayout.VERTICAL);
+        modelSectionContainer.setVisibility(View.GONE);
+        modelSectionContainer.addView(AppSectionHeader.titleOnly(theme.base, context,
                 context.getString(R.string.ai_model_select_section)), AppLayouts.matchWrap());
 
         list = YoList.create(context)
@@ -93,7 +151,8 @@ final class AiVoiceModelSelectScreen {
                 })
                 .build();
         components.own(list::destroy);
-        column.addView(list.getView(), AppLayouts.matchWrap());
+        modelSectionContainer.addView(list.getView(), AppLayouts.matchWrap());
+        column.addView(modelSectionContainer, AppLayouts.matchWrap());
 
         scroll.addView(column, AppLayouts.matchWrap());
         root.addView(scroll, new LinearLayout.LayoutParams(
@@ -114,26 +173,52 @@ final class AiVoiceModelSelectScreen {
     }
 
     void render(@NonNull AiVoiceModelSelectUiState state) {
+        if (!state.loaded()) {
+            return;
+        }
         List<AiVoiceModelSelectUiState.Option> options = state.options();
         currentOptions = options;
         String signature = signatureOf(options);
-        if (signature.equals(lastSignature)) {
+        if (!signature.equals(lastSignature)) {
+            lastSignature = signature;
+            list.clear();
+            for (AiVoiceModelSelectUiState.Option option : options) {
+                String statusText = context.getString(option.configured()
+                        ? R.string.ai_model_select_status_configured
+                        : R.string.ai_model_select_status_unconfigured);
+                String subtitle = option.realtimeModel() + AiFormat.SEPARATOR + statusText;
+                list.addItem(
+                        ListPrefixSpec.iconTinted(option.iconRes(), theme.brand),
+                        ListTextSpec.of(option.name(), subtitle),
+                        ListSuffixSpec.arrow());
+            }
+        }
+
+        boolean aiEnabled = state.aiEnabled();
+        boolean firstLoadedRender = renderedAiEnabled == null;
+        if (firstLoadedRender || renderedAiEnabled != aiEnabled) {
+            renderedAiEnabled = aiEnabled;
+            syncSwitch(aiSwitch, aiEnabled);
+            boolean animate = !firstLoadedRender && column.isAttachedToWindow() && column.isLaidOut();
+            HeightRevealAnimator.setExpanded(modelSectionContainer, aiEnabled, animate);
+        }
+
+        boolean showUserBubble = state.showUserBubbleWithReply();
+        if (renderedShowUserBubble == null || renderedShowUserBubble != showUserBubble) {
+            renderedShowUserBubble = showUserBubble;
+            syncSwitch(userBubbleSwitch, showUserBubble);
+        }
+    }
+
+    private void syncSwitch(@NonNull YoSwitch target, boolean enabled) {
+        if (target.isChecked() == enabled) {
             return;
         }
-        if (lastSignature != null && column.isAttachedToWindow() && column.isLaidOut()) {
-            LayoutBoundsChoreographer.beginHeightTransition(column);
-        }
-        lastSignature = signature;
-        list.clear();
-        for (AiVoiceModelSelectUiState.Option option : options) {
-            String statusText = context.getString(option.configured()
-                    ? R.string.ai_model_select_status_configured
-                    : R.string.ai_model_select_status_unconfigured);
-            String subtitle = option.realtimeModel() + AiFormat.SEPARATOR + statusText;
-            list.addItem(
-                    ListPrefixSpec.iconTinted(option.iconRes(), theme.brand),
-                    ListTextSpec.of(option.name(), subtitle),
-                    ListSuffixSpec.arrow());
+        bindingSwitch = true;
+        try {
+            target.setChecked(enabled);
+        } finally {
+            bindingSwitch = false;
         }
     }
 

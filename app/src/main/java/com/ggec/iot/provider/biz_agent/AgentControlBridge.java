@@ -1,0 +1,103 @@
+package com.ggec.iot.provider.biz_agent;
+
+import androidx.annotation.NonNull;
+
+import com.ggec.iot.domain.ai.agent.AgentControlPort;
+import com.ggec.iot.domain.ai.agent.AgentModelOption;
+import com.ggec.iot.domain.ai.port.Subscription;
+import com.ggec.iot.domain.device.port.DeviceAiPort;
+import com.yovo.biz_agent.agents.voice.VoiceDialogPlugin;
+import com.yovo.biz_agent.api.GovernanceApi;
+import com.yovo.biz_agent.api.ModelRoutingApi;
+import com.yovo.biz_agent.model.model.ModelCandidate;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
+
+/**
+ * 包私有平台控制协作者：实现 {@link AgentControlPort}（动态模型查询、全局 AI 开关与网络态同步）。
+ */
+final class AgentControlBridge implements AgentControlPort {
+
+    private final ModelRoutingApi models;
+    private final GovernanceApi governance;
+    private final List<DeviceAiPort> devicePorts;
+    private final CopyOnWriteArrayList<Consumer<Boolean>> globalEnableObservers = new CopyOnWriteArrayList<>();
+
+    AgentControlBridge(
+            @NonNull ModelRoutingApi models,
+            @NonNull GovernanceApi governance,
+            @NonNull List<DeviceAiPort> devicePorts) {
+        this.models = Objects.requireNonNull(models, "models");
+        this.governance = Objects.requireNonNull(governance, "governance");
+        this.devicePorts = List.copyOf(Objects.requireNonNull(devicePorts, "devicePorts"));
+    }
+
+    void clear() {
+        globalEnableObservers.clear();
+    }
+
+    @NonNull
+    @Override
+    public List<AgentModelOption> compatibleVoiceModels() {
+        List<ModelCandidate> candidates = models.compatibleModelsFor(VoiceDialogPlugin.AGENT_ID);
+        List<AgentModelOption> out = new ArrayList<>(candidates.size());
+        for (ModelCandidate c : candidates) {
+            out.add(AgentValueMapper.mapModelOption(c));
+        }
+        return List.copyOf(out);
+    }
+
+    @Override
+    public boolean isGlobalEnabled() {
+        return governance.isGlobalEnabled();
+    }
+
+    @Override
+    public void setGlobalEnabled(boolean enabled) {
+        governance.setGlobalEnabled(enabled);
+        for (DeviceAiPort port : devicePorts) {
+            if (port.isConnected()) {
+                port.setAiEnable(enabled);
+            }
+        }
+        notifyEnableListeners(enabled);
+    }
+
+    void syncGlobalEnabledFromDevice(boolean enabled) {
+        governance.setGlobalEnabled(enabled);
+        notifyEnableListeners(enabled);
+    }
+
+    @Override
+    public void refreshGlobalEnable() {
+        for (DeviceAiPort port : devicePorts) {
+            if (port.isConnected()) {
+                port.refreshAiEnable();
+            }
+        }
+    }
+
+    @Override
+    public void setNetworkAvailable(boolean online) {
+        governance.setNetworkAvailable(online);
+    }
+
+    @NonNull
+    @Override
+    public Subscription observeGlobalEnable(@NonNull Consumer<Boolean> listener) {
+        Objects.requireNonNull(listener, "listener");
+        globalEnableObservers.addIfAbsent(listener);
+        listener.accept(isGlobalEnabled());
+        return () -> globalEnableObservers.remove(listener);
+    }
+
+    private void notifyEnableListeners(boolean enabled) {
+        for (Consumer<Boolean> listener : globalEnableObservers) {
+            listener.accept(enabled);
+        }
+    }
+}

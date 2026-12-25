@@ -45,7 +45,7 @@ import java.util.Set;
  */
 public final class AiSettingsJson {
 
-    static final int VERSION = 6;
+    static final int VERSION = 7;
 
     public String encode(AiSettings settings) {
         JSONObject root = new JSONObject();
@@ -216,6 +216,7 @@ public final class AiSettingsJson {
         JSONObject json = new JSONObject();
         JsonValues.put(json, "systemPrompt", preferences.systemPrompt());
         JsonValues.put(json, "showReasoning", preferences.showReasoning());
+        JsonValues.put(json, "showUserBubbleWithReply", preferences.showUserBubbleWithReply());
         JsonValues.put(json, "lastSettingsMode", preferences.lastSettingsMode().name());
         return json;
     }
@@ -226,7 +227,9 @@ public final class AiSettingsJson {
                 .orElseThrow(() -> new DocumentFormatException("preferences.lastSettingsMode",
                         "unknown settings mode in the settings document"));
         return new AiChatPreferences(JsonValues.requiredString(json, "systemPrompt"),
-                JsonValues.requiredBoolean(json, "showReasoning"), mode);
+                JsonValues.requiredBoolean(json, "showReasoning"),
+                JsonValues.requiredBoolean(json, "showUserBubbleWithReply"),
+                mode);
     }
 
     private static JSONObject encodePlatform(AiPlatformConfig platform) {

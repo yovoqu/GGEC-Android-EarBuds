@@ -25,6 +25,16 @@ public interface DeviceAiPort {
     /** 设备协议链路当前是否就绪。 */
     boolean isConnected();
 
+    /** 设备当前 AV 流是否处于活跃状态（status=1|2）。 */
+    default boolean isAvStreamActive() {
+        return false;
+    }
+
+    /** 设备当前 AV 流是否带视频/图片（av_type=0）。 */
+    default boolean isAvVideoEnabled() {
+        return false;
+    }
+
     /** 该设备向 AI 模型暴露的 Function Calling 工具清单。 */
     @NonNull
     List<AiToolSpec> tools();
@@ -39,9 +49,21 @@ public interface DeviceAiPort {
         void onPcm16(@NonNull byte[] pcm16Mono, int sampleRateHz);
     }
 
+    /** 实时自适应 JPEG 图片流消费者（AV 模式下有新图即事件推送）。 */
+    interface ImageConsumer {
+        void onJpeg(@NonNull byte[] jpegBytes, long timestampMs);
+    }
+
     /** 订阅设备私有协议解码后的实时 PCM16 上行流。 */
     @NonNull
     Subscription subscribeAudioStream(@NonNull PcmConsumer consumer);
+
+    /** 订阅设备私有协议解码后的实时自适应 JPEG 图片流。 */
+    @NonNull
+    default Subscription subscribeImageStream(@NonNull ImageConsumer consumer) {
+        return () -> {
+        };
+    }
 
     /** 订阅设备主动发起的 AI 会话信令事件。 */
     @NonNull
@@ -59,6 +81,27 @@ public interface DeviceAiPort {
     /** App 主动结束当前设备 AI 会话。 */
     void endSession();
 
+    /** App 主动发起 AI 语音对话时启动设备 AV 流（音频 + 缓存图片流）。 */
+    default void startAppStream() {
+    }
+
+    /** App 主动结束 AI 语音对话时停止由本次对话启动的设备 AV 流。 */
+    default void stopAppStream() {
+    }
+
+    /** 设备当前 AI 开关状态：-1=未知，0=关，1=开。 */
+    default int aiEnableState() {
+        return -1;
+    }
+
+    /** 查询设备 AI 开关状态（CmdAiEnable GET）。 */
+    default void refreshAiEnable() {
+    }
+
+    /** 设置设备 AI 开关状态（CmdAiEnable SET）。 */
+    default void setAiEnable(boolean enabled) {
+    }
+
     /** 向设备同步手机当前联网状态。 */
     void notifyNetworkState(boolean online);
 
@@ -71,6 +114,12 @@ public interface DeviceAiPort {
         }
 
         record StatusChanged(int status) implements SessionEvent {
+        }
+
+        record AiEnableChanged(boolean enabled) implements SessionEvent {
+        }
+
+        record AvStreamChanged(boolean active, boolean hasVideo) implements SessionEvent {
         }
 
         record Disconnected() implements SessionEvent {
