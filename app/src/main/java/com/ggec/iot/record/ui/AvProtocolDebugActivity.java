@@ -72,6 +72,7 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
     private AvMediaGridAdapter mediaAdapter;
     private MaterialButton streamToggleButton;
     private int avStatusState = RecordAvStatus.UNKNOWN;
+    private int avStatusType = RecordAvStatus.UNKNOWN;
     private int avStatusDurationSec;
     private View recordingOverlay;
     private View recordingDot;
@@ -181,6 +182,7 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
                     control.refreshAvStatus();
                 } else {
                     avStatusState = RecordAvStatus.UNKNOWN;
+                    avStatusType = RecordAvStatus.UNKNOWN;
                     avStatusDurationSec = 0;
                     updateStreamToggle();
                 }
@@ -203,6 +205,7 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
             @Override
             public void onAvStatusUpdated(RecordAvStatus status) {
                 avStatusState = status.status();
+                avStatusType = status.avType();
                 avStatusDurationSec = status.duration();
                 updateStreamToggle();
             }
@@ -421,7 +424,6 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
         control.startAvStream();
         avStatusState = 1;
         updateStreamToggle();
-        control.refreshAvStatus();
     }
 
     private void updateStreamToggle() {
@@ -465,7 +467,13 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
         if (state == 1) {
             recordingStateView.setText(R.string.record_av_debug_stream_starting);
         } else if (state == 2) {
-            recordingStateView.setText(R.string.record_av_debug_recording);
+            if (avStatusType == 1) {
+                recordingStateView.setText(R.string.record_av_debug_recording_audio_only);
+            } else if (avStatusType == 0) {
+                recordingStateView.setText(R.string.record_av_debug_recording_av);
+            } else {
+                recordingStateView.setText(R.string.record_av_debug_recording);
+            }
         } else {
             recordingStateView.setText(R.string.record_av_debug_stream_stopping);
         }

@@ -65,6 +65,8 @@
     <string name="record_av_debug_stream_starting">启动中…</string>
     <string name="record_av_debug_stream_stopping">停止中…</string>
     <string name="record_av_debug_recording">录制中</string>
+    <string name="record_av_debug_recording_av">录制中（音视频）</string>
+    <string name="record_av_debug_recording_audio_only">录制中（纯音频/合盖）</string>
     <string name="record_pcm_playback_title">♪ PCM 播放</string>
     <string name="record_pcm_playback_stop">停止播放</string>
     <string name="record_pcm_playback_replay">重新播放</string>
