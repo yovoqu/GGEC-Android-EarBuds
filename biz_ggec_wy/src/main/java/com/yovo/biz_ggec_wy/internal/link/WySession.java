@@ -39,7 +39,11 @@ import java.util.function.Consumer;
 public final class WySession {
 
     private static final String TAG = "WySession";
-    private static final long CONNECT_READY_TIMEOUT_MS = 12_000L;
+    /**
+     * 外层兜底连接超时：必须覆盖底层两阶段预算（链路就绪 25s + 控制流 SPP 15s = 40s），
+     * 避免在首次配对期间抢先于底层超时强杀连接。
+     */
+    private static final long CONNECT_READY_TIMEOUT_MS = 45_000L;
     private static final long BATTERY_QUERY_TIMEOUT_MS = 5_000L;
 
     public interface MainDispatcher {
@@ -189,23 +193,29 @@ public final class WySession {
         Objects.requireNonNull(radios, "radios");
         String address = radios.classicAddress();
         if (address == null || address.isBlank()) {
-            cancelConnectTimeout();
-            connectGeneration.incrementAndGet();
+            int gen;
+            synchronized (this) {
+                cancelConnectTimeout();
+                gen = connectGeneration.incrementAndGet();
+                this.peer = WyControl.Peer.none();
+                resetSessionData(WyControl.Failure.INTERNAL_ERROR);
+                sessionState = WySessionState.disconnected(WyControl.Failure.INTERNAL_ERROR);
+            }
             radio.disconnect();
-            this.peer = WyControl.Peer.none();
-            resetSessionData(WyControl.Failure.INTERNAL_ERROR);
-            sessionState = WySessionState.disconnected(WyControl.Failure.INTERNAL_ERROR);
-            dispatchConnectionAndSnapshot(WyControl.State.DISCONNECTED, WyControl.Failure.INTERNAL_ERROR);
+            dispatchConnectionAndSnapshot(gen, WyControl.State.DISCONNECTED, WyControl.Failure.INTERNAL_ERROR);
             return;
         }
 
-        cancelConnectTimeout();
-        int generation = connectGeneration.incrementAndGet();
-        this.peer = new WyControl.Peer(modelId, radios);
-        resetSessionData(WyControl.Failure.DISCONNECTED);
-        this.sessionState = WySessionState.connecting();
-        dispatchConnectionAndSnapshot(WyControl.State.CONNECTING, null);
-        armConnectTimeout(generation);
+        final int generation;
+        synchronized (this) {
+            cancelConnectTimeout();
+            generation = connectGeneration.incrementAndGet();
+            this.peer = new WyControl.Peer(modelId, radios);
+            resetSessionData(WyControl.Failure.DISCONNECTED);
+            this.sessionState = WySessionState.connecting();
+            armConnectTimeout(generation);
+        }
+        dispatchConnectionAndSnapshot(generation, WyControl.State.CONNECTING, null);
         WyLog.i(TAG, "发起双通道 SPP 连接: " + modelId + " " + address);
 
         radio.connect(address, new WyClassicRadioPort.SppStateListener() {
@@ -254,19 +264,22 @@ public final class WySession {
 
     private void armConnectTimeout(int generation) {
         Runnable task = () -> {
-            if (generation != connectGeneration.get()) {
-                return;
+            final int timeoutGen;
+            synchronized (this) {
+                if (generation != connectGeneration.get()) {
+                    return;
+                }
+                if (sessionState.state() != WyControl.State.CONNECTING) {
+                    return;
+                }
+                WyLog.w(TAG, "控制流 SPP 连接超时");
+                timeoutGen = connectGeneration.incrementAndGet();
+                this.peer = WyControl.Peer.none();
+                sessionState = WySessionState.disconnected(WyControl.Failure.TIMEOUT);
+                resetSessionData(WyControl.Failure.TIMEOUT);
             }
-            if (sessionState.state() != WyControl.State.CONNECTING) {
-                return;
-            }
-            WyLog.w(TAG, "控制流 SPP 连接超时");
-            connectGeneration.incrementAndGet();
             radio.disconnect();
-            this.peer = WyControl.Peer.none();
-            sessionState = WySessionState.disconnected(WyControl.Failure.TIMEOUT);
-            resetSessionData(WyControl.Failure.TIMEOUT);
-            dispatchConnectionAndSnapshot(WyControl.State.DISCONNECTED, WyControl.Failure.TIMEOUT);
+            dispatchConnectionAndSnapshot(timeoutGen, WyControl.State.DISCONNECTED, WyControl.Failure.TIMEOUT);
         };
         connectTimeoutTask = task;
         mainDispatcher.postDelayed(task, CONNECT_READY_TIMEOUT_MS);
@@ -292,7 +305,7 @@ public final class WySession {
                 refreshPeerClassicName();
                 sessionState = WySessionState.ready();
                 WyLog.i(TAG, "控制流 SPP 就绪 (Ready)");
-                dispatchConnectionAndSnapshot(WyControl.State.READY, null);
+                dispatchConnectionAndSnapshot(generation, WyControl.State.READY, null);
             }
         } else if (state == WyClassicRadioPort.SppState.DISCONNECTED
                 || state == WyClassicRadioPort.SppState.FAILED) {
@@ -305,7 +318,7 @@ public final class WySession {
                 WyLog.w(TAG, "控制流 SPP 连接断开: " + resolved);
                 resetSessionData(resolved);
                 radio.disconnectAudioSpp();
-                dispatchConnectionAndSnapshot(WyControl.State.DISCONNECTED, resolved);
+                dispatchConnectionAndSnapshot(generation, WyControl.State.DISCONNECTED, resolved);
             }
         }
     }
@@ -353,13 +366,16 @@ public final class WySession {
 
     public void disconnect() {
         WyLog.i(TAG, "主动断开连接");
-        cancelConnectTimeout();
-        connectGeneration.incrementAndGet();
+        final int gen;
+        synchronized (this) {
+            cancelConnectTimeout();
+            gen = connectGeneration.incrementAndGet();
+            this.peer = WyControl.Peer.none();
+            sessionState = WySessionState.disconnected(null);
+            resetSessionData(WyControl.Failure.DISCONNECTED);
+        }
         radio.disconnect();
-        this.peer = WyControl.Peer.none();
-        sessionState = WySessionState.disconnected(null);
-        resetSessionData(WyControl.Failure.DISCONNECTED);
-        dispatchConnectionAndSnapshot(WyControl.State.DISCONNECTED, null);
+        dispatchConnectionAndSnapshot(gen, WyControl.State.DISCONNECTED, null);
     }
 
     public void close() {
@@ -552,9 +568,14 @@ public final class WySession {
         });
     }
 
-    private void dispatchConnectionAndSnapshot(WyControl.State state, @Nullable WyControl.Failure failure) {
+    private void dispatchConnectionAndSnapshot(int generation,
+                                               WyControl.State state,
+                                               @Nullable WyControl.Failure failure) {
         WyDevice.Snapshot snap = snapshot();
         mainDispatcher.post(() -> {
+            if (generation != connectGeneration.get()) {
+                return;
+            }
             for (WyControl.Listener observer : observers) {
                 dispatchSafe(() -> observer.onConnectionChanged(state, failure));
                 dispatchSafe(() -> observer.onSnapshotChanged(snap));

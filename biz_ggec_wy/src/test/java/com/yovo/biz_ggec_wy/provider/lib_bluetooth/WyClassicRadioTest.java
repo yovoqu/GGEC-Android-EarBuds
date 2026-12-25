@@ -602,4 +602,29 @@ public class WyClassicRadioTest {
         assertEquals(WyControl.Failure.DISCONNECTED,
                 listener.audioFailures.get(listener.audioFailures.size() - 1));
     }
+
+    @Test
+    public void duplicateReadyAndLateLinkFailure_doNotInterruptControlChannel() {
+        FakeYoCbtClient client = new FakeYoCbtClient();
+        WyClassicRadio radio = new WyClassicRadio(client);
+        RecordingListener listener = new RecordingListener();
+
+        radio.connect(TARGET_MAC, listener);
+        client.emitReady();
+        // 重复 READY 不得重建控制流 SPP
+        client.emitReady();
+        assertEquals(1, client.sppConnectCalls);
+        assertTrue("进入阶段二后应释放阶段一 linkSession", client.sessionCancelled);
+
+        client.emitSpp(0, CbtSppConnectionState.CONNECTED);
+        assertTrue(radio.isControlConnected());
+
+        // 控制流已就绪后，阶段一的迟到 onLinkFailed 不得误杀控制流
+        client.linkObserver.onLinkFailed(TARGET_ID,
+                new CbtFailure(CbtErrorCode.LINK_READINESS_REJECTED,
+                        "late rejected", null, false, false, "test", TARGET_ID));
+        assertTrue(radio.isControlConnected());
+        assertEquals(WyClassicRadioPort.SppState.CONNECTED,
+                listener.controlStates.get(listener.controlStates.size() - 1));
+    }
 }

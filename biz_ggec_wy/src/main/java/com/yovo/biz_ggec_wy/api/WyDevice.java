@@ -50,9 +50,9 @@ public final class WyDevice {
             return new Radios("", "", "", "");
         }
 
-        /** 对外展示名：优先经典蓝牙名称，尚未解析时回退 BLE 广播名。 */
+        /** 对外展示名：直接使用经典蓝牙（BT）名称，不用 BLE 名称做兜底。 */
         public String displayName() {
-            return !classicName.isEmpty() ? classicName : bleName;
+            return classicName;
         }
     }
 

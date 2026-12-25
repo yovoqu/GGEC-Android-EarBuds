@@ -16,11 +16,11 @@ import com.yovo.lib_bluetooth.model.ble.BleScanObserver;
 import com.yovo.lib_bluetooth.model.ble.BleScanResult;
 
 import java.util.Objects;
-import java.util.function.Predicate;
+import java.util.function.Function;
 
 /**
- * BLE 扫描协议适配：纯粹订阅 {@link YoBleClient} 并按上层注入的广播名规则做帧过滤，
- * 不在适配层硬编码任何产品前缀。
+ * BLE 扫描协议适配：纯粹订阅 {@link YoBleClient} 并按上层注入的广播载荷规则做帧过滤，
+ * 不在适配层硬编码任何产品标识或 AD 字段规则。
  */
 public final class WyBleScanner implements WyBleScanPort {
 
@@ -42,8 +42,9 @@ public final class WyBleScanner implements WyBleScanPort {
     }
 
     @Override
-    public void start(@NonNull Predicate<String> advertisingNameFilter, @NonNull Listener listener) {
-        Objects.requireNonNull(advertisingNameFilter, "advertisingNameFilter");
+    public void start(@NonNull Function<byte[], String> advertisingNameExtractor,
+                      @NonNull Listener listener) {
+        Objects.requireNonNull(advertisingNameExtractor, "advertisingNameExtractor");
         Objects.requireNonNull(listener, "listener");
         stop();
         long current;
@@ -56,8 +57,8 @@ public final class WyBleScanner implements WyBleScanPort {
                 if (!isCurrent(current)) {
                     return;
                 }
-                String name = result.identity().advertisingName();
-                if (!advertisingNameFilter.test(name)) {
+                String name = advertisingNameExtractor.apply(result.scanRecord().rawBytesView());
+                if (name == null) {
                     return;
                 }
                 listener.onDeviceFound(
@@ -88,7 +89,8 @@ public final class WyBleScanner implements WyBleScanPort {
             }
             subscription = sub;
         }
-        sub.setFrameFilter(result -> advertisingNameFilter.test(result.identity().advertisingName()));
+        sub.setFrameFilter(result ->
+                advertisingNameExtractor.apply(result.scanRecord().rawBytesView()) != null);
     }
 
     @Override

@@ -98,6 +98,8 @@ public final class WyClassicRadio implements WyClassicRadioPort {
 
     private boolean controlConnected;
     private boolean audioConnected;
+    /** 阶段二（控制流 SPP）是否已启动：确保 linkSession 阶段与 SPP 阶段严格单向切换。 */
+    private boolean controlLaunchStarted;
 
     /** 音频连接代次：每次新建音频通道递增，用于丢弃旧音频连接的迟到终态回调。 */
     private int audioGeneration;
@@ -251,6 +253,7 @@ public final class WyClassicRadio implements WyClassicRadioPort {
             currentListener = listener;
             controlConnected = false;
             audioConnected = false;
+            controlLaunchStarted = false;
         }
         if (prevControl != null) {
             client.disconnectSpp(prevControl);
@@ -272,9 +275,11 @@ public final class WyClassicRadio implements WyClassicRadioPort {
                         WyLog.d(TAG, "链路就绪事实: " + readiness + ", " + id.value());
                         if (readiness == CbtLinkReadiness.READY) {
                             synchronized (lock) {
-                                if (current != generation) {
+                                if (current != generation || controlLaunchStarted || controlConnected) {
                                     return;
                                 }
+                                controlLaunchStarted = true;
+                                cancelLinkSessionLocked();
                             }
                             connectControlChannel(current, deviceId);
                         }
@@ -283,10 +288,18 @@ public final class WyClassicRadio implements WyClassicRadioPort {
                     @Override
                     public void onLinkFailed(@NonNull CbtDeviceId id, @NonNull CbtFailure failure) {
                         WyLog.w(TAG, "链路就绪失败: " + failure.message());
+                        CbtOperationHandle pendingControl;
                         synchronized (lock) {
-                            if (current != generation) {
+                            if (current != generation || controlLaunchStarted || controlConnected) {
                                 return;
                             }
+                            generation++;
+                            cancelLinkSessionLocked();
+                            pendingControl = controlHandle;
+                            controlHandle = null;
+                        }
+                        if (pendingControl != null) {
+                            pendingControl.cancel();
                         }
                         listener.onControlStateChanged(SppState.FAILED, mapFailure(failure));
                     }
@@ -518,6 +531,7 @@ public final class WyClassicRadio implements WyClassicRadioPort {
             audioConnectionId = null;
             controlConnected = false;
             audioConnected = false;
+            controlLaunchStarted = false;
         }
         if (control != null) {
             client.disconnectSpp(control);
