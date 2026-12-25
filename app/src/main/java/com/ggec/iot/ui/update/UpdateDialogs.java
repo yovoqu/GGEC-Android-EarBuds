@@ -3,6 +3,7 @@ package com.ggec.iot.ui.update;
 import android.app.Activity;
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -16,11 +17,13 @@ import androidx.annotation.Nullable;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.update.port.UpdateUiPort;
+import com.ggec.iot.ui.design.AppTheme;
 import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.ui.design.motion.AppMotionSpecs;
 import com.yohu.youi.api.feedback.YoDialog;
 import com.yohu.youi.api.feedback.YoLoadingProgress;
+import com.yohu.youi.api.theme.YoFonts;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -43,7 +46,6 @@ public final class UpdateDialogs {
     }
 
     private static final float DIALOG_DP_MESSAGE = 15f;
-    private static final float DIALOG_DP_OPTION = 15f;
 
     private UpdateDialogs() {
     }
@@ -141,47 +143,122 @@ public final class UpdateDialogs {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
     }
 
-    private static TextView messageText(@NonNull Context context, @NonNull String text) {
-        TextView view = new TextView(context);
+    private static TextView messageText(@NonNull AppTheme theme, @NonNull String text) {
+        TextView view = theme.text(AppTokens.TEXT_CALLOUT, theme.text2);
         view.setText(text);
-        view.setTextSize(DIALOG_DP_MESSAGE);
+        view.setLineSpacing(theme.dp(4), 1f);
         return view;
     }
 
-    private static TextView optionRow(@NonNull Context context, @NonNull String label,
-                                      boolean selected) {
-        TextView row = new TextView(context);
-        updateOptionRow(context, row, label, selected);
-        row.setTextSize(DIALOG_DP_OPTION);
-        row.setPadding(dp(context, 4), dp(context, 12), dp(context, 4), dp(context, 12));
-        row.setClickable(true);
-        row.setFocusable(true);
-        AppMotion.attachPressFeedback(row, AppTokens.PRESS_SCALE_CARD);
-        return row;
-    }
-
-    private static void updateOptionRow(@NonNull Context context,
-                                        @NonNull TextView row,
-                                        @NonNull String label,
-                                        boolean selected) {
-        row.setText(selected
-                ? label + "  " + context.getString(R.string.update_selected_mark)
-                : label);
-        row.setTypeface(null, selected ? android.graphics.Typeface.BOLD
-                : android.graphics.Typeface.NORMAL);
-    }
-
-    private static View divider(@NonNull Context context) {
-        View divider = new View(context);
-        divider.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 1));
+    private static View sectionDivider(@NonNull AppTheme theme) {
+        View divider = new View(theme.context);
+        divider.setBackgroundColor(theme.divider);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, theme.dp(0.8f)));
+        params.topMargin = theme.dp(AppTokens.SPACE_16);
+        params.bottomMargin = theme.dp(AppTokens.SPACE_14);
+        divider.setLayoutParams(params);
         return divider;
+    }
+
+    /** 单选卡片行：标题 + 可选副标题 + 右侧单选指示器，选中态以品牌轻底与描边高亮。 */
+    private static final class OptionRow {
+
+        private final AppTheme theme;
+        private final LinearLayout root;
+        private final TextView titleView;
+        private final FrameLayout radioOuter;
+        private final View radioInner;
+
+        OptionRow(@NonNull AppTheme theme, @NonNull String label, @Nullable String subtitle,
+                  boolean selected) {
+            this.theme = theme;
+            this.root = new LinearLayout(theme.context);
+            root.setOrientation(LinearLayout.HORIZONTAL);
+            root.setGravity(Gravity.CENTER_VERTICAL);
+            int padH = theme.dp(AppTokens.SPACE_14);
+            int padV = theme.dp(AppTokens.SPACE_12);
+            root.setPadding(padH, padV, padH, padV);
+            root.setMinimumHeight(theme.dp(50f));
+            root.setClickable(true);
+            root.setFocusable(true);
+            AppMotion.attachPressFeedback(root, AppTokens.PRESS_SCALE_CARD);
+
+            LinearLayout textColumn = column(theme.context);
+            this.titleView = theme.text(AppTokens.TEXT_BODY, theme.text1);
+            titleView.setText(label);
+            titleView.setMaxLines(2);
+            titleView.setEllipsize(TextUtils.TruncateAt.END);
+            textColumn.addView(titleView, matchWrap());
+
+            if (subtitle != null && !subtitle.isEmpty()) {
+                TextView subView = theme.text(AppTokens.TEXT_CAPTION, theme.text3);
+                subView.setText(subtitle);
+                subView.setMaxLines(1);
+                subView.setEllipsize(TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams subParams = matchWrap();
+                subParams.topMargin = theme.dp(3f);
+                textColumn.addView(subView, subParams);
+            }
+
+            LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            root.addView(textColumn, textParams);
+
+            int radioSize = theme.dp(20f);
+            this.radioOuter = new FrameLayout(theme.context);
+            LinearLayout.LayoutParams radioParams = new LinearLayout.LayoutParams(radioSize, radioSize);
+            radioParams.leftMargin = theme.dp(AppTokens.SPACE_12);
+            root.addView(radioOuter, radioParams);
+
+            int dotSize = theme.dp(8f);
+            this.radioInner = new View(theme.context);
+            radioInner.setBackground(theme.circle(theme.onBrand));
+            FrameLayout.LayoutParams dotParams = new FrameLayout.LayoutParams(
+                    dotSize, dotSize, Gravity.CENTER);
+            radioOuter.addView(radioInner, dotParams);
+
+            setSelected(selected);
+        }
+
+        @NonNull
+        View view() {
+            return root;
+        }
+
+        void setOnClickListener(@NonNull View.OnClickListener listener) {
+            root.setOnClickListener(listener);
+        }
+
+        void setSelected(boolean selected) {
+            root.setSelected(selected);
+            if (selected) {
+                root.setBackground(theme.pressable(
+                        theme.roundedStroke(theme.brandSoft, AppTokens.RADIUS_SM,
+                                theme.brandBorder, 1.25f),
+                        AppTokens.RADIUS_SM));
+                titleView.setTextColor(theme.brand);
+                YoFonts.applyMedium(titleView);
+                radioOuter.setBackground(theme.circle(theme.brand));
+                radioInner.setVisibility(View.VISIBLE);
+            } else {
+                root.setBackground(theme.pressable(
+                        theme.roundedStroke(theme.surfaceSubtle, AppTokens.RADIUS_SM,
+                                theme.stroke, 1f),
+                        AppTokens.RADIUS_SM));
+                titleView.setTextColor(theme.text1);
+                YoFonts.applyRegular(titleView);
+                radioOuter.setBackground(theme.ring(theme.strokeStrong, 1.5f));
+                radioInner.setVisibility(View.GONE);
+            }
+        }
     }
 
     /** 下载方式三选一。 */
     private static final class ModeRows {
 
         private final Context context;
+        private final AppTheme theme;
         private final List<UpdateUiPort.DownloadChoice> modes = List.of(
                 UpdateUiPort.DownloadChoice.INTERNAL,
                 UpdateUiPort.DownloadChoice.SYSTEM,
@@ -189,23 +266,27 @@ public final class UpdateDialogs {
         private UpdateUiPort.DownloadChoice selected =
                 UpdateUiPort.DownloadChoice.INTERNAL;
         private LinearLayout rowsContainer;
-        private final List<TextView> rowViews = new ArrayList<>(3);
+        private final List<OptionRow> rowViews = new ArrayList<>(3);
 
         ModeRows(@NonNull Context context) {
             this.context = context;
+            this.theme = AppTheme.of(context);
         }
 
         @NonNull
         View body(@NonNull String description) {
             LinearLayout column = column(context);
-            TextView descriptionView = messageText(context, description);
-            descriptionView.setPadding(0, 0, 0, dp(context, 10));
-            column.addView(descriptionView, matchWrap());
+            column.setPadding(0, 0, 0, theme.dp(AppTokens.SPACE_4));
 
-            TextView title = new TextView(context);
+            TextView descriptionView = messageText(theme, description);
+            column.addView(descriptionView, matchWrap());
+            column.addView(sectionDivider(theme));
+
+            TextView title = theme.text(AppTokens.TEXT_SUBHEAD, theme.text3, AppTheme.Weight.MEDIUM);
             title.setText(R.string.update_mode_title);
-            title.setTextSize(DIALOG_DP_MESSAGE);
-            column.addView(title, matchWrap());
+            LinearLayout.LayoutParams titleParams = matchWrap();
+            titleParams.bottomMargin = theme.dp(AppTokens.SPACE_10);
+            column.addView(title, titleParams);
 
             rowsContainer = column(context);
             buildRows();
@@ -220,15 +301,17 @@ public final class UpdateDialogs {
 
         private void buildRows() {
             rowViews.clear();
+            int gap = theme.dp(AppTokens.SPACE_8);
             for (int index = 0; index < modes.size(); index++) {
                 UpdateUiPort.DownloadChoice mode = modes.get(index);
-                TextView row = optionRow(context, labelOf(mode), mode == selected);
+                OptionRow row = new OptionRow(theme, labelOf(mode), subtitleOf(mode), mode == selected);
                 row.setOnClickListener(v -> select(mode));
                 rowViews.add(row);
-                rowsContainer.addView(row, matchWrap());
+                LinearLayout.LayoutParams params = matchWrap();
                 if (index < modes.size() - 1) {
-                    rowsContainer.addView(divider(context));
+                    params.bottomMargin = gap;
                 }
+                rowsContainer.addView(row.view(), params);
             }
         }
 
@@ -238,8 +321,7 @@ public final class UpdateDialogs {
             }
             selected = mode;
             for (int index = 0; index < modes.size() && index < rowViews.size(); index++) {
-                UpdateUiPort.DownloadChoice item = modes.get(index);
-                updateOptionRow(context, rowViews.get(index), labelOf(item), item == selected);
+                rowViews.get(index).setSelected(modes.get(index) == selected);
             }
         }
 
@@ -251,21 +333,31 @@ public final class UpdateDialogs {
                 case BROWSER -> context.getString(R.string.update_mode_browser);
             };
         }
+
+        @NonNull
+        private String subtitleOf(@NonNull UpdateUiPort.DownloadChoice mode) {
+            return switch (mode) {
+                case INTERNAL -> context.getString(R.string.update_mode_internal_desc);
+                case SYSTEM -> context.getString(R.string.update_mode_system_desc);
+                case BROWSER -> context.getString(R.string.update_mode_browser_desc);
+            };
+        }
     }
 
     /** 本地安装包列表：文件名即选项文案。 */
     private static final class FileRows {
 
-        private final Context context;
+        private final AppTheme theme;
         private final List<String> fileNames;
         private final LinearLayout container;
-        private final List<TextView> rowViews = new ArrayList<>();
+        private final List<OptionRow> rowViews = new ArrayList<>();
         private int selectedIndex;
 
         FileRows(@NonNull Context context, @NonNull List<String> fileNames) {
-            this.context = context;
+            this.theme = AppTheme.of(context);
             this.fileNames = fileNames;
             this.container = column(context);
+            this.container.setPadding(0, 0, 0, theme.dp(AppTokens.SPACE_4));
         }
 
         @NonNull
@@ -282,15 +374,17 @@ public final class UpdateDialogs {
 
         private void buildRows() {
             rowViews.clear();
+            int gap = theme.dp(AppTokens.SPACE_8);
             for (int index = 0; index < fileNames.size(); index++) {
                 int rowIndex = index;
-                TextView row = optionRow(context, fileNames.get(index), index == selectedIndex);
+                OptionRow row = new OptionRow(theme, fileNames.get(index), null, index == selectedIndex);
                 row.setOnClickListener(v -> selectIndex(rowIndex));
                 rowViews.add(row);
-                container.addView(row, matchWrap());
+                LinearLayout.LayoutParams params = matchWrap();
                 if (index < fileNames.size() - 1) {
-                    container.addView(divider(context));
+                    params.bottomMargin = gap;
                 }
+                container.addView(row.view(), params);
             }
         }
 
@@ -300,8 +394,7 @@ public final class UpdateDialogs {
             }
             selectedIndex = nextIndex;
             for (int index = 0; index < fileNames.size() && index < rowViews.size(); index++) {
-                updateOptionRow(context, rowViews.get(index),
-                        fileNames.get(index), index == selectedIndex);
+                rowViews.get(index).setSelected(index == selectedIndex);
             }
         }
     }

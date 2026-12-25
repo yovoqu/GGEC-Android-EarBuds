@@ -7,8 +7,11 @@
     <string name="update_action_later">稍后</string>
     <string name="update_mode_title">选择下载方式</string>
     <string name="update_mode_internal">APP 内部下载</string>
+    <string name="update_mode_internal_desc">应用内实时显示下载进度，推荐</string>
     <string name="update_mode_system">系统下载器下载</string>
+    <string name="update_mode_system_desc">交由系统通知栏后台下载</string>
     <string name="update_mode_browser">浏览器下载</string>
+    <string name="update_mode_browser_desc">跳转外部浏览器获取安装包</string>
     <string name="update_selected_mark">已选</string>
 
     <string name="update_install_title">安装更新</string>
