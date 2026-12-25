@@ -31,12 +31,27 @@ public final class WyDevice {
     }
 
     /**
-     * 经典蓝牙身份。
-     * {@code classicAddress} 是 BD_ADDR，{@code classicName} 是经典蓝牙名称。
+     * 双模蓝牙身份。
+     * <p>{@code bleAddress}/{@code bleName} 来自 BLE 广播发现；
+     * {@code classicAddress}/{@code classicName} 是经典蓝牙 BD_ADDR 与经典蓝牙名称。
+     * 经典名称尚未解析时 {@code classicName} 为空串，绝不把 BLE 广播名冒充经典名写入。</p>
      */
-    public record Radios(String classicAddress, String classicName) {
+    public record Radios(String bleAddress, String bleName,
+                         String classicAddress, String classicName) {
+        public Radios {
+            bleAddress = bleAddress != null ? bleAddress : "";
+            bleName = bleName != null ? bleName : "";
+            classicAddress = classicAddress != null ? classicAddress : "";
+            classicName = classicName != null ? classicName : "";
+        }
+
         public static Radios none() {
-            return new Radios("", "");
+            return new Radios("", "", "", "");
+        }
+
+        /** 对外展示名：优先经典蓝牙名称，尚未解析时回退 BLE 广播名。 */
+        public String displayName() {
+            return !classicName.isEmpty() ? classicName : bleName;
         }
     }
 

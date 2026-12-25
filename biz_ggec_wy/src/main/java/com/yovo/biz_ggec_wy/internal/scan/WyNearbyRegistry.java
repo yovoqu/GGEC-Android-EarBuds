@@ -22,7 +22,8 @@ final class WyNearbyRegistry {
 
     static final class Entry {
         private final String address;
-        private String name = "";
+        private String bleName = "";
+        private String classicName = "";
         private String modelId = "";
         private long lastSeenAtMillis;
         private final int[] rssiSamples = new int[RSSI_WINDOW];
@@ -38,8 +39,12 @@ final class WyNearbyRegistry {
             return address;
         }
 
-        String name() {
-            return name;
+        String bleName() {
+            return bleName;
+        }
+
+        String classicName() {
+            return classicName;
         }
 
         String modelId() {
@@ -62,12 +67,20 @@ final class WyNearbyRegistry {
         }
 
         WyScan.Found toFound() {
-            return new WyScan.Found(modelId, new WyDevice.Radios(address, name), rssi());
+            return new WyScan.Found(
+                    modelId,
+                    new WyDevice.Radios(address, bleName, address, classicName),
+                    rssi());
         }
 
-        void update(String modelId, String name, int rssi, long timestampMillis) {
+        void update(String modelId, String bleName, String classicName, int rssi, long timestampMillis) {
             this.modelId = modelId != null ? modelId : "";
-            this.name = name != null ? name : "";
+            if (bleName != null && !bleName.isEmpty()) {
+                this.bleName = bleName;
+            }
+            if (classicName != null && !classicName.isEmpty()) {
+                this.classicName = classicName;
+            }
             this.lastSeenAtMillis = timestampMillis;
             this.rssiSamples[sampleIndex] = rssi;
             this.sampleIndex = (sampleIndex + 1) % RSSI_WINDOW;
@@ -80,33 +93,16 @@ final class WyNearbyRegistry {
     private final Object lock = new Object();
     private final Map<String, Entry> entries = new LinkedHashMap<>();
 
-    void update(@NonNull String modelId, @NonNull String address, @NonNull String name,
-                int rssi, long timestampMillis) {
+    void update(@NonNull String modelId,
+                @NonNull String address,
+                @NonNull String bleName,
+                @NonNull String classicName,
+                int rssi,
+                long timestampMillis) {
         String key = address.trim().toUpperCase(Locale.US);
         synchronized (lock) {
             Entry entry = entries.computeIfAbsent(key, k -> new Entry(k, timestampMillis));
-            entry.update(modelId, name, rssi, timestampMillis);
-        }
-    }
-
-    /**
-     * 仅在设备已存在于注册表时更新其显示名称（不改动 RSSI 窗口与发现顺序）。
-     *
-     * @return 若实际修改了名称则返回 {@code true}
-     */
-    boolean updateNameIfPresent(@NonNull String address, @NonNull String name) {
-        String key = address.trim().toUpperCase(Locale.US);
-        String next = name.trim();
-        if (next.isEmpty()) {
-            return false;
-        }
-        synchronized (lock) {
-            Entry entry = entries.get(key);
-            if (entry == null || next.equals(entry.name)) {
-                return false;
-            }
-            entry.name = next;
-            return true;
+            entry.update(modelId, bleName, classicName, rssi, timestampMillis);
         }
     }
 

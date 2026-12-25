@@ -44,7 +44,7 @@ public final class WyScan {
         void onFinished();
     }
 
-    /** 视图快照：{@code devices} 已按信号从强到弱排序。分面计数来自全表。 */
+    /** 视图快照：{@code devices} 按首次发现顺序稳定返回，不随 RSSI 抖动重排。分面计数来自全表。 */
     public record View(List<Found> devices, Map<Type, Integer> countsByType,
                        Map<String, Integer> countsByProject, Map<String, Integer> countsByModel,
                        int totalInRange, boolean scanning) {

@@ -289,6 +289,7 @@ public final class WySession {
         if (state == WyClassicRadioPort.SppState.CONNECTED) {
             if (radio.isControlConnected() && sessionState.state() != WyControl.State.READY) {
                 cancelConnectTimeout();
+                refreshPeerClassicName();
                 sessionState = WySessionState.ready();
                 WyLog.i(TAG, "控制流 SPP 就绪 (Ready)");
                 dispatchConnectionAndSnapshot(WyControl.State.READY, null);
@@ -312,6 +313,27 @@ public final class WySession {
     private void handleAudioSppState(@NonNull WyClassicRadioPort.SppState state,
                                      @Nullable WyControl.Failure failure) {
         WyLog.d(TAG, "音频流 SPP 通道状态: " + state + (failure != null ? (", failure=" + failure) : ""));
+    }
+
+    /**
+     * 链路就绪后从系统协议栈回读一次真实经典蓝牙名称：若扫描阶段因未配对而未解析到经典名，
+     * 此刻已完成配对/ACL/SPP 握手，系统已掌握真实经典名，立即收敛 {@link #peer}。
+     */
+    private void refreshPeerClassicName() {
+        WyControl.Peer current = this.peer;
+        String address = current.radios().classicAddress();
+        if (address.isEmpty()) {
+            return;
+        }
+        String resolved = radio.resolveClassicName(address).trim();
+        if (resolved.isEmpty() || resolved.equals(current.radios().classicName())) {
+            return;
+        }
+        WyDevice.Radios prev = current.radios();
+        this.peer = new WyControl.Peer(
+                current.modelId(),
+                new WyDevice.Radios(prev.bleAddress(), prev.bleName(), prev.classicAddress(), resolved));
+        WyLog.i(TAG, "连接就绪后收敛经典蓝牙名称: " + resolved + " (" + address + ")");
     }
 
     private void handleControlData(@NonNull byte[] data) {

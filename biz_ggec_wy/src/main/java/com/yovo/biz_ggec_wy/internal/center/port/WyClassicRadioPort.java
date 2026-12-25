@@ -48,6 +48,15 @@ public interface WyClassicRadioPort {
     @NonNull
     List<BondedDevice> getBondedDevices();
 
+    /**
+     * 轻量只读解析指定地址的经典蓝牙名称（基于系统缓存/已配对记录，不触发经典 Inquiry）。
+     * 未解析到时返回空串。
+     */
+    @NonNull
+    default String resolveClassicName(@NonNull String classicAddress) {
+        return "";
+    }
+
     void startDiscovery(@NonNull DiscoveryListener listener);
 
     void stopDiscovery();

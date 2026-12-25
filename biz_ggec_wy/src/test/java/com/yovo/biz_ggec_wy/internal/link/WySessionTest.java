@@ -113,7 +113,7 @@ public class WySessionTest {
         assertEquals(WyControl.State.IDLE, session.connectionState());
 
         // 1. 发起连接（observe 会先重放一次 IDLE）
-        session.connect("WY01", new WyDevice.Radios("11:22:33:44:55:66", "WY01-Test"));
+        session.connect("WY01", new WyDevice.Radios("11:22:33:44:55:66", "GGEC CES", "11:22:33:44:55:66", "WY01-Test"));
         assertEquals(WyControl.State.CONNECTING, session.connectionState());
         assertEquals(List.of(WyControl.State.IDLE, WyControl.State.CONNECTING), states);
 
@@ -155,7 +155,7 @@ public class WySessionTest {
             }
         });
 
-        session.connect("WY01", new WyDevice.Radios("11:22:33:44:55:66", "WY01-Test"));
+        session.connect("WY01", new WyDevice.Radios("11:22:33:44:55:66", "GGEC CES", "11:22:33:44:55:66", "WY01-Test"));
         radio.controlConnected = true;
         radio.sppListener.onControlStateChanged(WyClassicRadioPort.SppState.CONNECTED, null);
         assertEquals(WyControl.State.READY, session.connectionState());
@@ -199,7 +199,7 @@ public class WySessionTest {
             }
         });
 
-        session.connect("WY01", new WyDevice.Radios("11:22:33:44:55:66", "WY01-Test"));
+        session.connect("WY01", new WyDevice.Radios("11:22:33:44:55:66", "GGEC CES", "11:22:33:44:55:66", "WY01-Test"));
         radio.controlConnected = true;
         radio.sppListener.onControlStateChanged(WyClassicRadioPort.SppState.CONNECTED, null);
 

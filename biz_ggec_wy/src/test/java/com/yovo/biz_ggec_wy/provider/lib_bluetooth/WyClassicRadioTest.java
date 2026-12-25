@@ -13,6 +13,7 @@ import com.yovo.lib_bluetooth.model.classic.CbtCommand;
 import com.yovo.lib_bluetooth.model.classic.CbtCommandObserver;
 import com.yovo.lib_bluetooth.model.classic.CbtConnectedDeviceObserver;
 import com.yovo.lib_bluetooth.model.classic.CbtDeviceId;
+import com.yovo.lib_bluetooth.model.classic.CbtDeviceIdentity;
 import com.yovo.lib_bluetooth.model.classic.CbtDeviceProfileSnapshot;
 import com.yovo.lib_bluetooth.model.classic.CbtDeviceProfileState;
 import com.yovo.lib_bluetooth.model.classic.CbtDeviceSnapshot;
@@ -215,6 +216,12 @@ public class WyClassicRadioTest {
         @Override
         public Result<List<CbtDeviceSnapshot>> getBondedDevices() {
             return Result.success(List.of());
+        }
+
+        @NonNull
+        @Override
+        public Result<CbtDeviceIdentity> resolveDeviceIdentity(@NonNull CbtDeviceId deviceId) {
+            return Result.success(new CbtDeviceIdentity(deviceId, deviceId.value(), ""));
         }
 
         @NonNull

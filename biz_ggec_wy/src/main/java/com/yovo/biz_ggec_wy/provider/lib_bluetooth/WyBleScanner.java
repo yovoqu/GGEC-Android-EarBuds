@@ -15,16 +15,14 @@ import com.yovo.lib_bluetooth.model.ble.BleFailure;
 import com.yovo.lib_bluetooth.model.ble.BleScanObserver;
 import com.yovo.lib_bluetooth.model.ble.BleScanResult;
 
-import java.util.Locale;
 import java.util.Objects;
+import java.util.function.Predicate;
 
 /**
- * BLE scanner adapter for WY devices: subscribes to {@link YoBleClient} and filters
- * advertising packets by the unified BLE advertising name {@code GGEC CES}.
+ * BLE 扫描协议适配：纯粹订阅 {@link YoBleClient} 并按上层注入的广播名规则做帧过滤，
+ * 不在适配层硬编码任何产品前缀。
  */
 public final class WyBleScanner implements WyBleScanPort {
-
-    public static final String ADVERTISING_NAME = "GGEC CES";
 
     private final YoBleClient client;
     private final Object lock = new Object();
@@ -44,7 +42,8 @@ public final class WyBleScanner implements WyBleScanPort {
     }
 
     @Override
-    public void start(@NonNull Listener listener) {
+    public void start(@NonNull Predicate<String> advertisingNameFilter, @NonNull Listener listener) {
+        Objects.requireNonNull(advertisingNameFilter, "advertisingNameFilter");
         Objects.requireNonNull(listener, "listener");
         stop();
         long current;
@@ -58,7 +57,7 @@ public final class WyBleScanner implements WyBleScanPort {
                     return;
                 }
                 String name = result.identity().advertisingName();
-                if (!matchesAdvertisingName(name)) {
+                if (!advertisingNameFilter.test(name)) {
                     return;
                 }
                 listener.onDeviceFound(
@@ -89,7 +88,7 @@ public final class WyBleScanner implements WyBleScanPort {
             }
             subscription = sub;
         }
-        sub.setFrameFilter(result -> matchesAdvertisingName(result.identity().advertisingName()));
+        sub.setFrameFilter(result -> advertisingNameFilter.test(result.identity().advertisingName()));
     }
 
     @Override
@@ -120,10 +119,6 @@ public final class WyBleScanner implements WyBleScanPort {
         synchronized (lock) {
             return candidate == generation;
         }
-    }
-
-    static boolean matchesAdvertisingName(@Nullable String name) {
-        return name != null && name.trim().toUpperCase(Locale.US).startsWith(ADVERTISING_NAME);
     }
 
     @NonNull

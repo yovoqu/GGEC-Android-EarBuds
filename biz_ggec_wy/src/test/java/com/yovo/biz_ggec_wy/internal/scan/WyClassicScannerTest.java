@@ -10,8 +10,12 @@ import com.yovo.biz_ggec_wy.internal.center.port.WyClassicRadioPort;
 import org.junit.Test;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -21,8 +25,8 @@ public class WyClassicScannerTest {
 
     private static class FakeWyClassicRadio implements WyClassicRadioPort {
         final List<BondedDevice> bondedDevices = new ArrayList<>();
-        DiscoveryListener discoveryListener;
-        boolean discoveryStopped;
+        final Map<String, String> classicNameCache = new HashMap<>();
+        int startDiscoveryCalls;
 
         @NonNull
         @Override
@@ -30,21 +34,19 @@ public class WyClassicScannerTest {
             return new ArrayList<>(bondedDevices);
         }
 
+        @NonNull
+        @Override
+        public String resolveClassicName(@NonNull String classicAddress) {
+            return classicNameCache.getOrDefault(classicAddress.trim().toUpperCase(Locale.US), "");
+        }
+
         @Override
         public void startDiscovery(@NonNull DiscoveryListener listener) {
-            this.discoveryListener = listener;
-            this.discoveryStopped = false;
+            startDiscoveryCalls++;
         }
 
         @Override
         public void stopDiscovery() {
-            this.discoveryStopped = true;
-        }
-
-        void emitDiscovered(String name, String address, int rssi, long timestamp) {
-            if (discoveryListener != null) {
-                discoveryListener.onDeviceDiscovered(name, address, rssi, timestamp);
-            }
         }
 
         @Override
@@ -88,12 +90,14 @@ public class WyClassicScannerTest {
     }
 
     private static class FakeBleScan implements WyBleScanPort {
+        Predicate<String> nameFilter;
         Listener listener;
         boolean started;
         boolean stopped;
 
         @Override
-        public void start(@NonNull Listener listener) {
+        public void start(@NonNull Predicate<String> advertisingNameFilter, @NonNull Listener listener) {
+            this.nameFilter = advertisingNameFilter;
             this.listener = listener;
             this.started = true;
         }
@@ -114,7 +118,7 @@ public class WyClassicScannerTest {
         }
 
         void emitDevice(String name, String address, int rssi, long timestamp) {
-            if (listener != null) {
+            if (listener != null && (nameFilter == null || nameFilter.test(name))) {
                 listener.onDeviceFound(name, address, rssi, timestamp);
             }
         }
@@ -127,7 +131,7 @@ public class WyClassicScannerTest {
     }
 
     @Test
-    public void testBleNameFilterAcceptsOnlyGgecCes() {
+    public void testBleNameFilterAcceptsOnlyGgecCesAndPreservesDiscoveryOrder() {
         FakeWyClassicRadio radio = new FakeWyClassicRadio();
         FakeBleScan bleScan = new FakeBleScan();
         WyClassicScanner scanner = new WyClassicScanner(radio, bleScan, Runnable::run);
@@ -152,6 +156,7 @@ public class WyClassicScannerTest {
         });
 
         assertTrue(scanner.isScanning());
+        assertEquals("BLE 扫描期间不得并行触发经典 Inquiry", 0, radio.startDiscoveryCalls);
 
         // 1. 非 GGEC CES 广播名必须被忽略
         bleScan.emitDevice("HS01_Earbuds", "11:22:33:44:55:01", -60, 1000L);
@@ -161,20 +166,23 @@ public class WyClassicScannerTest {
 
         assertEquals(0, updates.size());
 
-        // 2. GGEC CES（标准大写） -> 接受并归属 WY01
+        // 2. GGEC CES（标准大写） -> 接受并归属 WY01；未解析经典名时 classicName 为空，displayName 回退 BLE 名
         bleScan.emitDevice("GGEC CES", "AA:BB:CC:DD:EE:01", -70, 1004L);
         assertEquals(1, updates.size());
         assertEquals(1, updates.get(0).size());
         assertEquals("WY01", updates.get(0).get(0).modelId());
         assertEquals("AA:BB:CC:DD:EE:01", updates.get(0).get(0).radios().classicAddress());
+        assertEquals("GGEC CES", updates.get(0).get(0).radios().bleName());
+        assertEquals("", updates.get(0).get(0).radios().classicName());
+        assertEquals("GGEC CES", updates.get(0).get(0).radios().displayName());
 
-        // 3. 忽略大小写与后缀 -> 接受并按信号排序
+        // 3. 忽略大小写与后缀 -> 接受并保持首次发现顺序（不随 RSSI 抖动重排）
         bleScan.emitDevice("ggec ces-pro", "AA:BB:CC:DD:EE:02", -50, 1005L);
         assertEquals(2, updates.size());
         List<WyScan.Found> latestList = updates.get(1);
         assertEquals(2, latestList.size());
-        assertEquals("AA:BB:CC:DD:EE:02", latestList.get(0).radios().classicAddress());
-        assertEquals("AA:BB:CC:DD:EE:01", latestList.get(1).radios().classicAddress());
+        assertEquals("AA:BB:CC:DD:EE:01", latestList.get(0).radios().classicAddress());
+        assertEquals("AA:BB:CC:DD:EE:02", latestList.get(1).radios().classicAddress());
 
         // 4. 扫描完成
         bleScan.emitFinished();
@@ -209,10 +217,10 @@ public class WyClassicScannerTest {
     }
 
     @Test
-    public void testStartReportsBondedGgecCesDevicesImmediately() {
+    public void testStartReportsBondedWyDevicesImmediately() {
         FakeWyClassicRadio radio = new FakeWyClassicRadio();
         radio.bondedDevices.add(new WyClassicRadioPort.BondedDevice("GGEC CES", "AA:BB:CC:11:22:33", false));
-        radio.bondedDevices.add(new WyClassicRadioPort.BondedDevice("GGEC CES-2", "AA:BB:CC:11:22:44", true));
+        radio.bondedDevices.add(new WyClassicRadioPort.BondedDevice("WY01-MyBuds", "AA:BB:CC:11:22:44", true));
         radio.bondedDevices.add(new WyClassicRadioPort.BondedDevice("HS02-Paired", "AA:BB:CC:11:22:55", false));
 
         WyClassicScanner scanner = new WyClassicScanner(radio, new FakeBleScan(), Runnable::run);
@@ -235,6 +243,8 @@ public class WyClassicScannerTest {
 
         assertFalse(updates.isEmpty());
         assertEquals(2, updates.get(0).size());
+        assertEquals("GGEC CES", updates.get(0).get(0).radios().classicName());
+        assertEquals("WY01-MyBuds", updates.get(0).get(1).radios().classicName());
     }
 
     @Test
@@ -274,9 +284,10 @@ public class WyClassicScannerTest {
     }
 
     @Test
-    public void testOutputNamePrefersBondedClassicNameOverBleName() {
+    public void testOutputNamePrefersBondedOrResolvedClassicNameWithoutInquiry() {
         FakeWyClassicRadio radio = new FakeWyClassicRadio();
-        radio.bondedDevices.add(new WyClassicRadioPort.BondedDevice("WY01_MyBuds", "AA:BB:CC:DD:EE:01", false));
+        radio.bondedDevices.add(new WyClassicRadioPort.BondedDevice("MyCustomBuds", "AA:BB:CC:DD:EE:01", false));
+        radio.classicNameCache.put("AA:BB:CC:DD:EE:02", "WY01-StackCached");
         FakeBleScan bleScan = new FakeBleScan();
 
         WyClassicScanner scanner = new WyClassicScanner(radio, bleScan, Runnable::run);
@@ -296,64 +307,19 @@ public class WyClassicScannerTest {
             }
         });
 
-        // 已配对设备名不是 GGEC CES，不会在扫描开始时直接上报
+        // 1. 已配对自定义名称设备：启动时不误报，BLE 扫到同地址时输出经典名称
         assertTrue(updates.isEmpty());
-
-        // BLE 扫描通过 GGEC CES 发现同地址设备 -> 输出经典蓝牙名称
         bleScan.emitDevice("GGEC CES", "aa:bb:cc:dd:ee:01", -65, 2000L);
         assertEquals(1, updates.size());
-        assertEquals(1, updates.get(0).size());
-        assertEquals("WY01_MyBuds", updates.get(0).get(0).radios().classicName());
-        assertEquals("AA:BB:CC:DD:EE:01", updates.get(0).get(0).radios().classicAddress());
-    }
+        assertEquals("MyCustomBuds", updates.get(0).get(0).radios().classicName());
+        assertEquals("GGEC CES", updates.get(0).get(0).radios().bleName());
+        assertEquals("MyCustomBuds", updates.get(0).get(0).radios().displayName());
 
-    @Test
-    public void testClassicDiscoveryOverridesBleNameWithoutAddingUnmatchedDevices() {
-        FakeWyClassicRadio radio = new FakeWyClassicRadio();
-        FakeBleScan bleScan = new FakeBleScan();
-
-        WyClassicScanner scanner = new WyClassicScanner(radio, bleScan, Runnable::run);
-        List<List<WyScan.Found>> updates = new ArrayList<>();
-        scanner.start(new WyScan.Listener() {
-            @Override
-            public void onUpdated(List<WyScan.Found> devices) {
-                updates.add(new ArrayList<>(devices));
-            }
-
-            @Override
-            public void onFailed(WyControl.Failure failure) {
-            }
-
-            @Override
-            public void onFinished() {
-            }
-        });
-
-        // 1. 未经 BLE 发现的经典设备不应直接进入列表
-        radio.emitDiscovered("OtherClassic", "11:22:33:44:55:99", -50, 1000L);
-        assertEquals(0, updates.size());
-
-        // 2. 经典发现先到并缓存，随后 BLE 发现 -> 直接输出经典名称
-        radio.emitDiscovered("WY01-Cached", "AA:BB:CC:DD:EE:02", -60, 1001L);
-        assertEquals(0, updates.size());
-        bleScan.emitDevice("GGEC CES", "AA:BB:CC:DD:EE:02", -62, 1002L);
-        assertEquals(1, updates.size());
-        assertEquals("WY01-Cached", updates.get(0).get(0).radios().classicName());
-
-        // 3. BLE 先到回退广播名，随后经典发现到达 -> 原地更新为经典名称且后续 BLE 不回退
-        bleScan.emitDevice("GGEC CES", "AA:BB:CC:DD:EE:03", -70, 1003L);
+        // 2. 未配对但系统协议栈有经典名缓存：轻量解析命中经典名，不触发 startDiscovery
+        bleScan.emitDevice("GGEC CES", "AA:BB:CC:DD:EE:02", -62, 2001L);
         assertEquals(2, updates.size());
-        assertEquals("GGEC CES", updates.get(1).get(1).radios().classicName());
-
-        radio.emitDiscovered("WY01-Discovered", "AA:BB:CC:DD:EE:03", -68, 1004L);
-        assertEquals(3, updates.size());
-        assertEquals("WY01-Discovered", updates.get(2).get(1).radios().classicName());
-
-        bleScan.emitDevice("GGEC CES", "AA:BB:CC:DD:EE:03", -66, 1005L);
-        assertEquals(4, updates.size());
-        assertEquals("WY01-Discovered", updates.get(3).get(1).radios().classicName());
-
-        scanner.stop();
-        assertTrue(radio.discoveryStopped);
+        assertEquals("WY01-StackCached", updates.get(1).get(1).radios().classicName());
+        assertEquals("WY01-StackCached", updates.get(1).get(1).radios().displayName());
+        assertEquals(0, radio.startDiscoveryCalls);
     }
 }

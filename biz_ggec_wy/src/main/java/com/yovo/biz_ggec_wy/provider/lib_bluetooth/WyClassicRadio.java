@@ -11,6 +11,7 @@ import com.yovo.biz_ggec_wy.provider.lib_common.log.WyLog;
 import com.yovo.lib_bluetooth.YoBluetoothSDK;
 import com.yovo.lib_bluetooth.api.YoCbtClient;
 import com.yovo.lib_bluetooth.model.classic.CbtDeviceId;
+import com.yovo.lib_bluetooth.model.classic.CbtDeviceIdentity;
 import com.yovo.lib_bluetooth.model.classic.CbtDeviceSnapshot;
 import com.yovo.lib_bluetooth.model.classic.CbtDiscoveryConfig;
 import com.yovo.lib_bluetooth.model.classic.CbtDiscoveryObserver;
@@ -145,6 +146,26 @@ public final class WyClassicRadio implements WyClassicRadioPort {
             result.add(new BondedDevice(name, address, false));
         }
         return Collections.unmodifiableList(result);
+    }
+
+    @NonNull
+    @Override
+    public String resolveClassicName(@NonNull String classicAddress) {
+        String trimmed = classicAddress.trim();
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        try {
+            Result<CbtDeviceIdentity> resolved = client.resolveDeviceIdentity(CbtDeviceId.fromAddress(trimmed));
+            if (resolved.isFailure() || resolved.getValue() == null) {
+                return "";
+            }
+            String name = resolved.getValue().classicName();
+            return name != null ? name.trim() : "";
+        } catch (IllegalArgumentException invalidAddress) {
+            WyLog.w(TAG, "无效蓝牙地址，跳过经典名称解析: " + trimmed, invalidAddress);
+            return "";
+        }
     }
 
     // ── 发现 ──────────────────────────────────────────────────────

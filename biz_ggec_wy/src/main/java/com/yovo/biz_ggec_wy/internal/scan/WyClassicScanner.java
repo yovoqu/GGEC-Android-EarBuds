@@ -19,9 +19,15 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * WY 设备扫描器：通过 BLE 广播名称 {@code GGEC CES} 发现设备（型号归属 {@code WY01}），
- * 对外输出名称优先取同地址的经典蓝牙名称（来自已配对列表与经典发现缓存），
- * 未获取到时回退为 BLE 广播名；维护附近设备表并派发视图与事件。
+ * WY 设备扫描器：
+ * <ul>
+ *   <li>发现通道：通过 BLE 广播名称 {@code GGEC CES} 发现设备（型号归属 {@code WY01}），
+ *       过滤规则单一定义在本类并下发给 {@link WyBleScanPort}。</li>
+ *   <li>经典名解析：严禁与 BLE 扫描并行拉起经典 Inquiry（避免单射频硬件争用与仲裁冲突），
+ *       而是通过已配对缓存与 {@link WyClassicRadioPort#resolveClassicName} 轻量只读解析
+ *       系统协议栈中的经典蓝牙名称；尚未解析时保持 {@code classicName=""}，对外由
+ *       {@code Radios.displayName()} 自动回退为 BLE 广播名，并在建连就绪后由会话收敛。</li>
+ * </ul>
  */
 public final class WyClassicScanner {
 
@@ -81,9 +87,8 @@ public final class WyClassicScanner {
 
         cacheBondedClassicNames();
         reportBondedDevices(generation);
-        startClassicNameDiscovery(generation);
 
-        bleScan.start(new WyBleScanPort.Listener() {
+        bleScan.start(WyClassicScanner::matchesBleName, new WyBleScanPort.Listener() {
             @Override
             public void onDeviceFound(@NonNull String name, @NonNull String address,
                                       int rssi, long timestampMillis) {
@@ -94,15 +99,15 @@ public final class WyClassicScanner {
                     return;
                 }
                 lastFrameAtMillis = timestampMillis;
-                String displayName = resolveDisplayName(address, name);
-                registry.update(MODEL_WY01, address, displayName, rssi, timestampMillis);
+                String bleName = name.trim();
+                String classicName = resolveClassicName(address);
+                registry.update(MODEL_WY01, address, bleName, classicName, rssi, timestampMillis);
                 dispatchUpdated(generation);
             }
 
             @Override
             public void onScanStopped() {
                 if (scanSession.end(generation)) {
-                    radio.stopDiscovery();
                     WyLog.i(TAG, "扫描完成，generation=" + generation);
                     mainDispatcher.post(() -> {
                         WyScan.Listener l = currentListener;
@@ -116,7 +121,6 @@ public final class WyClassicScanner {
             @Override
             public void onScanFailed(@NonNull WyControl.Failure failure) {
                 if (scanSession.end(generation)) {
-                    radio.stopDiscovery();
                     WyLog.e(TAG, "扫描失败，generation=" + generation + ", failure=" + failure);
                     mainDispatcher.post(() -> {
                         WyScan.Listener l = currentListener;
@@ -135,7 +139,6 @@ public final class WyClassicScanner {
         }
         scanSession.stop();
         bleScan.stop();
-        radio.stopDiscovery();
     }
 
     private void cacheBondedClassicNames() {
@@ -146,35 +149,6 @@ public final class WyClassicScanner {
         for (WyClassicRadioPort.BondedDevice dev : bondedList) {
             cacheClassicName(dev.address(), dev.name());
         }
-    }
-
-    private void startClassicNameDiscovery(long generation) {
-        radio.startDiscovery(new WyClassicRadioPort.DiscoveryListener() {
-            @Override
-            public void onDeviceDiscovered(@NonNull String name, @NonNull String address,
-                                           int rssi, long timestampMillis) {
-                if (!scanSession.isCurrent(generation)) {
-                    return;
-                }
-                String trimmed = cacheClassicName(address, name);
-                if (trimmed == null) {
-                    return;
-                }
-                if (registry.updateNameIfPresent(address, trimmed)) {
-                    dispatchUpdated(generation);
-                }
-            }
-
-            @Override
-            public void onDiscoveryFinished() {
-                WyLog.d(TAG, "经典蓝牙名称发现结束，generation=" + generation);
-            }
-
-            @Override
-            public void onDiscoveryFailed(@NonNull WyControl.Failure failure) {
-                WyLog.w(TAG, "经典蓝牙名称发现失败，generation=" + generation + ", failure=" + failure);
-            }
-        });
     }
 
     @Nullable
@@ -192,12 +166,18 @@ public final class WyClassicScanner {
     }
 
     @NonNull
-    private String resolveDisplayName(@NonNull String address, @NonNull String bleName) {
-        String classicName = classicNamesByAddress.get(normalizeAddress(address));
-        if (classicName != null && !classicName.isEmpty()) {
-            return classicName;
+    private String resolveClassicName(@NonNull String address) {
+        String key = normalizeAddress(address);
+        String cached = classicNamesByAddress.get(key);
+        if (cached != null && !cached.isEmpty()) {
+            return cached;
         }
-        return bleName.trim();
+        String resolved = radio.resolveClassicName(key).trim();
+        if (!resolved.isEmpty()) {
+            classicNamesByAddress.put(key, resolved);
+            return resolved;
+        }
+        return "";
     }
 
     @NonNull
@@ -215,8 +195,16 @@ public final class WyClassicScanner {
         });
     }
 
-    private static boolean matchesBleName(@Nullable String name) {
+    static boolean matchesBleName(@Nullable String name) {
         return name != null && name.trim().toUpperCase(Locale.US).startsWith(BLE_NAME_PREFIX);
+    }
+
+    private static boolean matchesBondedWyName(@Nullable String name) {
+        if (name == null) {
+            return false;
+        }
+        String upper = name.trim().toUpperCase(Locale.US);
+        return upper.startsWith(BLE_NAME_PREFIX) || upper.startsWith(MODEL_WY01);
     }
 
     private boolean isModelAccepted(@NonNull String modelId) {
@@ -240,20 +228,16 @@ public final class WyClassicScanner {
         for (WyClassicRadioPort.BondedDevice dev : bondedList) {
             String name = dev.name();
             String address = dev.address();
-            if (!matchesBleName(name)) {
+            if (!matchesBondedWyName(name)) {
                 continue;
             }
-            registry.update(MODEL_WY01, address, name.trim(), 0, now);
+            String classicName = name.trim();
+            cacheClassicName(address, classicName);
+            registry.update(MODEL_WY01, address, "", classicName, 0, now);
             hasUpdate = true;
         }
         if (hasUpdate) {
-            List<WyScan.Found> foundList = view().devices();
-            mainDispatcher.post(() -> {
-                WyScan.Listener l = currentListener;
-                if (l != null && scanSession.isCurrent(generation)) {
-                    l.onUpdated(foundList);
-                }
-            });
+            dispatchUpdated(generation);
         }
     }
 
