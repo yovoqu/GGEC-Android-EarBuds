@@ -39,9 +39,9 @@ import okhttp3.WebSocketListener;
 final class RealtimeWebSocketLink implements YoRealtime.Connection {
 
     private static final String TAG = "YoRealtime";
-    private static final long CONNECT_TIMEOUT_MILLIS = 10_000L;
-    private static final long WRITE_TIMEOUT_MILLIS = 10_000L;
-    private static final long PING_INTERVAL_MILLIS = 20_000L;
+    private static final long CONNECT_TIMEOUT_MILLIS = 25_000L;
+    private static final long WRITE_TIMEOUT_MILLIS = 15_000L;
+    private static final long PING_INTERVAL_MILLIS = 45_000L;
     private static final int MAX_BUFFERED_AUDIO_BYTES = 512 * 1024;
 
     static final OkHttpClient SHARED_CLIENT = new OkHttpClient.Builder()
@@ -63,6 +63,17 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
     private final Object audioLock = new Object();
     private final ArrayDeque<byte[]> pendingAudio = new ArrayDeque<>();
     private int pendingAudioBytes;
+
+    /**
+     * 协议层单活响应闸门：Realtime 协议要求同一连接上同时最多存在一个活跃 response。
+     * 收到 {@code response.created} 后到 {@code response.done} 前，若上层发送 {@code response.create}，
+     * 先挂起并在 {@code response.done} 到达后自动补发，避免触发 {@code conversation_already_has_active_response}。
+     */
+    private final Object responseLock = new Object();
+    private boolean responseInProgress;
+    private boolean toolOutputSentSinceResponse;
+    @Nullable
+    private YoRealtimeInput.CreateResponse pendingCreateResponse;
 
     private final ExecutorService callbacks = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "lib_ai-realtime");
@@ -186,6 +197,31 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             appendAudio(audio.pcm16());
             return;
         }
+        if (input instanceof YoRealtimeInput.Cancel || input instanceof YoRealtimeInput.Clear) {
+            synchronized (responseLock) {
+                pendingCreateResponse = null;
+                toolOutputSentSinceResponse = false;
+            }
+        }
+        if (input instanceof YoRealtimeInput.ToolOutput) {
+            synchronized (responseLock) {
+                toolOutputSentSinceResponse = true;
+            }
+        }
+        if (input instanceof YoRealtimeInput.CreateResponse create) {
+            synchronized (responseLock) {
+                if (responseInProgress) {
+                    if (toolOutputSentSinceResponse) {
+                        pendingCreateResponse = create;
+                        YoAiDiagnostics.d(TAG, "defer tool-followup response.create until active response completes");
+                    } else {
+                        YoAiDiagnostics.d(TAG, "drop duplicate response.create while response in progress");
+                    }
+                    return;
+                }
+                toolOutputSentSinceResponse = false;
+            }
+        }
         RealtimeWireProtocol wire = protocol;
         if (wire == null) {
             return;
@@ -303,11 +339,44 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             case RealtimeWireProtocol.InboundAction.Emit emit -> {
                 if (emit.output() instanceof YoRealtimeOutput.Failed failed) {
                     YoAiDiagnostics.e(TAG, "server error [" + failed.kind() + "]: " + failed.message());
+                    synchronized (responseLock) {
+                        responseInProgress = false;
+                        pendingCreateResponse = null;
+                        toolOutputSentSinceResponse = false;
+                    }
                     serverErrorSeen.set(true);
                     post(failed);
                 } else {
                     serverErrorSeen.set(false);
+                    YoRealtimeInput.CreateResponse flushCreateResponse = null;
+                    if (emit.output() instanceof YoRealtimeOutput.SpeechStarted) {
+                        synchronized (responseLock) {
+                            pendingCreateResponse = null;
+                            toolOutputSentSinceResponse = false;
+                        }
+                    } else if (emit.output() instanceof YoRealtimeOutput.ResponseCreated) {
+                        synchronized (responseLock) {
+                            responseInProgress = true;
+                            pendingCreateResponse = null;
+                            toolOutputSentSinceResponse = false;
+                        }
+                    } else if (emit.output() instanceof YoRealtimeOutput.ResponseDone done) {
+                        String st = done.status();
+                        boolean cancelledOrFailed = "cancelled".equalsIgnoreCase(st)
+                                || "failed".equalsIgnoreCase(st);
+                        synchronized (responseLock) {
+                            responseInProgress = false;
+                            if (!cancelledOrFailed) {
+                                flushCreateResponse = pendingCreateResponse;
+                            }
+                            pendingCreateResponse = null;
+                            toolOutputSentSinceResponse = false;
+                        }
+                    }
                     post(emit.output());
+                    if (flushCreateResponse != null && !closed.get()) {
+                        send(flushCreateResponse);
+                    }
                 }
             }
             case RealtimeWireProtocol.InboundAction.ServerClosed serverClosed -> {
@@ -375,8 +444,8 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         boolean wasReady = sessionReady.getAndSet(false);
         WebSocket current = socket.getAndSet(null);
         if (current != null) {
-            if (graceful) {
-                if (wasReady && protocol != null) {
+            if (graceful && wasReady) {
+                if (protocol != null) {
                     try {
                         JSONObject closeFrame = protocol.encodeGracefulClose();
                         if (closeFrame != null) {
@@ -393,6 +462,11 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         synchronized (audioLock) {
             pendingAudio.clear();
             pendingAudioBytes = 0;
+        }
+        synchronized (responseLock) {
+            responseInProgress = false;
+            pendingCreateResponse = null;
+            toolOutputSentSinceResponse = false;
         }
         if (!graceful) {
             if (kind != null) {

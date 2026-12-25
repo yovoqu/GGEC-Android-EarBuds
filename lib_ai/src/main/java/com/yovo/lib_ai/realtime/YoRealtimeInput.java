@@ -48,8 +48,11 @@ public sealed interface YoRealtimeInput {
     record Clear() implements YoRealtimeInput {
     }
 
-    /** 请模型现在开口。多个工具结果都写回之后再发一次。 */
-    record CreateResponse() implements YoRealtimeInput {
+    /** 请模型现在开口。多个工具结果都写回之后再发一次；可选附带单次指令覆写（OpenAI 支持）。 */
+    record CreateResponse(@Nullable String instructions) implements YoRealtimeInput {
+        public CreateResponse() {
+            this(null);
+        }
     }
 
     /** 写回一个函数结果，不立刻开口。多个函数一起说时先发多条，最后再发 {@link CreateResponse}。 */

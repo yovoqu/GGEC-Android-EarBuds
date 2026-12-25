@@ -333,7 +333,8 @@ public final class YoRealtimeConfig {
             YoRealtimeNoiseReduction resolvedNoise = noiseReduction != null
                     ? noiseReduction
                     : (useDialectDefaults ? resolvedDialect.defaultNoiseReduction() : null);
-            requireTurnDetectionMatchesDialect(resolvedDialect, turnDetection);
+            YoRealtimeTurnDetection resolvedTurnDetection = turnDetection;
+            requireTurnDetectionMatchesDialect(resolvedDialect, resolvedTurnDetection);
             return new YoRealtimeConfig(
                     normalizedBaseUrl,
                     key,
@@ -343,7 +344,7 @@ public final class YoRealtimeConfig {
                     blankToNull(instructions),
                     resolvedInputWire,
                     resolvedOutputWire,
-                    turnDetection,
+                    resolvedTurnDetection,
                     resolvedTranscription,
                     resolvedNoise,
                     List.copyOf(tools),

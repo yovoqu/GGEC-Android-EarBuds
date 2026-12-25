@@ -391,6 +391,79 @@ public final class RealtimeWebSocketLinkTest {
         }
     }
 
+    @Test
+    public void defersCreateResponseUntilActiveResponseCompletes() throws Exception {
+        BlockingQueue<JSONObject> serverReceived = new LinkedBlockingQueue<>();
+        BlockingQueue<YoRealtimeOutput> outputs = new LinkedBlockingQueue<>();
+        WebSocket[] serverSocket = new WebSocket[1];
+
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().withWebSocketUpgrade(new WebSocketListener() {
+                @Override
+                public void onOpen(@NonNull WebSocket webSocket, @NonNull Response response) {
+                    serverSocket[0] = webSocket;
+                    webSocket.send("{\"type\":\"session.created\",\"session\":{\"id\":\"s1\"}}");
+                }
+
+                @Override
+                public void onMessage(@NonNull WebSocket webSocket, @NonNull String text) {
+                    try {
+                        serverReceived.add(new JSONObject(text));
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                @Override
+                public void onClosing(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
+                    webSocket.close(code, reason);
+                }
+            }));
+            server.start();
+
+            YoRealtimeConfig config = YoRealtimeConfig.builder()
+                    .baseUrl(server.url("/").toString())
+                    .apiKey("sk-qwen")
+                    .model("qwen3.8-omni-flash-realtime")
+                    .dialect(YoRealtimeDialect.QWEN)
+                    .build();
+
+            try (YoRealtime.Connection conn = YoRealtime.open(config, outputs::add)) {
+                assertInstanceOf(YoRealtimeOutput.Opened.class, outputs.poll(3, TimeUnit.SECONDS));
+                JSONObject sessionUpdate = serverReceived.poll(3, TimeUnit.SECONDS);
+                assertNotNull(sessionUpdate);
+                assertEquals("session.update", sessionUpdate.getString("type"));
+
+                // 模拟服务端正在生成一轮响应
+                serverSocket[0].send("{\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}");
+                assertInstanceOf(YoRealtimeOutput.ResponseCreated.class, outputs.poll(3, TimeUnit.SECONDS));
+
+                // 活跃响应未结束且非工具回传时发重复 CreateResponse，必须直接丢弃（防重复回复）
+                conn.send(new YoRealtimeInput.CreateResponse());
+                assertEquals(null, serverReceived.poll(200, TimeUnit.MILLISECONDS));
+                serverSocket[0].send("{\"type\":\"response.done\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}");
+                assertInstanceOf(YoRealtimeOutput.ResponseDone.class, outputs.poll(3, TimeUnit.SECONDS));
+                assertEquals(null, serverReceived.poll(200, TimeUnit.MILLISECONDS));
+
+                // 下一轮响应中，工具输出后的 follow-up CreateResponse 必须暂缓到 response.done 后补发
+                serverSocket[0].send("{\"type\":\"response.created\",\"response\":{\"id\":\"resp_2\"}}");
+                assertInstanceOf(YoRealtimeOutput.ResponseCreated.class, outputs.poll(3, TimeUnit.SECONDS));
+                conn.send(new YoRealtimeInput.ToolOutput("call_1", "{\"ok\":true}"));
+                JSONObject toolOut = serverReceived.poll(3, TimeUnit.SECONDS);
+                assertNotNull(toolOut);
+                assertEquals("conversation.item.create", toolOut.getString("type"));
+                conn.send(new YoRealtimeInput.CreateResponse());
+                assertEquals(null, serverReceived.poll(200, TimeUnit.MILLISECONDS));
+
+                serverSocket[0].send("{\"type\":\"response.done\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}");
+                assertInstanceOf(YoRealtimeOutput.ResponseDone.class, outputs.poll(3, TimeUnit.SECONDS));
+
+                JSONObject create = serverReceived.poll(3, TimeUnit.SECONDS);
+                assertNotNull(create);
+                assertEquals("response.create", create.getString("type"));
+            }
+        }
+    }
+
     private static <T> T assertInstanceOf(Class<T> type, Object value) {
         assertTrue("expected " + type.getSimpleName() + " but got "
                 + (value == null ? "null" : value.getClass().getSimpleName()),

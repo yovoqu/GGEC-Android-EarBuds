@@ -84,12 +84,23 @@ public sealed interface YoRealtimeTurnDetection {
      */
     @NonNull
     static YoRealtimeTurnDetection semanticVadFor(@NonNull YoRealtimeDialect dialect, boolean allowBargeIn) {
+        return semanticVadFor(dialect, allowBargeIn, "auto");
+    }
+
+    /**
+     * 根据方言与激进程度（{@code low} / {@code auto} / {@code high}）构建语义断句配置。
+     */
+    @NonNull
+    static YoRealtimeTurnDetection semanticVadFor(@NonNull YoRealtimeDialect dialect,
+                                                  boolean allowBargeIn,
+                                                  @Nullable String eagerness) {
+        String resolved = (eagerness == null || eagerness.isBlank()) ? "auto" : eagerness.trim();
         return switch (dialect) {
             case QWEN -> new YoRealtimeTurnDetection.Qwen(
                     YoRealtimeTurnDetection.Qwen.SERVER_VAD, 0.5, 800, null);
             case OPENAI_LIVE -> new YoRealtimeTurnDetection.Native();
             case OPENAI_GA, OPENAI_BETA -> new YoRealtimeTurnDetection.OpenAi(
-                    Kind.SEMANTIC_VAD, null, null, null, "auto", Boolean.TRUE, allowBargeIn);
+                    Kind.SEMANTIC_VAD, null, null, null, resolved, Boolean.TRUE, allowBargeIn);
         };
     }
 

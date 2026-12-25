@@ -599,6 +599,13 @@ public final class RealtimeProtocolTest {
                 wire.onTextFrame("{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\","
                         + "\"code\":\"invalid_value\","
                         + "\"message\":\"Invalid audio_end_ms: audio is already shorter than 1500ms\"}}", cfg));
+        assertInstanceOf(RealtimeWireProtocol.InboundAction.Ignore.class,
+                wire.onTextFrame("{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\","
+                        + "\"code\":\"conversation_already_has_active_response\","
+                        + "\"message\":\"Conversation already has an active response in progress: resp_1. Wait until the response is finished before creating a new one.\"}}", cfg));
+        assertInstanceOf(RealtimeWireProtocol.InboundAction.Ignore.class,
+                wire.onTextFrame("{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\","
+                        + "\"message\":\"Conversation already has an active response in progress: resp_2.\"}}", cfg));
     }
 
     @Test

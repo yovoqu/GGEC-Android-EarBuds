@@ -162,7 +162,7 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
                     .put("audio_end_ms", Math.max(0, truncate.audioEndMs()));
             case YoRealtimeInput.Commit ignored -> new JSONObject().put("type", TYPE_INPUT_COMMIT);
             case YoRealtimeInput.Clear ignored -> new JSONObject().put("type", TYPE_INPUT_CLEAR);
-            case YoRealtimeInput.CreateResponse ignored -> new JSONObject().put("type", TYPE_RESPONSE_CREATE);
+            case YoRealtimeInput.CreateResponse create -> encodeCreateResponse(create);
             case YoRealtimeInput.ToolOutput tool -> new JSONObject()
                     .put("type", TYPE_ITEM_CREATE)
                     .put("item", new JSONObject()
@@ -214,6 +214,17 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
         return new JSONObject()
                 .put("type", TYPE_ITEM_CREATE)
                 .put("item", item);
+    }
+
+    /** 单次回复触发编码；OpenAI 支持通过 {@code response.instructions} 做单轮覆写。 */
+    @NonNull
+    protected JSONObject encodeCreateResponse(@NonNull YoRealtimeInput.CreateResponse create)
+            throws JSONException {
+        JSONObject payload = new JSONObject().put("type", TYPE_RESPONSE_CREATE);
+        if (create.instructions() != null && !create.instructions().isBlank()) {
+            payload.put("response", new JSONObject().put("instructions", create.instructions().trim()));
+        }
+        return payload;
     }
 
     /**

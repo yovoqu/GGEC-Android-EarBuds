@@ -74,6 +74,13 @@ final class QwenRealtimeProtocol extends BaseRealtimeProtocol {
 
     @NonNull
     @Override
+    protected JSONObject encodeCreateResponse(@NonNull YoRealtimeInput.CreateResponse create)
+            throws JSONException {
+        return new JSONObject().put("type", TYPE_RESPONSE_CREATE);
+    }
+
+    @NonNull
+    @Override
     protected JSONObject encodeImageInput(@NonNull YoRealtimeInput.Image image) throws JSONException {
         return new JSONObject()
                 .put("type", "input_image_buffer.append")

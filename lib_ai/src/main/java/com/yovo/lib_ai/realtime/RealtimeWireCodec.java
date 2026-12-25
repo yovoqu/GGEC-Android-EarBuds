@@ -255,11 +255,15 @@ final class RealtimeWireCodec {
 
     private static boolean isBenignRaceError(@NonNull String code, @NonNull String message) {
         String lowerCode = code.toLowerCase(Locale.ROOT);
+        String lowerMsg = message.toLowerCase(Locale.ROOT);
         if ("response_cancel_not_active".equals(lowerCode)) {
             return true;
         }
+        if ("conversation_already_has_active_response".equals(lowerCode)
+                || lowerMsg.contains("already has an active response")) {
+            return true;
+        }
         if ("invalid_value".equals(lowerCode)) {
-            String lowerMsg = message.toLowerCase(Locale.ROOT);
             return lowerMsg.contains("audio_end_ms") && lowerMsg.contains("already shorter");
         }
         return false;
