@@ -8,7 +8,9 @@ import com.ggec.iot.R;
 import com.ggec.iot.domain.device.model.DeviceFacts;
 import com.ggec.iot.domain.device.model.DeviceIdentity;
 import com.ggec.iot.domain.device.model.DeviceInfoItem;
+import com.ggec.iot.domain.device.model.DeviceInfoKey;
 import com.ggec.iot.domain.device.model.DeviceInfoSnapshot;
+import com.ggec.iot.domain.device.model.DeviceInfoValue;
 import com.ggec.iot.ui.device.DeviceFormats;
 
 import java.util.ArrayList;
@@ -17,12 +19,11 @@ import java.util.List;
 /**
  * 关于页设备信息行构造器（直接消费单一真相源 {@link DeviceInfoSnapshot}）。
  *
- * <p>架构原则：</p>
+ * <p>职责边界：</p>
  * <ul>
- *   <li>基础身份信息（型号、蓝牙名称/地址）来自 {@code DeviceRecord}。</li>
- *   <li>设备属性（{@link DeviceFacts#attributes()}）与版本信息（{@link DeviceFacts#versions()}）
- *       完全由 Biz 侧决定展示哪些条目与顺序；已声明但尚未获取到数值的条目统一以
- *       {@link DeviceFormats#UNKNOWN}（{@code "--"}）展示。</li>
+ *   <li>展示哪些设备属性与版本项由各 Biz 侧决定；本类不判断机型。</li>
+ *   <li>本类是语义键（{@link DeviceInfoKey}）→ 字符串资源与原始值（{@link DeviceInfoValue}）→ 展示文案的唯一映射点，
+ *       所有缺失/未上报值统一格式化为 {@link DeviceFormats#UNKNOWN}（{@code "--"}）。</li>
  * </ul>
  */
 public final class AboutInfoRows {
@@ -38,22 +39,41 @@ public final class AboutInfoRows {
 
         addIfPresent(rows, R.string.device_row_model, snapshot.id().modelId());
         for (DeviceInfoItem attr : facts.attributes()) {
-            if (!attr.label().isBlank()) {
-                rows.add(new DeviceSettingRow.Attribute(
-                        attr.key(), attr.label(), DeviceFormats.textOrUnknown(attr.value().trim())));
-            }
+            rows.add(new DeviceSettingRow.Attribute(
+                    labelRes(attr.key()), formatValue(attr.value())));
         }
         for (DeviceInfoItem version : facts.versions()) {
-            if (!version.label().isBlank()) {
-                rows.add(new DeviceSettingRow.Version(
-                        version.key(), version.label(), DeviceFormats.textOrUnknown(version.value().trim())));
-            }
+            rows.add(new DeviceSettingRow.Version(
+                    labelRes(version.key()), formatValue(version.value())));
         }
         addIfPresent(rows, R.string.device_row_ble_name, identity.bleName());
         addIfPresent(rows, R.string.device_row_ble_address, snapshot.id().address());
         addIfPresent(rows, R.string.device_row_classic_name, identity.classicName());
         addIfPresent(rows, R.string.device_row_classic_address, identity.classicAddress());
         return List.copyOf(rows);
+    }
+
+    @StringRes
+    public static int labelRes(@NonNull DeviceInfoKey key) {
+        return switch (key) {
+            case FIRMWARE -> R.string.device_row_firmware;
+            case BUILD_NO -> R.string.device_row_build_no;
+            case HARDWARE_VERSION -> R.string.device_row_hardware_version;
+            case SERIAL_NUMBER -> R.string.device_row_sn;
+            case STORAGE -> R.string.device_row_storage;
+            case EAR_COLOR -> R.string.device_row_color;
+        };
+    }
+
+    @NonNull
+    public static String formatValue(@NonNull DeviceInfoValue value) {
+        if (value instanceof DeviceInfoValue.Text text) {
+            return DeviceFormats.textOrUnknown(text.value().trim());
+        }
+        if (value instanceof DeviceInfoValue.Storage storage) {
+            return DeviceFormats.storageMb(storage.usedMb(), storage.totalMb(), storage.freeMb());
+        }
+        return DeviceFormats.UNKNOWN;
     }
 
     private static void addIfPresent(@NonNull List<DeviceSettingRow> rows,

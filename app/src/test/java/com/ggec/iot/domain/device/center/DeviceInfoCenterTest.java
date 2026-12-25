@@ -18,6 +18,7 @@ import com.ggec.iot.domain.device.model.DeviceRecord;
 import com.ggec.iot.domain.device.model.DeviceSnapshot;
 import com.ggec.iot.domain.device.model.DeviceState;
 import com.ggec.iot.domain.device.model.DeviceInfoItem;
+import com.ggec.iot.domain.device.model.DeviceInfoKey;
 import com.ggec.iot.domain.device.model.DeviceWriteResult;
 import com.ggec.iot.domain.device.model.RecordOrigin;
 import com.ggec.iot.domain.device.model.RefreshScope;
@@ -108,7 +109,7 @@ public final class DeviceInfoCenterTest {
                 WearState.NOT_WORN,
                 DeviceFacts.UNKNOWN_INT,
                 List.of(),
-                List.of(new DeviceInfoItem("firmware", "固件版本", "1.2.3")));
+                List.of(DeviceInfoItem.text(DeviceInfoKey.FIRMWARE, "1.2.3")));
         DeviceSnapshot report = new DeviceSnapshot(
                 ConnectionState.READY, "WY01",
                 facts,
@@ -119,7 +120,7 @@ public final class DeviceInfoCenterTest {
 
         DeviceInfoSnapshot live = center.current();
         assertEquals(85, live.facts().battery().left());
-        assertEquals(List.of(new DeviceInfoItem("firmware", "固件版本", "1.2.3")), live.facts().versions());
+        assertEquals(List.of(DeviceInfoItem.text(DeviceInfoKey.FIRMWARE, "1.2.3")), live.facts().versions());
         assertEquals(Optional.of(new ControlValue.Choice("1")), live.state().value("EQ_MODE"));
 
         // 断连：清空全部实时态，仅保留静态身份与别名

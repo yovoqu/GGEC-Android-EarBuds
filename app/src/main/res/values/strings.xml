@@ -220,10 +220,16 @@
     <string name="device_row_record_stop">结束本地录音</string>
     <string name="device_row_record_sync">同步最后一条录音</string>
     <string name="device_row_model">产品型号</string>
+    <string name="device_row_firmware">固件版本</string>
+    <string name="device_row_build_no">版本号</string>
+    <string name="device_row_hardware_version">硬件版本</string>
     <string name="device_row_ble_name">BLE 名称</string>
     <string name="device_row_ble_address">BLE 地址</string>
     <string name="device_row_classic_name">经典蓝牙名称</string>
     <string name="device_row_classic_address">经典蓝牙地址</string>
+    <string name="device_row_color">颜色</string>
+    <string name="device_row_sn">设备序列号</string>
+    <string name="device_row_storage">存储空间</string>
     <string name="device_row_clear_pairing">清除配对</string>
 
 

@@ -201,9 +201,9 @@ public final class AboutSettingsView implements SettingsSectionView {
             if (row instanceof DeviceSettingRow.Info info) {
                 sb.append("I:").append(info.titleRes());
             } else if (row instanceof DeviceSettingRow.Attribute attr) {
-                sb.append("AT:").append(attr.key());
+                sb.append("AT:").append(attr.titleRes());
             } else if (row instanceof DeviceSettingRow.Version version) {
-                sb.append("V:").append(version.key());
+                sb.append("V:").append(version.titleRes());
             } else if (row instanceof DeviceSettingRow.Action action) {
                 sb.append("A:").append(action.kind());
             } else {
@@ -317,7 +317,7 @@ public final class AboutSettingsView implements SettingsSectionView {
         }
         for (DeviceSettingRow.Attribute attr : attributes) {
             list.addItem(ListPrefixSpec.none(),
-                    ListTextSpec.of(attr.label()),
+                    ListTextSpec.of(activity.getString(attr.titleRes())),
                     ListSuffixSpec.text(attr.value(), theme.text2));
         }
         content.addView(list.getView(), DeviceLayouts.matchWrap());
@@ -328,7 +328,7 @@ public final class AboutSettingsView implements SettingsSectionView {
         components.own(list::destroy);
         for (DeviceSettingRow.Version version : versions) {
             list.addItem(ListPrefixSpec.none(),
-                    ListTextSpec.of(version.label()),
+                    ListTextSpec.of(activity.getString(version.titleRes())),
                     ListSuffixSpec.text(version.value(), theme.text2));
         }
         content.addView(list.getView(), DeviceLayouts.matchWrap());

@@ -4,7 +4,7 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * 统一只读设备事实（全链路唯一事实载体，不包含任何特定协议字段）。
+ * 统一只读设备事实（全链路唯一事实载体，不包含任何特定协议字段与 UI 文案）。
  *
  * <ul>
  *   <li>跨机型实时遥测：{@code battery}（电量）、{@code wearState}（佩戴）、{@code temperatureStatus}（温度状态）。</li>
@@ -43,18 +43,18 @@ public record DeviceFacts(
         return temperatureStatus >= 0;
     }
 
-    /** 有没有任何已上报的设备事实（电量或非空属性/版本值）。 */
+    /** 有没有任何已上报的设备事实（电量或有效属性/版本值）。 */
     public boolean known() {
         if (battery.hasLeft() || battery.hasRight() || battery.hasCase() || battery.hasDevice()) {
             return true;
         }
         for (DeviceInfoItem item : versions) {
-            if (!item.value().isBlank()) {
+            if (item.value().isPresent()) {
                 return true;
             }
         }
         for (DeviceInfoItem item : attributes) {
-            if (!item.value().isBlank()) {
+            if (item.value().isPresent()) {
                 return true;
             }
         }

@@ -14,6 +14,7 @@ import com.ggec.iot.domain.device.model.DeviceSnapshot;
 import com.ggec.iot.domain.device.model.DeviceState;
 import com.ggec.iot.domain.device.model.DeviceTarget;
 import com.ggec.iot.domain.device.model.DeviceInfoItem;
+import com.ggec.iot.domain.device.model.DeviceInfoKey;
 import com.ggec.iot.domain.device.model.DeviceWriteResult;
 import com.ggec.iot.domain.device.model.RefreshScope;
 import com.ggec.iot.domain.device.model.ScanResult;
@@ -302,19 +303,19 @@ public final class WyDeviceDriver implements DeviceDriverPort {
             mapped.put(entry.getKey().name(), WyValueMapper.toControlValue(entry.getValue()));
         }
         WyDevice.Info info = snap.deviceInfo();
-        List<DeviceInfoItem> attributes = new ArrayList<>();
-        for (WyDevice.Info.InfoItem item : info.attributes()) {
-            attributes.add(new DeviceInfoItem(item.key(), item.label(), item.value()));
-        }
         List<DeviceInfoItem> versions = new ArrayList<>();
-        for (WyDevice.Info.InfoItem item : info.versions()) {
-            versions.add(new DeviceInfoItem(item.key(), item.label(), item.value()));
+        for (WyDevice.Info.VersionField field : info.versions()) {
+            DeviceInfoKey key = switch (field.key()) {
+                case FIRMWARE -> DeviceInfoKey.FIRMWARE;
+                case HARDWARE -> DeviceInfoKey.HARDWARE_VERSION;
+            };
+            versions.add(DeviceInfoItem.text(key, field.value()));
         }
         DeviceFacts facts = new DeviceFacts(
                 new BatterySnapshot(bat.leftLevel(), bat.rightLevel(), bat.caseLevel(), bat.caseCharging()),
                 WearState.UNKNOWN,
                 DeviceFacts.UNKNOWN_INT,
-                attributes,
+                List.of(),
                 versions);
         return new DeviceSnapshot(
                 conn,

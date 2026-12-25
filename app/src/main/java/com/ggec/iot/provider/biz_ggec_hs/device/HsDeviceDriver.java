@@ -14,6 +14,7 @@ import com.ggec.iot.domain.device.model.DeviceSnapshot;
 import com.ggec.iot.domain.device.model.DeviceState;
 import com.ggec.iot.domain.device.model.DeviceTarget;
 import com.ggec.iot.domain.device.model.DeviceInfoItem;
+import com.ggec.iot.domain.device.model.DeviceInfoKey;
 import com.ggec.iot.domain.device.model.DeviceWriteResult;
 import com.ggec.iot.domain.device.model.DualConnectionView;
 import com.ggec.iot.domain.device.model.RecordFileView;
@@ -312,12 +313,18 @@ public final class HsDeviceDriver implements DeviceDriverPort {
         }
         HsDevice.Info info = snap.deviceInfo();
         List<DeviceInfoItem> attributes = new ArrayList<>();
-        for (HsDevice.Info.InfoItem item : info.attributes()) {
-            attributes.add(new DeviceInfoItem(item.key(), item.label(), item.value()));
+        for (HsDevice.Info.AttributeField field : info.attributes()) {
+            DeviceInfoKey key = switch (field.key()) {
+                case EAR_COLOR -> DeviceInfoKey.EAR_COLOR;
+            };
+            attributes.add(DeviceInfoItem.text(key, field.value()));
         }
         List<DeviceInfoItem> versions = new ArrayList<>();
-        for (HsDevice.Info.InfoItem item : info.versions()) {
-            versions.add(new DeviceInfoItem(item.key(), item.label(), item.value()));
+        for (HsDevice.Info.VersionField field : info.versions()) {
+            DeviceInfoKey key = switch (field.key()) {
+                case FIRMWARE -> DeviceInfoKey.FIRMWARE;
+            };
+            versions.add(DeviceInfoItem.text(key, field.value()));
         }
         DeviceFacts facts = new DeviceFacts(
                 toBattery(snap.battery()),

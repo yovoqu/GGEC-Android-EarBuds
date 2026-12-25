@@ -17,6 +17,7 @@ import com.ggec.iot.domain.device.model.DeviceProfileView;
 import com.ggec.iot.domain.device.model.DeviceRecord;
 import com.ggec.iot.domain.device.model.DeviceState;
 import com.ggec.iot.domain.device.model.DeviceInfoItem;
+import com.ggec.iot.domain.device.model.DeviceInfoKey;
 import com.ggec.iot.domain.device.model.DualConnectionView;
 import com.ggec.iot.domain.device.model.RecordFileView;
 import com.ggec.iot.domain.device.model.RecordOrigin;
@@ -101,8 +102,8 @@ public final class DeviceProfileFixtures {
                 new BatterySnapshot(80, 70, -1, true),
                 wearState,
                 DeviceFacts.UNKNOWN_INT,
-                List.of(new DeviceInfoItem("ear_color", "颜色", "3")),
-                List.of(new DeviceInfoItem("firmware", "固件版本", "1.2.0.5")));
+                List.of(DeviceInfoItem.text(DeviceInfoKey.EAR_COLOR, "3")),
+                List.of(DeviceInfoItem.text(DeviceInfoKey.FIRMWARE, "1.2.0.5")));
         DeviceLiveState live = new DeviceLiveState(
                 connection,
                 connection == ConnectionState.READY ? SyncPhase.SYNCED : SyncPhase.IDLE,

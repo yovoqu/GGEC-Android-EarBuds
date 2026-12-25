@@ -13,6 +13,7 @@ import com.ggec.iot.domain.device.model.DeviceCapabilityView;
 import com.ggec.iot.domain.device.model.DeviceEntry;
 import com.ggec.iot.domain.device.model.DeviceFacts;
 import com.ggec.iot.domain.device.model.DeviceInfoItem;
+import com.ggec.iot.domain.device.model.DeviceInfoKey;
 import com.ggec.iot.domain.device.model.DeviceFailure;
 import com.ggec.iot.domain.device.model.DeviceFormFactor;
 import com.ggec.iot.domain.device.model.DeviceId;
@@ -294,7 +295,7 @@ public final class DeviceHomeUiMapperTest {
                         WearState.UNKNOWN,
                         DeviceFacts.UNKNOWN_INT,
                         List.of(),
-                        List.of(new DeviceInfoItem("firmware", "固件版本", "1.0.0"))),
+                        List.of(DeviceInfoItem.text(DeviceInfoKey.FIRMWARE, "1.0.0"))),
                 DeviceState.empty(),
                 Optional.empty(),
                 List.of());

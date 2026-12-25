@@ -77,12 +77,12 @@ public sealed interface DeviceSettingRow {
     record Info(int titleRes, String value) implements Entry {
     }
 
-    /** 抽象设备属性行：展示数量、标题与取值全部由 Biz 侧提供，APP 不感知具体协议字段。 */
-    record Attribute(String key, String label, String value) implements Entry {
+    /** 抽象设备属性行：条目数量与语义键由 Biz 决定，文案资源与格式化由 UI 层负责。 */
+    record Attribute(int titleRes, String value) implements Entry {
     }
 
-    /** 抽象版本信息行：展示数量、标题与取值全部由 Biz 侧提供，APP 不感知具体协议字段。 */
-    record Version(String key, String label, String value) implements Entry {
+    /** 抽象版本信息行：条目数量与语义键由 Biz 决定，文案资源与格式化由 UI 层负责。 */
+    record Version(int titleRes, String value) implements Entry {
     }
 
     /** 页面级说明行：只用来把「本页为什么是空的」说清楚（例如缺这款机型的描述）。 */

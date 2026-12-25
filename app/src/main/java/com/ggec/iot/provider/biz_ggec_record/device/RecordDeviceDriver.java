@@ -14,6 +14,7 @@ import com.ggec.iot.domain.device.model.DeviceSnapshot;
 import com.ggec.iot.domain.device.model.DeviceState;
 import com.ggec.iot.domain.device.model.DeviceTarget;
 import com.ggec.iot.domain.device.model.DeviceInfoItem;
+import com.ggec.iot.domain.device.model.DeviceInfoKey;
 import com.ggec.iot.domain.device.model.DeviceWriteResult;
 import com.ggec.iot.domain.device.model.RefreshScope;
 import com.ggec.iot.domain.device.model.ScanResult;
@@ -305,12 +306,24 @@ public final class RecordDeviceDriver implements DeviceDriverPort {
                     new ControlValue.Toggle(info.hallDetection() == 1));
         }
         List<DeviceInfoItem> attributes = new ArrayList<>();
-        for (RecordDeviceInfo.InfoItem item : info.attributes()) {
-            attributes.add(new DeviceInfoItem(item.key(), item.label(), item.value()));
+        for (RecordDeviceInfo.AttributeField field : info.attributes()) {
+            DeviceInfoKey key = switch (field.key()) {
+                case SERIAL_NUMBER -> DeviceInfoKey.SERIAL_NUMBER;
+                case STORAGE -> DeviceInfoKey.STORAGE;
+            };
+            RecordDeviceInfo.AttributeValue val = field.value();
+            if (val instanceof RecordDeviceInfo.AttributeValue.Text t) {
+                attributes.add(DeviceInfoItem.text(key, t.value()));
+            } else if (val instanceof RecordDeviceInfo.AttributeValue.Storage s) {
+                attributes.add(DeviceInfoItem.storage(key, s.usedMb(), s.totalMb(), s.freeMb()));
+            }
         }
         List<DeviceInfoItem> versions = new ArrayList<>();
-        for (RecordDeviceInfo.InfoItem item : info.versions()) {
-            versions.add(new DeviceInfoItem(item.key(), item.label(), item.value()));
+        for (RecordDeviceInfo.VersionField field : info.versions()) {
+            DeviceInfoKey key = switch (field.key()) {
+                case BUILD_NO -> DeviceInfoKey.BUILD_NO;
+            };
+            versions.add(DeviceInfoItem.text(key, field.value()));
         }
         DeviceFacts facts = new DeviceFacts(
                 battery,

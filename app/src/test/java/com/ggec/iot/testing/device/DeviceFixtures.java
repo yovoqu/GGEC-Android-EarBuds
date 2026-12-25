@@ -10,6 +10,7 @@ import com.ggec.iot.domain.device.model.DeviceSnapshot;
 import com.ggec.iot.domain.device.model.DeviceState;
 import com.ggec.iot.domain.device.model.DeviceTarget;
 import com.ggec.iot.domain.device.model.DeviceInfoItem;
+import com.ggec.iot.domain.device.model.DeviceInfoKey;
 import com.ggec.iot.domain.device.model.WearState;
 
 import java.util.List;
@@ -49,12 +50,12 @@ public final class DeviceFixtures {
                                            int leftBattery, DeviceState state) {
         List<DeviceInfoItem> versions = firmware.isEmpty()
                 ? List.of()
-                : List.of(new DeviceInfoItem("firmware", "固件版本", firmware));
+                : List.of(DeviceInfoItem.text(DeviceInfoKey.FIRMWARE, firmware));
         DeviceFacts facts = new DeviceFacts(
                 new BatterySnapshot(leftBattery, leftBattery, BatterySnapshot.UNKNOWN, false),
                 WearState.UNKNOWN,
                 DeviceFacts.UNKNOWN_INT,
-                List.of(new DeviceInfoItem("ear_color", "颜色", "3")),
+                List.of(DeviceInfoItem.text(DeviceInfoKey.EAR_COLOR, "3")),
                 versions);
         return new DeviceSnapshot(connection, ID.modelId(), facts,
                 ID.address(), "HS01", "11:22:33:44:55:66", "HS01",

@@ -121,9 +121,9 @@ public final class SettingsRowsView implements SettingsSectionView {
             } else if (row instanceof DeviceSettingRow.Info info) {
                 sb.append(info.titleRes());
             } else if (row instanceof DeviceSettingRow.Attribute attr) {
-                sb.append(attr.key());
+                sb.append(attr.titleRes());
             } else if (row instanceof DeviceSettingRow.Version version) {
-                sb.append(version.key());
+                sb.append(version.titleRes());
             } else if (row instanceof DeviceSettingRow.Notice n) {
                 sb.append(n.textRes());
             } else if (row instanceof DeviceSettingRow.Unsupported u) {
@@ -157,10 +157,10 @@ public final class SettingsRowsView implements SettingsSectionView {
                     ListTextSpec.of(activity.getString(info.titleRes())),
                     ListSuffixSpec.text(info.value()));
             case DeviceSettingRow.Attribute attr -> pendingBuilder.addItem(ListPrefixSpec.none(),
-                    ListTextSpec.of(attr.label()),
+                    ListTextSpec.of(activity.getString(attr.titleRes())),
                     ListSuffixSpec.text(attr.value()));
             case DeviceSettingRow.Version version -> pendingBuilder.addItem(ListPrefixSpec.none(),
-                    ListTextSpec.of(version.label()),
+                    ListTextSpec.of(activity.getString(version.titleRes())),
                     ListSuffixSpec.text(version.value()));
             case DeviceSettingRow.Notice notice -> pendingBuilder.addItem(ListPrefixSpec.none(),
                     ListTextSpec.colored(activity.getString(notice.textRes()), theme.text3),

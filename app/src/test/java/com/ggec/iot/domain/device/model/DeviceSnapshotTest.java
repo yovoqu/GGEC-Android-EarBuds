@@ -88,7 +88,7 @@ public final class DeviceSnapshotTest {
         DeviceFacts facts = new DeviceFacts(
                 BatterySnapshot.unknown(), WearState.NOT_WORN, DeviceFacts.UNKNOWN_INT,
                 List.of(),
-                List.of(new DeviceInfoItem("firmware", "固件版本", "1.0.3")));
+                List.of(DeviceInfoItem.text(DeviceInfoKey.FIRMWARE, "1.0.3")));
         DeviceSnapshot snapshot = snapshot(ConnectionState.READY, "HS02", facts,
                 "Vidda V11", "AA:BB:CC:00:00:01", new DeviceState(Map.of()), Optional.of(dual), files);
 

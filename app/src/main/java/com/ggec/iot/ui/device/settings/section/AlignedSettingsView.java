@@ -130,9 +130,9 @@ public final class AlignedSettingsView implements SettingsSectionView {
             } else if (row instanceof DeviceSettingRow.Info info) {
                 sb.append(info.titleRes());
             } else if (row instanceof DeviceSettingRow.Attribute attr) {
-                sb.append(attr.key());
+                sb.append(attr.titleRes());
             } else if (row instanceof DeviceSettingRow.Version version) {
-                sb.append(version.key());
+                sb.append(version.titleRes());
             } else if (row instanceof DeviceSettingRow.Notice n) {
                 sb.append(n.textRes());
             }
@@ -315,11 +315,11 @@ public final class AlignedSettingsView implements SettingsSectionView {
                         ListSuffixSpec.text(info.value()));
             } else if (row instanceof DeviceSettingRow.Attribute attr) {
                 list.addItem(ListPrefixSpec.none(),
-                        ListTextSpec.of(attr.label()),
+                        ListTextSpec.of(activity.getString(attr.titleRes())),
                         ListSuffixSpec.text(attr.value()));
             } else if (row instanceof DeviceSettingRow.Version version) {
                 list.addItem(ListPrefixSpec.none(),
-                        ListTextSpec.of(version.label()),
+                        ListTextSpec.of(activity.getString(version.titleRes())),
                         ListSuffixSpec.text(version.value()));
             } else if (row instanceof DeviceSettingRow.Unsupported unsupported) {
                 list.addItem(ListPrefixSpec.none(),

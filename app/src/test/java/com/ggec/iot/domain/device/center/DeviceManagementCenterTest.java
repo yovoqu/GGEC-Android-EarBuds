@@ -16,6 +16,7 @@ import com.ggec.iot.domain.device.model.DeviceSnapshot;
 import com.ggec.iot.domain.device.model.DeviceState;
 import com.ggec.iot.domain.device.model.DeviceTarget;
 import com.ggec.iot.domain.device.model.DeviceInfoItem;
+import com.ggec.iot.domain.device.model.DeviceInfoKey;
 import com.ggec.iot.domain.device.model.WearState;
 import com.ggec.iot.domain.device.port.DeviceRosterRepository;
 import com.ggec.iot.domain.device.port.Subscription;
@@ -107,8 +108,8 @@ public final class DeviceManagementCenterTest {
                 new DeviceFacts(
                         new BatterySnapshot(70, 75, 80, false),
                         WearState.UNKNOWN, DeviceFacts.UNKNOWN_INT,
-                        List.of(new DeviceInfoItem("ear_color", "颜色", "1")),
-                        List.of(new DeviceInfoItem("firmware", "固件版本", "2.0.0"))),
+                        List.of(DeviceInfoItem.text(DeviceInfoKey.EAR_COLOR, "1")),
+                        List.of(DeviceInfoItem.text(DeviceInfoKey.FIRMWARE, "2.0.0"))),
                 "AA:00:00:00:00:01", "HS02", "AA:00:00:00:00:02", "HS02 Classic",
                 DeviceState.empty(), Optional.empty(), List.of()));
 
@@ -186,8 +187,8 @@ public final class DeviceManagementCenterTest {
                 new DeviceFacts(
                         new BatterySnapshot(85, 90, 60, false),
                         WearState.UNKNOWN, DeviceFacts.UNKNOWN_INT,
-                        List.of(new DeviceInfoItem("ear_color", "颜色", "1")),
-                        List.of(new DeviceInfoItem("firmware", "固件版本", "2.1.0"))),
+                        List.of(DeviceInfoItem.text(DeviceInfoKey.EAR_COLOR, "1")),
+                        List.of(DeviceInfoItem.text(DeviceInfoKey.FIRMWARE, "2.1.0"))),
                 "AA:00:00:00:00:01", "HS02", "AA:00:00:00:00:02", "HS02 Classic",
                 DeviceState.empty(), Optional.empty(), List.of()));
         hsDriver.settleReady();
@@ -198,7 +199,7 @@ public final class DeviceManagementCenterTest {
         DeviceInfoSnapshot live = center.currentActive().orElseThrow();
         assertTrue(live.isLive());
         assertEquals(85, live.facts().battery().left());
-        assertEquals(List.of(new DeviceInfoItem("firmware", "固件版本", "2.1.0")), live.facts().versions());
+        assertEquals(List.of(DeviceInfoItem.text(DeviceInfoKey.FIRMWARE, "2.1.0")), live.facts().versions());
     }
 
     @Test
