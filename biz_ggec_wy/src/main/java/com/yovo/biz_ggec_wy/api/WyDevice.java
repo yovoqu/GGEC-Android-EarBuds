@@ -100,22 +100,22 @@ public final class WyDevice {
             return new Info(UNKNOWN_FIRMWARE, UNKNOWN_HARDWARE);
         }
 
-        /** 设备信息/版本条目：由 Biz 决定展示项与文案，APP 侧只做抽象渲染。 */
-        public record InfoItem(String key, String label, String value) {
+        /** Biz 声明的版本字段语义键（不含 UI 文案）。 */
+        public enum VersionKey {
+            FIRMWARE,
+            HARDWARE
         }
 
-        /** 返回当前设备声明的设备属性条目列表。 */
-        public List<InfoItem> attributes() {
-            return List.of();
+        public record VersionField(VersionKey key, String value) {
         }
 
-        /** 返回当前设备声明的版本信息条目列表（未上报时 value 为空串，由 APP 渲染为 "--"）。 */
-        public List<InfoItem> versions() {
+        /** 返回当前设备声明的版本 Schema（未上报时 value 为空串）。 */
+        public List<VersionField> versions() {
             String fw = (firmware == null || firmware.isBlank()) ? "" : firmware;
             String hw = (hardwareVersion == null || hardwareVersion.isBlank()) ? "" : hardwareVersion;
             return List.of(
-                    new InfoItem("firmware", "固件版本", fw),
-                    new InfoItem("hardware_version", "硬件版本", hw));
+                    new VersionField(VersionKey.FIRMWARE, fw),
+                    new VersionField(VersionKey.HARDWARE, hw));
         }
     }
 
