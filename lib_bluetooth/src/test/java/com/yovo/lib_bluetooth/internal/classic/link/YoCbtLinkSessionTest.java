@@ -649,4 +649,56 @@ public final class YoCbtLinkSessionTest {
         assertEquals(1, obs.failures);
         assertEquals(0, client.connectAudioCalls);
     }
+
+    @Test
+    public void unbondedDevice_aclConnectedDuringBonding_doesNotReportReadyEarly() {
+        FakeClient client = new FakeClient();
+        client.aclState = CbtAclLinkState.DISCONNECTED;
+        client.connectedProfiles = List.of();
+        client.bonded = false;
+        client.queryResult = List.of();
+        FakeRuntime rt = new FakeRuntime();
+        RecordingObserver obs = new RecordingObserver();
+
+        YoCbtLinkSession session = new YoCbtLinkSession(client, rt, ID, fastConfig(), obs);
+        session.start();
+
+        assertEquals(1, client.createBondCalls);
+        assertFalse("配对开始前不得报 READY", obs.readiness.contains(CbtLinkReadiness.READY));
+
+        // 模拟配对进行中（BONDING）系统临时建立了鉴权用 ACL
+        client.bondObserver.onBondStateChanged(snapshot(CbtBondState.BONDING, CbtAclLinkState.DISCONNECTED));
+        client.aclState = CbtAclLinkState.CONNECTED;
+        client.aclObserver.onAclLinkChanged(snapshot(CbtBondState.BONDING, CbtAclLinkState.CONNECTED));
+
+        assertFalse("配对进行中 ACL 连通不得提前上报 READY", obs.readiness.contains(CbtLinkReadiness.READY));
+        assertEquals(0, obs.failures);
+
+        // 配对真正完成后才应上报 READY 并收尾会话
+        client.bonded = true;
+        client.bondObserver.onBondStateChanged(snapshot(CbtBondState.BONDED, CbtAclLinkState.CONNECTED));
+        assertEquals(CbtLinkReadiness.READY, obs.last());
+        assertFalse("READY 作为一次性握手终点应收尾", session.isActive());
+    }
+
+    @Test
+    public void afterReady_lateBondFailureDoesNotReportLinkFailed() {
+        FakeClient client = new FakeClient();
+        client.aclState = CbtAclLinkState.CONNECTED;
+        client.bonded = true;
+        FakeRuntime rt = new FakeRuntime();
+        RecordingObserver obs = new RecordingObserver();
+
+        YoCbtLinkSession session = new YoCbtLinkSession(client, rt, ID, fastConfig(), obs);
+        session.start();
+
+        assertEquals(CbtLinkReadiness.READY, obs.last());
+        assertFalse(session.isActive());
+
+        // 就绪后即便收到迟到的配对状态变化，也不得触发 onLinkFailed 误杀上层连接
+        if (client.bondObserver != null) {
+            client.bondObserver.onBondStateChanged(snapshot(CbtBondState.NONE, CbtAclLinkState.DISCONNECTED));
+        }
+        assertEquals(0, obs.failures);
+    }
 }

@@ -84,6 +84,8 @@ public final class YoCbtLinkSession implements CbtLinkSessionHandle {
 
     /** 是否有一轮系统查询在途，避免并发重复查询。 */
     private boolean querying;
+    /** 查询在途期间是否收到新的事实变化，查询结束后立即补判一次。 */
+    private boolean pendingReevaluate;
     /** 锁：会话状态字段的互斥（state 线程为主，但查询回调跨线程）。 */
     private final Object lock = new Object();
 
@@ -130,7 +132,8 @@ public final class YoCbtLinkSession implements CbtLinkSessionHandle {
         // 经典蓝牙发现会干扰后续 createBond / SDP / 音频与 SPP 连接，进入链路就绪前先停止发现。
         client.stopDiscovery();
 
-        // 1. 订阅三条事实源，覆盖「后续变化」。
+        // 1. 订阅全部事实源（ACL / Profile / Bond），覆盖「后续变化」。
+        ensureBondWatch();
         aclWatch = client.observeAclLinkState(new CbtAclLinkObserver() {
             @Override
             public void onAclLinkChanged(@NonNull CbtDeviceSnapshot snapshot) {
@@ -190,6 +193,7 @@ public final class YoCbtLinkSession implements CbtLinkSessionHandle {
      */
     private void queryConnectedDevicesThenEvaluate() {
         if (querying) {
+            pendingReevaluate = true;
             return;
         }
         querying = true;
@@ -207,11 +211,22 @@ public final class YoCbtLinkSession implements CbtLinkSessionHandle {
                         final boolean present = found;
                         runtime.state(() -> {
                             querying = false;
+                            if (!active.get()) {
+                                return;
+                            }
+                            if (isBondBlockingReadiness()) {
+                                // 配对进行中或未完成配对前，ACL 仅用于鉴权，不得上报 READY 或抢跑连接。
+                                requestConnectIfAllowed();
+                                scheduleRetry();
+                                drainPendingReevaluate();
+                                return;
+                            }
                             advance(readReadiness());
-                            if (!present && lastReported != CbtLinkReadiness.READY) {
+                            if (active.get() && !present && lastReported != CbtLinkReadiness.READY) {
                                 // 系统查询没有该设备：说明确实未连接，可以安全发起连接。
                                 requestConnectIfAllowed();
                             }
+                            drainPendingReevaluate();
                         });
                     }
 
@@ -219,8 +234,17 @@ public final class YoCbtLinkSession implements CbtLinkSessionHandle {
                     public void onConnectedDeviceQueryFailed(@NonNull CbtFailure failure) {
                         runtime.state(() -> {
                             querying = false;
+                            if (!active.get()) {
+                                return;
+                            }
+                            if (isBondBlockingReadiness()) {
+                                scheduleRetry();
+                                drainPendingReevaluate();
+                                return;
+                            }
                             // 查询失败不当作「未连接」：保持当前事实，交给复核与超时。
                             advance(readReadiness());
+                            drainPendingReevaluate();
                         });
                     }
                 });
@@ -229,14 +253,42 @@ public final class YoCbtLinkSession implements CbtLinkSessionHandle {
         }
     }
 
-    /** 依据事实推进：READY 收敛，DOWN 允许连接，UNKNOWN 仅等待。 */
+    private void drainPendingReevaluate() {
+        if (pendingReevaluate && active.get()) {
+            pendingReevaluate = false;
+            evaluate();
+        }
+    }
+
+    /**
+     * 配对未收敛时（正在配对，或要求配对且当前明确未配对）禁止把临时 ACL 判为 READY。
+     */
+    private boolean isBondBlockingReadiness() {
+        if (bondingInProgress) {
+            return true;
+        }
+        BondFact fact = queryBondFact();
+        if (fact == BondFact.BONDING) {
+            bondingInProgress = true;
+            return true;
+        }
+        return config.createBondWhenUnbonded() && fact == BondFact.NONE;
+    }
+
+    /** 依据事实推进：READY 一次性收敛并释放订阅，DOWN 允许连接，UNKNOWN 仅等待。 */
     private void advance(@NonNull CbtLinkReadiness readiness) {
-        report(readiness);
         if (readiness == CbtLinkReadiness.READY) {
             everReady = true;
+            if (!active.compareAndSet(true, false)) {
+                return;
+            }
             clearTimers();
+            cancelWatches();
+            lastReported = CbtLinkReadiness.READY;
+            runtime.callback(() -> observer.onReadinessChanged(deviceId, CbtLinkReadiness.READY));
             return;
         }
+        report(readiness);
         if (readiness == CbtLinkReadiness.DOWN) {
             requestConnectIfAllowed();
         }
@@ -318,8 +370,10 @@ public final class YoCbtLinkSession implements CbtLinkSessionHandle {
                     } else if (bondState == CbtBondState.NONE
                             || bondState == CbtBondState.FAILED
                             || bondState == CbtBondState.REMOVED) {
-                        bondingInProgress = false;
-                        failWithBondRejected();
+                        if (bondingInProgress || bondRequested) {
+                            bondingInProgress = false;
+                            failWithBondRejected();
+                        }
                     }
                 });
             }
