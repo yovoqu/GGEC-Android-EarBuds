@@ -46,7 +46,11 @@ public final class RealtimeWebSocketLinkTest {
                 @Override
                 public void onMessage(@NonNull WebSocket webSocket, @NonNull String text) {
                     try {
-                        serverReceived.add(new JSONObject(text));
+                        JSONObject json = new JSONObject(text);
+                        serverReceived.add(json);
+                        if ("session.update".equals(json.optString("type"))) {
+                            webSocket.send("{\"type\":\"session.updated\"}");
+                        }
                     } catch (Exception ignored) {
                     }
                 }
@@ -408,7 +412,11 @@ public final class RealtimeWebSocketLinkTest {
                 @Override
                 public void onMessage(@NonNull WebSocket webSocket, @NonNull String text) {
                     try {
-                        serverReceived.add(new JSONObject(text));
+                        JSONObject json = new JSONObject(text);
+                        serverReceived.add(json);
+                        if ("session.update".equals(json.optString("type"))) {
+                            webSocket.send("{\"type\":\"session.updated\"}");
+                        }
                     } catch (Exception ignored) {
                     }
                 }
@@ -460,6 +468,145 @@ public final class RealtimeWebSocketLinkTest {
                 JSONObject create = serverReceived.poll(3, TimeUnit.SECONDS);
                 assertNotNull(create);
                 assertEquals("response.create", create.getString("type"));
+            }
+        }
+    }
+
+    @Test
+    public void deduplicatesDualTextChannelsAndPrimesQwenImageWithAudio() throws Exception {
+        BlockingQueue<JSONObject> serverReceived = new LinkedBlockingQueue<>();
+        BlockingQueue<YoRealtimeOutput> outputs = new LinkedBlockingQueue<>();
+        WebSocket[] serverSocket = new WebSocket[1];
+
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().withWebSocketUpgrade(new WebSocketListener() {
+                @Override
+                public void onOpen(@NonNull WebSocket webSocket, @NonNull Response response) {
+                    serverSocket[0] = webSocket;
+                    webSocket.send("{\"type\":\"session.created\",\"session\":{\"id\":\"s_qwen\"}}");
+                }
+
+                @Override
+                public void onMessage(@NonNull WebSocket webSocket, @NonNull String text) {
+                    try {
+                        JSONObject json = new JSONObject(text);
+                        serverReceived.add(json);
+                        if ("session.update".equals(json.optString("type"))) {
+                            webSocket.send("{\"type\":\"session.updated\"}");
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                @Override
+                public void onClosing(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
+                    webSocket.close(code, reason);
+                }
+            }));
+            server.start();
+
+            YoRealtimeConfig config = YoRealtimeConfig.builder()
+                    .baseUrl(server.url("/").toString())
+                    .apiKey("sk-qwen")
+                    .model("qwen3.8-omni-flash-realtime")
+                    .dialect(YoRealtimeDialect.QWEN)
+                    .build();
+
+            try (YoRealtime.Connection conn = YoRealtime.open(config, outputs::add)) {
+                assertInstanceOf(YoRealtimeOutput.Opened.class, outputs.poll(3, TimeUnit.SECONDS));
+                JSONObject sessionUpdate = serverReceived.poll(3, TimeUnit.SECONDS);
+                assertNotNull(sessionUpdate);
+                assertEquals("session.update", sessionUpdate.getString("type"));
+
+                // 发送首帧图片前未发过音频：协议层必须自动补发 100ms 静音音频帧，避免 Qwen 报 append image before audio
+                conn.send(new YoRealtimeInput.Image(new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xD9}));
+                JSONObject primerAudio = serverReceived.poll(3, TimeUnit.SECONDS);
+                JSONObject imageFrame = serverReceived.poll(3, TimeUnit.SECONDS);
+                assertNotNull(primerAudio);
+                assertNotNull(imageFrame);
+                assertEquals("input_audio_buffer.append", primerAudio.getString("type"));
+                assertEquals("input_image_buffer.append", imageFrame.getString("type"));
+
+                // 同一个 response_id 同时推送 audio_transcript.delta 与 text.delta 时必须去重，仅保留首通道
+                serverSocket[0].send("{\"type\":\"response.created\",\"response\":{\"id\":\"resp_dup\"}}");
+                serverSocket[0].send("{\"type\":\"response.audio_transcript.delta\",\"response_id\":\"resp_dup\",\"delta\":\"你好\"}");
+                serverSocket[0].send("{\"type\":\"response.text.delta\",\"response_id\":\"resp_dup\",\"delta\":\"你好\"}");
+                serverSocket[0].send("{\"type\":\"response.audio_transcript.delta\",\"response_id\":\"resp_dup\",\"delta\":\"世界\"}");
+                serverSocket[0].send("{\"type\":\"response.text.delta\",\"response_id\":\"resp_dup\",\"delta\":\"世界\"}");
+                serverSocket[0].send("{\"type\":\"response.done\",\"response\":{\"id\":\"resp_dup\",\"status\":\"completed\"}}");
+
+                assertInstanceOf(YoRealtimeOutput.ResponseCreated.class, outputs.poll(3, TimeUnit.SECONDS));
+                YoRealtimeOutput.AssistantText first = assertInstanceOf(
+                        YoRealtimeOutput.AssistantText.class, outputs.poll(3, TimeUnit.SECONDS));
+                YoRealtimeOutput.AssistantText second = assertInstanceOf(
+                        YoRealtimeOutput.AssistantText.class, outputs.poll(3, TimeUnit.SECONDS));
+                assertInstanceOf(YoRealtimeOutput.ResponseDone.class, outputs.poll(3, TimeUnit.SECONDS));
+                assertEquals("你好", first.delta());
+                assertEquals("世界", second.delta());
+            }
+        }
+    }
+
+    @Test
+    public void qwenGuardsTurnDetectionUpdateWhileInputAudioIsPending() throws Exception {
+        BlockingQueue<JSONObject> serverReceived = new LinkedBlockingQueue<>();
+        BlockingQueue<YoRealtimeOutput> outputs = new LinkedBlockingQueue<>();
+
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().withWebSocketUpgrade(new WebSocketListener() {
+                @Override
+                public void onOpen(@NonNull WebSocket webSocket, @NonNull Response response) {
+                    webSocket.send("{\"type\":\"session.created\",\"session\":{\"id\":\"s_qwen_td\"}}");
+                }
+
+                @Override
+                public void onMessage(@NonNull WebSocket webSocket, @NonNull String text) {
+                    try {
+                        JSONObject json = new JSONObject(text);
+                        serverReceived.add(json);
+                        if ("session.update".equals(json.optString("type"))) {
+                            webSocket.send("{\"type\":\"session.updated\"}");
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                @Override
+                public void onClosing(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
+                    webSocket.close(code, reason);
+                }
+            }));
+            server.start();
+
+            YoRealtimeConfig config = YoRealtimeConfig.builder()
+                    .baseUrl(server.url("/").toString())
+                    .apiKey("sk-qwen")
+                    .model("qwen3.8-omni-flash-realtime")
+                    .dialect(YoRealtimeDialect.QWEN)
+                    .turnDetection(YoRealtimeTurnDetection.Qwen.serverVad())
+                    .build();
+
+            try (YoRealtime.Connection conn = YoRealtime.open(config, outputs::add)) {
+                assertInstanceOf(YoRealtimeOutput.Opened.class, outputs.poll(3, TimeUnit.SECONDS));
+                JSONObject initialUpdate = serverReceived.poll(3, TimeUnit.SECONDS);
+                assertNotNull(initialUpdate);
+                assertEquals("session.update", initialUpdate.getString("type"));
+
+                // 发送未提交音频后请求切换 turn_detection + 更新 instructions：
+                // 协议层必须省略 turn_detection（防 Qwen BAD_REQUEST），同时保留 instructions 更新
+                conn.send(new YoRealtimeInput.Audio(new byte[]{1, 2, 3, 4}));
+                JSONObject append = serverReceived.poll(3, TimeUnit.SECONDS);
+                assertNotNull(append);
+                assertEquals("input_audio_buffer.append", append.getString("type"));
+
+                conn.send(new YoRealtimeInput.UpdateSession(
+                        new YoRealtimeTurnDetection.Disabled(), null, "Updated directive", null));
+                JSONObject guardedUpdate = serverReceived.poll(3, TimeUnit.SECONDS);
+                assertNotNull(guardedUpdate);
+                assertEquals("session.update", guardedUpdate.getString("type"));
+                JSONObject sessionObj = guardedUpdate.getJSONObject("session");
+                assertFalse("VAD 模式下有未提交音频时不得下发 turn_detection 变更", sessionObj.has("turn_detection"));
+                assertEquals("Updated directive", sessionObj.getString("instructions"));
             }
         }
     }

@@ -80,7 +80,7 @@ final class OpenAiRealtimeGaProtocol extends BaseRealtimeProtocol {
             session.put("audio", audio);
         }
         if (update.tools() != null) {
-            putToolList(session, update.tools());
+            putToolListPatch(session, update.tools());
             changed = true;
         }
         return changed ? session : null;

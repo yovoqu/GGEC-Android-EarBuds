@@ -21,6 +21,8 @@ import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -42,7 +44,15 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
     private static final long CONNECT_TIMEOUT_MILLIS = 25_000L;
     private static final long WRITE_TIMEOUT_MILLIS = 15_000L;
     private static final long PING_INTERVAL_MILLIS = 45_000L;
+    private static final long QWEN_HANDSHAKE_FALLBACK_MILLIS = 1_500L;
     private static final int MAX_BUFFERED_AUDIO_BYTES = 512 * 1024;
+    private static final int QWEN_MAX_IMAGE_BYTES = 256 * 1024;
+    private static final ScheduledExecutorService HANDSHAKE_TIMER =
+            Executors.newSingleThreadScheduledExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "lib_ai-realtime-timer");
+                thread.setDaemon(true);
+                return thread;
+            });
 
     static final OkHttpClient SHARED_CLIENT = new OkHttpClient.Builder()
             .connectTimeout(CONNECT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
@@ -63,6 +73,24 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
     private final Object audioLock = new Object();
     private final ArrayDeque<byte[]> pendingAudio = new ArrayDeque<>();
     private int pendingAudioBytes;
+    private final AtomicBoolean audioFrameSentInSession = new AtomicBoolean();
+    private final AtomicBoolean audioPendingSinceCommit = new AtomicBoolean();
+    @Nullable
+    private volatile YoRealtimeTurnDetection activeTurnDetection;
+    @Nullable
+    private volatile ScheduledFuture<?> qwenHandshakeFallback;
+
+    /**
+     * 同响应文本通道去重锁：当 {@code modalities: ["text","audio"]} 时，部分网关/模型会同时下发
+     * {@code response.audio_transcript.delta} 与 {@code response.text.delta}。
+     * 同一 {@code response_id} 内只锁定最先到达的通道，杜绝双倍叠字。
+     */
+    private final Object textDedupLock = new Object();
+    @Nullable
+    private String activeTextResponseId;
+    @NonNull
+    private RealtimeWireProtocol.InboundAction.TextChannel activeTextChannel =
+            RealtimeWireProtocol.InboundAction.TextChannel.NONE;
 
     /**
      * 协议层单活响应闸门：Realtime 协议要求同一连接上同时最多存在一个活跃 response。
@@ -167,6 +195,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         }
         RealtimeWireProtocol wire = RealtimeWireProtocol.forDialect(config.dialect());
         this.config = config;
+        this.activeTurnDetection = config.turnDetection();
         this.protocol = wire;
         this.listener = listener;
         String url = wire.webSocketUrl(config);
@@ -197,18 +226,75 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             appendAudio(audio.pcm16());
             return;
         }
-        if (input instanceof YoRealtimeInput.Cancel || input instanceof YoRealtimeInput.Clear) {
+        YoRealtimeConfig cfg = config;
+        if (input instanceof YoRealtimeInput.Clear
+                && cfg != null
+                && cfg.dialect() == YoRealtimeDialect.QWEN
+                && !(activeTurnDetection instanceof YoRealtimeTurnDetection.Disabled)) {
+            YoAiDiagnostics.d(TAG, "skip input_audio_buffer.clear under Qwen VAD mode");
+            return;
+        }
+        if (input instanceof YoRealtimeInput.Image image) {
+            if (!sessionReady.get()) {
+                YoAiDiagnostics.d(TAG, "drop pre-handshake image frame before session ready");
+                return;
+            }
+            if (cfg != null && cfg.dialect() == YoRealtimeDialect.QWEN) {
+                if (image.data().length > QWEN_MAX_IMAGE_BYTES) {
+                    YoAiDiagnostics.w(TAG, "Qwen image payload exceeds 256KB (" + image.data().length + " bytes)");
+                }
+                // 百炼官方约束：input_image_buffer.append 前必须至少发送过一帧音频，否则服务端返回 BAD_REQUEST
+                if (audioFrameSentInSession.compareAndSet(false, true)) {
+                    int rate = cfg.inputWireFormat().sampleRateHz();
+                    int bytes100ms = Math.max(320, (rate * 2) / 10);
+                    sendAudio(new byte[bytes100ms]);
+                }
+            }
+        }
+        YoRealtimeInput effectiveInput = input;
+        if (input instanceof YoRealtimeInput.UpdateSession update && update.turnDetection() != null) {
+            YoRealtimeTurnDetection nextTd = update.turnDetection();
+            boolean tdChanged = !Objects.equals(activeTurnDetection, nextTd);
+            if (!tdChanged) {
+                effectiveInput = new YoRealtimeInput.UpdateSession(
+                        null, update.voice(), update.instructions(), update.tools());
+            } else if (cfg != null && cfg.dialect() == YoRealtimeDialect.QWEN && audioPendingSinceCommit.get()) {
+                if (activeTurnDetection instanceof YoRealtimeTurnDetection.Disabled) {
+                    // 手动模式下切回 VAD 前先清空残留未提交音频，避免 Qwen 报 Cannot change turn_detection while input audio is pending
+                    try {
+                        JSONObject clearFrame = protocol != null ? protocol.encodeInput(new YoRealtimeInput.Clear()) : null;
+                        if (clearFrame != null) {
+                            sendFrame(clearFrame);
+                        }
+                    } catch (JSONException ignored) {
+                    }
+                    audioPendingSinceCommit.set(false);
+                    activeTurnDetection = nextTd;
+                } else {
+                    // VAD 模式下通义服务端忽略 clear，若已有未提交音频则本次仅同步指令/工具，跳过 turn_detection 变更防 BAD_REQUEST
+                    YoAiDiagnostics.d(TAG, "omit Qwen turn_detection change while input audio is pending");
+                    effectiveInput = new YoRealtimeInput.UpdateSession(
+                            null, update.voice(), update.instructions(), update.tools());
+                }
+            } else {
+                activeTurnDetection = nextTd;
+            }
+        }
+        if (effectiveInput instanceof YoRealtimeInput.Clear || effectiveInput instanceof YoRealtimeInput.Commit) {
+            audioPendingSinceCommit.set(false);
+        }
+        if (effectiveInput instanceof YoRealtimeInput.Cancel || effectiveInput instanceof YoRealtimeInput.Clear) {
             synchronized (responseLock) {
                 pendingCreateResponse = null;
                 toolOutputSentSinceResponse = false;
             }
         }
-        if (input instanceof YoRealtimeInput.ToolOutput) {
+        if (effectiveInput instanceof YoRealtimeInput.ToolOutput) {
             synchronized (responseLock) {
                 toolOutputSentSinceResponse = true;
             }
         }
-        if (input instanceof YoRealtimeInput.CreateResponse create) {
+        if (effectiveInput instanceof YoRealtimeInput.CreateResponse create) {
             synchronized (responseLock) {
                 if (responseInProgress) {
                     if (toolOutputSentSinceResponse) {
@@ -227,14 +313,14 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             return;
         }
         try {
-            JSONObject frame = wire.encodeInput(input);
+            JSONObject frame = wire.encodeInput(effectiveInput);
             if (frame != null) {
                 YoAiDiagnostics.d(TAG, "TX control type=" + frame.optString("type", "unknown"));
                 sendFrame(frame);
             }
         } catch (JSONException exception) {
             terminate(false, YoAiErrorKind.PROTOCOL,
-                    input.getClass().getSimpleName() + " 编码失败：" + messageOf(exception));
+                    effectiveInput.getClass().getSimpleName() + " 编码失败：" + messageOf(exception));
         }
     }
 
@@ -287,8 +373,12 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         }
         try {
             JSONObject frame = wire.encodeInput(new YoRealtimeInput.Audio(pcm16));
-            if (frame != null && !sendFrame(frame)) {
-                terminate(false, YoAiErrorKind.NETWORK, "上行音频发送失败");
+            if (frame != null) {
+                audioFrameSentInSession.set(true);
+                audioPendingSinceCommit.set(true);
+                if (!sendFrame(frame)) {
+                    terminate(false, YoAiErrorKind.NETWORK, "上行音频发送失败");
+                }
             }
         } catch (JSONException exception) {
             terminate(false, YoAiErrorKind.PROTOCOL, "上行音频编码失败：" + messageOf(exception));
@@ -324,16 +414,11 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
                         return;
                     }
                 }
-                if (handshake.markReady() && sessionReady.compareAndSet(false, true)) {
-                    YoAiDiagnostics.i(TAG, "session ready, flushing buffered audio bytes=" + pendingAudioBytes);
-                    flushBufferedAudio();
-                }
-                if (handshake.emitOpened() && openedEmitted.compareAndSet(false, true)) {
-                    serverErrorSeen.set(false);
-                    post(new YoRealtimeOutput.Opened(
-                            snapshot.inputWireFormat().sampleRateHz(),
-                            snapshot.outputWireFormat().sampleRateHz(),
-                            snapshot.dialect().nativeFullDuplex()));
+                if (handshake.markReady() || handshake.emitOpened()) {
+                    cancelQwenHandshakeFallback();
+                    markSessionReadyAndOpen(snapshot, handshake.markReady(), handshake.emitOpened());
+                } else if (snapshot.dialect() == YoRealtimeDialect.QWEN && !handshake.replyFrames().isEmpty()) {
+                    scheduleQwenHandshakeFallback(snapshot);
                 }
             }
             case RealtimeWireProtocol.InboundAction.Emit emit -> {
@@ -344,21 +429,37 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
                         pendingCreateResponse = null;
                         toolOutputSentSinceResponse = false;
                     }
+                    resetTextDedup();
                     serverErrorSeen.set(true);
                     post(failed);
                 } else {
                     serverErrorSeen.set(false);
+                    if (emit.textChannel() != RealtimeWireProtocol.InboundAction.TextChannel.NONE
+                            && emit.output() instanceof YoRealtimeOutput.AssistantText assistantText) {
+                        if (!acceptTextChannel(assistantText.responseId(), emit.textChannel())) {
+                            return;
+                        }
+                    }
                     YoRealtimeInput.CreateResponse flushCreateResponse = null;
+                    if (emit.output() instanceof YoRealtimeOutput.InputCommitted
+                            || emit.output() instanceof YoRealtimeOutput.SpeechStopped) {
+                        audioPendingSinceCommit.set(false);
+                    }
                     if (emit.output() instanceof YoRealtimeOutput.SpeechStarted) {
                         synchronized (responseLock) {
                             pendingCreateResponse = null;
                             toolOutputSentSinceResponse = false;
                         }
-                    } else if (emit.output() instanceof YoRealtimeOutput.ResponseCreated) {
+                    } else if (emit.output() instanceof YoRealtimeOutput.ResponseCreated created) {
+                        audioPendingSinceCommit.set(false);
                         synchronized (responseLock) {
                             responseInProgress = true;
                             pendingCreateResponse = null;
                             toolOutputSentSinceResponse = false;
+                        }
+                        synchronized (textDedupLock) {
+                            activeTextResponseId = created.responseId();
+                            activeTextChannel = RealtimeWireProtocol.InboundAction.TextChannel.NONE;
                         }
                     } else if (emit.output() instanceof YoRealtimeOutput.ResponseDone done) {
                         String st = done.status();
@@ -372,6 +473,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
                             pendingCreateResponse = null;
                             toolOutputSentSinceResponse = false;
                         }
+                        resetTextDedup();
                     }
                     post(emit.output());
                     if (flushCreateResponse != null && !closed.get()) {
@@ -415,6 +517,66 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         }
     }
 
+    private void markSessionReadyAndOpen(
+            @NonNull YoRealtimeConfig snapshot,
+            boolean markReady,
+            boolean emitOpened) {
+        if (closed.get()) {
+            return;
+        }
+        if (markReady && sessionReady.compareAndSet(false, true)) {
+            YoAiDiagnostics.i(TAG, "session ready, flushing buffered audio bytes=" + pendingAudioBytes);
+            flushBufferedAudio();
+        }
+        if (emitOpened && openedEmitted.compareAndSet(false, true)) {
+            serverErrorSeen.set(false);
+            post(new YoRealtimeOutput.Opened(
+                    snapshot.inputWireFormat().sampleRateHz(),
+                    snapshot.outputWireFormat().sampleRateHz(),
+                    snapshot.dialect().nativeFullDuplex()));
+        }
+    }
+
+    private void scheduleQwenHandshakeFallback(@NonNull YoRealtimeConfig snapshot) {
+        cancelQwenHandshakeFallback();
+        qwenHandshakeFallback = HANDSHAKE_TIMER.schedule(() -> {
+            if (!closed.get() && !sessionReady.get()) {
+                YoAiDiagnostics.w(TAG, "Qwen session.updated timeout ("
+                        + QWEN_HANDSHAKE_FALLBACK_MILLIS + "ms), releasing handshake gate");
+                markSessionReadyAndOpen(snapshot, true, true);
+            }
+        }, QWEN_HANDSHAKE_FALLBACK_MILLIS, TimeUnit.MILLISECONDS);
+    }
+
+    private void cancelQwenHandshakeFallback() {
+        ScheduledFuture<?> future = qwenHandshakeFallback;
+        qwenHandshakeFallback = null;
+        if (future != null) {
+            future.cancel(false);
+        }
+    }
+
+    private boolean acceptTextChannel(
+            @Nullable String responseId,
+            @NonNull RealtimeWireProtocol.InboundAction.TextChannel channel) {
+        synchronized (textDedupLock) {
+            if (activeTextChannel == RealtimeWireProtocol.InboundAction.TextChannel.NONE
+                    || (responseId != null && !responseId.equals(activeTextResponseId))) {
+                activeTextResponseId = responseId;
+                activeTextChannel = channel;
+                return true;
+            }
+            return activeTextChannel == channel;
+        }
+    }
+
+    private void resetTextDedup() {
+        synchronized (textDedupLock) {
+            activeTextResponseId = null;
+            activeTextChannel = RealtimeWireProtocol.InboundAction.TextChannel.NONE;
+        }
+    }
+
     private void flushBufferedAudio() {
         while (!closed.get()) {
             byte[] next;
@@ -441,6 +603,8 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
+        cancelQwenHandshakeFallback();
+        resetTextDedup();
         boolean wasReady = sessionReady.getAndSet(false);
         WebSocket current = socket.getAndSet(null);
         if (current != null) {

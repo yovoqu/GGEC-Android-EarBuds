@@ -65,9 +65,22 @@ sealed interface RealtimeWireProtocol permits BaseRealtimeProtocol, OpenAiLivePr
             }
         }
 
-        record Emit(@NonNull YoRealtimeOutput output) implements InboundAction {
+        /** 文本增量来源通道，用于同一响应内防 audio_transcript 与 text 双流重复吐字。 */
+        enum TextChannel {
+            NONE,
+            AUDIO_TRANSCRIPT,
+            TEXT
+        }
+
+        record Emit(@NonNull YoRealtimeOutput output, @NonNull TextChannel textChannel)
+                implements InboundAction {
+            Emit(@NonNull YoRealtimeOutput output) {
+                this(output, TextChannel.NONE);
+            }
+
             public Emit {
                 Objects.requireNonNull(output, "output");
+                Objects.requireNonNull(textChannel, "textChannel");
             }
         }
 

@@ -34,21 +34,22 @@ public final class TurnDetectionDialectTest {
     public void qwenFrameCarriesOnlyQwenFields() throws Exception {
         YoRealtimeConfig config = base(YoRealtimeDialect.QWEN)
                 .turnDetection(new YoRealtimeTurnDetection.Qwen(
-                        YoRealtimeTurnDetection.Qwen.SERVER_VAD, 0.5, 800, null))
+                        YoRealtimeTurnDetection.Qwen.SERVER_VAD, 0.5, 800, null, 300))
                 .build();
 
-        JSONObject turn = QwenRealtimeProtocol.INSTANCE.encodeSessionUpdate(config)
-                .getJSONObject("session")
-                .getJSONObject("audio").getJSONObject("input")
-                .getJSONObject("turn_detection");
+        JSONObject session = QwenRealtimeProtocol.INSTANCE.encodeSessionUpdate(config)
+                .getJSONObject("session");
+        // 百炼官方文档：turn_detection 必须位于 session 顶层，不能嵌套在 audio.input 下
+        assertFalse(session.getJSONObject("audio").getJSONObject("input").has("turn_detection"));
+        JSONObject turn = session.getJSONObject("turn_detection");
 
         assertEquals("server_vad", turn.getString("type"));
         assertEquals(0.5, turn.getDouble("threshold"), 0.0001);
         assertEquals(800, turn.getInt("silence_duration_ms"));
-        // 通义 schema 里没有这些字段，多发一个就是非法参数。
+        assertEquals(300, turn.getInt("prefix_padding_ms"));
+        // 通义 schema 里没有这些 OpenAI 专属字段，多发一个就是非法参数。
         assertFalse(turn.has("create_response"));
         assertFalse(turn.has("interrupt_response"));
-        assertFalse(turn.has("prefix_padding_ms"));
         assertFalse(turn.has("eagerness"));
         assertFalse(turn.has("idle_timeout_ms"));
     }
@@ -61,9 +62,33 @@ public final class TurnDetectionDialectTest {
                 .build();
 
         JSONObject turn = QwenRealtimeProtocol.INSTANCE.encodeSessionUpdate(config)
-                .getJSONObject("session").getJSONObject("audio").getJSONObject("input")
+                .getJSONObject("session")
                 .getJSONObject("turn_detection");
         assertEquals(-0.4, turn.getDouble("threshold"), 0.0001);
+    }
+
+    @Test
+    public void qwenSemanticVadSelectsVariantByModelFamily() {
+        YoRealtimeTurnDetection.Qwen q38BargeIn = (YoRealtimeTurnDetection.Qwen)
+                YoRealtimeTurnDetection.semanticVadForModel(
+                        YoRealtimeDialect.QWEN, "qwen3.8-omni-flash-realtime", true, "auto");
+        assertEquals(YoRealtimeTurnDetection.Qwen.SEMANTIC_VAD_EC, q38BargeIn.type());
+
+        YoRealtimeTurnDetection.Qwen q38Low = (YoRealtimeTurnDetection.Qwen)
+                YoRealtimeTurnDetection.semanticVadForModel(
+                        YoRealtimeDialect.QWEN, "qwen3.8-omni-flash-realtime", false, "low");
+        assertEquals(YoRealtimeTurnDetection.Qwen.SEMANTIC_VAD, q38Low.type());
+        assertEquals(Integer.valueOf(1_000), q38Low.silenceDurationMs());
+
+        YoRealtimeTurnDetection.Qwen q35 = (YoRealtimeTurnDetection.Qwen)
+                YoRealtimeTurnDetection.semanticVadForModel(
+                        YoRealtimeDialect.QWEN, "qwen3.5-omni-plus-realtime", true, "auto");
+        assertEquals(YoRealtimeTurnDetection.Qwen.SEMANTIC_VAD, q35.type());
+
+        YoRealtimeTurnDetection.Qwen q3Legacy = (YoRealtimeTurnDetection.Qwen)
+                YoRealtimeTurnDetection.semanticVadForModel(
+                        YoRealtimeDialect.QWEN, "qwen3-omni-flash-realtime-2025-09-15", true, "auto");
+        assertEquals(YoRealtimeTurnDetection.Qwen.SERVER_VAD, q3Legacy.type());
     }
 
     @Test
@@ -154,9 +179,10 @@ public final class TurnDetectionDialectTest {
         YoRealtimeConfig config = base(YoRealtimeDialect.QWEN)
                 .turnDetection(new YoRealtimeTurnDetection.Disabled())
                 .build();
-        JSONObject input = QwenRealtimeProtocol.INSTANCE.encodeSessionUpdate(config)
-                .getJSONObject("session").getJSONObject("audio").getJSONObject("input");
-        assertTrue(input.isNull("turn_detection"));
+        JSONObject session = QwenRealtimeProtocol.INSTANCE.encodeSessionUpdate(config)
+                .getJSONObject("session");
+        assertTrue(session.isNull("turn_detection"));
+        assertFalse(session.getJSONObject("audio").getJSONObject("input").has("turn_detection"));
     }
 
     @Test

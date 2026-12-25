@@ -74,7 +74,7 @@ final class OpenAiRealtimeBetaProtocol extends BaseRealtimeProtocol {
             session.put("instructions", update.instructions());
         }
         if (update.tools() != null) {
-            putToolList(session, update.tools());
+            putToolListPatch(session, update.tools());
         }
         return session.length() > 0 ? session : null;
     }

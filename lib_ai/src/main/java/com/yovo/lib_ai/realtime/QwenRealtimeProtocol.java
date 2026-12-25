@@ -33,12 +33,15 @@ final class QwenRealtimeProtocol extends BaseRealtimeProtocol {
         RealtimeWireCodec.putIfPresent(session, "instructions", config.instructions());
         String voice = config.voice() == null ? "Tina" : config.voice();
         session.put("voice", voice);
+        session.put("input_audio_format", qwenEncodingName(config.inputWireFormat()));
+        session.put("output_audio_format", qwenEncodingName(config.outputWireFormat()));
+        // 百炼官方 Omni-Realtime schema：turn_detection 与 input_audio_transcription 均位于 session 顶层
+        session.put("turn_detection", encodeTurn(config.turnDetection(), false));
+        if (config.transcription() != null) {
+            session.put("input_audio_transcription", transcriptionJson(config.transcription()));
+        }
         JSONObject input = new JSONObject();
         input.put("format", encodeQwenFormat(config.inputWireFormat()));
-        input.put("turn_detection", encodeTurn(config.turnDetection(), false));
-        if (config.transcription() != null) {
-            input.put("transcription", transcriptionJson(config.transcription()));
-        }
         JSONObject output = new JSONObject();
         output.put("format", encodeQwenFormat(config.outputWireFormat()));
         output.put("voice", voice);
@@ -62,12 +65,10 @@ final class QwenRealtimeProtocol extends BaseRealtimeProtocol {
             session.put("voice", update.voice());
         }
         if (update.turnDetection() != null) {
-            session.put("audio", new JSONObject()
-                    .put("input", new JSONObject()
-                            .put("turn_detection", encodeTurn(update.turnDetection(), false))));
+            session.put("turn_detection", encodeTurn(update.turnDetection(), false));
         }
         if (update.tools() != null) {
-            putToolList(session, update.tools());
+            putToolListPatch(session, update.tools());
         }
         return session.length() > 0 ? session : null;
     }
@@ -76,7 +77,10 @@ final class QwenRealtimeProtocol extends BaseRealtimeProtocol {
     @Override
     protected JSONObject encodeCreateResponse(@NonNull YoRealtimeInput.CreateResponse create)
             throws JSONException {
-        return new JSONObject().put("type", TYPE_RESPONSE_CREATE);
+        return new JSONObject()
+                .put("type", TYPE_RESPONSE_CREATE)
+                .put("response", new JSONObject().put("modalities",
+                        modalityArray(null, YoRealtimeOutputModality.TEXT, YoRealtimeOutputModality.AUDIO)));
     }
 
     @NonNull
@@ -88,13 +92,19 @@ final class QwenRealtimeProtocol extends BaseRealtimeProtocol {
     }
 
     @NonNull
-    private static JSONObject encodeQwenFormat(@NonNull YoRealtimeAudioFormat format)
-            throws JSONException {
-        String type = switch (format.encoding()) {
+    private static String qwenEncodingName(@NonNull YoRealtimeAudioFormat format) {
+        return switch (format.encoding()) {
             case PCM16 -> "pcm";
             case PCMU -> "pcmu";
             case PCMA -> "pcma";
         };
-        return new JSONObject().put("type", type).put("sample_rate", format.sampleRateHz());
+    }
+
+    @NonNull
+    private static JSONObject encodeQwenFormat(@NonNull YoRealtimeAudioFormat format)
+            throws JSONException {
+        return new JSONObject()
+                .put("type", qwenEncodingName(format))
+                .put("sample_rate", format.sampleRateHz());
     }
 }

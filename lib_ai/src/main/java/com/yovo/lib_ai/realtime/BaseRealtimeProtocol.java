@@ -104,13 +104,21 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
                             RealtimeWireCodec.itemIdOf(frame),
                             RealtimeWireCodec.contentIndexOf(frame),
                             RealtimeWireCodec.responseIdOf(frame)));
-            case TYPE_TRANSCRIPT_DELTA, TYPE_TEXT_DELTA,
-                    TYPE_OUTPUT_AUDIO_TRANSCRIPT_DELTA, TYPE_OUTPUT_TEXT_DELTA -> {
+            case TYPE_TRANSCRIPT_DELTA, TYPE_OUTPUT_AUDIO_TRANSCRIPT_DELTA -> {
                 String delta = frame.optString("delta", "");
                 yield delta.isEmpty()
                         ? InboundAction.Ignore.INSTANCE
-                        : new InboundAction.Emit(new YoRealtimeOutput.AssistantText(
-                                delta, RealtimeWireCodec.responseIdOf(frame)));
+                        : new InboundAction.Emit(
+                                new YoRealtimeOutput.AssistantText(delta, RealtimeWireCodec.responseIdOf(frame)),
+                                InboundAction.TextChannel.AUDIO_TRANSCRIPT);
+            }
+            case TYPE_TEXT_DELTA, TYPE_OUTPUT_TEXT_DELTA -> {
+                String delta = frame.optString("delta", "");
+                yield delta.isEmpty()
+                        ? InboundAction.Ignore.INSTANCE
+                        : new InboundAction.Emit(
+                                new YoRealtimeOutput.AssistantText(delta, RealtimeWireCodec.responseIdOf(frame)),
+                                InboundAction.TextChannel.TEXT);
             }
             case TYPE_INPUT_TRANSCRIPT_DELTA -> {
                 String delta = frame.optString("delta", "");
@@ -316,6 +324,9 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
         if (turn.silenceDurationMs() != null) {
             json.put("silence_duration_ms", turn.silenceDurationMs());
         }
+        if (turn.prefixPaddingMs() != null) {
+            json.put("prefix_padding_ms", turn.prefixPaddingMs());
+        }
         if (turn.idleTimeoutMs() != null) {
             json.put("idle_timeout_ms", turn.idleTimeoutMs());
         }
@@ -369,6 +380,13 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
         if (toolList.isEmpty()) {
             return;
         }
+        putToolListPatch(session, toolList);
+    }
+
+    /** 运行期 session.update 增量补丁用：允许下发空数组 {@code "tools": []} 以注销先前绑定的工具。 */
+    protected static void putToolListPatch(
+            @NonNull JSONObject session, @NonNull List<YoRealtimeTool> toolList)
+            throws JSONException {
         JSONArray tools = new JSONArray();
         for (YoRealtimeTool tool : toolList) {
             JSONObject encoded = new JSONObject().put("type", "function").put("name", tool.name());

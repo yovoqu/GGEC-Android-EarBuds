@@ -37,16 +37,18 @@ public enum YoRealtimeDialect {
     OPENAI_LIVE,
 
     /**
-     * 通义 Omni-Realtime：{@code audio.*.format.sample_rate}，模态字段是 {@code modalities}。
-     * 不发送 beta 头。和 beta 一样，连上就放行音频——部分兼容网关不回 {@code session.updated}。
+     * 通义 Omni-Realtime：{@code /api-ws/v1/realtime}，顶层 {@code turn_detection} 与
+     * {@code input_audio_transcription}，支持 {@code audio.*.format.sample_rate} 与 {@code modalities}。
+     * 等待 {@code session.updated} 后再放行音频/图片（并在传输层附带兼容超时兜底）。
      */
     QWEN;
 
     /**
-     * GA 会在 {@code session.update} 被确认前就收到音频，而 Live Sessions 必须等待 {@code session.started}。
+     * GA 与通义 Omni-Realtime 需等待 {@code session.updated} 确认配置后再放行音频/图片，
+     * Live Sessions 等待 {@code session.started}。
      */
     public boolean holdsAudioUntilConfigured() {
-        return this == OPENAI_GA || this == OPENAI_LIVE;
+        return this == OPENAI_GA || this == OPENAI_LIVE || this == QWEN;
     }
 
     /** 是否由模型原生接管连续全双工对话流（不发射轮次 ResponseDone / SpeechStarted）。 */
@@ -98,7 +100,8 @@ public enum YoRealtimeDialect {
         return switch (this) {
             case OPENAI_GA -> YoRealtimeTranscription.of("gpt-4o-mini-transcribe");
             case OPENAI_BETA -> YoRealtimeTranscription.of("whisper-1");
-            case OPENAI_LIVE, QWEN -> null;
+            case QWEN -> YoRealtimeTranscription.of("qwen3-asr-flash-realtime");
+            case OPENAI_LIVE -> null;
         };
     }
 

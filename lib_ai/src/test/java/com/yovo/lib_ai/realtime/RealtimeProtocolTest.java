@@ -474,20 +474,41 @@ public final class RealtimeProtocolTest {
     }
 
     @Test
-    public void qwenSessionUsesSampleRateField() throws Exception {
+    public void qwenSessionUsesTopLevelTurnDetectionAndTranscriptionAndSampleRate() throws Exception {
         JSONObject session = QwenRealtimeProtocol.INSTANCE.encodeSessionUpdate(base()
                 .dialect(YoRealtimeDialect.QWEN)
                 .inputWireFormat(YoRealtimeAudioFormat.pcm16(16_000))
                 .voice("Cherry")
+                .applyDialectDefaults()
                 .build()).getJSONObject("session");
 
         assertEquals(16_000, session.getJSONObject("audio").getJSONObject("input")
                 .getJSONObject("format").getInt("sample_rate"));
         assertEquals("pcm", session.getJSONObject("audio").getJSONObject("input")
                 .getJSONObject("format").getString("type"));
+        assertEquals("pcm", session.getString("input_audio_format"));
+        assertEquals("pcm", session.getString("output_audio_format"));
         assertEquals("Cherry", session.getString("voice"));
         assertEquals("text", session.getJSONArray("modalities").getString(0));
         assertEquals("audio", session.getJSONArray("modalities").getString(1));
+        assertTrue(session.has("turn_detection"));
+        assertEquals("qwen3-asr-flash-realtime",
+                session.getJSONObject("input_audio_transcription").getString("model"));
+
+        // 动态 patch 也必须将 turn_detection 放在 session 顶层，且空 tools 列表显式下发 [] 以注销旧工具
+        JSONObject patch = QwenRealtimeProtocol.INSTANCE.encodeInput(new YoRealtimeInput.UpdateSession(
+                new YoRealtimeTurnDetection.Disabled(), null, "新指令", java.util.List.of()));
+        assertNotNull(patch);
+        JSONObject patchSession = patch.getJSONObject("session");
+        assertTrue(patchSession.isNull("turn_detection"));
+        assertEquals("新指令", patchSession.getString("instructions"));
+        assertEquals(0, patchSession.getJSONArray("tools").length());
+
+        // response.create 显式携带 modalities: ["text", "audio"]
+        JSONObject createResp = QwenRealtimeProtocol.INSTANCE.encodeInput(new YoRealtimeInput.CreateResponse());
+        assertNotNull(createResp);
+        assertEquals("response.create", createResp.getString("type"));
+        assertEquals(2, createResp.getJSONObject("response").getJSONArray("modalities").length());
     }
 
     @Test

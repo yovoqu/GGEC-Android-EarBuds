@@ -8,3 +8,10 @@
 -keep class com.yovo.lib_ai.models.** { public *; }
 -keep class com.yovo.lib_ai.completion.** { public *; }
 -keep class com.yovo.lib_ai.probe.** { public *; }
+-keep class com.yovo.lib_ai.realtime.** { public *; }
+-keep class com.yovo.lib_ai.speech.** { public *; }
+-keep class com.yovo.lib_ai.media.** { public *; }
+-keep class com.yovo.lib_ai.params.** { public *; }
+-keep class com.yovo.lib_ai.retrieval.** { public *; }
+-keep class com.yovo.lib_ai.usage.** { public *; }
+-keep class com.yovo.lib_ai.wiring.** { public *; }

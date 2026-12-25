@@ -71,7 +71,7 @@ public sealed interface YoRealtimeTurnDetection {
     static YoRealtimeTurnDetection serverVadFor(@NonNull YoRealtimeDialect dialect, boolean allowBargeIn) {
         return switch (dialect) {
             case QWEN -> new YoRealtimeTurnDetection.Qwen(
-                    YoRealtimeTurnDetection.Qwen.SERVER_VAD, 0.5, 800, null);
+                    YoRealtimeTurnDetection.Qwen.SERVER_VAD, 0.5, 800, null, 300);
             case OPENAI_LIVE -> new YoRealtimeTurnDetection.Native();
             case OPENAI_GA, OPENAI_BETA -> new YoRealtimeTurnDetection.OpenAi(
                     Kind.SERVER_VAD, 0.5, 300, 800, null, Boolean.TRUE, allowBargeIn);
@@ -79,8 +79,8 @@ public sealed interface YoRealtimeTurnDetection {
     }
 
     /**
-     * 根据方言构建语义断句（Semantic VAD）配置：对齐官方 ChatGPT 语音体验，
-     * 结合语义意图动态延长思考停顿，避免用户在思考换气时被模型抢话。
+     * 根据方言构建语义断句（Semantic VAD）配置：对齐官方实时语音体验，
+     * 结合语义意图动态过滤填充词（“嗯/啊”）与背景噪音，并避免用户思考换气时被模型抢话。
      */
     @NonNull
     static YoRealtimeTurnDetection semanticVadFor(@NonNull YoRealtimeDialect dialect, boolean allowBargeIn) {
@@ -94,10 +94,43 @@ public sealed interface YoRealtimeTurnDetection {
     static YoRealtimeTurnDetection semanticVadFor(@NonNull YoRealtimeDialect dialect,
                                                   boolean allowBargeIn,
                                                   @Nullable String eagerness) {
+        return semanticVadForModel(dialect, null, allowBargeIn, eagerness);
+    }
+
+    /**
+     * 按方言与具体模型家族构建语义断句配置：
+     * <ul>
+     *   <li>通义 {@code qwen3.8-omni-*}：允许打断且非低激进时优先 {@code semantic_vad_ec}，静默聆听/低激进用 {@code semantic_vad}；</li>
+     *   <li>通义 {@code qwen3.5-omni-*}：使用 {@code semantic_vad}；</li>
+     *   <li>通义更早期模型（如 {@code qwen3-omni-flash-realtime-2025-09-15}）：安全回退至 {@code server_vad}；</li>
+     *   <li>OpenAI GA / Beta：使用 {@code semantic_vad} + {@code eagerness} + {@code interrupt_response}。</li>
+     * </ul>
+     */
+    @NonNull
+    static YoRealtimeTurnDetection semanticVadForModel(@NonNull YoRealtimeDialect dialect,
+                                                       @Nullable String model,
+                                                       boolean allowBargeIn,
+                                                       @Nullable String eagerness) {
         String resolved = (eagerness == null || eagerness.isBlank()) ? "auto" : eagerness.trim();
         return switch (dialect) {
-            case QWEN -> new YoRealtimeTurnDetection.Qwen(
-                    YoRealtimeTurnDetection.Qwen.SERVER_VAD, 0.5, 800, null);
+            case QWEN -> {
+                String lower = model == null ? "" : model.toLowerCase(java.util.Locale.ROOT);
+                boolean isLow = "low".equalsIgnoreCase(resolved);
+                boolean is38 = lower.isEmpty() || lower.startsWith("qwen3.8");
+                boolean is35 = lower.startsWith("qwen3.5");
+                String qwenType;
+                if (is38) {
+                    qwenType = (allowBargeIn && !isLow)
+                            ? YoRealtimeTurnDetection.Qwen.SEMANTIC_VAD_EC
+                            : YoRealtimeTurnDetection.Qwen.SEMANTIC_VAD;
+                } else if (is35) {
+                    qwenType = YoRealtimeTurnDetection.Qwen.SEMANTIC_VAD;
+                } else {
+                    qwenType = YoRealtimeTurnDetection.Qwen.SERVER_VAD;
+                }
+                int silenceMs = isLow ? 1_000 : 800;
+                yield new YoRealtimeTurnDetection.Qwen(qwenType, 0.5, silenceMs, null, 300);
+            }
             case OPENAI_LIVE -> new YoRealtimeTurnDetection.Native();
             case OPENAI_GA, OPENAI_BETA -> new YoRealtimeTurnDetection.OpenAi(
                     Kind.SEMANTIC_VAD, null, null, null, resolved, Boolean.TRUE, allowBargeIn);
@@ -164,12 +197,13 @@ public sealed interface YoRealtimeTurnDetection {
     /**
      * 通义 Omni-Realtime 的断句配置。
      *
-     * <p>字段集来自百炼「客户端事件」文档，与 OpenAI 不通用。特别是：</p>
+     * <p>字段集来自百炼「客户端事件」官方文档，与 OpenAI 不通用。特别是：</p>
      * <ul>
      *   <li>{@code threshold} 取值 <b>[-1.0, 1.0]</b>，默认 0.5；负值是合法且更灵敏的；</li>
      *   <li>{@code silence_duration_ms} 取值 [200, 6000]，默认 800；</li>
-     *   <li>{@code idle_timeout_ms} 取值 [5000, 30000]，让模型在用户长时间沉默后主动再开一轮；</li>
-     *   <li>没有 {@code create_response}/{@code interrupt_response}：通义总是"检测到说完就生成"，
+     *   <li>{@code idle_timeout_ms} 取值 [5000, 30000]，让模型在用户长时间沉默后主动再开一轮（仅部分版本支持）；</li>
+     *   <li>{@code prefix_padding_ms} 可选，判定开口前补齐的音频缓冲时长（如 300~500ms）；</li>
+     *   <li>没有 {@code create_response}/{@code interrupt_response}/{@code eagerness}：通义总是"检测到说完就生成"，
      *       打断由客户端的 {@code response.cancel} 决定。</li>
      * </ul>
      *
@@ -177,16 +211,26 @@ public sealed interface YoRealtimeTurnDetection {
      * @param threshold       激活阈值 [-1.0, 1.0]
      * @param silenceDurationMs 说完判定静音 [200, 6000]
      * @param idleTimeoutMs   静默后主动开口 [5000, 30000]；null 表示不启用
+     * @param prefixPaddingMs 可选开口前补齐缓冲时长（ms）
      */
     record Qwen(
             @NonNull String type,
             @Nullable Double threshold,
             @Nullable Integer silenceDurationMs,
-            @Nullable Integer idleTimeoutMs) implements YoRealtimeTurnDetection {
+            @Nullable Integer idleTimeoutMs,
+            @Nullable Integer prefixPaddingMs) implements YoRealtimeTurnDetection {
 
         public static final String SERVER_VAD = "server_vad";
         public static final String SEMANTIC_VAD = "semantic_vad";
         public static final String SEMANTIC_VAD_EC = "semantic_vad_ec";
+
+        public Qwen(
+                @NonNull String type,
+                @Nullable Double threshold,
+                @Nullable Integer silenceDurationMs,
+                @Nullable Integer idleTimeoutMs) {
+            this(type, threshold, silenceDurationMs, idleTimeoutMs, null);
+        }
 
         public Qwen {
             Objects.requireNonNull(type, "type");
@@ -205,12 +249,15 @@ public sealed interface YoRealtimeTurnDetection {
                 throw new IllegalArgumentException(
                         "Qwen idleTimeoutMs must be within [5000, 30000]");
             }
+            if (prefixPaddingMs != null && prefixPaddingMs < 0) {
+                throw new IllegalArgumentException("Qwen prefixPaddingMs must be non-negative");
+            }
         }
 
         /** 默认 server_vad，字段交给服务端默认。 */
         @NonNull
         public static Qwen serverVad() {
-            return new Qwen(SERVER_VAD, null, null, null);
+            return new Qwen(SERVER_VAD, null, null, null, null);
         }
 
         /** 显式给阈值与静音时长；{@code idleTimeoutMs} 传 null 表示不让模型主动开口。 */
@@ -219,7 +266,7 @@ public sealed interface YoRealtimeTurnDetection {
                 @Nullable Double threshold,
                 @Nullable Integer silenceDurationMs,
                 @Nullable Integer idleTimeoutMs) {
-            return new Qwen(SERVER_VAD, threshold, silenceDurationMs, idleTimeoutMs);
+            return new Qwen(SERVER_VAD, threshold, silenceDurationMs, idleTimeoutMs, null);
         }
     }
 }
