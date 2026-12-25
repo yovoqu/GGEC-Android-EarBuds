@@ -2,6 +2,9 @@ package com.yovo.biz_ggec_record.model;
 
 import androidx.annotation.NonNull;
 
+import java.util.List;
+import java.util.Locale;
+
 /**
  * CG01 / AI 吊坠设备信息与实时状态快照（由协议层 CmdInfo / CmdBattery / CmdCharger /
  * CmdHallDetection / CmdHallStatus / CmdStorage / CmdDeviceId / CmdTemperature 聚合）。
@@ -9,6 +12,13 @@ import androidx.annotation.NonNull;
 public final class RecordDeviceInfo {
 
     public static final int UNKNOWN = -1;
+
+    /**
+     * 设备信息/版本条目：由 Biz 决定需要展示哪些项、顺序及具体文案与数值。
+     * 未获取到时 {@code value} 为空串，由 APP 侧统一展示为 {@code "--"}。
+     */
+    public record InfoItem(@NonNull String key, @NonNull String label, @NonNull String value) {
+    }
 
     @NonNull
     private final String model;
@@ -34,24 +44,6 @@ public final class RecordDeviceInfo {
     private final int ispBuildNo;
     @NonNull
     private final String emmcFirmware;
-
-    public RecordDeviceInfo(@NonNull String model,
-                            @NonNull String firmware,
-                            @NonNull String sn,
-                            @NonNull String btAddr,
-                            @NonNull String btName,
-                            int battery,
-                            int charger,
-                            long storageTotalMb,
-                            long storageUsedMb,
-                            long storageFreeMb,
-                            int hallDetection,
-                            int hallStatus,
-                            int temperature) {
-        this(model, firmware, sn, btAddr, btName, battery, charger,
-                storageTotalMb, storageUsedMb, storageFreeMb,
-                hallDetection, hallStatus, temperature, UNKNOWN, "", UNKNOWN, "");
-    }
 
     public RecordDeviceInfo(@NonNull String model,
                             @NonNull String firmware,
@@ -92,7 +84,8 @@ public final class RecordDeviceInfo {
     @NonNull
     public static RecordDeviceInfo empty() {
         return new RecordDeviceInfo("", "", "", "", "",
-                UNKNOWN, UNKNOWN, 0L, 0L, 0L, UNKNOWN, UNKNOWN, UNKNOWN);
+                UNKNOWN, UNKNOWN, 0L, 0L, 0L, UNKNOWN, UNKNOWN, UNKNOWN,
+                UNKNOWN, "", UNKNOWN, "");
     }
 
     @NonNull
@@ -170,20 +163,47 @@ public final class RecordDeviceInfo {
         return emmcFirmware;
     }
 
+    /**
+     * 返回 AI 吊坠声明的设备属性条目列表（展示在「设备信息」模块）。
+     */
     @NonNull
-    public RecordDeviceInfo withInfo(@NonNull String nextModel,
-                                     @NonNull String nextFirmware,
-                                     @NonNull String nextSn,
-                                     @NonNull String nextBtAddr,
-                                     @NonNull String nextBtName,
-                                     int nextBattery,
-                                     int nextCharger,
-                                     long nextTotal,
-                                     long nextUsed,
-                                     long nextFree) {
-        return withInfo(nextModel, nextFirmware, nextSn, nextBtAddr, nextBtName,
-                nextBattery, nextCharger, nextTotal, nextUsed, nextFree,
-                UNKNOWN, "", UNKNOWN, "");
+    public List<InfoItem> attributes() {
+        return List.of(
+                new InfoItem("sn", "设备序列号", sn.isBlank() ? "" : sn),
+                new InfoItem("storage", "存储空间",
+                        formatStorageMb(storageUsedMb, storageTotalMb, storageFreeMb)));
+    }
+
+    /**
+     * 返回 AI 吊坠声明的版本信息条目列表（仅展示「版本号」）。
+     */
+    @NonNull
+    public List<InfoItem> versions() {
+        return List.of(new InfoItem("build_no", "版本号",
+                buildNo > 0 ? String.valueOf(buildNo) : ""));
+    }
+
+    @NonNull
+    private static String formatStorageMb(long usedMb, long totalMb, long freeMb) {
+        if (totalMb <= 0L) {
+            return "";
+        }
+        String total = formatMb(totalMb);
+        if (freeMb >= 0L) {
+            return "可用 " + formatMb(freeMb) + " / 共 " + total;
+        }
+        if (usedMb >= 0L) {
+            return "已用 " + formatMb(usedMb) + " / 共 " + total;
+        }
+        return "共 " + total;
+    }
+
+    @NonNull
+    private static String formatMb(long mb) {
+        if (mb >= 1024L) {
+            return String.format(Locale.US, "%.1f GB", mb / 1024.0);
+        }
+        return mb + " MB";
     }
 
     @NonNull

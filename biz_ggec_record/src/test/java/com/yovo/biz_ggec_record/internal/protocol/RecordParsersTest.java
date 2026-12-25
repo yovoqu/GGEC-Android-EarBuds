@@ -30,6 +30,10 @@ public class RecordParsersTest {
         assertEquals(88, info.battery());
         assertEquals(1, info.charger());
         assertEquals("1.0.7", info.firmware());
+        assertEquals("e1", info.emmcFirmware());
+        assertEquals("isp9", info.ispVersion());
+        assertEquals(3, info.ispBuildNo());
+        assertEquals(42, info.buildNo());
         assertEquals("CG01", info.model());
         assertEquals("SN123", info.sn());
         assertEquals("AA:BB:CC:DD:EE:FF", info.btAddr());
