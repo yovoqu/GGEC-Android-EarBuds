@@ -4,6 +4,8 @@
 -keep public class com.yovo.lib_common.download.YoDownload { public protected *; }
 -keep public class com.yovo.lib_common.archive.YoArchive { public protected *; }
 -keep public class com.yovo.lib_common.log.YoLog { public protected *; }
+-keep public class com.yovo.lib_common.log.YoLogBootstrap { public protected *; }
+-keep public class com.yovo.lib_common.event.OneShotLiveData { public protected *; }
 -keep public class com.yovo.lib_common.system.permission.YoPermission { public protected *; }
 -keep public class com.yovo.lib_common.system.file.YoFileManager { public protected *; }
 -keep public class com.yovo.lib_common.system.share.YoShare { public protected *; }
@@ -14,6 +16,7 @@
 -keep public class com.yovo.lib_common.system.refresh_rate.YoRefreshRate { public protected *; }
 
 # 对外契约模型
+-keep public class com.yovo.lib_common.download.model.** { public protected *; }
 -keep public class com.yovo.lib_common.archive.model.** { public protected *; }
 -keep public class com.yovo.lib_common.log.model.** { public protected *; }
 -keep public class com.yovo.lib_common.system.permission.model.** { public protected *; }
