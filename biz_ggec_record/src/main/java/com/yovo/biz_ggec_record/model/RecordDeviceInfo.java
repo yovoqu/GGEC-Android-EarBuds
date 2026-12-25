@@ -3,21 +3,44 @@ package com.yovo.biz_ggec_record.model;
 import androidx.annotation.NonNull;
 
 import java.util.List;
-import java.util.Locale;
 
 /**
- * CG01 / AI 吊坠设备信息与实时状态快照（由协议层 CmdInfo / CmdBattery / CmdCharger /
+ * AI 吊坠设备信息与实时状态快照（由协议层 CmdInfo / CmdBattery / CmdCharger /
  * CmdHallDetection / CmdHallStatus / CmdStorage / CmdDeviceId / CmdTemperature 聚合）。
+ *
+ * <p>职责边界：本类只承载协议事实与类型化展示 Schema（{@link #attributes()}、{@link #versions()}），
+ * 不包含任何界面中文文案或 UI 格式化逻辑。</p>
  */
 public final class RecordDeviceInfo {
 
     public static final int UNKNOWN = -1;
 
-    /**
-     * 设备信息/版本条目：由 Biz 决定需要展示哪些项、顺序及具体文案与数值。
-     * 未获取到时 {@code value} 为空串，由 APP 侧统一展示为 {@code "--"}。
-     */
-    public record InfoItem(@NonNull String key, @NonNull String label, @NonNull String value) {
+    /** Biz 声明的版本字段语义键。 */
+    public enum VersionKey {
+        BUILD_NO
+    }
+
+    /** Biz 声明的设备属性语义键。 */
+    public enum AttributeKey {
+        SERIAL_NUMBER,
+        STORAGE
+    }
+
+    /** Biz 声明的版本条目（未上报时 value 为空串）。 */
+    public record VersionField(@NonNull VersionKey key, @NonNull String value) {
+    }
+
+    /** Biz 声明的属性原始值（类型化，不含 UI 格式化文案）。 */
+    public sealed interface AttributeValue {
+        record Text(@NonNull String value) implements AttributeValue {
+        }
+
+        record Storage(long usedMb, long totalMb, long freeMb) implements AttributeValue {
+        }
+    }
+
+    /** Biz 声明的设备属性条目。 */
+    public record AttributeField(@NonNull AttributeKey key, @NonNull AttributeValue value) {
     }
 
     @NonNull
@@ -38,10 +61,12 @@ public final class RecordDeviceInfo {
     private final int hallDetection;
     private final int hallStatus;
     private final int temperature;
-    private final int buildNo;
+    @NonNull
+    private final String buildNo;
     @NonNull
     private final String ispVersion;
-    private final int ispBuildNo;
+    @NonNull
+    private final String ispBuildNo;
     @NonNull
     private final String emmcFirmware;
 
@@ -58,9 +83,9 @@ public final class RecordDeviceInfo {
                             int hallDetection,
                             int hallStatus,
                             int temperature,
-                            int buildNo,
+                            @NonNull String buildNo,
                             @NonNull String ispVersion,
-                            int ispBuildNo,
+                            @NonNull String ispBuildNo,
                             @NonNull String emmcFirmware) {
         this.model = model;
         this.firmware = firmware;
@@ -85,7 +110,7 @@ public final class RecordDeviceInfo {
     public static RecordDeviceInfo empty() {
         return new RecordDeviceInfo("", "", "", "", "",
                 UNKNOWN, UNKNOWN, 0L, 0L, 0L, UNKNOWN, UNKNOWN, UNKNOWN,
-                UNKNOWN, "", UNKNOWN, "");
+                "", "", "", "");
     }
 
     @NonNull
@@ -145,7 +170,8 @@ public final class RecordDeviceInfo {
         return temperature;
     }
 
-    public int buildNo() {
+    @NonNull
+    public String buildNo() {
         return buildNo;
     }
 
@@ -154,7 +180,8 @@ public final class RecordDeviceInfo {
         return ispVersion;
     }
 
-    public int ispBuildNo() {
+    @NonNull
+    public String ispBuildNo() {
         return ispBuildNo;
     }
 
@@ -163,47 +190,20 @@ public final class RecordDeviceInfo {
         return emmcFirmware;
     }
 
-    /**
-     * 返回 AI 吊坠声明的设备属性条目列表（展示在「设备信息」模块）。
-     */
+    /** AI 吊坠声明的设备属性 Schema（仅语义键 + 原始值，不含 UI 文案）。 */
     @NonNull
-    public List<InfoItem> attributes() {
+    public List<AttributeField> attributes() {
         return List.of(
-                new InfoItem("sn", "设备序列号", sn.isBlank() ? "" : sn),
-                new InfoItem("storage", "存储空间",
-                        formatStorageMb(storageUsedMb, storageTotalMb, storageFreeMb)));
+                new AttributeField(AttributeKey.SERIAL_NUMBER,
+                        new AttributeValue.Text(sn.isBlank() ? "" : sn)),
+                new AttributeField(AttributeKey.STORAGE,
+                        new AttributeValue.Storage(storageUsedMb, storageTotalMb, storageFreeMb)));
     }
 
-    /**
-     * 返回 AI 吊坠声明的版本信息条目列表（仅展示「版本号」）。
-     */
+    /** AI 吊坠声明的版本 Schema（仅展示 BUILD_NO）。 */
     @NonNull
-    public List<InfoItem> versions() {
-        return List.of(new InfoItem("build_no", "版本号",
-                buildNo > 0 ? String.valueOf(buildNo) : ""));
-    }
-
-    @NonNull
-    private static String formatStorageMb(long usedMb, long totalMb, long freeMb) {
-        if (totalMb <= 0L) {
-            return "";
-        }
-        String total = formatMb(totalMb);
-        if (freeMb >= 0L) {
-            return "可用 " + formatMb(freeMb) + " / 共 " + total;
-        }
-        if (usedMb >= 0L) {
-            return "已用 " + formatMb(usedMb) + " / 共 " + total;
-        }
-        return "共 " + total;
-    }
-
-    @NonNull
-    private static String formatMb(long mb) {
-        if (mb >= 1024L) {
-            return String.format(Locale.US, "%.1f GB", mb / 1024.0);
-        }
-        return mb + " MB";
+    public List<VersionField> versions() {
+        return List.of(new VersionField(VersionKey.BUILD_NO, buildNo.isBlank() ? "" : buildNo));
     }
 
     @NonNull
@@ -217,9 +217,9 @@ public final class RecordDeviceInfo {
                                      long nextTotal,
                                      long nextUsed,
                                      long nextFree,
-                                     int nextBuildNo,
+                                     @NonNull String nextBuildNo,
                                      @NonNull String nextIspVersion,
-                                     int nextIspBuildNo,
+                                     @NonNull String nextIspBuildNo,
                                      @NonNull String nextEmmcFirmware) {
         return new RecordDeviceInfo(
                 nextModel.isEmpty() ? model : nextModel,
@@ -235,9 +235,9 @@ public final class RecordDeviceInfo {
                 hallDetection,
                 hallStatus,
                 temperature,
-                nextBuildNo > 0 ? nextBuildNo : buildNo,
+                nextBuildNo.isBlank() ? buildNo : nextBuildNo,
                 nextIspVersion.isEmpty() ? ispVersion : nextIspVersion,
-                nextIspBuildNo > 0 ? nextIspBuildNo : ispBuildNo,
+                nextIspBuildNo.isBlank() ? ispBuildNo : nextIspBuildNo,
                 nextEmmcFirmware.isEmpty() ? emmcFirmware : nextEmmcFirmware);
     }
 

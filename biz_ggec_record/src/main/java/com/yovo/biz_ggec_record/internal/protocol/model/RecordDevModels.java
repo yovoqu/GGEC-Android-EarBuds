@@ -7,7 +7,7 @@ public final class RecordDevModels {
     }
 
     public record Info(int battery, int charger, String firmware, String emmcFirmware,
-                       String ispVersion, int ispBuildNo, int buildNo, String model, String sn,
+                       String ispVersion, String ispBuildNo, String buildNo, String model, String sn,
                        String btAddr, String btName, int btStatus, long time,
                        long total, long used, long free, String verification) {
     }

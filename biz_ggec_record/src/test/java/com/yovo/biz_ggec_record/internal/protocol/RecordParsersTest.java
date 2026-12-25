@@ -32,8 +32,8 @@ public class RecordParsersTest {
         assertEquals("1.0.7", info.firmware());
         assertEquals("e1", info.emmcFirmware());
         assertEquals("isp9", info.ispVersion());
-        assertEquals(3, info.ispBuildNo());
-        assertEquals(42, info.buildNo());
+        assertEquals("3", info.ispBuildNo());
+        assertEquals("42", info.buildNo());
         assertEquals("CG01", info.model());
         assertEquals("SN123", info.sn());
         assertEquals("AA:BB:CC:DD:EE:FF", info.btAddr());
@@ -42,6 +42,19 @@ public class RecordParsersTest {
         assertEquals(1024L, info.used());
         assertEquals(58624L, info.free());
         assertEquals("ENC_SN", info.verification());
+    }
+
+    @Test
+    public void devInfoSupportsStringBuildNoAndTreatsZeroAsEmpty() {
+        String stringBuild = "{\"model\":\"\",\"time\":1798169773,\"battery\":0,\"charger\":1,"
+                + "\"total\":0,\"used\":0,\"free\":0,\"firmware\":\"\","
+                + "\"build_no\":\"1.0.0_261225_105648\"}";
+        RecordDevModels.Info parsed = (RecordDevModels.Info) DevCommandParser.parse(0, utf8(stringBuild));
+        assertEquals("1.0.0_261225_105648", parsed.buildNo());
+
+        String zeroBuild = "{\"build_no\":0}";
+        RecordDevModels.Info parsedZero = (RecordDevModels.Info) DevCommandParser.parse(0, utf8(zeroBuild));
+        assertEquals("", parsedZero.buildNo());
     }
 
     @Test

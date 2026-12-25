@@ -50,18 +50,18 @@ public final class DevCommandParser {
 
     private static RecordDevModels.Info parseInfo(byte[] data) {
         if (data == null) {
-            return new RecordDevModels.Info(-1, -1, "", "", "", 0, 0, "", "", "", "", 0, 0L,
+            return new RecordDevModels.Info(-1, -1, "", "", "", "", "", "", "", "", "", 0, 0L,
                     0L, 0L, 0L, "");
         }
         Map<String, String> m = JsonLite.flatObject(new String(data, StandardCharsets.UTF_8));
         return new RecordDevModels.Info(
                 JsonLite.getInt(m, "battery", -1),
                 JsonLite.getInt(m, "charger", -1),
-                JsonLite.getString(m, "firmware", ""),
-                JsonLite.getString(m, "emmc_fw_version", ""),
-                JsonLite.getString(m, "isp_version", ""),
-                JsonLite.getInt(m, "isp_build_no", 0),
-                JsonLite.getInt(m, "build_no", 0),
+                parseVersionText(JsonLite.getString(m, "firmware", "")),
+                parseVersionText(JsonLite.getString(m, "emmc_fw_version", "")),
+                parseVersionText(JsonLite.getString(m, "isp_version", "")),
+                parseVersionText(JsonLite.getString(m, "isp_build_no", "")),
+                parseVersionText(JsonLite.getString(m, "build_no", "")),
                 JsonLite.getString(m, "model", ""),
                 JsonLite.getString(m, "sn", ""),
                 JsonLite.getString(m, "bt_addr", ""),
@@ -72,6 +72,21 @@ public final class DevCommandParser {
                 JsonLite.getLong(m, "used", 0L),
                 JsonLite.getLong(m, "free", 0L),
                 JsonLite.getString(m, "verification", ""));
+    }
+
+    /**
+     * 统一版本/构建号字段解码：同时接受 JSON 字符串（如 "1.0.0_261225"）与数字（如 5），
+     * 将空串、"0"、"null" 统一规范为空串（表示未上报）。
+     */
+    private static String parseVersionText(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || "0".equals(trimmed) || "null".equalsIgnoreCase(trimmed)) {
+            return "";
+        }
+        return trimmed;
     }
 
     private static RecordDevModels.Storage parseStorage(byte[] data) {
