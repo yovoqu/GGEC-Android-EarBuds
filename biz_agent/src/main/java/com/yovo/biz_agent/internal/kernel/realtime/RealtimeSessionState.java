@@ -57,6 +57,8 @@ final class RealtimeSessionState {
     boolean channelOpened;
     boolean responseActive;
     int inputSampleRateHz = 24_000;
+    int outputSampleRateHz = 24_000;
+    boolean audioSinkStarted;
     long audioBytesSinceLastCommit;
     long turnAudioBytesSent;
     long totalAudioFramesSent;
@@ -130,6 +132,8 @@ final class RealtimeSessionState {
         channelOpened = false;
         responseActive = false;
         inputSampleRateHz = 24_000;
+        outputSampleRateHz = 24_000;
+        audioSinkStarted = false;
         audioBytesSinceLastCommit = 0L;
         turnAudioBytesSent = 0L;
         totalAudioFramesSent = 0L;

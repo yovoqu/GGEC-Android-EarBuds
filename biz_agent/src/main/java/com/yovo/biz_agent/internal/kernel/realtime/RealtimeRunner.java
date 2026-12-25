@@ -625,7 +625,7 @@ public final class RealtimeRunner {
     private void interruptPlaybackAndModel() {
         drainController.cancelPlaybackPoll();
         int playedMs = 0;
-        if (state.audioSink != null) {
+        if (state.audioSink != null && state.audioSinkStarted) {
             playedMs = state.audioSink.playedDurationMs();
             state.audioSink.clearBuffer();
         }
@@ -691,9 +691,10 @@ public final class RealtimeRunner {
         closeChannelOnly();
         audioPipeline.detach();
         imageSampler.detach();
-        if (state.audioSink != null) {
+        if (state.audioSink != null && state.audioSinkStarted) {
             state.audioSink.stop();
         }
+        state.audioSinkStarted = false;
         String closingId = state.sessionId;
         String closingAgentId = state.activePlugin != null ? state.activePlugin.spec().descriptor().id() : null;
         List<AgentMessage> finalized = List.copyOf(state.sessionMessages);

@@ -118,14 +118,12 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             state.channelOpened = true;
             state.suspendedByNetwork = false;
             state.inputSampleRateHz = inputSampleRateHz > 0 ? inputSampleRateHz : 24_000;
+            state.outputSampleRateHz = outputSampleRateHz > 0 ? outputSampleRateHz : 24_000;
             state.audioBytesSinceLastCommit = 0L;
             state.turnHadServerCommit = false;
             state.lifecycle = drainController.isAwaitingDrainClose()
                     ? AgentLifecycleState.DRAINING : AgentLifecycleState.ACTIVE;
             audioPipeline.setTargetSampleRateHz(inputSampleRateHz);
-            if (state.audioSink != null) {
-                state.audioSink.start(outputSampleRateHz, state.outputProfile);
-            }
             actions.refreshLocalGatePolicy();
             if (state.muted && state.channel != null) {
                 state.channel.muteInput(true);
@@ -258,6 +256,10 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             state.activeResponseItemId = itemId;
             state.activeResponseContentIndex = contentIndex;
             if (state.audioSink != null) {
+                if (!state.audioSinkStarted) {
+                    state.audioSink.start(state.outputSampleRateHz, state.outputProfile);
+                    state.audioSinkStarted = true;
+                }
                 state.audioSink.writePcm16(pcm16);
             }
             imageSampler.setModelSpeaking(true);
