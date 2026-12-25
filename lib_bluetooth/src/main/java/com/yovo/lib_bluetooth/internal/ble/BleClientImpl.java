@@ -72,9 +72,19 @@ public final class BleClientImpl implements YoBleClient {
                          @NonNull BleConfig config,
                          @NonNull YoBluetoothPermissionChecker permissionChecker,
                          @NonNull LogSink logSink) {
-        Context appContext = context.getApplicationContext();
-        this.radioCoordinator = new YoBtRadioCoordinator(
-                new YoBtAndroidRadioPlatform(new YoBluetoothAdapterProvider(appContext)));
+        this(context, config, permissionChecker,
+                new YoBtRadioCoordinator(
+                        new YoBtAndroidRadioPlatform(
+                                new YoBluetoothAdapterProvider(context.getApplicationContext()))),
+                logSink);
+    }
+
+    public BleClientImpl(@NonNull Context context,
+                         @NonNull BleConfig config,
+                         @NonNull YoBluetoothPermissionChecker permissionChecker,
+                         @NonNull YoBtRadioCoordinator radioCoordinator,
+                         @NonNull LogSink logSink) {
+        this.radioCoordinator = radioCoordinator;
         this.androidGraph = YoBleAndroidModuleGraph.create(
                 context, config, permissionChecker, radioCoordinator,
                 new BluetoothDiagnosticsBus(logSink, BluetoothDiagnosticsBus.DEFAULT_CAPACITY));

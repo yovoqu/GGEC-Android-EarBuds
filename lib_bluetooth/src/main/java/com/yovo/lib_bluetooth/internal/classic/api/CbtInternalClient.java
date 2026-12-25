@@ -6,6 +6,7 @@ import com.yovo.lib_bluetooth.internal.common.lifecycle.YoReleasable;
 import com.yovo.lib_bluetooth.internal.common.result.YoResult;
 import com.yovo.lib_bluetooth.internal.classic.link.YoCbtAclLinkState;
 import com.yovo.lib_bluetooth.internal.classic.device.identity.YoCbtDeviceId;
+import com.yovo.lib_bluetooth.internal.classic.device.identity.YoCbtDeviceIdentity;
 import com.yovo.lib_bluetooth.internal.classic.device.snapshot.YoCbtConnectedDeviceObserver;
 import com.yovo.lib_bluetooth.internal.classic.device.snapshot.YoCbtDeviceSnapshot;
 import com.yovo.lib_bluetooth.internal.classic.discovery.YoCbtDiscoveryConfig;
@@ -43,6 +44,8 @@ public interface CbtInternalClient extends YoReleasable {
     YoResult<Void> stopDiscovery();
 
     YoResult<List<YoCbtDeviceSnapshot>> getBondedDevices();
+
+    YoResult<YoCbtDeviceIdentity> resolveDeviceIdentity(@NonNull YoCbtDeviceId deviceId);
 
     YoResult<Void> createBond(@NonNull YoCbtDeviceId deviceId);
 

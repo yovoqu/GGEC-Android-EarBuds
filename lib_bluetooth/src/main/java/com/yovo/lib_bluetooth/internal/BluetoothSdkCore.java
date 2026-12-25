@@ -5,9 +5,13 @@ import android.content.Context;
 import androidx.annotation.NonNull;
 
 import com.yovo.lib_bluetooth.api.YoBleClient;
+import com.yovo.lib_bluetooth.api.YoBluetoothStack;
 import com.yovo.lib_bluetooth.api.YoCbtClient;
 import com.yovo.lib_bluetooth.internal.ble.BleClientImpl;
 import com.yovo.lib_bluetooth.internal.classic.ClassicClientImpl;
+import com.yovo.lib_bluetooth.internal.common.bluetooth.YoBluetoothAdapterProvider;
+import com.yovo.lib_bluetooth.internal.common.bluetooth.radio.YoBtAndroidRadioPlatform;
+import com.yovo.lib_bluetooth.internal.common.bluetooth.radio.YoBtRadioCoordinator;
 import com.yovo.lib_bluetooth.internal.common.permission.YoBluetoothPermissionChecker;
 import com.yovo.lib_bluetooth.model.ble.BleConfig;
 import com.yovo.lib_bluetooth.model.classic.CbtConfig;
@@ -29,6 +33,42 @@ import com.yovo.lib_bluetooth.spi.permission.BluetoothPermissionPort;
 public final class BluetoothSdkCore {
 
     private BluetoothSdkCore() {
+    }
+
+    @NonNull
+    public static YoBluetoothStack open(@NonNull Context context,
+                                        @NonNull CbtConfig cbtConfig,
+                                        @NonNull BleConfig bleConfig,
+                                        @NonNull BluetoothPermissionPort permissionPort,
+                                        @NonNull LogSink logSink) {
+        YoBtLogger.requireInitialized();
+        Context appContext = context.getApplicationContext();
+        Context target = appContext != null ? appContext : context;
+        YoBluetoothPermissionChecker checker = new YoBluetoothPermissionChecker(permissionPort);
+        YoBtRadioCoordinator sharedCoordinator = new YoBtRadioCoordinator(
+                new YoBtAndroidRadioPlatform(new YoBluetoothAdapterProvider(target)));
+        YoCbtClient classic = new ClassicClientImpl(target, cbtConfig, checker, sharedCoordinator, logSink);
+        YoBleClient ble = new BleClientImpl(target, bleConfig, checker, sharedCoordinator, logSink);
+        return new YoBluetoothStack() {
+            @NonNull
+            @Override
+            public YoCbtClient classic() {
+                return classic;
+            }
+
+            @NonNull
+            @Override
+            public YoBleClient ble() {
+                return ble;
+            }
+
+            @Override
+            public void release() {
+                ble.release();
+                classic.release();
+                sharedCoordinator.releaseAllLeases();
+            }
+        };
     }
 
     @NonNull

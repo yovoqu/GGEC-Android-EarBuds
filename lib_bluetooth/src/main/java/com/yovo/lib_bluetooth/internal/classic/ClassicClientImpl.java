@@ -122,6 +122,18 @@ public final class ClassicClientImpl implements YoCbtClient {
                              @NonNull CbtConfig config,
                              @NonNull YoBluetoothPermissionChecker permissionChecker,
                              @NonNull LogSink logSink) {
+        this(context, config, permissionChecker,
+                new YoBtRadioCoordinator(
+                        new YoBtAndroidRadioPlatform(
+                                new YoBluetoothAdapterProvider(context.getApplicationContext()))),
+                logSink);
+    }
+
+    public ClassicClientImpl(@NonNull Context context,
+                             @NonNull CbtConfig config,
+                             @NonNull YoBluetoothPermissionChecker permissionChecker,
+                             @NonNull YoBtRadioCoordinator radioCoordinator,
+                             @NonNull LogSink logSink) {
         CbtInternalClientConfig oldConfig = CbtInternalClientConfig.builder()
                 .allowHiddenApiBondManagement(config.allowHiddenApiBondManagement())
                 .allowHiddenApiSppChannel(config.allowHiddenApiSppChannel())
@@ -129,11 +141,8 @@ public final class ClassicClientImpl implements YoCbtClient {
                 .build();
         this.diagnostics = new BluetoothDiagnosticsBus(
                 logSink, BluetoothDiagnosticsBus.DEFAULT_CAPACITY);
-        Context appContext = context.getApplicationContext();
         this.delegate = new YoCbtAndroidClient(context, oldConfig, permissionChecker,
-                new YoBtRadioCoordinator(
-                        new YoBtAndroidRadioPlatform(new YoBluetoothAdapterProvider(appContext))),
-                diagnostics);
+                radioCoordinator, diagnostics);
     }
 
     @NonNull
@@ -180,6 +189,17 @@ public final class ClassicClientImpl implements YoCbtClient {
             return Result.failure(toPublic(old.getFailure()));
         }
         return Result.success(toPublicDevices(old.getValue()));
+    }
+
+    @NonNull
+    @Override
+    public Result<CbtDeviceIdentity> resolveDeviceIdentity(@NonNull CbtDeviceId deviceId) {
+        YoResult<YoCbtDeviceIdentity> old = delegate.resolveDeviceIdentity(toInternal(deviceId));
+        if (old.isFailure()) {
+            return Result.failure(toPublic(old.getFailure()));
+        }
+        YoCbtDeviceIdentity id = old.getValue();
+        return Result.success(new CbtDeviceIdentity(deviceId, id.getAddress(), id.getDisplayName()));
     }
 
     @NonNull

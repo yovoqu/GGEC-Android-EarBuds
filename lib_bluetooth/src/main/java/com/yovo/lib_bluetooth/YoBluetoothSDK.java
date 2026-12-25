@@ -5,6 +5,7 @@ import android.content.Context;
 import androidx.annotation.NonNull;
 
 import com.yovo.lib_bluetooth.api.YoBleClient;
+import com.yovo.lib_bluetooth.api.YoBluetoothStack;
 import com.yovo.lib_bluetooth.api.YoCbtClient;
 import com.yovo.lib_bluetooth.internal.BluetoothSdkCore;
 import com.yovo.lib_bluetooth.model.ble.BleConfig;
@@ -25,6 +26,18 @@ import com.yovo.lib_bluetooth.spi.permission.BluetoothPermissionPort;
 public final class YoBluetoothSDK {
 
     private YoBluetoothSDK() {
+    }
+
+    @NonNull
+    public static YoBluetoothStack open(@NonNull Context context) {
+        return open(context, CbtConfig.builder().build(), BleConfig.builder().build());
+    }
+
+    @NonNull
+    public static YoBluetoothStack open(@NonNull Context context,
+                                        @NonNull CbtConfig cbtConfig,
+                                        @NonNull BleConfig bleConfig) {
+        return BluetoothSdkCore.open(context, cbtConfig, bleConfig, permissionPort(), logSink());
     }
 
     @NonNull

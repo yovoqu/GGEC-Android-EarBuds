@@ -220,6 +220,12 @@ public final class YoCbtLinkSessionTest {
 
         @NonNull
         @Override
+        public Result<CbtDeviceIdentity> resolveDeviceIdentity(@NonNull CbtDeviceId deviceId) {
+            return Result.success(new CbtDeviceIdentity(deviceId, deviceId.value(), "WY01"));
+        }
+
+        @NonNull
+        @Override
         public Result<Void> connectAudio(@NonNull CbtDeviceId deviceId) {
             connectAudioCalls++;
             return Result.success(null);

@@ -9,6 +9,7 @@ import com.yovo.lib_bluetooth.model.classic.CbtCommand;
 import com.yovo.lib_bluetooth.model.classic.CbtCommandObserver;
 import com.yovo.lib_bluetooth.model.classic.CbtConnectedDeviceObserver;
 import com.yovo.lib_bluetooth.model.classic.CbtDeviceId;
+import com.yovo.lib_bluetooth.model.classic.CbtDeviceIdentity;
 import com.yovo.lib_bluetooth.model.classic.CbtDiagnosticReport;
 import com.yovo.lib_bluetooth.model.classic.CbtDeviceProfileSnapshot;
 import com.yovo.lib_bluetooth.model.classic.CbtDeviceProfileState;
@@ -48,6 +49,12 @@ public interface YoCbtClient {
 
     @NonNull
     Result<List<CbtDeviceSnapshot>> getBondedDevices();
+
+    /**
+     * 轻量只读解析经典蓝牙设备身份（基于已缓存快照与系统 {@code getRemoteDevice}，不触发经典 Inquiry）。
+     */
+    @NonNull
+    Result<CbtDeviceIdentity> resolveDeviceIdentity(@NonNull CbtDeviceId deviceId);
 
     @NonNull
     Result<Void> createBond(@NonNull CbtDeviceId deviceId);

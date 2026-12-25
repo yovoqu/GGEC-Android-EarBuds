@@ -168,6 +168,44 @@ public final class YoCbtAndroidClient implements CbtInternalClient {
     }
 
     @Override
+    public YoResult<YoCbtDeviceIdentity> resolveDeviceIdentity(@NonNull YoCbtDeviceId deviceId) {
+        if (released) {
+            return YoResult.failure(failure(YoCbtErrorCode.YO_CBT_RELEASED, "Classic client released", null));
+        }
+        if (modules.adapterProvider.adapter() == null) {
+            return YoResult.failure(failure(YoCbtErrorCode.YO_CBT_BLUETOOTH_NOT_SUPPORTED,
+                    "Bluetooth adapter unavailable", null));
+        }
+        if (!modules.permissionChecker.has(modules.appContext, YoBluetoothPermission.CONNECT)) {
+            return YoResult.failure(failure(YoCbtErrorCode.YO_CBT_PERMISSION_CONNECT_DENIED,
+                    "BLUETOOTH_CONNECT permission denied", null));
+        }
+        YoCbtDeviceIdentity live = null;
+        try {
+            BluetoothDevice remote = modules.adapterProvider.adapter().getRemoteDevice(deviceId.value());
+            live = modules.mapper.map(remote, null);
+        } catch (IllegalArgumentException invalidAddress) {
+            return YoResult.failure(failure(YoCbtErrorCode.YO_CBT_SPP_DEVICE_INVALID,
+                    "Invalid Bluetooth address: " + deviceId.value(), invalidAddress));
+        } catch (SecurityException denied) {
+            return YoResult.failure(failure(YoCbtErrorCode.YO_CBT_PERMISSION_CONNECT_DENIED,
+                    "Permission denied while resolving remote device", denied));
+        }
+        if (live != null && !live.getDisplayName().isEmpty()) {
+            return YoResult.success(live);
+        }
+        YoCbtDeviceSnapshot cached = modules.snapshotStore.get(deviceId);
+        if (cached != null && !cached.getIdentity().getDisplayName().isEmpty()) {
+            return YoResult.success(cached.getIdentity());
+        }
+        if (live != null) {
+            return YoResult.success(live);
+        }
+        return YoResult.failure(failure(YoCbtErrorCode.YO_CBT_SPP_DEVICE_INVALID,
+                "Unable to resolve device identity: " + deviceId.value(), null));
+    }
+
+    @Override
     public YoResult<Void> createBond(@NonNull YoCbtDeviceId deviceId) {
         YoBtLogger.i(TAG, "发起配对，设备=" + deviceId.value());
         return modules.bondOperationController.createBond(modules.appContext, deviceId);
