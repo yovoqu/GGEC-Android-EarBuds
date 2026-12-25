@@ -3,8 +3,10 @@ package com.yovo.biz_agent.api;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.yovo.biz_agent.model.session.AgentDuplex;
+import com.yovo.biz_agent.model.media.AudioOutputProfile;
 import com.yovo.biz_agent.model.model.ModelRef;
+import com.yovo.biz_agent.model.session.AgentDuplex;
+import com.yovo.biz_agent.model.session.RealtimeSessionMode;
 
 import java.util.Objects;
 
@@ -35,6 +37,13 @@ public sealed interface SessionSignal {
         }
     }
 
+    /** Agent 层公共一等原语：在 AI 流运行期间发送强制打断用户即时消息（不绑定任何设备或模式）。 */
+    record InstantMessage(@NonNull InstantMessageSignal signal) implements SessionSignal {
+        public InstantMessage {
+            Objects.requireNonNull(signal, "signal");
+        }
+    }
+
     /** 显式开始一轮直接提问（打断当前播报 + 绕过本地静音门控）。 */
     record BeginExplicitTurn() implements SessionSignal {
     }
@@ -53,6 +62,15 @@ public sealed interface SessionSignal {
     record SetMuted(boolean muted) implements SessionSignal {
     }
 
+    /** 原地无缝切换当前实时会话模式（如 AMBIENT_COMPANION <-> INTERACTIVE_CALL），零断连更新 VAD/指令/工具集。 */
+    record SwitchMode(
+            @NonNull RealtimeSessionMode mode,
+            @Nullable AgentDuplex duplexOverride) implements SessionSignal {
+        public SwitchMode {
+            Objects.requireNonNull(mode, "mode");
+        }
+    }
+
     record SetDuplex(@NonNull AgentDuplex duplex) implements SessionSignal {
         public SetDuplex {
             Objects.requireNonNull(duplex, "duplex");
@@ -68,6 +86,16 @@ public sealed interface SessionSignal {
     record SwitchModel(@NonNull ModelRef modelRef) implements SessionSignal {
         public SwitchModel {
             Objects.requireNonNull(modelRef, "modelRef");
+        }
+    }
+
+    /** 原子切换实时输出声道配置与音频播报端（与输入源切换保持 AEC / 路由一致）。 */
+    record SwitchAudioOutput(
+            @NonNull AudioOutputProfile profile,
+            @NonNull AudioOutputSink sink) implements SessionSignal {
+        public SwitchAudioOutput {
+            Objects.requireNonNull(profile, "profile");
+            Objects.requireNonNull(sink, "sink");
         }
     }
 

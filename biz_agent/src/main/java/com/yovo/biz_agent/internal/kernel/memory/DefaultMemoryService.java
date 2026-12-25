@@ -88,8 +88,41 @@ public final class DefaultMemoryService implements MemoryService {
         if (!isEnabled()) {
             return;
         }
-        store.saveCoreBlock(new CoreMemoryBlock(
-                key, SecretRedactor.redact(content), maxChars, clock.nowMs()));
+        String safe = SecretRedactor.redact(content);
+        if (maxChars > 0 && safe.length() > maxChars) {
+            safe = safe.substring(safe.length() - maxChars);
+        }
+        store.saveCoreBlock(new CoreMemoryBlock(key, safe, maxChars, clock.nowMs()));
+    }
+
+    @Override
+    public void appendCoreBlock(@NonNull String key, @NonNull String addition, int maxChars) {
+        if (!isEnabled() || addition.isBlank()) {
+            return;
+        }
+        CoreMemoryBlock existing = store.loadCoreBlock(key);
+        String base = existing != null && !existing.content().isBlank() ? existing.content().trim() : "";
+        String safeAdd = SecretRedactor.redact(addition.trim());
+        String merged = base.isEmpty() ? safeAdd : (base + "\n- " + safeAdd);
+        int limit = maxChars > 0 ? maxChars : (existing != null ? existing.maxChars() : 1_600);
+        if (merged.length() > limit) {
+            merged = merged.substring(merged.length() - limit);
+        }
+        store.saveCoreBlock(new CoreMemoryBlock(key, merged, limit, clock.nowMs()));
+    }
+
+    public void bootstrapCoreDefaults(@NonNull String defaultSoulContent) {
+        if (!isEnabled() || defaultSoulContent.isBlank()) {
+            return;
+        }
+        if (store.loadCoreBlock(CORE_KEY_SOUL) == null) {
+            store.saveCoreBlock(new CoreMemoryBlock(
+                    CORE_KEY_SOUL, SecretRedactor.redact(defaultSoulContent.trim()), 1_600, clock.nowMs()));
+        }
+        if (store.loadCoreBlock(CORE_KEY_USER) == null) {
+            store.saveCoreBlock(new CoreMemoryBlock(
+                    CORE_KEY_USER, "User preferences and context will be learned over time.", 1_600, clock.nowMs()));
+        }
     }
 
     @Override

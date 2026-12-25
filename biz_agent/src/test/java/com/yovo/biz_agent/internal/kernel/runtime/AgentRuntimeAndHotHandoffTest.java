@@ -10,9 +10,8 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.agents.chat.GeneralChatPlugin;
-import com.yovo.biz_agent.agents.companion.ProactiveCompanionPlugin;
+import com.yovo.biz_agent.agents.lingmou.LingmouAgentPlugin;
 import com.yovo.biz_agent.agents.memory_curator.MemoryCuratorPlugin;
-import com.yovo.biz_agent.agents.voice.VoiceDialogPlugin;
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.api.AudioInputStream;
 import com.yovo.biz_agent.api.AudioOutputSink;
@@ -58,7 +57,7 @@ import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.ExecutionChannel;
-import com.yovo.biz_agent.model.session.HandoffOptions;
+import com.yovo.biz_agent.model.session.RealtimeSessionMode;
 import com.yovo.biz_agent.model.tool.ToolInvocationContext;
 import com.yovo.biz_agent.model.tool.ToolOutcome;
 import com.yovo.biz_agent.model.tool.ToolPolicy;
@@ -101,8 +100,7 @@ public final class AgentRuntimeAndHotHandoffTest {
             File root = tempFolder.newFolder("agent_rt");
             FakeGateway gateway = new FakeGateway();
             DefaultAgentRegistry agents = new DefaultAgentRegistry();
-            agents.register(new ProactiveCompanionPlugin());
-            agents.register(new VoiceDialogPlugin());
+            agents.register(new LingmouAgentPlugin());
             agents.register(new GeneralChatPlugin());
             agents.register(new MemoryCuratorPlugin());
 
@@ -147,7 +145,7 @@ public final class AgentRuntimeAndHotHandoffTest {
             FakeAudioSink sink = new FakeAudioSink();
             ControllableAudioStream audioStream = new ControllableAudioStream();
             String sid = core.realtime().open(new RealtimeSessionRequest(
-                    ProactiveCompanionPlugin.AGENT_ID, null,
+                    LingmouAgentPlugin.AGENT_ID, null,
                     audioStream, null, sink,
                     AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX, null, false, true));
             assertEquals(1, gateway.openCount.get());
@@ -167,14 +165,19 @@ public final class AgentRuntimeAndHotHandoffTest {
             gateway.lastRealtimeListener.onToolCall("call_silent", "stay_silent", "{\"reason\":\"noise\"}");
             assertEquals(1, gateway.toolOutputCount.get());
             assertEquals(beforeCreate, gateway.createResponseCount.get());
-            assertEquals(AgentActivityState.OBSERVING, core.governance().snapshot().activeRealtimeSession().activity());
+            assertEquals(AgentActivityState.SILENT_LISTENING, core.governance().snapshot().activeRealtimeSession().activity());
 
-            // 3. Zero-reconnect Hot Handoff to VoiceDialogPlugin!
-            core.realtime().handoff(sid, VoiceDialogPlugin.AGENT_ID, HandoffOptions.PRESERVE_STREAMS);
+            // 3. Single-track zero-reconnect Mode Switch on LingmouAgentPlugin (AMBIENT_COMPANION -> INTERACTIVE_CALL)!
+            core.realtime().sendSignal(sid, new SessionSignal.SwitchMode(
+                    RealtimeSessionMode.INTERACTIVE_CALL, AgentDuplex.FULL_DUPLEX));
             assertEquals(1, gateway.openCount.get());
             assertEquals(1, gateway.updateSessionCount.get());
-            assertEquals(VoiceDialogPlugin.AGENT_ID, core.governance().snapshot().activeRealtimeSession().activeAgentId());
+            assertEquals(LingmouAgentPlugin.AGENT_ID, core.governance().snapshot().activeRealtimeSession().activeAgentId());
+            assertEquals(RealtimeSessionMode.INTERACTIVE_CALL, core.governance().snapshot().activeRealtimeSession().mode());
             assertEquals(AgentActivityState.LISTENING, core.governance().snapshot().activeRealtimeSession().activity());
+            assertTrue("Interactive call mode must exclude stay_silent from active tool list",
+                    gateway.lastUpdatedTools != null
+                            && gateway.lastUpdatedTools.stream().noneMatch(t -> "stay_silent".equals(t.name())));
 
             // 4. Network offline suspends session instead of hard-dropping; network online auto-reconnects!
             core.governance().setNetworkAvailable(false);
@@ -285,7 +288,7 @@ public final class AgentRuntimeAndHotHandoffTest {
             File root = tempFolder.newFolder("agent_rt_resilience");
             FakeGateway gateway = new FakeGateway();
             DefaultAgentRegistry agents = new DefaultAgentRegistry();
-            agents.register(new ProactiveCompanionPlugin());
+            agents.register(new LingmouAgentPlugin());
 
             ModelPoolPort pool = fakePool();
             DocumentVaultMemoryEngine vault = new DocumentVaultMemoryEngine(root, clock::get, AgentLogger.SILENT);
@@ -303,11 +306,11 @@ public final class AgentRuntimeAndHotHandoffTest {
 
             ControllableAudioStream audioStream = new ControllableAudioStream();
             String sid = core.realtime().open(new RealtimeSessionRequest(
-                    ProactiveCompanionPlugin.AGENT_ID, null,
+                    LingmouAgentPlugin.AGENT_ID, null,
                     audioStream, null, new FakeAudioSink(),
                     AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX, null, false, true));
             gateway.lastRealtimeListener.onOpened(24_000, 24_000, true);
-            assertEquals(AgentActivityState.OBSERVING, core.governance().snapshot().activeRealtimeSession().activity());
+            assertEquals(AgentActivityState.SILENT_LISTENING, core.governance().snapshot().activeRealtimeSession().activity());
 
             // 1. Explicit turn with <120ms audio MUST NOT send invalid empty commitAudio()
             core.realtime().sendSignal(sid, new SessionSignal.BeginExplicitTurn());
@@ -315,7 +318,7 @@ public final class AgentRuntimeAndHotHandoffTest {
             core.realtime().sendSignal(sid, new SessionSignal.EndExplicitTurn(false));
             assertEquals(0, gateway.commitCount.get());
             assertEquals(0, gateway.createResponseCount.get());
-            assertEquals(AgentActivityState.OBSERVING, core.governance().snapshot().activeRealtimeSession().activity());
+            assertEquals(AgentActivityState.SILENT_LISTENING, core.governance().snapshot().activeRealtimeSession().activity());
 
             // 2. Explicit turn where server VAD already committed & started response -> skip duplicate commit
             core.realtime().sendSignal(sid, new SessionSignal.BeginExplicitTurn());
@@ -341,7 +344,7 @@ public final class AgentRuntimeAndHotHandoffTest {
                     "Error committing input audio buffer: buffer too small. Expected at least 100ms of audio, but buffer only has 0.00ms of audio."));
             assertEquals("Channel must remain open on TURN_REJECTED", 0, gateway.closeCount.get());
             assertEquals(AgentLifecycleState.ACTIVE, core.governance().snapshot().activeRealtimeSession().lifecycle());
-            assertEquals(AgentActivityState.OBSERVING, core.governance().snapshot().activeRealtimeSession().activity());
+            assertEquals(AgentActivityState.SILENT_LISTENING, core.governance().snapshot().activeRealtimeSession().activity());
 
             // 5. Normal explicit turn with >=120ms audio commits & requests response cleanly
             core.realtime().sendSignal(sid, new SessionSignal.BeginExplicitTurn());
@@ -350,13 +353,21 @@ public final class AgentRuntimeAndHotHandoffTest {
             assertEquals(1, gateway.commitCount.get());
             assertEquals(2, gateway.createResponseCount.get());
 
-            // 5b. Duplicate reply guard + stale text reset on BeginExplicitTurn + playback drain hold
+            // 5b. Finalized turns move cleanly into sessionMessages and clear liveUserText/liveAssistantText (zero duplicate bubbles!)
             gateway.lastRealtimeListener.onUserTranscriptDone("What is the weather?");
             gateway.lastRealtimeListener.onResponseCreated();
             gateway.lastRealtimeListener.onAudioDelta("item_1", 0, new byte[640]);
+            gateway.lastRealtimeListener.onAssistantTranscriptDelta("It is sunny");
+            assertEquals("It is sunny", core.governance().snapshot().activeRealtimeSession().liveAssistantText());
             gateway.lastRealtimeListener.onAssistantTranscriptDone("It is sunny today.");
-            assertEquals("What is the weather?", core.governance().snapshot().activeRealtimeSession().liveUserText());
-            assertEquals("It is sunny today.", core.governance().snapshot().activeRealtimeSession().liveAssistantText());
+            assertNull("Finalized user transcript must clear liveUserText",
+                    core.governance().snapshot().activeRealtimeSession().liveUserText());
+            assertNull("Finalized assistant transcript must clear liveAssistantText",
+                    core.governance().snapshot().activeRealtimeSession().liveAssistantText());
+            List<AgentMessage> rtMsgs = core.governance().snapshot().activeRealtimeSession().messages();
+            assertEquals(2, rtMsgs.size());
+            assertEquals("What is the weather?", rtMsgs.get(0).plainText());
+            assertEquals("It is sunny today.", rtMsgs.get(1).plainText());
             assertEquals(AgentActivityState.SPEAKING, core.governance().snapshot().activeRealtimeSession().activity());
 
             // Second EndExplicitTurn while response already started MUST NOT trigger duplicate commit/create
@@ -368,10 +379,8 @@ public final class AgentRuntimeAndHotHandoffTest {
             gateway.lastRealtimeListener.onSpeechStarted();
             assertEquals("Speaker echo in MEDIA_STREAM must keep SPEAKING state intact",
                     AgentActivityState.SPEAKING, core.governance().snapshot().activeRealtimeSession().activity());
-            assertEquals("It is sunny today.",
-                    core.governance().snapshot().activeRealtimeSession().liveAssistantText());
 
-            // Pressing BeginExplicitTurn again MUST immediately wipe stale user & assistant text
+            // Pressing BeginExplicitTurn again MUST immediately wipe any in-flight live text
             core.realtime().sendSignal(sid, new SessionSignal.BeginExplicitTurn());
             assertNull("BeginExplicitTurn must clear stale liveUserText",
                     core.governance().snapshot().activeRealtimeSession().liveUserText());
@@ -381,12 +390,11 @@ public final class AgentRuntimeAndHotHandoffTest {
             core.realtime().close(sid);
             assertEquals(1, gateway.closeCount.get());
 
-            // 6. Idle Q&A (autoCloseAfterSingleTurn=true) where EndExplicitTurn fires BEFORE onOpened:
+            // 6. Idle Q&A (SINGLE_TURN_QA) on unified LingmouAgentPlugin where EndExplicitTurn fires BEFORE onOpened:
             // lifecycle transitions to DRAINING, yet pendingCommit MUST still be queued and flushed onOpened!
-            agents.register(new VoiceDialogPlugin());
             ControllableAudioStream idleAudio = new ControllableAudioStream();
             String idleSid = core.realtime().open(new RealtimeSessionRequest(
-                    VoiceDialogPlugin.AGENT_ID, null,
+                    LingmouAgentPlugin.AGENT_ID, null,
                     idleAudio, null, new FakeAudioSink(),
                     AudioOutputProfile.MEDIA_STREAM, AgentDuplex.HALF_DUPLEX, null, true, false));
             idleAudio.emitPcm16(new byte[6400], 16_000, clock.get());
@@ -401,7 +409,7 @@ public final class AgentRuntimeAndHotHandoffTest {
 
             // And if idle Q&A releases before onOpened with 0ms audio, onOpened must cleanly auto-close without hanging!
             String emptyIdleSid = core.realtime().open(new RealtimeSessionRequest(
-                    VoiceDialogPlugin.AGENT_ID, null,
+                    LingmouAgentPlugin.AGENT_ID, null,
                     new ControllableAudioStream(), null, new FakeAudioSink(),
                     AudioOutputProfile.MEDIA_STREAM, AgentDuplex.HALF_DUPLEX, null, true, false));
             core.realtime().sendSignal(emptyIdleSid, new SessionSignal.EndExplicitTurn(true));
@@ -617,6 +625,7 @@ public final class AgentRuntimeAndHotHandoffTest {
         volatile String lastCreateResponseInstructions;
         volatile RealtimeListener lastRealtimeListener;
         volatile boolean nextChatTriggersDangerTool;
+        volatile List<ToolSpec> lastUpdatedTools;
 
         @NonNull
         @Override
@@ -690,6 +699,7 @@ public final class AgentRuntimeAndHotHandoffTest {
                         @Nullable String instructions,
                         @Nullable List<ToolSpec> tools) {
                     updateSessionCount.incrementAndGet();
+                    lastUpdatedTools = tools;
                 }
 
                 @Override

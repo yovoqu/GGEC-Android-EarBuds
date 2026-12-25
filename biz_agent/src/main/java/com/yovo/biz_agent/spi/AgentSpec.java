@@ -7,6 +7,7 @@ import com.yovo.biz_agent.model.memory.MemoryPolicy;
 import com.yovo.biz_agent.model.model.ModelRequirement;
 import com.yovo.biz_agent.model.model.ModelRole;
 import com.yovo.biz_agent.model.tool.ToolPolicy;
+import com.yovo.biz_agent.model.wakeup.WakeupPolicy;
 
 import java.util.List;
 import java.util.Map;
@@ -23,7 +24,21 @@ public record AgentSpec(
         @NonNull List<ToolExecutor> privateTools,
         @NonNull List<String> resourceUris,
         @NonNull MemoryPolicy memoryPolicy,
-        @NonNull List<String> guardrailIds) {
+        @NonNull List<String> guardrailIds,
+        @NonNull WakeupPolicy defaultWakeupPolicy) {
+
+    public AgentSpec(
+            @NonNull AgentDescriptor descriptor,
+            @NonNull InstructionProvider instructions,
+            @NonNull Map<ModelRole, ModelRequirement> modelSlots,
+            @NonNull ToolPolicy toolPolicy,
+            @NonNull List<ToolExecutor> privateTools,
+            @NonNull List<String> resourceUris,
+            @NonNull MemoryPolicy memoryPolicy,
+            @NonNull List<String> guardrailIds) {
+        this(descriptor, instructions, modelSlots, toolPolicy, privateTools, resourceUris,
+                memoryPolicy, guardrailIds, WakeupPolicy.EXPLICIT_ONLY);
+    }
 
     public AgentSpec {
         Objects.requireNonNull(descriptor, "descriptor");
@@ -34,6 +49,7 @@ public record AgentSpec(
         resourceUris = List.copyOf(Objects.requireNonNull(resourceUris, "resourceUris"));
         Objects.requireNonNull(memoryPolicy, "memoryPolicy");
         guardrailIds = List.copyOf(Objects.requireNonNull(guardrailIds, "guardrailIds"));
+        Objects.requireNonNull(defaultWakeupPolicy, "defaultWakeupPolicy");
         if (!modelSlots.containsKey(ModelRole.PRIMARY)) {
             throw new IllegalArgumentException("AgentSpec must declare ModelRole.PRIMARY requirement");
         }

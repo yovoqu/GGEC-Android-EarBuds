@@ -5,27 +5,42 @@ import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
-import com.yovo.biz_agent.spi.RealtimeBehaviorHook;
+import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentUsage;
-import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
+import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.tool.ToolSpec;
+import com.yovo.biz_agent.spi.RealtimeBehaviorHook;
 import com.yovo.lib_ai.api.YoAiCall;
-import com.yovo.lib_ai.api.YoAiClient;
 import com.yovo.lib_ai.api.YoProtocol;
-import com.yovo.lib_ai.catalog.YoPlatformCatalog;
-import com.yovo.lib_ai.catalog.YoPlatformSettings;
+import com.yovo.lib_ai.chat.YoChatChoice;
+import com.yovo.lib_ai.chat.YoChatChunk;
+import com.yovo.lib_ai.chat.YoChatCompletion;
+import com.yovo.lib_ai.chat.YoChatCompletionRequest;
+import com.yovo.lib_ai.chat.YoChatContentPart;
+import com.yovo.lib_ai.chat.YoChatMessage;
+import com.yovo.lib_ai.chat.YoChatStreamListener;
+import com.yovo.lib_ai.chat.YoChatTool;
+import com.yovo.lib_ai.chat.YoChatToolCall;
+import com.yovo.lib_ai.chat.YoChatUsage;
 import com.yovo.lib_ai.completion.YoCompletionEvent;
 import com.yovo.lib_ai.completion.YoCompletionListener;
 import com.yovo.lib_ai.completion.YoCompletionRequest;
 import com.yovo.lib_ai.completion.YoCompletionResult;
 import com.yovo.lib_ai.completion.YoCompletionTurn;
 import com.yovo.lib_ai.completion.YoCompletionUsage;
-import com.yovo.lib_ai.error.YoAiErrorKind;
+import com.yovo.lib_ai.completion.YoFinishReason;
 import com.yovo.lib_ai.error.YoAiErrors;
 import com.yovo.lib_ai.error.YoAiException;
-import com.yovo.lib_ai.platform.YoPlatform;
+import com.yovo.lib_ai.messages.YoMessage;
+import com.yovo.lib_ai.messages.YoMessageContent;
+import com.yovo.lib_ai.messages.YoMessageRequest;
+import com.yovo.lib_ai.messages.YoMessageStreamEvent;
+import com.yovo.lib_ai.messages.YoMessageStreamListener;
+import com.yovo.lib_ai.messages.YoMessageTool;
+import com.yovo.lib_ai.messages.YoMessageTurn;
+import com.yovo.lib_ai.messages.YoMessageUsage;
 import com.yovo.lib_ai.realtime.YoChatGptRealtime;
 import com.yovo.lib_ai.realtime.YoRealtime;
 import com.yovo.lib_ai.realtime.YoRealtimeConfig;
@@ -34,29 +49,36 @@ import com.yovo.lib_ai.realtime.YoRealtimeInput;
 import com.yovo.lib_ai.realtime.YoRealtimeOutput;
 import com.yovo.lib_ai.realtime.YoRealtimeTool;
 import com.yovo.lib_ai.realtime.YoRealtimeTurnDetection;
+import com.yovo.lib_ai.realtime.YoRealtimeUsage;
 
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Executor;
 
 /**
- * `:lib_ai` 到 {@link ModelGatewayPort} 的纯协议适配层：
- * 将 Chat/Completions 与 Realtime WebSocket 翻译为纯 Java 模型网关契约。
+ * `:lib_ai` 到 {@link ModelGatewayPort} 的协议适配层：
+ * <ul>
+ *   <li>复用共享 {@link LibAiClientPool}，杜绝每次对话新建/销毁 OkHttpClient；</li>
+ *   <li>OpenAI Chat Completions 协议直连 {@code chatCompletions()}，完整支持多模态图片、工具调用、工具结果回传与思考流；</li>
+ *   <li>Realtime 通道完整透传 {@code UserTranscriptDelta}、{@code responseId}、{@code itemId}、真实 {@code AgentUsage} 及模型回退校正。</li>
+ * </ul>
  */
 public final class LibAiModelGateway implements ModelGatewayPort {
 
-    private static final long CONNECT_TIMEOUT_MS = 15_000L;
-    private static final long READ_TIMEOUT_MS = 120_000L;
-    private static final long WRITE_TIMEOUT_MS = 30_000L;
-
-    private final Executor callbackExecutor;
+    private final LibAiClientPool clientPool;
 
     public LibAiModelGateway(@NonNull Executor callbackExecutor) {
-        this.callbackExecutor = Objects.requireNonNull(callbackExecutor, "callbackExecutor");
+        this(new LibAiClientPool(callbackExecutor), callbackExecutor);
+    }
+
+    public LibAiModelGateway(@NonNull LibAiClientPool clientPool, @NonNull Executor callbackExecutor) {
+        this.clientPool = Objects.requireNonNull(clientPool, "clientPool");
+        Objects.requireNonNull(callbackExecutor, "callbackExecutor");
     }
 
     @NonNull
@@ -68,31 +90,185 @@ public final class LibAiModelGateway implements ModelGatewayPort {
         String protocolId = endpoint.protocolId();
         String templateId = extractTemplateId(protocolId);
         YoProtocol yoProtocol = parseProtocol(protocolId);
-        YoPlatform platform = YoPlatformCatalog.standard().create(
-                YoPlatformSettings.builder(templateId)
-                        .instanceId(endpoint.descriptor().ref().providerId())
-                        .apiKey(endpoint.apiKey())
-                        .baseUrl(endpoint.baseUrl())
-                        .build());
-        YoAiClient client = YoAiClient.builder()
-                .platform(platform)
-                .maxRetries(2)
-                .connectTimeoutMillis(CONNECT_TIMEOUT_MS)
-                .readTimeoutMillis(READ_TIMEOUT_MS)
-                .writeTimeoutMillis(WRITE_TIMEOUT_MS)
-                .callbackExecutor(callbackExecutor)
-                .build();
+        String providerId = endpoint.descriptor().ref().providerId();
 
+        LibAiClientPool.Lease lease = clientPool.acquire(
+                providerId, templateId, endpoint.baseUrl(), endpoint.apiKey());
+
+        if (yoProtocol == YoProtocol.CHAT_COMPLETIONS) {
+            return streamViaChatCompletions(lease, providerId, endpoint, request, listener);
+        }
+        if (yoProtocol == YoProtocol.MESSAGES) {
+            return streamViaAnthropicMessages(lease, providerId, endpoint, request, listener);
+        }
+        return streamViaUnifiedCompletions(lease, providerId, yoProtocol, endpoint, request, listener);
+    }
+
+    @NonNull
+    private AgentSubscription streamViaAnthropicMessages(
+            @NonNull LibAiClientPool.Lease lease,
+            @NonNull String providerId,
+            @NonNull ResolvedModelEndpoint endpoint,
+            @NonNull ChatRequest request,
+            @NonNull ChatListener listener) {
+        YoMessageRequest.Builder builder = YoMessageRequest.builder()
+                .model(endpoint.descriptor().ref().modelId())
+                .maxTokens(request.maxOutputTokens() != null ? request.maxOutputTokens() : 4096);
+        if (request.temperature() != null) {
+            builder.temperature(request.temperature());
+        }
+        if (!request.systemPrompt().isBlank()) {
+            builder.system(request.systemPrompt());
+        }
+        for (AgentMessage msg : request.messages()) {
+            YoMessageTurn turn = toAnthropicTurn(msg);
+            if (turn != null) {
+                builder.addMessage(turn);
+            }
+        }
+        for (ToolSpec tool : request.tools()) {
+            builder.addTool(YoMessageTool.function(
+                    tool.name(),
+                    tool.description(),
+                    parseJsonObjectOrEmpty(tool.parametersJsonSchema())));
+        }
+
+        YoAiCall call = lease.client().messages(providerId)
+                .stream(builder.build(), new YoMessageStreamListener() {
+                    @Override
+                    public void onEvent(@NonNull YoMessageStreamEvent event) {
+                        String delta = event.delta();
+                        if (delta == null || delta.isEmpty()) {
+                            return;
+                        }
+                        if ("thinking_delta".equals(event.type())) {
+                            listener.onReasoningDelta(delta);
+                        } else if ("text_delta".equals(event.type())) {
+                            listener.onTextDelta(delta);
+                        }
+                    }
+
+                    @Override
+                    public void onComplete(@NonNull YoMessage message) {
+                        lease.close();
+                        for (YoMessageContent block : message.content()) {
+                            if (block.type() == YoMessageContent.Type.TOOL_USE
+                                    && block.id() != null && block.name() != null) {
+                                String argsJson = block.input() != null ? block.input().toString() : "{}";
+                                listener.onToolCall(block.id(), block.name(), argsJson);
+                            }
+                        }
+                        listener.onComplete(
+                                mapAnthropicFinish(message.stopReason()),
+                                mapAnthropicUsage(message.usage()));
+                    }
+
+                    @Override
+                    public void onFailure(@NonNull YoAiException error) {
+                        lease.close();
+                        listener.onError(LibAiErrorMapper.toAgentError(
+                                YoAiErrors.kindOf(error), error.getMessage(), endpoint.apiKey()));
+                    }
+                });
+
+        return () -> {
+            call.cancel();
+            lease.close();
+        };
+    }
+
+    @NonNull
+    private AgentSubscription streamViaChatCompletions(
+            @NonNull LibAiClientPool.Lease lease,
+            @NonNull String providerId,
+            @NonNull ResolvedModelEndpoint endpoint,
+            @NonNull ChatRequest request,
+            @NonNull ChatListener listener) {
+        YoChatCompletionRequest.Builder builder = YoChatCompletionRequest.builder()
+                .model(endpoint.descriptor().ref().modelId())
+                .temperature(request.temperature() != null ? request.temperature() : 0.7)
+                .maxCompletionTokens(request.maxOutputTokens() != null ? request.maxOutputTokens() : 4096);
+
+        if (!request.systemPrompt().isBlank()) {
+            builder.addMessage(YoChatMessage.system(request.systemPrompt()));
+        }
+        for (AgentMessage msg : request.messages()) {
+            YoChatMessage mapped = toChatMessage(msg);
+            if (mapped != null) {
+                builder.addMessage(mapped);
+            }
+        }
+        for (ToolSpec tool : request.tools()) {
+            builder.addTool(YoChatTool.function(
+                    tool.name(),
+                    tool.description(),
+                    parseJsonObjectOrEmpty(tool.parametersJsonSchema())));
+        }
+
+        YoAiCall call = lease.client().chatCompletions(providerId)
+                .stream(builder.build(), new YoChatStreamListener() {
+                    @Override
+                    public void onChunk(@NonNull YoChatChunk chunk) {
+                        if (chunk.choices().isEmpty()) {
+                            return;
+                        }
+                        YoChatMessage delta = chunk.choices().get(0).message();
+                        if (delta == null) {
+                            return;
+                        }
+                        if (delta.reasoningContent() != null && !delta.reasoningContent().isEmpty()) {
+                            listener.onReasoningDelta(delta.reasoningContent());
+                        }
+                        if (delta.content() != null && !delta.content().isEmpty()) {
+                            listener.onTextDelta(delta.content());
+                        }
+                    }
+
+                    @Override
+                    public void onComplete(@NonNull YoChatCompletion completion) {
+                        lease.close();
+                        String finishRaw = null;
+                        if (!completion.choices().isEmpty()) {
+                            YoChatChoice choice = completion.choices().get(0);
+                            finishRaw = choice.finishReason();
+                            YoChatMessage msg = choice.message();
+                            if (msg != null) {
+                                for (YoChatToolCall tc : msg.toolCalls()) {
+                                    listener.onToolCall(tc.id(), tc.name(), tc.arguments());
+                                }
+                            }
+                        }
+                        listener.onComplete(mapChatFinish(finishRaw), mapChatUsage(completion.usage()));
+                    }
+
+                    @Override
+                    public void onFailure(@NonNull YoAiException error) {
+                        lease.close();
+                        listener.onError(LibAiErrorMapper.toAgentError(
+                                YoAiErrors.kindOf(error), error.getMessage(), endpoint.apiKey()));
+                    }
+                });
+
+        return () -> {
+            call.cancel();
+            lease.close();
+        };
+    }
+
+    @NonNull
+    private AgentSubscription streamViaUnifiedCompletions(
+            @NonNull LibAiClientPool.Lease lease,
+            @NonNull String providerId,
+            @NonNull YoProtocol yoProtocol,
+            @NonNull ResolvedModelEndpoint endpoint,
+            @NonNull ChatRequest request,
+            @NonNull ChatListener listener) {
         YoCompletionRequest.Builder builder = YoCompletionRequest.builder()
                 .model(endpoint.descriptor().ref().modelId())
                 .protocol(yoProtocol)
-                .system(request.systemPrompt());
-        if (request.temperature() != null) {
-            builder.temperature(request.temperature());
-        } else {
-            builder.temperature(0.7);
-        }
-        builder.maxOutputTokens(request.maxOutputTokens() != null ? request.maxOutputTokens() : 4096);
+                .system(request.systemPrompt())
+                .temperature(request.temperature() != null ? request.temperature() : 0.7)
+                .maxOutputTokens(request.maxOutputTokens() != null ? request.maxOutputTokens() : 4096);
 
         for (AgentMessage msg : request.messages()) {
             String text = msg.plainText().trim();
@@ -106,7 +282,7 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             }
         }
 
-        YoAiCall call = client.completions(endpoint.descriptor().ref().providerId())
+        YoAiCall call = lease.client().completions(providerId)
                 .stream(builder.build(), new YoCompletionListener() {
                     @Override
                     public void onEvent(YoCompletionEvent event) {
@@ -119,20 +295,21 @@ public final class LibAiModelGateway implements ModelGatewayPort {
 
                     @Override
                     public void onComplete(YoCompletionResult result) {
-                        closeQuietly(client);
-                        listener.onComplete(mapFinish(result.finishReason()), mapUsage(result.usage()));
+                        lease.close();
+                        listener.onComplete(mapCompletionFinish(result.finishReason()), mapCompletionUsage(result.usage()));
                     }
 
                     @Override
                     public void onFailure(YoAiException error) {
-                        closeQuietly(client);
-                        listener.onError(mapError(YoAiErrors.kindOf(error), error.getMessage()));
+                        lease.close();
+                        listener.onError(LibAiErrorMapper.toAgentError(
+                                YoAiErrors.kindOf(error), error.getMessage(), endpoint.apiKey()));
                     }
                 });
 
         return () -> {
             call.cancel();
-            closeQuietly(client);
+            lease.close();
         };
     }
 
@@ -143,10 +320,11 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             @NonNull RealtimeOpenRequest request,
             @NonNull RealtimeListener listener) {
         boolean requiresTools = !request.tools().isEmpty();
+        String requestedModel = endpoint.descriptor().ref().modelId();
         String effectiveModel = YoChatGptRealtime.resolveModelForCapabilities(
-                endpoint.baseUrl(), endpoint.descriptor().ref().modelId(), requiresTools);
+                endpoint.baseUrl(), requestedModel, requiresTools);
         YoRealtimeDialect dialect = YoRealtimeDialect.infer(endpoint.baseUrl(), effectiveModel);
-        YoRealtimeTurnDetection td = mapTurnDetection(dialect, request.turnDetection());
+        YoRealtimeTurnDetection td = mapTurnDetection(dialect, effectiveModel, request.turnDetection());
 
         YoRealtimeConfig.Builder builder = YoRealtimeConfig.builder()
                 .baseUrl(endpoint.baseUrl())
@@ -166,23 +344,34 @@ public final class LibAiModelGateway implements ModelGatewayPort {
         StringBuilder assistantBuf = new StringBuilder();
         YoRealtime.Connection conn = YoRealtime.open(config, output -> {
             switch (output) {
-                case YoRealtimeOutput.Opened opened -> listener.onOpened(
-                        opened.inputSampleRateHz(), opened.outputSampleRateHz(), opened.nativeFullDuplex());
+                case YoRealtimeOutput.Opened opened -> {
+                    if (!effectiveModel.equals(requestedModel)) {
+                        listener.onEffectiveModelResolved(effectiveModel);
+                    }
+                    listener.onOpened(
+                            opened.inputSampleRateHz(), opened.outputSampleRateHz(), opened.nativeFullDuplex());
+                }
                 case YoRealtimeOutput.SpeechStarted ignored -> listener.onSpeechStarted();
                 case YoRealtimeOutput.SpeechStopped ignored -> listener.onSpeechStopped();
-                case YoRealtimeOutput.ResponseCreated ignored -> {
+                case YoRealtimeOutput.ResponseCreated created -> {
                     assistantBuf.setLength(0);
-                    listener.onResponseCreated();
+                    listener.onResponseCreated(created.responseId());
                 }
                 case YoRealtimeOutput.AssistantAudio audio -> {
                     if (audio.pcm16().length > 0) {
-                        listener.onAudioDelta(audio.itemId(), audio.contentIndex(), audio.pcm16());
+                        String safeItemId = audio.itemId() != null ? audio.itemId() : "live";
+                        listener.onAudioDelta(audio.responseId(), safeItemId, audio.contentIndex(), audio.pcm16());
                     }
                 }
                 case YoRealtimeOutput.AssistantText text -> {
                     if (!text.delta().isEmpty()) {
                         assistantBuf.append(text.delta());
-                        listener.onAssistantTranscriptDelta(text.delta());
+                        listener.onAssistantTranscriptDelta(text.responseId(), text.delta());
+                    }
+                }
+                case YoRealtimeOutput.UserTranscriptDelta userDelta -> {
+                    if (!userDelta.delta().isEmpty()) {
+                        listener.onUserTranscriptDelta(userDelta.delta());
                     }
                 }
                 case YoRealtimeOutput.UserTranscript user -> {
@@ -192,22 +381,25 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                 }
                 case YoRealtimeOutput.ToolCall toolCall ->
                         listener.onToolCall(toolCall.callId(), toolCall.name(), toolCall.arguments());
-                case YoRealtimeOutput.ResponseDone ignored -> {
+                case YoRealtimeOutput.ResponseDone done -> {
                     if (assistantBuf.length() > 0) {
                         listener.onAssistantTranscriptDone(assistantBuf.toString());
                         assistantBuf.setLength(0);
                     }
-                    listener.onResponseDone(AgentUsage.EMPTY);
+                    listener.onResponseDone(mapRealtimeUsage(done.usage()));
                 }
                 case YoRealtimeOutput.Failed failed ->
-                        listener.onError(mapRealtimeError(failed.kind(), failed.message()));
+                        listener.onError(LibAiErrorMapper.toAgentError(
+                                failed.kind(), failed.message(), endpoint.apiKey()));
                 case YoRealtimeOutput.Closed ignored ->
                         listener.onClosed(false, "transport_closed");
                 case YoRealtimeOutput.InputCommitted ignored ->
                         listener.onInputCommitted();
-                case YoRealtimeOutput.UserTranscriptDelta ignored -> {
-                }
-                case YoRealtimeOutput.TranslationDelta ignored -> {
+                case YoRealtimeOutput.TranslationDelta translation -> {
+                    if (!translation.delta().isEmpty()) {
+                        assistantBuf.append(translation.delta());
+                        listener.onAssistantTranscriptDelta(null, translation.delta());
+                    }
                 }
             }
         });
@@ -265,13 +457,13 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                     @Nullable RealtimeBehaviorHook.TurnDetectionPreference turnDetection,
                     @Nullable String instructions,
                     @Nullable List<ToolSpec> tools) {
-                if (!dialect.supportsDynamicSessionUpdate()) {
+                if (dialect == YoRealtimeDialect.OPENAI_LIVE) {
                     return;
                 }
-                YoRealtimeTurnDetection nextTd = turnDetection != null
-                        ? mapTurnDetection(dialect, turnDetection) : null;
-                List<YoRealtimeTool> nextTools = tools != null ? toSdkTools(tools) : null;
-                conn.send(new YoRealtimeInput.UpdateSession(nextTd, null, instructions, nextTools));
+                YoRealtimeTurnDetection tdNext = turnDetection != null
+                        ? mapTurnDetection(dialect, effectiveModel, turnDetection) : null;
+                List<YoRealtimeTool> sdkTools = tools != null ? toSdkTools(tools) : null;
+                conn.send(new YoRealtimeInput.UpdateSession(tdNext, null, instructions, sdkTools));
             }
 
             @Override
@@ -281,93 +473,254 @@ public final class LibAiModelGateway implements ModelGatewayPort {
 
             @Override
             public void close() {
-                try {
-                    conn.close();
-                } catch (RuntimeException ignored) {
-                }
+                conn.close();
             }
         };
     }
 
-    private static List<YoRealtimeTool> toSdkTools(@NonNull List<ToolSpec> specs) {
-        List<YoRealtimeTool> out = new ArrayList<>(specs.size());
-        for (ToolSpec s : specs) {
-            JSONObject schema;
-            try {
-                schema = new JSONObject(s.parametersJsonSchema());
-            } catch (JSONException ignored) {
-                schema = new JSONObject();
+    @Nullable
+    private static YoChatMessage toChatMessage(@NonNull AgentMessage msg) {
+        if (msg.role() == AgentMessage.Role.TOOL) {
+            for (ContentPart part : msg.parts()) {
+                if (part instanceof ContentPart.ToolOutput out) {
+                    return YoChatMessage.tool(out.callId(), out.resultJson());
+                }
             }
-            out.add(YoRealtimeTool.function(s.name(), s.description(), schema));
+            return null;
+        }
+        if (msg.role() == AgentMessage.Role.ASSISTANT) {
+            List<YoChatToolCall> calls = new ArrayList<>();
+            for (ContentPart part : msg.parts()) {
+                if (part instanceof ContentPart.ToolInvocation inv) {
+                    calls.add(new YoChatToolCall(inv.callId(), inv.toolName(), inv.argumentsJson()));
+                }
+            }
+            String text = msg.plainText();
+            if (calls.isEmpty() && text.isBlank()) {
+                return null;
+            }
+            YoChatMessage.Builder b = YoChatMessage.builder().role("assistant");
+            if (!text.isBlank()) {
+                b.content(text);
+            }
+            if (!calls.isEmpty()) {
+                b.toolCalls(calls.toArray(new YoChatToolCall[0]));
+            }
+            return b.build();
+        }
+        if (msg.role() == AgentMessage.Role.USER) {
+            List<YoChatContentPart> parts = new ArrayList<>();
+            boolean hasMedia = false;
+            for (ContentPart part : msg.parts()) {
+                if (part instanceof ContentPart.Text t && !t.text().isBlank()) {
+                    parts.add(YoChatContentPart.text(t.text()));
+                } else if (part instanceof ContentPart.AudioTranscript tr && !tr.transcript().isBlank()) {
+                    parts.add(YoChatContentPart.text(tr.transcript()));
+                } else if (part instanceof ContentPart.Image img && img.data().length > 0) {
+                    hasMedia = true;
+                    String mime = normalizeImageMime(img.mimeType());
+                    String b64 = Base64.getEncoder().encodeToString(img.data());
+                    parts.add(YoChatContentPart.imageUrl("data:" + mime + ";base64," + b64));
+                }
+            }
+            if (parts.isEmpty()) {
+                return null;
+            }
+            if (!hasMedia) {
+                return YoChatMessage.user(msg.plainText());
+            }
+            return YoChatMessage.builder()
+                    .role("user")
+                    .parts(parts.toArray(new YoChatContentPart[0]))
+                    .build();
+        }
+        return null;
+    }
+
+    @NonNull
+    private static String normalizeImageMime(@NonNull String raw) {
+        String lower = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        return switch (lower) {
+            case "image/png", "image/webp", "image/gif", "image/jpeg", "image/jpg" -> lower;
+            default -> "image/jpeg";
+        };
+    }
+
+    @NonNull
+    private static YoRealtimeTurnDetection mapTurnDetection(
+            @NonNull YoRealtimeDialect dialect,
+            @NonNull String model,
+            @NonNull RealtimeBehaviorHook.TurnDetectionPreference pref) {
+        return switch (pref) {
+            case MANUAL_COMMIT -> new YoRealtimeTurnDetection.Disabled();
+            case SEMANTIC_VAD_LOW_EAGERNESS ->
+                    YoRealtimeTurnDetection.semanticVadForModel(dialect, model, false, "low");
+            case SEMANTIC_VAD_BARGE_IN ->
+                    YoRealtimeTurnDetection.semanticVadForModel(dialect, model, true, "auto");
+            case SERVER_VAD_NO_BARGE_IN ->
+                    YoRealtimeTurnDetection.serverVadFor(dialect, false);
+            case SERVER_VAD_BARGE_IN ->
+                    YoRealtimeTurnDetection.serverVadFor(dialect, true);
+        };
+    }
+
+    @NonNull
+    private static List<YoRealtimeTool> toSdkTools(@NonNull List<ToolSpec> tools) {
+        List<YoRealtimeTool> out = new ArrayList<>(tools.size());
+        for (ToolSpec spec : tools) {
+            out.add(YoRealtimeTool.function(
+                    spec.name(), spec.description(), parseJsonObjectOrEmpty(spec.parametersJsonSchema())));
         }
         return out;
     }
 
-    private static YoRealtimeTurnDetection mapTurnDetection(
-            @NonNull YoRealtimeDialect dialect,
-            @NonNull RealtimeBehaviorHook.TurnDetectionPreference pref) {
-        return switch (pref) {
-            case MANUAL_COMMIT -> new YoRealtimeTurnDetection.Disabled();
-            case SEMANTIC_VAD_LOW_EAGERNESS -> YoRealtimeTurnDetection.semanticVadFor(dialect, true, "low");
-            case SERVER_VAD_BARGE_IN -> YoRealtimeTurnDetection.serverVadFor(dialect, true);
-        };
+    @NonNull
+    private static JSONObject parseJsonObjectOrEmpty(@NonNull String json) {
+        try {
+            return new JSONObject(json);
+        } catch (JSONException ignored) {
+            return new JSONObject();
+        }
     }
 
+    @NonNull
     private static String extractTemplateId(@NonNull String protocolId) {
-        int idx = protocolId.indexOf('|');
-        return idx > 0 ? protocolId.substring(0, idx) : "openai";
+        int sep = protocolId.indexOf('|');
+        return sep > 0 ? protocolId.substring(0, sep) : "openai-compatible";
     }
 
-    private static YoProtocol parseProtocol(@NonNull String protocolId) {
-        int idx = protocolId.indexOf('|');
-        String proto = idx > 0 ? protocolId.substring(idx + 1) : protocolId;
-        return switch (proto.toUpperCase()) {
-            case "OPENAI_RESPONSES", "RESPONSES" -> YoProtocol.RESPONSES;
-            case "ANTHROPIC_MESSAGES", "ANTHROPIC", "MESSAGES" -> YoProtocol.MESSAGES;
-            default -> YoProtocol.CHAT_COMPLETIONS;
+    @Nullable
+    private static YoMessageTurn toAnthropicTurn(@NonNull AgentMessage msg) {
+        if (msg.role() == AgentMessage.Role.TOOL) {
+            List<YoMessageContent> blocks = new ArrayList<>();
+            for (ContentPart part : msg.parts()) {
+                if (part instanceof ContentPart.ToolOutput out) {
+                    blocks.add(YoMessageContent.toolResult(out.callId(), out.resultJson()));
+                }
+            }
+            return blocks.isEmpty() ? null : YoMessageTurn.of("user", blocks);
+        }
+        if (msg.role() == AgentMessage.Role.ASSISTANT) {
+            List<YoMessageContent> blocks = new ArrayList<>();
+            String text = msg.plainText();
+            if (!text.isBlank()) {
+                blocks.add(YoMessageContent.text(text));
+            }
+            for (ContentPart part : msg.parts()) {
+                if (part instanceof ContentPart.ToolInvocation inv) {
+                    blocks.add(YoMessageContent.toolUse(
+                            inv.callId(), inv.toolName(), parseJsonObjectOrEmpty(inv.argumentsJson())));
+                }
+            }
+            return blocks.isEmpty() ? null : YoMessageTurn.of("assistant", blocks);
+        }
+        if (msg.role() == AgentMessage.Role.USER) {
+            List<YoMessageContent> blocks = new ArrayList<>();
+            for (ContentPart part : msg.parts()) {
+                if (part instanceof ContentPart.Text t && !t.text().isBlank()) {
+                    blocks.add(YoMessageContent.text(t.text()));
+                } else if (part instanceof ContentPart.AudioTranscript tr && !tr.transcript().isBlank()) {
+                    blocks.add(YoMessageContent.text(tr.transcript()));
+                } else if (part instanceof ContentPart.Image img && img.data().length > 0) {
+                    String mime = normalizeImageMime(img.mimeType());
+                    String b64 = Base64.getEncoder().encodeToString(img.data());
+                    blocks.add(YoMessageContent.imageBase64(mime, b64));
+                }
+            }
+            return blocks.isEmpty() ? null : YoMessageTurn.of("user", blocks);
+        }
+        return null;
+    }
+
+    @NonNull
+    private static AgentMessage.FinishReason mapAnthropicFinish(@Nullable String reason) {
+        if (reason == null) {
+            return AgentMessage.FinishReason.STOP;
+        }
+        return switch (reason.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "max_tokens" -> AgentMessage.FinishReason.LENGTH;
+            case "tool_use" -> AgentMessage.FinishReason.TOOL_CALLS;
+            case "refusal" -> AgentMessage.FinishReason.CONTENT_FILTER;
+            default -> AgentMessage.FinishReason.STOP;
         };
     }
 
-    private static AgentMessage.FinishReason mapFinish(com.yovo.lib_ai.completion.YoFinishReason r) {
-        return switch (r) {
-            case STOP -> AgentMessage.FinishReason.STOP;
-            case LENGTH -> AgentMessage.FinishReason.LENGTH;
-            case FILTERED -> AgentMessage.FinishReason.CONTENT_FILTER;
-            case OTHER -> AgentMessage.FinishReason.UNKNOWN;
-        };
-    }
-
-    private static AgentUsage mapUsage(@Nullable YoCompletionUsage u) {
-        if (u == null) {
+    @NonNull
+    private static AgentUsage mapAnthropicUsage(@Nullable YoMessageUsage usage) {
+        if (usage == null) {
             return AgentUsage.EMPTY;
         }
-        return new AgentUsage(u.inputTokens(), u.outputTokens(), u.totalTokens(), 0);
+        int total = usage.inputTokens() + usage.outputTokens();
+        return new AgentUsage(usage.inputTokens(), usage.outputTokens(), total, 0);
     }
 
-    private static AgentError mapRealtimeError(@Nullable YoAiErrorKind kind, @Nullable String msg) {
-        if (kind == YoAiErrorKind.BAD_REQUEST) {
-            return AgentError.of(AgentError.Kind.TURN_REJECTED, msg);
-        }
-        return mapError(kind, msg);
+    @NonNull
+    private static YoProtocol parseProtocol(@NonNull String protocolId) {
+        int sep = protocolId.indexOf('|');
+        String raw = sep > 0 ? protocolId.substring(sep + 1) : protocolId;
+        String normalized = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        YoProtocol parsed = YoProtocol.fromId(normalized);
+        return parsed != null ? parsed : YoProtocol.CHAT_COMPLETIONS;
     }
 
-    private static AgentError mapError(@Nullable YoAiErrorKind kind, @Nullable String msg) {
-        if (kind == null) {
-            return AgentError.of(AgentError.Kind.INTERNAL, msg);
+    @NonNull
+    private static AgentMessage.FinishReason mapChatFinish(@Nullable String reason) {
+        if (reason == null) {
+            return AgentMessage.FinishReason.STOP;
         }
-        return switch (kind) {
-            case AUTHENTICATION, PERMISSION -> AgentError.of(AgentError.Kind.AUTH_INVALID, msg);
-            case RATE_LIMITED -> AgentError.of(AgentError.Kind.RATE_LIMITED, msg);
-            case NETWORK, TIMEOUT -> AgentError.of(AgentError.Kind.TRANSPORT_DROPPED, msg);
-            case SERVER, OVERLOADED -> AgentError.of(AgentError.Kind.UPSTREAM_UNAVAILABLE, msg);
-            default -> AgentError.of(AgentError.Kind.INTERNAL, msg);
+        return switch (reason.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "length" -> AgentMessage.FinishReason.LENGTH;
+            case "tool_calls", "function_call" -> AgentMessage.FinishReason.TOOL_CALLS;
+            case "content_filter" -> AgentMessage.FinishReason.CONTENT_FILTER;
+            default -> AgentMessage.FinishReason.STOP;
         };
     }
 
-    private static void closeQuietly(YoAiClient client) {
-        try {
-            client.close();
-        } catch (RuntimeException ignored) {
+    @NonNull
+    private static AgentMessage.FinishReason mapCompletionFinish(@Nullable YoFinishReason reason) {
+        if (reason == null) {
+            return AgentMessage.FinishReason.STOP;
         }
+        return switch (reason) {
+            case LENGTH -> AgentMessage.FinishReason.LENGTH;
+            case FILTERED -> AgentMessage.FinishReason.CONTENT_FILTER;
+            case STOP, OTHER -> AgentMessage.FinishReason.STOP;
+        };
+    }
+
+    @NonNull
+    private static AgentUsage mapChatUsage(@Nullable YoChatUsage usage) {
+        if (usage == null) {
+            return AgentUsage.EMPTY;
+        }
+        return new AgentUsage(
+                usage.promptTokens(),
+                usage.completionTokens(),
+                usage.totalTokens(),
+                0);
+    }
+
+    @NonNull
+    private static AgentUsage mapCompletionUsage(@Nullable YoCompletionUsage usage) {
+        if (usage == null) {
+            return AgentUsage.EMPTY;
+        }
+        return new AgentUsage(
+                usage.inputTokens(),
+                usage.outputTokens(),
+                usage.totalTokens(),
+                0);
+    }
+
+    @NonNull
+    private static AgentUsage mapRealtimeUsage(@Nullable YoRealtimeUsage usage) {
+        if (usage == null) {
+            return AgentUsage.EMPTY;
+        }
+        return new AgentUsage(
+                usage.inputTokens(),
+                usage.outputTokens(),
+                usage.totalTokens(),
+                0);
     }
 }

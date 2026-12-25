@@ -7,6 +7,7 @@ import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.api.ModelPoolPort;
 import com.yovo.biz_agent.internal.kernel.context.ContextAssembler;
 import com.yovo.biz_agent.internal.kernel.model.ModelRouter;
+import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
 import com.yovo.biz_agent.internal.kernel.security.SecretRedactor;
 import com.yovo.biz_agent.internal.kernel.security.ToolDispatcher;
 import com.yovo.biz_agent.internal.kernel.telemetry.AgentTracer;
@@ -27,6 +28,7 @@ import com.yovo.biz_agent.model.tool.ToolOutcome;
 import com.yovo.biz_agent.model.tool.ToolSpec;
 import com.yovo.biz_agent.spi.AgentPlugin;
 import com.yovo.biz_agent.spi.AgentSpec;
+import com.yovo.biz_agent.spi.Guardrail;
 import com.yovo.biz_agent.spi.ToolExecutor;
 
 import java.util.ArrayList;
@@ -61,6 +63,7 @@ final class TurnExecutionLoop {
     private final ToolRegistry toolRegistry;
     private final ToolDispatcher toolDispatcher;
     private final ContextAssembler contextAssembler;
+    private final GuardrailChain guardrailChain;
     private final AgentTracer tracer;
     private final AgentClock clock;
     private final Executor actorExecutor;
@@ -77,6 +80,7 @@ final class TurnExecutionLoop {
             @NonNull ToolRegistry toolRegistry,
             @NonNull ToolDispatcher toolDispatcher,
             @NonNull ContextAssembler contextAssembler,
+            @NonNull GuardrailChain guardrailChain,
             @NonNull AgentTracer tracer,
             @NonNull AgentClock clock,
             @NonNull Executor actorExecutor,
@@ -87,6 +91,7 @@ final class TurnExecutionLoop {
         this.toolRegistry = toolRegistry;
         this.toolDispatcher = toolDispatcher;
         this.contextAssembler = contextAssembler;
+        this.guardrailChain = guardrailChain;
         this.tracer = tracer;
         this.clock = clock;
         this.actorExecutor = actorExecutor;
@@ -250,6 +255,26 @@ final class TurnExecutionLoop {
                     modelRouter.recordSuccess(endpoint.descriptor().ref());
                     span.endOk();
                     String finalText = SecretRedactor.redact(textBuf.toString());
+                    Guardrail.Result outCheck = guardrailChain.evaluateChain(
+                            spec.guardrailIds(),
+                            new Guardrail.Context(
+                                    Guardrail.Phase.OUTPUT,
+                                    spec.descriptor().id(),
+                                    host.currentRecord().sessionId(),
+                                    finalText,
+                                    true,
+                                    true));
+                    if (outCheck instanceof Guardrail.Result.Block block) {
+                        AgentError err = new AgentError(
+                                AgentError.Kind.GUARDRAIL_BLOCKED, block.code(), block.reason(), false);
+                        updateDraft(assistantMsgId, "", reasoningBuf.toString(),
+                                AgentMessage.Status.FAILED, usage, err, null);
+                        host.onTurnFailed(err, true);
+                        return;
+                    }
+                    if (outCheck instanceof Guardrail.Result.Allow allow && allow.sanitizedText() != null) {
+                        finalText = allow.sanitizedText();
+                    }
                     if (!pendingToolCalls.isEmpty() && toolRound < spec.toolPolicy().maxToolRoundsPerTurn()) {
                         executeToolRound(plugin, allowedTools, pendingToolCalls, assistantMsgId,
                                 finalText, reasoningBuf.toString(), usage, traceId,

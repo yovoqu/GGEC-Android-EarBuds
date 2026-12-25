@@ -10,7 +10,9 @@ import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.ContentPart;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -107,11 +109,17 @@ final class TurnHistoryReducer {
             long nowMs) {
         List<AgentMessage> kept = new ArrayList<>(record.messages().size());
         boolean removed = false;
+        boolean skipFollowingTools = false;
         for (AgentMessage m : record.messages()) {
             if (m.id().equals(messageId)) {
                 removed = true;
+                skipFollowingTools = (m.role() == AgentMessage.Role.ASSISTANT);
                 continue;
             }
+            if (skipFollowingTools && m.role() == AgentMessage.Role.TOOL) {
+                continue;
+            }
+            skipFollowingTools = false;
             kept.add(m);
         }
         if (!removed) {
@@ -136,7 +144,15 @@ final class TurnHistoryReducer {
                 fallbackAgentId != null ? fallbackAgentId : agentId,
                 nowMs);
         List<AgentMessage> next = new ArrayList<>(base.messages());
-        next.addAll(externalMessages);
+        Set<String> existingIds = new HashSet<>(base.messages().size());
+        for (AgentMessage m : base.messages()) {
+            existingIds.add(m.id());
+        }
+        for (AgentMessage ext : externalMessages) {
+            if (existingIds.add(ext.id())) {
+                next.add(ext);
+            }
+        }
         String title = base.title();
         if (title == null || title.isBlank()) {
             for (AgentMessage m : externalMessages) {

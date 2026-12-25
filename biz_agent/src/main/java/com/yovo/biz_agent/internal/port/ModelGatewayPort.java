@@ -109,6 +109,10 @@ public interface ModelGatewayPort {
     interface RealtimeListener {
         void onOpened(int inputSampleRateHz, int outputSampleRateHz, boolean nativeFullDuplex);
 
+        /** 当协议层因能力约束回退到实际模型时回传生效的 modelId，防止 UI 误报模型。 */
+        default void onEffectiveModelResolved(@NonNull String effectiveModelId) {
+        }
+
         void onSpeechStarted();
 
         void onSpeechStopped();
@@ -118,11 +122,30 @@ public interface ModelGatewayPort {
 
         void onResponseCreated();
 
+        default void onResponseCreated(@Nullable String responseId) {
+            onResponseCreated();
+        }
+
         void onAudioDelta(@NonNull String itemId, int contentIndex, @NonNull byte[] pcm16);
+
+        default void onAudioDelta(
+                @Nullable String responseId,
+                @NonNull String itemId,
+                int contentIndex,
+                @NonNull byte[] pcm16) {
+            onAudioDelta(itemId, contentIndex, pcm16);
+        }
 
         void onAssistantTranscriptDelta(@NonNull String delta);
 
+        default void onAssistantTranscriptDelta(@Nullable String responseId, @NonNull String delta) {
+            onAssistantTranscriptDelta(delta);
+        }
+
         void onAssistantTranscriptDone(@NonNull String fullText);
+
+        default void onUserTranscriptDelta(@NonNull String delta) {
+        }
 
         void onUserTranscriptDone(@NonNull String fullText);
 

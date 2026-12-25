@@ -13,11 +13,15 @@ import com.yovo.biz_agent.api.GovernanceApi;
 import com.yovo.biz_agent.api.MemoryApi;
 import com.yovo.biz_agent.api.ModelPoolPort;
 import com.yovo.biz_agent.api.ModelRoutingApi;
+import com.yovo.biz_agent.api.ProviderCatalogApi;
 import com.yovo.biz_agent.api.RealtimeChannelApi;
+import com.yovo.biz_agent.api.WakeupApi;
 import com.yovo.biz_agent.api.WorkflowApi;
 import com.yovo.biz_agent.internal.android.audio.AndroidAudioFocusGuard;
 import com.yovo.biz_agent.internal.android.log.AgentLogAdapter;
+import com.yovo.biz_agent.internal.android.model.LibAiClientPool;
 import com.yovo.biz_agent.internal.android.model.LibAiModelGateway;
+import com.yovo.biz_agent.internal.android.model.LibAiProviderCatalogAdapter;
 import com.yovo.biz_agent.internal.android.service.AndroidKeepAliveHost;
 import com.yovo.biz_agent.internal.android.storage.sqlite.SqliteHybridMemoryEngine;
 import com.yovo.biz_agent.internal.kernel.context.DefaultSkillRegistry;
@@ -48,9 +52,12 @@ import com.yovo.biz_agent.internal.port.ResourceRegistry;
 import com.yovo.biz_agent.internal.port.SessionStore;
 import com.yovo.biz_agent.internal.port.SkillRegistry;
 import com.yovo.biz_agent.internal.port.ToolRegistry;
+import com.yovo.biz_agent.model.agent.HostPersonaOverride;
+import com.yovo.biz_agent.model.background.RoutineSpec;
 import com.yovo.biz_agent.model.memory.MemoryBackendMode;
 import com.yovo.biz_agent.spi.AgentPlugin;
 import com.yovo.biz_agent.spi.Guardrail;
+import com.yovo.lib_ai.wiring.YoAiRuntime;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -68,6 +75,8 @@ import java.util.concurrent.ScheduledExecutorService;
 public final class YoAgentPlatform implements AutoCloseable {
 
     private final AgentRuntimeCore core;
+    private final ProviderCatalogApi catalogApi;
+    private final LibAiClientPool clientPool;
     private final AndroidAudioFocusGuard audioFocusGuard;
     private final com.yovo.biz_agent.api.AgentSubscription audioFocusSub;
     private final List<ExecutorService> ownedExecutors;
@@ -76,11 +85,15 @@ public final class YoAgentPlatform implements AutoCloseable {
 
     private YoAgentPlatform(
             @NonNull AgentRuntimeCore core,
+            @NonNull ProviderCatalogApi catalogApi,
+            @NonNull LibAiClientPool clientPool,
             @NonNull AndroidAudioFocusGuard audioFocusGuard,
             @NonNull com.yovo.biz_agent.api.AgentSubscription audioFocusSub,
             @NonNull List<ExecutorService> ownedExecutors,
             @Nullable AutoCloseable closeableMemoryBackend) {
         this.core = core;
+        this.catalogApi = catalogApi;
+        this.clientPool = clientPool;
         this.audioFocusGuard = audioFocusGuard;
         this.audioFocusSub = audioFocusSub;
         this.ownedExecutors = ownedExecutors;
@@ -113,6 +126,11 @@ public final class YoAgentPlatform implements AutoCloseable {
     }
 
     @NonNull
+    public ProviderCatalogApi catalog() {
+        return catalogApi;
+    }
+
+    @NonNull
     public ExtensionApi extensions() {
         return core.extensions();
     }
@@ -127,11 +145,17 @@ public final class YoAgentPlatform implements AutoCloseable {
         return core.memory();
     }
 
+    @NonNull
+    public WakeupApi wakeup() {
+        return core.wakeup();
+    }
+
     @Override
     public void close() {
         audioFocusSub.cancel();
         audioFocusGuard.abandonFocus();
         core.shutdown();
+        clientPool.close();
         if (closeableMemoryBackend != null) {
             try {
                 closeableMemoryBackend.close();
@@ -151,6 +175,7 @@ public final class YoAgentPlatform implements AutoCloseable {
         private boolean memoryInitiallyEnabled = false;
         private final List<AgentPlugin> plugins = new ArrayList<>();
         private final List<Guardrail> extraGuardrails = new ArrayList<>();
+        private HostPersonaOverride hostPersona = HostPersonaOverride.NONE;
         @Nullable
         private Executor callbackExecutor;
 
@@ -191,6 +216,12 @@ public final class YoAgentPlatform implements AutoCloseable {
         }
 
         @NonNull
+        public Builder hostPersona(@NonNull HostPersonaOverride persona) {
+            this.hostPersona = Objects.requireNonNull(persona, "persona");
+            return this;
+        }
+
+        @NonNull
         public Builder callbackExecutor(@NonNull Executor executor) {
             this.callbackExecutor = Objects.requireNonNull(executor, "executor");
             return this;
@@ -198,6 +229,7 @@ public final class YoAgentPlatform implements AutoCloseable {
 
         @NonNull
         public YoAgentPlatform build() {
+            YoAiRuntime.install(appContext);
             AgentClock clock = System::currentTimeMillis;
             AgentLogger logger = new AgentLogAdapter();
 
@@ -251,6 +283,9 @@ public final class YoAgentPlatform implements AutoCloseable {
 
             DefaultMemoryService memoryService = new DefaultMemoryService(
                     memoryStore, clock, memoryInitiallyEnabled);
+            String soulName = hostPersona.hasDisplayName() ? hostPersona.displayName().trim() : "灵眸";
+            memoryService.bootstrapCoreDefaults(
+                    "Identity: " + soulName + "\nStyle: Warm, concise, privacy-first personal assistant.");
             for (var tool : MemoryTools.createAll(memoryService)) {
                 toolRegistry.register(tool);
             }
@@ -258,14 +293,31 @@ public final class YoAgentPlatform implements AutoCloseable {
             SessionStore sessionStore = new FileSessionStore(storageRootDir, clock, logger);
             CheckpointStore checkpointStore = new FileCheckpointStore(storageRootDir, logger);
             ModelRouter modelRouter = new ModelRouter(modelPool, new EndpointCircuitBreaker(clock));
-            ModelGatewayPort gateway = new LibAiModelGateway(ioExec);
+            LibAiClientPool clientPool = new LibAiClientPool(ioExec);
+            ProviderCatalogApi catalogApi = new LibAiProviderCatalogAdapter(clientPool);
+            ModelGatewayPort gateway = new LibAiModelGateway(clientPool, ioExec);
             KeepAlivePort keepAlive = new AndroidKeepAliveHost(appContext);
 
             AgentRuntimeCore core = new AgentRuntimeCore(
                     agentRegistry, toolRegistry, resourceRegistry, skillRegistry,
                     modelPool, modelRouter, gateway, sessionStore, checkpointStore,
                     memoryService, guardrailChain, keepAlive, eventBus, tracer,
-                    clock, logger, actorExec, ioExec, timerExec, cbExec);
+                    clock, logger, actorExec, ioExec, timerExec, cbExec, hostPersona);
+
+            // 若启用了记忆且存在具备后台记忆巩固能力的 Workflow Agent，自动挂载 30 分钟 Heartbeat 例程
+            if (memoryInitiallyEnabled) {
+                AgentPlugin curator = agentRegistry.findByCapability("memory_consolidation");
+                if (curator != null && curator.workflowGraph() != null) {
+                    core.workflows().registerRoutine(new RoutineSpec(
+                            "routine.memory_consolidation",
+                            curator.spec().descriptor().id(),
+                            "Periodic Memory Consolidation",
+                            30 * 60_000L,
+                            "{\"kind\":\"memory_consolidation\"}",
+                            2,
+                            true));
+                }
+            }
 
             AndroidAudioFocusGuard focusGuard = new AndroidAudioFocusGuard(
                     appContext, focused -> core.governance().setAudioFocus(focused));
@@ -280,7 +332,7 @@ public final class YoAgentPlatform implements AutoCloseable {
                 }
             });
 
-            return new YoAgentPlatform(core, focusGuard, focusSub, owned, closeableMemory);
+            return new YoAgentPlatform(core, catalogApi, clientPool, focusGuard, focusSub, owned, closeableMemory);
         }
 
         private static Executor createMainThreadExecutor() {

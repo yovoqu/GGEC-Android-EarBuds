@@ -88,6 +88,10 @@ public final class AudioUplinkPipeline {
         }
     }
 
+    public int targetSampleRateHz() {
+        return targetSampleRateHz;
+    }
+
     public void setLocalGateEnabled(boolean enabled) {
         this.localGateEnabled = enabled;
         this.speechGate.setBypass(!enabled);

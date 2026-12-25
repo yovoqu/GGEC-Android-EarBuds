@@ -92,7 +92,7 @@ public final class TurnRunner {
         Objects.requireNonNull(logger, "logger");
         this.executionLoop = new TurnExecutionLoop(
                 modelRouter, modelPool, modelGateway, toolRegistry, toolDispatcher,
-                contextAssembler, tracer, clock, actorExecutor, new TurnExecutionLoop.Host() {
+                contextAssembler, guardrailChain, tracer, clock, actorExecutor, new TurnExecutionLoop.Host() {
             @NonNull
             @Override
             public AgentSessionRecord currentRecord() {
@@ -326,12 +326,15 @@ public final class TurnRunner {
 
     @Nullable
     public AgentSessionSnapshot currentSnapshot() {
-        if (record == null || activePlugin == null) {
+        if (record == null) {
             return null;
         }
+        String agentId = activePlugin != null
+                ? activePlugin.spec().descriptor().id()
+                : record.primaryAgentId();
         return new AgentSessionSnapshot(
                 record.sessionId(),
-                activePlugin.spec().descriptor().id(),
+                agentId,
                 AgentArchetype.TURN_BASED,
                 ExecutionChannel.TEXT_CONCURRENT,
                 lifecycle,

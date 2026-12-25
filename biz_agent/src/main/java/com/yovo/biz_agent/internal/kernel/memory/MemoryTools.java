@@ -30,6 +30,7 @@ public final class MemoryTools {
     public static final String TOOL_RECALL = "recall_memory";
     public static final String TOOL_SAVE = "save_memory";
     public static final String TOOL_UPDATE_CORE = "update_core_memory";
+    public static final String TOOL_APPEND_CORE = "append_core_memory";
 
     private MemoryTools() {
     }
@@ -40,7 +41,8 @@ public final class MemoryTools {
         return List.of(
                 recallTool(memoryService),
                 saveTool(memoryService),
-                updateCoreTool(memoryService));
+                updateCoreTool(memoryService),
+                appendCoreTool(memoryService));
     }
 
     private static ToolExecutor recallTool(MemoryService memoryService) {
@@ -166,9 +168,46 @@ public final class MemoryTools {
                         callback.accept(new ToolOutcome.Failure("INVALID_ARGS", "key is required"));
                         return;
                     }
-                    memoryService.updateCoreBlock(key, content, 1_200);
+                    memoryService.updateCoreBlock(key, content, 1_600);
                     callback.accept(ToolOutcome.Respond.json(
                             new JSONObject().put("updated", true).put("key", key).toString()));
+                } catch (JSONException ex) {
+                    callback.accept(new ToolOutcome.Failure("INVALID_ARGS", ex.getMessage() != null ? ex.getMessage() : "bad json"));
+                }
+            }
+        };
+    }
+
+    private static ToolExecutor appendCoreTool(MemoryService memoryService) {
+        ToolSpec spec = new ToolSpec(
+                TOOL_APPEND_CORE,
+                "Append a concise preference or fact to a core memory block (SOUL, USER, or ACTIVE_CONTEXT) without overwriting existing lines.",
+                "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\",\"description\":\"SOUL, USER, or ACTIVE_CONTEXT\"},\"addition\":{\"type\":\"string\"}},\"required\":[\"key\",\"addition\"]}",
+                Set.of("memory"),
+                ToolRiskTier.TIER_1_STATE_MUTATING,
+                5_000L);
+        return new ToolExecutor() {
+            @NonNull
+            @Override
+            public ToolSpec spec() {
+                return spec;
+            }
+
+            @Override
+            public void execute(@NonNull ToolInvocationContext context,
+                                @NonNull String argumentsJson,
+                                @NonNull Consumer<ToolOutcome> callback) {
+                try {
+                    JSONObject args = new JSONObject(argumentsJson);
+                    String key = args.optString("key", "").trim();
+                    String addition = args.optString("addition", "").trim();
+                    if (key.isEmpty() || addition.isEmpty()) {
+                        callback.accept(new ToolOutcome.Failure("INVALID_ARGS", "key and addition are required"));
+                        return;
+                    }
+                    memoryService.appendCoreBlock(key, addition, 1_600);
+                    callback.accept(ToolOutcome.Respond.json(
+                            new JSONObject().put("appended", true).put("key", key).toString()));
                 } catch (JSONException ex) {
                     callback.accept(new ToolOutcome.Failure("INVALID_ARGS", ex.getMessage() != null ? ex.getMessage() : "bad json"));
                 }

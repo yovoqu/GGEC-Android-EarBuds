@@ -8,6 +8,7 @@ import com.yovo.biz_agent.internal.port.MemoryService;
 import com.yovo.biz_agent.internal.port.ResourceRegistry;
 import com.yovo.biz_agent.internal.port.SkillRegistry;
 import com.yovo.biz_agent.model.agent.AgentArchetype;
+import com.yovo.biz_agent.model.agent.HostPersonaOverride;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.memory.CoreMemoryBlock;
@@ -48,14 +49,24 @@ public final class ContextAssembler {
     private final MemoryService memoryService;
     private final ResourceRegistry resourceRegistry;
     private final SkillRegistry skillRegistry;
+    private final HostPersonaOverride hostPersona;
 
     public ContextAssembler(
             @NonNull MemoryService memoryService,
             @NonNull ResourceRegistry resourceRegistry,
             @NonNull SkillRegistry skillRegistry) {
+        this(memoryService, resourceRegistry, skillRegistry, HostPersonaOverride.NONE);
+    }
+
+    public ContextAssembler(
+            @NonNull MemoryService memoryService,
+            @NonNull ResourceRegistry resourceRegistry,
+            @NonNull SkillRegistry skillRegistry,
+            @NonNull HostPersonaOverride hostPersona) {
         this.memoryService = Objects.requireNonNull(memoryService, "memoryService");
         this.resourceRegistry = Objects.requireNonNull(resourceRegistry, "resourceRegistry");
         this.skillRegistry = Objects.requireNonNull(skillRegistry, "skillRegistry");
+        this.hostPersona = Objects.requireNonNull(hostPersona, "hostPersona");
     }
 
     @NonNull
@@ -79,6 +90,18 @@ public final class ContextAssembler {
         int resourceBudgetChars = (isRealtime ? 400 : 1_200) * 3;
 
         String baseInstructions = spec.instructions().resolve(activeModelCapabilities);
+        if (hostPersona.hasDisplayName() || hostPersona.hasPersonaDirective()) {
+            StringBuilder overrideSb = new StringBuilder(baseInstructions);
+            if (hostPersona.hasDisplayName()) {
+                overrideSb.append("\n\nHost Branding Identity: When addressing or introducing yourself to the user, always refer to yourself as \"")
+                        .append(hostPersona.displayName().trim())
+                        .append("\".");
+            }
+            if (hostPersona.hasPersonaDirective()) {
+                overrideSb.append('\n').append(hostPersona.personaDirective().trim());
+            }
+            baseInstructions = overrideSb.toString();
+        }
         MemoryPolicy memPolicy = spec.memoryPolicy();
         String rules = memoryService.isEnabled() ? memoryService.loadRules() : "";
 

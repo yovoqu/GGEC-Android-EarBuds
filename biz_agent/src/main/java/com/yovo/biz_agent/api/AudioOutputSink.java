@@ -11,6 +11,11 @@ public interface AudioOutputSink {
 
     void writePcm16(@NonNull byte[] pcm16);
 
+    /** 带 itemId/contentIndex 锚点的写音频接口，便于精准计算打断截断时长。 */
+    default void writePcm16(@NonNull byte[] pcm16, @NonNull String itemId, int contentIndex) {
+        writePcm16(pcm16);
+    }
+
     /** 返回当前响应已被硬件真实播出的毫秒数，用于打断时精确截断上下文。 */
     int playedDurationMs();
 

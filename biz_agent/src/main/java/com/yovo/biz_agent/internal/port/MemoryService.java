@@ -29,10 +29,19 @@ public interface MemoryService {
 
     void saveRules(@NonNull String rulesMarkdown);
 
+    String CORE_KEY_SOUL = "SOUL";
+    String CORE_KEY_USER = "USER";
+    String CORE_KEY_ACTIVE_CONTEXT = "ACTIVE_CONTEXT";
+
     @NonNull
     List<CoreMemoryBlock> listCoreBlocks();
 
     void updateCoreBlock(@NonNull String key, @NonNull String content, int maxChars);
+
+    /** Letta/MemGPT 风格增量追加核心记忆块（超出 maxChars 自动裁剪保留最新内容）。 */
+    default void appendCoreBlock(@NonNull String key, @NonNull String addition, int maxChars) {
+        updateCoreBlock(key, addition, maxChars);
+    }
 
     void recordEpisode(@NonNull MemoryEpisode episode);
 

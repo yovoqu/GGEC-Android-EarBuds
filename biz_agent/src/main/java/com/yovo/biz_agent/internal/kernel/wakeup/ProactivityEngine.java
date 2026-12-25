@@ -1,0 +1,113 @@
+package com.yovo.biz_agent.internal.kernel.wakeup;
+
+import androidx.annotation.NonNull;
+
+import com.yovo.biz_agent.internal.port.AgentClock;
+import com.yovo.biz_agent.model.wakeup.ProactivityPolicy;
+
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.Objects;
+
+/**
+ * 独立主动性决策引擎（ProactivityEngine）：
+ * 在持续陪伴流与后台例程触发时，按「全局开关 -> 免打扰时段 -> 冷却窗口 -> 每小时预算 -> 紧急度穿透」
+ * 五级门限严格抑制频繁误打扰，被拦截的事件仍可静默沉淀至 Episodic Memory。
+ */
+public final class ProactivityEngine {
+
+    private static final long ONE_HOUR_MS = 3_600_000L;
+
+    public sealed interface Decision {
+        record Allow(@NonNull String reason) implements Decision {
+        }
+
+        record Suppress(@NonNull String reason) implements Decision {
+        }
+    }
+
+    private final AgentClock clock;
+    private final ZoneId zoneId;
+    private final Deque<Long> spokenTimestampsMs = new ArrayDeque<>();
+    private ProactivityPolicy policy = ProactivityPolicy.BALANCED;
+    private long lastSpokenAtMs = Long.MIN_VALUE;
+
+    public ProactivityEngine(@NonNull AgentClock clock) {
+        this(clock, ZoneId.systemDefault());
+    }
+
+    public ProactivityEngine(@NonNull AgentClock clock, @NonNull ZoneId zoneId) {
+        this.clock = Objects.requireNonNull(clock, "clock");
+        this.zoneId = Objects.requireNonNull(zoneId, "zoneId");
+    }
+
+    public synchronized void setPolicy(@NonNull ProactivityPolicy next) {
+        this.policy = Objects.requireNonNull(next, "next");
+    }
+
+    @NonNull
+    public synchronized ProactivityPolicy policy() {
+        return policy;
+    }
+
+    @NonNull
+    public synchronized Decision evaluate(int urgency, boolean userInActiveDialog, boolean globalEnabled) {
+        if (!globalEnabled) {
+            return new Decision.Suppress("global_disabled");
+        }
+        if (!policy.enabled()) {
+            return new Decision.Suppress("proactivity_disabled");
+        }
+        if (userInActiveDialog) {
+            return new Decision.Suppress("user_in_active_dialog");
+        }
+        long now = clock.nowMs();
+        boolean urgentBypass = urgency >= policy.minUrgencyToBypassCooldown();
+
+        if (!urgentBypass && policy.suppressDuringQuietHours() && isQuietHour(now)) {
+            return new Decision.Suppress("quiet_hours");
+        }
+        if (!urgentBypass && lastSpokenAtMs != Long.MIN_VALUE && (now - lastSpokenAtMs) < policy.cooldownMs()) {
+            return new Decision.Suppress("cooldown_active");
+        }
+        pruneOldTimestamps(now);
+        if (!urgentBypass && policy.maxProactivePerHour() > 0 && spokenTimestampsMs.size() >= policy.maxProactivePerHour()) {
+            return new Decision.Suppress("hourly_budget_exhausted");
+        }
+        return new Decision.Allow(urgentBypass ? "urgent_bypass" : "policy_allowed");
+    }
+
+    public synchronized void recordProactiveUtterance() {
+        long now = clock.nowMs();
+        lastSpokenAtMs = now;
+        pruneOldTimestamps(now);
+        spokenTimestampsMs.addLast(now);
+    }
+
+    public synchronized void reset() {
+        lastSpokenAtMs = Long.MIN_VALUE;
+        spokenTimestampsMs.clear();
+    }
+
+    private void pruneOldTimestamps(long nowMs) {
+        while (!spokenTimestampsMs.isEmpty() && (nowMs - spokenTimestampsMs.peekFirst()) > ONE_HOUR_MS) {
+            spokenTimestampsMs.pollFirst();
+        }
+    }
+
+    private boolean isQuietHour(long nowMs) {
+        int hour = Instant.ofEpochMilli(nowMs).atZone(zoneId).getHour();
+        int start = policy.quietStartHour();
+        int end = policy.quietEndHour();
+        if (start == end) {
+            return false;
+        }
+        if (start < end) {
+            return hour >= start && hour < end;
+        }
+        // 跨午夜区间，如 23:00 -> 07:00
+        return hour >= start || hour < end;
+    }
+}
