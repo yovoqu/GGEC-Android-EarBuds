@@ -8,3 +8,4 @@
 -keep class com.yovo.biz_ggec_record.api.** { public *; }
 -keep interface com.yovo.biz_ggec_record.api.** { *; }
 -keep class com.yovo.biz_ggec_record.model.** { public *; }
+-keep class com.yovo.biz_ggec_record.assembly.** { public *; }
