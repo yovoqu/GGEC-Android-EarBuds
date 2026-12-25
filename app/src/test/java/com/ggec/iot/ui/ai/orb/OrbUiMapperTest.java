@@ -17,21 +17,27 @@ import java.util.List;
 public final class OrbUiMapperTest {
 
     @Test
-    public void silentObservingShowsNoBubble() {
-        AgentRealtimeSnapshot snap = snapshot(AgentUiActivity.OBSERVING, null, null);
+    public void silentListeningShowsNoBubbleAndVisualStreamSwitchesToVisualObserving() {
+        AgentRealtimeSnapshot audioOnly = snapshot(AgentUiActivity.SILENT_LISTENING, false, null, null);
         OrbUiState ui = OrbUiMapper.map(
-                snap, false, false, true, null, null,
+                audioOnly, false, false, true, null, null,
                 "connecting", "listening", "thinking", "error");
-        assertEquals(OrbVisualState.AMBIENT_IDLE, ui.visualState());
+        assertEquals(OrbVisualState.SILENT_LISTENING, ui.visualState());
         assertFalse(ui.userBubbleVisible());
         assertFalse(ui.assistantBubbleVisible());
         assertFalse(ui.anyBubbleVisible());
+
+        AgentRealtimeSnapshot withVideo = snapshot(AgentUiActivity.SILENT_LISTENING, true, null, null);
+        OrbUiState uiVideo = OrbUiMapper.map(
+                withVideo, false, false, true, null, null,
+                "connecting", "listening", "thinking", "error");
+        assertEquals(OrbVisualState.VISUAL_OBSERVING, uiVideo.visualState());
     }
 
     @Test
     public void speakingShowsBothBubblesWhenEnabledAndOnlyAssistantWhenDisabled() {
         AgentRealtimeSnapshot snap = snapshot(
-                AgentUiActivity.SPEAKING, "今天天气怎么样", "今天晴朗，气温22度。");
+                AgentUiActivity.SPEAKING, false, "今天天气怎么样", "今天晴朗，气温22度。");
 
         OrbUiState both = OrbUiMapper.map(
                 snap, false, false, true, null, null,
@@ -51,8 +57,8 @@ public final class OrbUiMapperTest {
     }
 
     @Test
-    public void observingKeepsHeldReplyUntilAutoHide() {
-        AgentRealtimeSnapshot snap = snapshot(AgentUiActivity.OBSERVING, null, null);
+    public void silentListeningKeepsHeldReplyUntilAutoHide() {
+        AgentRealtimeSnapshot snap = snapshot(AgentUiActivity.SILENT_LISTENING, false, null, null);
         OrbUiState held = OrbUiMapper.map(
                 snap, false, false, true, "上一句提问", "刚刚播报完的回复",
                 "connecting", "listening", "thinking", "error");
@@ -67,11 +73,24 @@ public final class OrbUiMapperTest {
         assertFalse(dismissed.anyBubbleVisible());
     }
 
+    @Test
+    public void separatesConnectedReadyAndOfflineWakeupStandbyVisually() {
+        OrbUiState connectedReady = OrbUiMapper.map(
+                snapshot(AgentUiActivity.CONNECTED_READY, false, null, null),
+                false, false, true, null, null, "connecting", "listening", "thinking", "error");
+        assertEquals(OrbVisualState.CONNECTED_READY, connectedReady.visualState());
+
+        OrbUiState wakeupStandby = OrbUiMapper.map(
+                snapshot(AgentUiActivity.STANDBY, false, null, null),
+                false, false, true, null, null, "connecting", "listening", "thinking", "error");
+        assertEquals(OrbVisualState.WAKEUP_STANDBY, wakeupStandby.visualState());
+    }
+
     private static AgentRealtimeSnapshot snapshot(
-            AgentUiActivity activity, String userText, String assistantText) {
+            AgentUiActivity activity, boolean hasVideo, String userText, String assistantText) {
         AgentRealtimeView view = new AgentRealtimeView(
-                "rt_1", "agent.companion.proactive", activity, true, "gpt-realtime",
-                VoiceDuplex.FULL_DUPLEX, false, false, false, true, 0.2f,
+                "rt_1", "agent.lingmou", activity, true, "qwen3.8-omni-flash-realtime",
+                VoiceDuplex.FULL_DUPLEX, false, hasVideo, false, true, 0.2f,
                 userText, assistantText, List.of(), null, null, 1_000L);
         return new AgentRealtimeSnapshot(true, true, view, 1L);
     }

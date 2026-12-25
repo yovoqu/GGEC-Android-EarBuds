@@ -61,16 +61,36 @@ final class AppModelPoolAdapter implements ModelPoolPort {
             String modelId = scoped.resolvedRealtimeModel();
             boolean configured = voice.configuredProviders().contains(preset)
                     || credentialStore.hasVoiceKey(preset);
-            Set<ModelCapability> caps = preset == AiVoiceModel.CHATGPT
-                    ? EnumSet.of(
-                    ModelCapability.AUDIO_BIDI,
-                    ModelCapability.VISION_IMAGE,
-                    ModelCapability.TOOL_CALLING,
-                    ModelCapability.SEMANTIC_VAD,
-                    ModelCapability.PER_TURN_INSTRUCTION_OVERRIDE)
-                    : EnumSet.of(
-                    ModelCapability.AUDIO_BIDI,
-                    ModelCapability.VISION_IMAGE);
+            boolean isOpenAiLive = preset == AiVoiceModel.CHATGPT
+                    && modelId.toLowerCase(java.util.Locale.ROOT).startsWith("gpt-live");
+            Set<ModelCapability> caps;
+            if (isOpenAiLive) {
+                // OpenAI Live Sessions 原生全双工不支持工具下发与 session.update，避免误报能力导致静默降级。
+                caps = EnumSet.of(ModelCapability.AUDIO_BIDI);
+            } else if (preset == AiVoiceModel.CHATGPT) {
+                caps = EnumSet.of(
+                        ModelCapability.AUDIO_BIDI,
+                        ModelCapability.VISION_IMAGE,
+                        ModelCapability.TOOL_CALLING,
+                        ModelCapability.SEMANTIC_VAD,
+                        ModelCapability.PER_TURN_INSTRUCTION_OVERRIDE);
+            } else {
+                String lowerModel = modelId.toLowerCase(java.util.Locale.ROOT);
+                if (lowerModel.startsWith("qwen3.8-omni") || lowerModel.startsWith("qwen3.5-omni")) {
+                    caps = EnumSet.of(
+                            ModelCapability.AUDIO_BIDI,
+                            ModelCapability.VISION_IMAGE,
+                            ModelCapability.TOOL_CALLING,
+                            ModelCapability.SEMANTIC_VAD);
+                } else if (lowerModel.contains("omni")) {
+                    caps = EnumSet.of(
+                            ModelCapability.AUDIO_BIDI,
+                            ModelCapability.VISION_IMAGE,
+                            ModelCapability.TOOL_CALLING);
+                } else {
+                    caps = EnumSet.of(ModelCapability.AUDIO_BIDI);
+                }
+            }
             out.add(new ModelDescriptor(
                     realtimeRef(preset, modelId),
                     preset.displayName(),
@@ -141,8 +161,15 @@ final class AppModelPoolAdapter implements ModelPoolPort {
     public void setPerAgentBinding(@NonNull String agentId, @Nullable ModelRef ref) {
         if (ref == null) {
             agentBindings.remove(agentId);
-        } else {
-            agentBindings.put(agentId, ref);
+            return;
+        }
+        agentBindings.put(agentId, ref);
+        AiVoiceModel preset = voicePresetFromProviderId(ref.providerId());
+        if (preset != null) {
+            try {
+                settingsRepository.update(cur -> cur.withVoice(cur.voice().withModel(preset)));
+            } catch (RuntimeException ignored) {
+            }
         }
     }
 
@@ -187,7 +214,7 @@ final class AppModelPoolAdapter implements ModelPoolPort {
                 descriptor,
                 platform.baseUrl(),
                 apiKey,
-                platform.templateId() + "|" + platform.protocol().name(),
+                platform.templateId() + "|" + platform.protocol().id(),
                 null);
     }
 

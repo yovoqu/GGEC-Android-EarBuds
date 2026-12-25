@@ -40,9 +40,9 @@ public interface DeviceDriverPort {
         return null;
     }
 
-    /** 本驱动的 AI 对话扩展端口（私有语音流 / 设备工具 / 会话信令）；不支持返回 {@code null}。 */
+    /** 本驱动的通用 Personal Agent 终端契约（设备无关能力声明、媒体流与触发信号）；不支持返回 {@code null}。 */
     @Nullable
-    default DeviceAiPort aiPort() {
+    default AgentEndpointPort agentEndpoint() {
         return null;
     }
 

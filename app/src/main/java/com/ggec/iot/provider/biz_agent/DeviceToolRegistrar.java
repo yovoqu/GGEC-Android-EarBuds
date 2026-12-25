@@ -3,7 +3,7 @@ package com.ggec.iot.provider.biz_agent;
 import androidx.annotation.NonNull;
 
 import com.ggec.iot.domain.ai.model.AiToolSpec;
-import com.ggec.iot.domain.device.port.DeviceAiPort;
+import com.ggec.iot.domain.device.port.AgentEndpointPort;
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.api.ExtensionApi;
 import com.yovo.biz_agent.model.session.ContentPart;
@@ -31,9 +31,9 @@ final class DeviceToolRegistrar {
         this.extensions = Objects.requireNonNull(extensions, "extensions");
     }
 
-    synchronized void bindToolsFor(@NonNull DeviceAiPort port) {
+    synchronized void bindToolsFor(@NonNull AgentEndpointPort endpoint) {
         clear();
-        for (AiToolSpec spec : port.tools()) {
+        for (AiToolSpec spec : endpoint.tools()) {
             ToolSpec sdkSpec = new ToolSpec(
                     spec.name(),
                     spec.description(),
@@ -53,7 +53,7 @@ final class DeviceToolRegistrar {
                         @NonNull ToolInvocationContext context,
                         @NonNull String argumentsJson,
                         @NonNull Consumer<ToolOutcome> callback) {
-                    port.executeTool(spec.name(), argumentsJson, result -> {
+                    endpoint.executeTool(spec.name(), argumentsJson, result -> {
                         if (!result.ok()) {
                             callback.accept(new ToolOutcome.Failure("DEVICE_TOOL_ERR", result.outputJson()));
                             return;

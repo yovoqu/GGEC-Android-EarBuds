@@ -87,7 +87,6 @@ androidComponents {
 
 dependencies {
     implementation project(':lib_common')
-    implementation project(':lib_ai')
     implementation project(':biz_agent')
     implementation project(':biz_appupdate')
     implementation project(':biz_ggec_hs')
@@ -336,14 +335,18 @@ tasks.register('checkAiLayerImports') {
     doLast {
         def offenders = []
         def scanTree = { String relativeDir, List<String> forbidden ->
-            fileTree(project.file("src/main/java/com/ggec/earbuds/${relativeDir}")) {
+            fileTree(project.file("src/main/java/com/ggec/iot/${relativeDir}")) {
                 include '**/*.java'
             }.each { File file ->
                 def rel = rootProject.relativePath(file).replace('\\', '/')
                 file.eachLine { line, index ->
+                    def trimmed = line.trim()
+                    if (!trimmed.startsWith('import ')) {
+                        return
+                    }
                     forbidden.each { token ->
-                        if (line.contains(token)) {
-                            offenders << "${rel}:${index + 1}: ${line.trim()}"
+                        if (trimmed.contains(token)) {
+                            offenders << "${rel}:${index + 1}: ${trimmed}"
                         }
                     }
                 }

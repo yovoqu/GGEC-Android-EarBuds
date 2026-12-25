@@ -19,6 +19,7 @@ import com.ggec.iot.domain.device.model.DeviceWriteResult;
 import com.ggec.iot.domain.device.model.RefreshScope;
 import com.ggec.iot.domain.device.model.ScanResult;
 import com.ggec.iot.domain.device.model.WearState;
+import com.ggec.iot.domain.device.port.AgentEndpointPort;
 import com.ggec.iot.domain.device.port.DeviceCapabilityCatalog;
 import com.ggec.iot.domain.device.port.DeviceDriverPort;
 import com.ggec.iot.domain.device.port.RecordPort;
@@ -51,6 +52,7 @@ public final class WyDeviceDriver implements DeviceDriverPort {
     private final YoWySdk sdk;
     private final DeviceCapabilityCatalog catalog;
     private final RecordPort recordPort;
+    private final WyAiClipEndpoint agentEndpoint;
     private final Object lock = new Object();
     private final CopyOnWriteArrayList<Consumer<DeviceSnapshot>> listeners = new CopyOnWriteArrayList<>();
     private final Observer observer = new Observer();
@@ -70,6 +72,7 @@ public final class WyDeviceDriver implements DeviceDriverPort {
         this.sdk = Objects.requireNonNull(sdk, "sdk");
         this.catalog = Objects.requireNonNull(catalog, "catalog");
         this.recordPort = Objects.requireNonNull(recordPort, "recordPort");
+        this.agentEndpoint = new WyAiClipEndpoint(() -> current.connection());
         this.sdk.watch(observer);
     }
 
@@ -89,6 +92,12 @@ public final class WyDeviceDriver implements DeviceDriverPort {
     @Override
     public RecordPort recordPort() {
         return recordPort;
+    }
+
+    @NonNull
+    @Override
+    public AgentEndpointPort agentEndpoint() {
+        return agentEndpoint;
     }
 
     @NonNull
@@ -250,9 +259,10 @@ public final class WyDeviceDriver implements DeviceDriverPort {
     private static ScanResult toScanResult(@NonNull WyScan.Found device) {
         WyDevice.Radios radios = device.radios();
         String bleAddress = !radios.bleAddress().isEmpty() ? radios.bleAddress() : radios.classicAddress();
+        // WY01 直接展示 BT（经典蓝牙）名称，不用 BLE Name 做兜底。
         return new ScanResult(
                 device.modelId(),
-                radios.bleName(),
+                "",
                 bleAddress,
                 device.rssi(),
                 "",
@@ -290,7 +300,7 @@ public final class WyDeviceDriver implements DeviceDriverPort {
                     targetModelId.isEmpty() ? null : targetModelId,
                     DeviceFacts.unknown(),
                     bleAddress,
-                    radios.bleName(),
+                    "",
                     radios.classicAddress(),
                     radios.classicName(),
                     DeviceState.empty(),
@@ -322,7 +332,7 @@ public final class WyDeviceDriver implements DeviceDriverPort {
                 targetModelId.isEmpty() ? null : targetModelId,
                 facts,
                 bleAddress,
-                radios.bleName(),
+                "",
                 radios.classicAddress(),
                 radios.classicName(),
                 new DeviceState(mapped),
@@ -366,14 +376,12 @@ public final class WyDeviceDriver implements DeviceDriverPort {
                         callback = connectSettlement;
                         connectSettlement = null;
                         outcome = new ConnectSettlement.Ready();
-                    } else if (state == WyControl.State.DISCONNECTED && failure != null) {
-                        callback = connectSettlement;
-                        connectSettlement = null;
-                        outcome = new ConnectSettlement.Failed(WyValueMapper.toFailure(failure));
                     } else if (state == WyControl.State.DISCONNECTED && connectSawLink) {
                         callback = connectSettlement;
                         connectSettlement = null;
-                        outcome = new ConnectSettlement.Failed(DeviceFailure.DEVICE_ERROR);
+                        outcome = new ConnectSettlement.Failed(failure != null
+                                ? WyValueMapper.toFailure(failure)
+                                : DeviceFailure.DEVICE_ERROR);
                     }
                 }
             }

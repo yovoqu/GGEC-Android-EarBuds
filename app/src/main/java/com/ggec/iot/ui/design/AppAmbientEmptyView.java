@@ -124,6 +124,11 @@ public final class AppAmbientEmptyView extends LinearLayout {
     }
 
     public void setEmblem(@DrawableRes int iconRes, @ColorInt int iconTint, @ColorInt int glowColor) {
+        if (iconRes == 0) {
+            emblemHost.setVisibility(GONE);
+            return;
+        }
+        emblemHost.setVisibility(VISIBLE);
         emblemIcon.setImageResource(iconRes);
         emblemIcon.setColorFilter(iconTint, PorterDuff.Mode.SRC_IN);
         auraGlow.setBackground(theme.radialGlow(

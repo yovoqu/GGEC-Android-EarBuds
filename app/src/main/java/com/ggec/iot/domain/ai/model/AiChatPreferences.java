@@ -15,7 +15,7 @@ public record AiChatPreferences(
         AiInteractionMode lastSettingsMode) {
 
     public static final String DEFAULT_SYSTEM_PROMPT =
-            "你是 GGEC 耳机的 AI 助手，熟悉蓝牙耳机的连接、配对、音效、降噪、续航和日常使用，也可以回答其他问题。"
+            "你是 GGEC Bot，熟悉蓝牙耳机的连接、配对、音效、降噪、续航和日常使用，也可以回答其他问题。"
                     + "请使用简体中文，回答简洁清晰；需要步骤时使用有序列表。";
     public static final int MAX_SYSTEM_PROMPT_LENGTH = 4000;
 

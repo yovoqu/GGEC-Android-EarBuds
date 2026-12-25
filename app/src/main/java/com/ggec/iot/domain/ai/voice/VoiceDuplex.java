@@ -39,10 +39,10 @@ public enum VoiceDuplex {
         return id;
     }
 
-    /** 新装应用的缺省双工：半双工是安全起点，避免外放回声在首次使用时引发自触发。 */
+    /** 新装应用的缺省双工：默认全双工自由流式对话，并随时支持按住 AI 形象强制打断发送即时消息。 */
     @NonNull
     public static VoiceDuplex defaultMode() {
-        return HALF_DUPLEX;
+        return FULL_DUPLEX;
     }
 
     /** 持久化值是 {@link #id()}；解析不出来就是空的，由解码方按文档损坏处理。 */

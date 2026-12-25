@@ -16,7 +16,7 @@ import com.ggec.iot.domain.device.center.DeviceManagementCenter;
 import com.ggec.iot.domain.device.center.DeviceScanner;
 import com.ggec.iot.domain.device.center.strategy.DeviceSyncStrategyRegistry;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
-import com.ggec.iot.domain.device.port.DeviceAiPort;
+import com.ggec.iot.domain.device.port.AgentEndpointPort;
 import com.ggec.iot.domain.device.port.DeviceRosterRepository;
 import com.ggec.iot.domain.device.port.ScanPermissionPort;
 import com.ggec.iot.domain.device.port.ScanPermissionRequest;
@@ -164,20 +164,20 @@ public final class DeviceGraph {
         return recordProviders.recordScanPort();
     }
 
-    /** 所有支持 AI 扩展能力的设备端口（由 {@link AppContainer} 注入全局 AI 会话协调器）。 */
+    /** 所有已注册的设备无关 Personal Agent 终端（含多模态穿戴与 AIClip HS02/WY01 AI 耳机）。 */
     @NonNull
-    public List<DeviceAiPort> deviceAiPorts() {
-        List<DeviceAiPort> ports = new java.util.ArrayList<>();
+    public List<AgentEndpointPort> agentEndpoints() {
+        List<AgentEndpointPort> endpoints = new java.util.ArrayList<>();
         for (com.ggec.iot.domain.device.port.DeviceDriverPort driver : List.of(
                 wyProviders.driver(),
                 hsProviders.driver(),
                 recordProviders.driver())) {
-            DeviceAiPort port = driver.aiPort();
-            if (port != null) {
-                ports.add(port);
+            AgentEndpointPort endpoint = driver.agentEndpoint();
+            if (endpoint != null) {
+                endpoints.add(endpoint);
             }
         }
-        return List.copyOf(ports);
+        return List.copyOf(endpoints);
     }
 
     @NonNull

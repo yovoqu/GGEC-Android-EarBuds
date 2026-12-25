@@ -14,8 +14,8 @@ import com.ggec.iot.domain.ai.agent.AgentRealtimePort;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeSnapshot;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
 import com.ggec.iot.domain.ai.agent.AgentUiActivity;
-import com.ggec.iot.domain.ai.port.AiSettingsRepository;
 import com.ggec.iot.domain.ai.port.Subscription;
+import com.ggec.iot.domain.ai.usecase.ObserveAiSettings;
 import com.ggec.iot.ui.ai.call.AiCallActivity;
 import com.ggec.iot.ui.splash.SplashActivity;
 
@@ -36,7 +36,7 @@ public final class AiSurfaceCoordinator {
 
     private final Application application;
     private final AgentRealtimePort realtimePort;
-    private final AiSettingsRepository settingsRepository;
+    private final ObserveAiSettings observeSettings;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AiOrbOverlayHost.DockPosition dockPosition = new AiOrbOverlayHost.DockPosition();
 
@@ -117,10 +117,10 @@ public final class AiSurfaceCoordinator {
     public AiSurfaceCoordinator(
             @NonNull Application application,
             @NonNull AgentRealtimePort realtimePort,
-            @NonNull AiSettingsRepository settingsRepository) {
+            @NonNull ObserveAiSettings observeSettings) {
         this.application = Objects.requireNonNull(application, "application");
         this.realtimePort = Objects.requireNonNull(realtimePort, "realtimePort");
-        this.settingsRepository = Objects.requireNonNull(settingsRepository, "settingsRepository");
+        this.observeSettings = Objects.requireNonNull(observeSettings, "observeSettings");
     }
 
     public void start() {
@@ -129,7 +129,7 @@ public final class AiSurfaceCoordinator {
         }
         started = true;
         application.registerActivityLifecycleCallbacks(lifecycleCallbacks);
-        settingsSubscription = settingsRepository.observe(settings ->
+        settingsSubscription = observeSettings.execute(settings ->
                 mainHandler.post(() -> {
                     boolean next = settings.preferences().showUserBubbleWithReply();
                     if (showUserBubbleWithReply != next) {
@@ -163,12 +163,19 @@ public final class AiSurfaceCoordinator {
         AgentRealtimeView rt = snapshot.activeRealtime();
         AgentUiActivity nextAct = rt != null ? rt.activity() : AgentUiActivity.IDLE;
 
-        if (nextAct == AgentUiActivity.SPEAKING && rt != null) {
-            if (rt.liveUserText() != null && !rt.liveUserText().isBlank()) {
-                holdUserText = rt.liveUserText().trim();
+        if (rt != null) {
+            if (nextAct == AgentUiActivity.LISTENING || nextAct == AgentUiActivity.THINKING
+                    || nextAct == AgentUiActivity.SPEAKING) {
+                String u = latestTextForRole(rt, true);
+                if (u != null) {
+                    holdUserText = u;
+                }
             }
-            if (rt.liveAssistantText() != null && !rt.liveAssistantText().isBlank()) {
-                holdAssistantText = rt.liveAssistantText().trim();
+            if (nextAct == AgentUiActivity.SPEAKING) {
+                String a = latestTextForRole(rt, false);
+                if (a != null) {
+                    holdAssistantText = a;
+                }
             }
         }
 
@@ -188,13 +195,29 @@ public final class AiSurfaceCoordinator {
             } else if (lastActivityState == AgentUiActivity.SPEAKING && holdAssistantText != null) {
                 // 此时 AudioTrack 已真实播完（由 RealtimeRunner 排空后才退出 SPEAKING），开始 6s 淡出计时。
                 mainHandler.postDelayed(autoHideBubbleTask, BUBBLE_AUTO_HIDE_MS);
-            } else if (nextAct == AgentUiActivity.IDLE) {
+            } else if (nextAct == AgentUiActivity.IDLE || nextAct == AgentUiActivity.ENDED) {
                 holdUserText = null;
                 holdAssistantText = null;
             }
             lastActivityState = nextAct;
         }
         renderNow();
+    }
+
+    @Nullable
+    private static String latestTextForRole(@NonNull AgentRealtimeView rt, boolean user) {
+        String live = user ? rt.liveUserText() : rt.liveAssistantText();
+        if (live != null && !live.isBlank()) {
+            return live.trim();
+        }
+        var turns = rt.turns();
+        for (int i = turns.size() - 1; i >= 0; i--) {
+            var turn = turns.get(i);
+            if (turn.user() == user && !turn.text().isBlank()) {
+                return turn.text().trim();
+            }
+        }
+        return null;
     }
 
     private void renderNow() {

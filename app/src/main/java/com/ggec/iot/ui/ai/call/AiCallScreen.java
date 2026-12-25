@@ -5,7 +5,10 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.drawable.GradientDrawable;
+import android.os.SystemClock;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
@@ -20,13 +23,18 @@ import androidx.core.view.WindowInsetsCompat;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.model.AiAudioInputSource;
+import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.port.AiAudioRoute;
 import com.ggec.iot.ui.ai.AiTheme;
+import com.ggec.iot.ui.ai.orb.AiAvatarOrbView;
+import com.ggec.iot.ui.ai.orb.OrbVisualState;
 import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.ui.design.motion.AppMotionSpecs;
 import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.yohu.youi.api.navigation.YoMenu;
+
+import java.util.Set;
 
 /**
  * 通话页全景沉浸光场容器 (AiCallScreen)：
@@ -37,6 +45,7 @@ public final class AiCallScreen {
     public interface Listener {
         void onClose();
         void onOpenSettings();
+        void onSwitchVoiceModel(@NonNull AiVoiceModel model);
         void onToggleSubtitles();
         void onToggleDuplex();
         void onToggleMicMute();
@@ -45,6 +54,9 @@ public final class AiCallScreen {
         void onStartCall();
         void onHangUp();
         void onInterrupt();
+        void onBeginInstantMessage();
+        void onCommitInstantMessage();
+        void onCancelInstantMessage();
         void onAction(@NonNull AiCallUiState.Action action);
     }
 
@@ -55,10 +67,12 @@ public final class AiCallScreen {
     private static final int MENU_OUTPUT_EARPIECE = 12;
     private static final int MENU_OUTPUT_SPEAKER = 13;
     private static final int MENU_OUTPUT_MUTED = 14;
-    private static final int MENU_MORE_SETTINGS = 21;
-    private static final int MENU_MORE_SUBTITLES = 22;
-    private static final float VISUALIZER_SIZE = 256f;
+    private static final int MENU_MODEL_BASE = 100;
+    private static final int MENU_MODEL_SETTINGS = 200;
+    private static final float VISUALIZER_SIZE = 240f;
     private static final float AMBIENT_GLOW_SIZE = 380f;
+    private static final float SLIDE_CANCEL_THRESHOLD_DP = 64f;
+    private static final long MIN_INSTANT_HOLD_MS = 200L;
 
     private final AiTheme theme;
     private final Listener listener;
@@ -66,7 +80,7 @@ public final class AiCallScreen {
     private final View ambientBackdrop;
     private final GradientDrawable ambientBg;
     private final AiCallHeaderView headerView;
-    private final AiFluidVisualizerView visualizerView;
+    private final AiAvatarOrbView avatarOrbView;
     private final TextView hintView;
     private final AiCallSubtitleView subtitleView;
     private final AiCallErrorView errorView;
@@ -79,6 +93,10 @@ public final class AiCallScreen {
     private ValueAnimator ambientAnimator;
     private int currentGlowColor;
     private int currentGlowAlpha;
+    private boolean instantPressActive;
+    private boolean slideCancelling;
+    private float pressDownY;
+    private long pressDownUptimeMs;
 
     public AiCallScreen(@NonNull AiTheme theme, @NonNull Listener listener) {
         this.theme = theme;
@@ -93,7 +111,8 @@ public final class AiCallScreen {
                 GradientDrawable.Orientation.TOP_BOTTOM, theme.callPageStops());
         root.setBackground(pageBg);
 
-        // 0. 弥散环境极光底衬（随相位柔光变色，让深空舞台具备空间纵深）
+        // 0. 弥散环境极光底衬（与中央双眸球体严格同心，随相位柔光变色）
+        int avatarOrbId = View.generateViewId();
         ambientBackdrop = new View(context);
         ambientBackdrop.setId(View.generateViewId());
         ambientBackdrop.setAlpha(0.75f);
@@ -104,14 +123,13 @@ public final class AiCallScreen {
         ambientBackdrop.setBackground(ambientBg);
         int ambientPx = theme.dp(AMBIENT_GLOW_SIZE);
         ConstraintLayout.LayoutParams ambientParams = new ConstraintLayout.LayoutParams(ambientPx, ambientPx);
-        ambientParams.topToTop = ConstraintLayout.LayoutParams.PARENT_ID;
-        ambientParams.bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID;
-        ambientParams.startToStart = ConstraintLayout.LayoutParams.PARENT_ID;
-        ambientParams.endToEnd = ConstraintLayout.LayoutParams.PARENT_ID;
-        ambientParams.verticalBias = 0.32f;
+        ambientParams.topToTop = avatarOrbId;
+        ambientParams.bottomToBottom = avatarOrbId;
+        ambientParams.startToStart = avatarOrbId;
+        ambientParams.endToEnd = avatarOrbId;
         root.addView(ambientBackdrop, ambientParams);
 
-        // 1. 顶部悬浮玻璃导航栏
+        // 1. 顶部悬浮玻璃导航栏（左侧返回 + 中央状态胶囊 + 右侧模型图标/实时字幕开关）
         headerView = new AiCallHeaderView(context, theme, new AiCallHeaderView.Listener() {
             @Override
             public void onClose() {
@@ -119,8 +137,13 @@ public final class AiCallScreen {
             }
 
             @Override
-            public void onMore(@NonNull View anchor) {
-                showMoreMenu(anchor);
+            public void onModelClick(@NonNull View anchor) {
+                showModelMenu(anchor);
+            }
+
+            @Override
+            public void onToggleSubtitles() {
+                listener.onToggleSubtitles();
             }
 
             @Override
@@ -188,14 +211,13 @@ public final class AiCallScreen {
         subParams.bottomMargin = theme.dp(AiTheme.SPACE_L);
         root.addView(subtitleView, subParams);
 
-        // 4. 中央全息流体声场光球
-        visualizerView = new AiFluidVisualizerView(context, theme);
-        visualizerView.setId(View.generateViewId());
-        visualizerView.setOnBargeInListener(() -> {
-            if (latestState != null && latestState.interruptible()) {
-                listener.onInterrupt();
-            }
-        });
+        // 4. 中央统一 AI 形象（14 态双眸球体，240dp 等比渲染：支持按住强制打断发送即时消息 / 上滑取消 / 轻触打断）
+        avatarOrbView = new AiAvatarOrbView(context);
+        avatarOrbView.setId(avatarOrbId);
+        avatarOrbView.setClickable(true);
+        avatarOrbView.setFocusable(true);
+        avatarOrbView.setContentDescription(context.getString(R.string.ai_call_press_to_send_hint));
+        avatarOrbView.setOnTouchListener(this::handleOrbTouch);
         int orbPx = theme.dp(VISUALIZER_SIZE);
         ConstraintLayout.LayoutParams orbParams = new ConstraintLayout.LayoutParams(orbPx, orbPx);
         orbParams.topToBottom = headerView.getId();
@@ -205,7 +227,7 @@ public final class AiCallScreen {
         orbParams.verticalBias = 0.42f;
         orbParams.topMargin = theme.dp(AiTheme.SPACE_S);
         orbParams.bottomMargin = theme.dp(AiTheme.SPACE_S);
-        root.addView(visualizerView, orbParams);
+        root.addView(avatarOrbView, orbParams);
 
         // 4b. 轻柔交互提示（说话时提示轻触光晕打断）
         hintView = theme.text(AiTheme.TEXT_CAPTION, theme.text3, AiTheme.Weight.MEDIUM);
@@ -219,7 +241,7 @@ public final class AiCallScreen {
         hintView.setVisibility(View.INVISIBLE);
         ConstraintLayout.LayoutParams hintParams = new ConstraintLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hintParams.topToBottom = visualizerView.getId();
+        hintParams.topToBottom = avatarOrbView.getId();
         hintParams.startToStart = ConstraintLayout.LayoutParams.PARENT_ID;
         hintParams.endToEnd = ConstraintLayout.LayoutParams.PARENT_ID;
         hintParams.topMargin = theme.dp(AiTheme.SPACE_XS);
@@ -282,28 +304,23 @@ public final class AiCallScreen {
     public void render(@NonNull AiCallUiState state) {
         latestState = state;
         boolean animate = root.isAttachedToWindow() && root.isLaidOut();
-        boolean hasError = state.action() != AiCallUiState.Action.NONE;
+        boolean hasError = state.phase() == AiCallUiState.Phase.ERROR
+                || state.phase() == AiCallUiState.Phase.PERMISSION_DENIED
+                || state.action() != AiCallUiState.Action.NONE;
 
         headerView.render(state);
         controlsView.render(state);
         errorView.render(state.reason(), state.action());
         applyAmbientBackdrop(state.phase());
 
-        AiFluidVisualizerView.VisualPhase vPhase = switch (state.phase()) {
-            case CONNECTING -> AiFluidVisualizerView.VisualPhase.CONNECTING;
-            case LISTENING -> AiFluidVisualizerView.VisualPhase.LISTENING;
-            case THINKING -> AiFluidVisualizerView.VisualPhase.THINKING;
-            case SPEAKING -> AiFluidVisualizerView.VisualPhase.SPEAKING;
-            case IDLE, OFFLINE, PERMISSION_DENIED -> AiFluidVisualizerView.VisualPhase.OFFLINE;
-        };
-        visualizerView.setPhase(vPhase);
-        visualizerView.setAudioLevel(state.meter());
+        OrbVisualState orbState = mapOrbVisualState(state);
+        avatarOrbView.setOrbState(orbState, state.visualStreamActive(), state.meter());
 
         boolean nextSubVisible = !hasError && state.captionsVisible() && !state.subtitleItems().isEmpty();
         boolean subVisibilityChanged = (subtitleView.getVisibility() == View.VISIBLE) != nextSubVisible;
         if (animate && subVisibilityChanged) {
             LayoutBoundsChoreographer.beginHeightTransition(
-                    root, visualizerView, ambientBackdrop, hintView);
+                    root, avatarOrbView, ambientBackdrop, hintView);
         }
 
         if (hasError) {
@@ -313,13 +330,129 @@ public final class AiCallScreen {
         } else {
             setVisualizerVisible(true, animate);
             subtitleView.renderItems(state.subtitleItems(), state.captionsVisible());
-            boolean showHint = state.phase() == AiCallUiState.Phase.SPEAKING && state.interruptible();
-            updateInterruptHint(showHint, animate);
+            if (!instantPressActive) {
+                renderIdleHintForState(state, animate);
+            }
         }
     }
 
+    private boolean handleOrbTouch(@NonNull View v, @NonNull MotionEvent event) {
+        AiCallUiState state = latestState;
+        if (state == null || !state.live()
+                || state.phase() == AiCallUiState.Phase.CONNECTING
+                || state.phase() == AiCallUiState.Phase.RECONNECTING) {
+            return false;
+        }
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (v.getParent() != null) {
+                v.getParent().requestDisallowInterceptTouchEvent(true);
+            }
+            instantPressActive = true;
+            slideCancelling = false;
+            pressDownY = event.getY();
+            pressDownUptimeMs = SystemClock.uptimeMillis();
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(120L).start();
+            hintView.setTextColor(theme.text1);
+            hintView.setText(R.string.ai_call_release_to_send_hint);
+            updateInterruptHint(true, true);
+            listener.onBeginInstantMessage();
+            return true;
+        }
+        if (action == MotionEvent.ACTION_MOVE) {
+            if (!instantPressActive) {
+                return false;
+            }
+            boolean cancelNow = (pressDownY - event.getY()) > theme.dp(SLIDE_CANCEL_THRESHOLD_DP);
+            if (cancelNow != slideCancelling) {
+                slideCancelling = cancelNow;
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                hintView.setTextColor(cancelNow ? theme.alert : theme.text1);
+                hintView.setText(cancelNow
+                        ? R.string.ai_call_slide_cancel_hint
+                        : R.string.ai_call_release_to_send_hint);
+            }
+            return true;
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            if (!instantPressActive) {
+                return false;
+            }
+            boolean shouldCancel = action == MotionEvent.ACTION_CANCEL || slideCancelling;
+            long heldMs = SystemClock.uptimeMillis() - pressDownUptimeMs;
+            instantPressActive = false;
+            slideCancelling = false;
+            v.animate().scaleX(1f).scaleY(1f).setDuration(160L).start();
+            hintView.setTextColor(theme.text3);
+            if (shouldCancel || heldMs < MIN_INSTANT_HOLD_MS) {
+                // 上滑取消或短按（<200ms，已由 BeginAudio 完成强制打断）：取消录音不提交空音频
+                listener.onCancelInstantMessage();
+            } else {
+                listener.onCommitInstantMessage();
+            }
+            if (latestState != null) {
+                renderIdleHintForState(latestState, true);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private void renderIdleHintForState(@NonNull AiCallUiState state, boolean animate) {
+        hintView.setTextColor(theme.text3);
+        if (state.phase() == AiCallUiState.Phase.ENDED) {
+            hintView.setText(R.string.ai_call_ended_hint);
+            updateInterruptHint(true, animate);
+        } else if (state.phase() == AiCallUiState.Phase.CONNECTED_READY) {
+            hintView.setText(R.string.ai_call_press_to_send_hint);
+            updateInterruptHint(true, animate);
+        } else if (state.phase() == AiCallUiState.Phase.SILENT_LISTENING) {
+            hintView.setText(state.visualStreamActive()
+                    ? R.string.ai_call_visual_ambient_hint
+                    : R.string.ai_call_ambient_hint);
+            updateInterruptHint(true, animate);
+        } else if (state.phase() == AiCallUiState.Phase.SPEAKING && state.interruptible()) {
+            hintView.setText(R.string.ai_call_interrupt_hint);
+            updateInterruptHint(true, animate);
+        } else if (state.phase() == AiCallUiState.Phase.LISTENING) {
+            hintView.setText(R.string.ai_call_free_talk_hint);
+            updateInterruptHint(true, animate);
+        } else {
+            updateInterruptHint(false, animate);
+        }
+    }
+
+    @NonNull
+    private static OrbVisualState mapOrbVisualState(@NonNull AiCallUiState state) {
+        if (state.micMuted() && state.live()
+                && state.phase() != AiCallUiState.Phase.SPEAKING
+                && state.phase() != AiCallUiState.Phase.THINKING
+                && state.phase() != AiCallUiState.Phase.CONNECTING
+                && state.phase() != AiCallUiState.Phase.RECONNECTING) {
+            return OrbVisualState.MUTED;
+        }
+        return switch (state.phase()) {
+            case IDLE -> OrbVisualState.IDLE_READY;
+            case STANDBY -> OrbVisualState.WAKEUP_STANDBY;
+            case WAKING -> OrbVisualState.WAKING;
+            case CONNECTING -> OrbVisualState.CONNECTING;
+            case CONNECTED_READY -> OrbVisualState.CONNECTED_READY;
+            case RECONNECTING -> OrbVisualState.SUSPENDED;
+            case SILENT_LISTENING -> state.visualStreamActive()
+                    ? OrbVisualState.VISUAL_OBSERVING
+                    : OrbVisualState.SILENT_LISTENING;
+            case LISTENING -> OrbVisualState.LISTENING_ACTIVE;
+            case THINKING -> OrbVisualState.THINKING;
+            case SPEAKING -> OrbVisualState.SPEAKING;
+            case MUTED -> OrbVisualState.MUTED;
+            case ENDED -> OrbVisualState.ENDED;
+            case ERROR, PERMISSION_DENIED -> OrbVisualState.ERROR;
+        };
+    }
+
     private void setVisualizerVisible(boolean visible, boolean animate) {
-        AppMotion.setVisibilityFadeInvisible(visualizerView, visible, animate, true);
+        AppMotion.setVisibilityFadeInvisible(avatarOrbView, visible, animate, true);
     }
 
     private void updateInterruptHint(boolean show, boolean animate) {
@@ -335,14 +468,22 @@ public final class AiCallScreen {
         }
         renderedAmbientPhase = phase;
         int targetColor = switch (phase) {
+            case CONNECTED_READY -> 0xFF2CE5A7;
             case LISTENING -> theme.callPalette(AiTheme.CallPhase.LISTENING).auraGlow();
+            case SILENT_LISTENING -> 0xFF38B6C8;
             case SPEAKING -> theme.callPalette(AiTheme.CallPhase.SPEAKING).auraGlow();
             case THINKING -> theme.callPalette(AiTheme.CallPhase.THINKING).auraGlow();
-            case CONNECTING -> theme.callPalette(AiTheme.CallPhase.CONNECTING).auraGlow();
-            case IDLE, OFFLINE, PERMISSION_DENIED -> theme.base.idleAura;
+            case CONNECTING, WAKING -> theme.callPalette(AiTheme.CallPhase.CONNECTING).auraGlow();
+            case RECONNECTING -> theme.warning;
+            case ERROR, PERMISSION_DENIED -> theme.alert;
+            case IDLE, STANDBY, MUTED, ENDED -> theme.base.idleAura;
         };
-        int targetAlpha = (phase == AiCallUiState.Phase.IDLE || phase == AiCallUiState.Phase.OFFLINE)
-                ? 0x26 : 0x3D;
+        int targetAlpha = switch (phase) {
+            case IDLE, STANDBY, MUTED, ENDED -> 0x20;
+            case CONNECTED_READY -> 0x34;
+            case SILENT_LISTENING -> 0x2E;
+            default -> 0x3D;
+        };
 
         if (ambientAnimator != null) {
             ambientAnimator.cancel();
@@ -503,37 +644,51 @@ public final class AiCallScreen {
                 .show();
     }
 
-    private void showMoreMenu(@NonNull View anchor) {
+    private void showModelMenu(@NonNull View anchor) {
         Context context = theme.context;
         AiCallUiState state = latestState;
-        boolean captionsVisible = state != null && state.captionsVisible();
+        AiVoiceModel active = state != null ? state.activeVoiceModel() : AiVoiceModel.defaultModel();
+        Set<AiVoiceModel> configured = state != null ? state.configuredVoiceModels() : Set.of();
+
+        YoMenu.Builder builder = YoMenu.create(context)
+                .setAnchorView(anchor)
+                .setPlacement(YoMenu.Placement.BOTTOM_RIGHT);
+
+        AiVoiceModel[] models = AiVoiceModel.values();
+        for (int i = 0; i < models.length; i++) {
+            AiVoiceModel m = models[i];
+            boolean isConfigured = configured.contains(m);
+            boolean isSelected = m == active;
+            YoMenu.Item item = YoMenu.Item.of(MENU_MODEL_BASE + i, m.displayName())
+                    .startIcon(AiCallHeaderView.iconForModel(m))
+                    .subtitle(context.getString(isConfigured
+                            ? R.string.ai_model_select_status_configured
+                            : R.string.ai_model_select_status_unconfigured))
+                    .selected(isSelected)
+                    .selectIcon(isSelected);
+            builder.addItem(item);
+        }
 
         YoMenu.Item settingsItem = YoMenu.Item.of(
-                        MENU_MORE_SETTINGS,
-                        context.getString(R.string.ai_settings_entry))
+                        MENU_MODEL_SETTINGS,
+                        context.getString(R.string.ai_model_select_settings))
                 .startIcon(R.drawable.ic_ai_settings);
-
-        YoMenu.Item subtitleItem = YoMenu.Item.of(
-                        MENU_MORE_SUBTITLES,
-                        context.getString(R.string.ai_call_subtitles_toggle))
-                .startIcon(R.drawable.ic_ai_call_subtitles)
-                .subtitle(context.getString(captionsVisible
-                        ? R.string.ai_call_subtitles_on
-                        : R.string.ai_call_subtitles_off))
-                .selected(captionsVisible)
-                .selectIcon(captionsVisible);
+        builder.addItem(settingsItem);
 
         final boolean[] openSettingsAfterDismiss = { false };
-        YoMenu.create(context)
-                .addItem(settingsItem)
-                .addItem(subtitleItem)
-                .setAnchorView(anchor)
-                .setPlacement(YoMenu.Placement.BOTTOM_RIGHT)
-                .setOnItemClickListener(id -> {
-                    if (id == MENU_MORE_SETTINGS) {
+        builder.setOnItemClickListener(id -> {
+                    if (id == MENU_MODEL_SETTINGS) {
                         openSettingsAfterDismiss[0] = true;
-                    } else if (id == MENU_MORE_SUBTITLES) {
-                        listener.onToggleSubtitles();
+                        return;
+                    }
+                    int idx = id - MENU_MODEL_BASE;
+                    if (idx >= 0 && idx < models.length) {
+                        AiVoiceModel chosen = models[idx];
+                        if (configured.contains(chosen)) {
+                            listener.onSwitchVoiceModel(chosen);
+                        } else {
+                            openSettingsAfterDismiss[0] = true;
+                        }
                     }
                 })
                 .setOnDismissListener(() -> {

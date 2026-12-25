@@ -37,7 +37,15 @@ public final class OrbUiMapper {
             return OrbUiState.HIDDEN;
         }
         AgentRealtimeView rt = snapshot.activeRealtime();
-        if (rt == null || (!rt.running() && rt.activity() != AgentUiActivity.ERROR)) {
+        if (rt == null) {
+            if (snapshot.wakeupActivity() == AgentUiActivity.WAKING) {
+                return new OrbUiState(
+                        OrbVisualState.WAKING, false, false, 0f,
+                        null, false, null, false);
+            }
+            return OrbUiState.HIDDEN;
+        }
+        if (!rt.running() && rt.activity() != AgentUiActivity.ERROR) {
             return OrbUiState.HIDDEN;
         }
 
@@ -56,16 +64,19 @@ public final class OrbUiMapper {
             visual = OrbVisualState.MUTED;
         } else {
             switch (rt.activity()) {
+                case STANDBY -> visual = OrbVisualState.WAKEUP_STANDBY;
+                case WAKING -> visual = OrbVisualState.WAKING;
                 case CONNECTING -> {
                     visual = OrbVisualState.CONNECTING;
                     assistantText = clean(connectingHint);
                     showAssistant = !bubbleDismissed && assistantText != null;
                 }
-                case OBSERVING -> {
+                case CONNECTED_READY -> visual = OrbVisualState.CONNECTED_READY;
+                case SILENT_LISTENING -> {
                     visual = rt.visualStreamActive()
-                            ? OrbVisualState.AMBIENT_OBSERVING
-                            : OrbVisualState.AMBIENT_IDLE;
-                    // 静默消息默认不弹出气泡；仅在语音播报完成后的停留窗口内保留刚刚播放完的回复气泡。
+                            ? OrbVisualState.VISUAL_OBSERVING
+                            : OrbVisualState.SILENT_LISTENING;
+                    // 静默聆听默认不弹出气泡；仅在语音播报完成后的停留窗口内保留刚刚播放完的回复气泡。
                     if (!bubbleDismissed && heldAssistant != null) {
                         assistantText = heldAssistant;
                         showAssistant = true;
@@ -78,10 +89,11 @@ public final class OrbUiMapper {
                 case LISTENING -> {
                     visual = OrbVisualState.LISTENING_ACTIVE;
                     if (!bubbleDismissed) {
-                        if (showUserBubbleWithReply && liveUser != null) {
-                            userText = liveUser;
+                        String effectiveUser = liveUser != null ? liveUser : heldUser;
+                        if (showUserBubbleWithReply && effectiveUser != null) {
+                            userText = effectiveUser;
                             showUser = true;
-                        } else if (liveUser == null) {
+                        } else if (effectiveUser == null) {
                             assistantText = clean(listeningHint);
                             showAssistant = assistantText != null;
                         }
@@ -90,8 +102,9 @@ public final class OrbUiMapper {
                 case THINKING -> {
                     visual = OrbVisualState.THINKING;
                     if (!bubbleDismissed) {
-                        if (showUserBubbleWithReply && liveUser != null) {
-                            userText = liveUser;
+                        String effectiveUser = liveUser != null ? liveUser : heldUser;
+                        if (showUserBubbleWithReply && effectiveUser != null) {
+                            userText = effectiveUser;
                             showUser = true;
                         }
                         assistantText = clean(thinkingHint);
@@ -110,14 +123,14 @@ public final class OrbUiMapper {
                         showAssistant = assistantText != null;
                     }
                 }
+                case SUSPENDED -> visual = OrbVisualState.SUSPENDED;
                 case ERROR -> {
                     visual = OrbVisualState.ERROR;
                     String detail = clean(rt.errorDetail());
                     assistantText = detail != null ? detail : clean(errorHint);
                     showAssistant = !bubbleDismissed && assistantText != null;
                 }
-                case SUSPENDED -> visual = OrbVisualState.MUTED;
-                case IDLE, MUTED -> visual = OrbVisualState.HIDDEN;
+                case IDLE, ENDED, MUTED -> visual = OrbVisualState.HIDDEN;
             }
         }
 

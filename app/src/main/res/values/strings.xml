@@ -44,7 +44,7 @@
     <string name="ai_storage_failed">历史记录保存失败，请检查存储空间</string>
 
     <!-- 对话页：消息 -->
-    <string name="ai_assistant_name">AI 助手</string>
+    <string name="ai_assistant_name">GGEC Bot</string>
     <string name="ai_reasoning_title">思考过程</string>
     <string name="ai_reasoning_thinking">正在思考…</string>
     <string name="ai_action_regenerate">重新生成</string>

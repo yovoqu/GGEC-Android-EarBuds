@@ -186,7 +186,7 @@ public class AiSettingsUiMapperTest {
 
         assertTrue(state.baseUrlCustom());
         assertEquals("https://gw.example.com", state.baseUrl());
-        assertEquals(VoiceDuplex.HALF_DUPLEX.id(), state.defaultDuplexId());
+        assertEquals(VoiceDuplex.FULL_DUPLEX.id(), state.defaultDuplexId());
     }
 
     @Test

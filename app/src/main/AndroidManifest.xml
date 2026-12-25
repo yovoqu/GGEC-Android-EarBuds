@@ -80,6 +80,7 @@
             android:name=".ui.ai.call.AiCallActivity"
             android:excludeFromRecents="true"
             android:exported="false"
+            android:launchMode="singleTop"
             android:screenOrientation="portrait" />
 
         <activity

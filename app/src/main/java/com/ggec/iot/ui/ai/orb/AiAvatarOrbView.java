@@ -18,12 +18,13 @@ import androidx.annotation.NonNull;
 import androidx.core.graphics.ColorUtils;
 
 /**
- * 原创 AI 伴侣形象「灵眸 / Lumina」9 态矢量渲染视图：
+ * 统一 AI 形象 14 态专属矢量渲染视图（响应式等比缩放，覆盖 68dp 悬浮球、88dp 空态与 240dp 通话页中心）：
  * <ul>
- *   <li>外层状态光环：随 {@link OrbVisualState} 切换彗星旋转、极光呼吸、声波涟漪、双星公转、静止灰环与警示脉冲；</li>
- *   <li>核心琉璃珠体：多段径向渐变 + 左上角月牙高光；</li>
- *   <li>灵动双眸：9 种状态独立眼眸形态 + 自然眨眼与微扫视，所有色彩与音频电平逐帧平滑插值；</li>
- *   <li>微标：右上角视觉感知青绿点、右下角静音斜杠微标。</li>
+ *   <li>外层状态光环：14 种状态各具专属几何/动效（12 段静止虚线、雷达单弧、脉冲唤醒、彗星旋弧、翡翠双环、
+ *       靛青双波纹、四角取景框、声波双涟漪、双星公转、律动厚环、静止灰环、双断弧缓转、极淡单静环、红脉冲环）；</li>
+ *   <li>核心琉璃珠体：14 套专属双色径向渐变 + 左上角琉璃高光；</li>
+ *   <li>灵动双眸：14 种状态独立眼眸形态 + 自然眨眼与微扫视，彻底杜绝未接通/已接通/静默/结束态撞脸；</li>
+ *   <li>微标：右上角视觉感知青绿镜头微标、右下角红底静音斜杠微标。</li>
  * </ul>
  */
 public final class AiAvatarOrbView extends View {
@@ -94,7 +95,10 @@ public final class AiAvatarOrbView extends View {
 
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        int size = Math.round(TOTAL_SIZE_DP * density);
+        int defaultPx = Math.round(TOTAL_SIZE_DP * density);
+        int w = resolveSize(defaultPx, widthMeasureSpec);
+        int h = resolveSize(defaultPx, heightMeasureSpec);
+        int size = Math.min(w, h);
         setMeasuredDimension(size, size);
     }
 
@@ -140,41 +144,79 @@ public final class AiAvatarOrbView extends View {
 
     private void applyTargetPalette(@NonNull OrbVisualState s) {
         switch (s) {
+            case IDLE_READY -> {
+                // 未接通 / 空态：深星空蓝（配 12 段静止虚线环）
+                targetPrimary = 0xFF24347A;
+                targetSecondary = 0xFF5B7CFA;
+            }
+            case WAKEUP_STANDBY -> {
+                // 离线待命唤醒：暗夜深青（配雷达慢扫单弧）
+                targetPrimary = 0xFF162B47;
+                targetSecondary = 0xFF3E7B96;
+            }
+            case WAKING -> {
+                // 唤醒确认中：冰川电青
+                targetPrimary = 0xFF147EC8;
+                targetSecondary = 0xFF70F3FF;
+            }
             case CONNECTING -> {
-                targetPrimary = 0xFF3E68FF;
-                targetSecondary = 0xFF7B9CFF;
+                // 正在接通：钴蓝
+                targetPrimary = 0xFF365DFF;
+                targetSecondary = 0xFF82A6FF;
             }
-            case AMBIENT_OBSERVING -> {
-                targetPrimary = 0xFF0E7C94;
-                targetSecondary = 0xFF2FE6C8;
+            case CONNECTED_READY -> {
+                // 云端已接通热备待命（半双工）：清澈翡翠绿（一眼区别于未接通、静默聆听与已结束）
+                targetPrimary = 0xFF0D6E59;
+                targetSecondary = 0xFF2CE5A7;
             }
-            case AMBIENT_IDLE -> {
-                targetPrimary = 0xFF283A8A;
-                targetSecondary = 0xFF5D7DF2;
+            case SILENT_LISTENING -> {
+                // 纯音频静默聆听：深海靛青
+                targetPrimary = 0xFF184E77;
+                targetSecondary = 0xFF38B6C8;
+            }
+            case VISUAL_OBSERVING -> {
+                // 视觉感知中：极光青碧（配四角取景框与镜头微标）
+                targetPrimary = 0xFF0B7A8A;
+                targetSecondary = 0xFF2EF2CE;
             }
             case LISTENING_ACTIVE -> {
-                targetPrimary = 0xFF1D62FF;
-                targetSecondary = 0xFF38D9FF;
+                // 正在聆听（自由说 / UI按住 / 物理VAD 统一归口）：亮天海蓝
+                targetPrimary = 0xFF1760FF;
+                targetSecondary = 0xFF33DCFF;
             }
             case THINKING -> {
-                targetPrimary = 0xFF5E3AF2;
-                targetSecondary = 0xFFA678FF;
+                // 正在思考：星云紫罗兰
+                targetPrimary = 0xFF5D35F0;
+                targetSecondary = 0xFFB080FF;
             }
             case SPEAKING -> {
-                targetPrimary = 0xFF2272FF;
-                targetSecondary = 0xFF42F5D7;
+                // 正在播报：活力蓝绿
+                targetPrimary = 0xFF1E78FF;
+                targetSecondary = 0xFF3CF5D0;
             }
             case MUTED -> {
-                targetPrimary = 0xFF4B5568;
-                targetSecondary = 0xFF8893A6;
+                // 麦克风静音：冷静石板灰
+                targetPrimary = 0xFF4A5468;
+                targetSecondary = 0xFF8591A6;
+            }
+            case SUSPENDED -> {
+                // 弱网挂起 / 正在重连：琥珀暖橙
+                targetPrimary = 0xFFB97422;
+                targetSecondary = 0xFFFFB84D;
+            }
+            case ENDED -> {
+                // 通话正常结束：静谧夜暮灰蓝（完全静止单细环 + 舒缓闭目休息弧，全系统唯一闭目态）
+                targetPrimary = 0xFF25314D;
+                targetSecondary = 0xFF5A6E96;
             }
             case ERROR -> {
-                targetPrimary = 0xFFD94A38;
-                targetSecondary = 0xFFFF9B54;
+                // 真实错误态：珊瑚警示红橙
+                targetPrimary = 0xFFD84534;
+                targetSecondary = 0xFFFF9550;
             }
             case HIDDEN -> {
-                targetPrimary = 0xFF283A8A;
-                targetSecondary = 0xFF5D7DF2;
+                targetPrimary = 0xFF24347A;
+                targetSecondary = 0xFF5B7CFA;
             }
         }
     }
@@ -185,34 +227,56 @@ public final class AiAvatarOrbView extends View {
         if (state == OrbVisualState.HIDDEN) {
             return;
         }
+        float minDim = Math.min(getWidth(), getHeight());
+        if (minDim <= 0f) {
+            return;
+        }
+        // 等比逻辑单位：68dp 时 unit == density；240dp 时按比例放大，所有图形元素完全一致
+        float unit = minDim / TOTAL_SIZE_DP;
         float cx = getWidth() * 0.5f;
         float cy = getHeight() * 0.5f;
-        float coreR = CORE_RADIUS_DP * density;
-        float breath = (float) Math.sin(phase * 2.2f);
+        float coreR = CORE_RADIUS_DP * unit;
+        float breath = (float) Math.sin(phase * 2.0f);
         float dynamicR = switch (state) {
             case SPEAKING -> coreR * (1f + 0.045f * (float) Math.sin(phase * 7.5f));
             case LISTENING_ACTIVE -> coreR * (1f + 0.055f * smoothAudioLevel);
-            case AMBIENT_OBSERVING, AMBIENT_IDLE -> coreR * (1f + 0.02f * breath);
-            default -> coreR;
+            case WAKING -> coreR * (1f + 0.038f * (float) Math.sin(phase * 5.0f));
+            case CONNECTED_READY -> coreR * (1f + 0.014f * (float) Math.sin(phase * 1.5f));
+            case SILENT_LISTENING, VISUAL_OBSERVING -> coreR * (1f + 0.018f * breath);
+            case WAKEUP_STANDBY -> coreR * (1f + 0.008f * (float) Math.sin(phase * 1.0f));
+            case IDLE_READY, ENDED, MUTED, CONNECTING, THINKING, SUSPENDED, ERROR, HIDDEN -> coreR;
         };
 
-        drawAura(canvas, cx, cy, dynamicR);
-        drawOuterRing(canvas, cx, cy, dynamicR);
+        drawAura(canvas, cx, cy, dynamicR, unit);
+        drawOuterRing(canvas, cx, cy, dynamicR, unit);
         drawCoreSphere(canvas, cx, cy, dynamicR);
-        drawEyes(canvas, cx, cy, dynamicR);
-        if (hasVideo && (state == OrbVisualState.AMBIENT_OBSERVING
+        drawEyes(canvas, cx, cy, dynamicR, unit);
+        if (hasVideo && (state == OrbVisualState.VISUAL_OBSERVING
+                || state == OrbVisualState.SILENT_LISTENING
                 || state == OrbVisualState.LISTENING_ACTIVE
                 || state == OrbVisualState.SPEAKING)) {
-            drawVisionBadge(canvas, cx, cy, dynamicR);
+            drawVisionBadge(canvas, cx, cy, dynamicR, unit);
         }
         if (state == OrbVisualState.MUTED) {
-            drawMuteBadge(canvas, cx, cy, dynamicR);
+            drawMuteBadge(canvas, cx, cy, dynamicR, unit);
         }
     }
 
-    private void drawAura(Canvas canvas, float cx, float cy, float coreR) {
-        float auraR = coreR + (state == OrbVisualState.MUTED ? 5f : 9f) * density;
-        int alpha = state == OrbVisualState.MUTED ? 55 : 110;
+    private void drawAura(Canvas canvas, float cx, float cy, float coreR, float unit) {
+        boolean subdued = state == OrbVisualState.MUTED
+                || state == OrbVisualState.ENDED
+                || state == OrbVisualState.IDLE_READY
+                || state == OrbVisualState.WAKEUP_STANDBY;
+        float auraR = coreR + (subdued ? 5.2f : 9f) * unit;
+        int alpha = switch (state) {
+            case ENDED -> 46;
+            case IDLE_READY -> 52;
+            case WAKEUP_STANDBY -> 44;
+            case MUTED -> 50;
+            case CONNECTED_READY -> 96;
+            case SILENT_LISTENING -> 85;
+            default -> 112;
+        };
         auraPaint.setShader(new RadialGradient(
                 cx, cy, auraR,
                 new int[]{ColorUtils.setAlphaComponent(currentSecondary, alpha), Color.TRANSPARENT},
@@ -222,12 +286,32 @@ public final class AiAvatarOrbView extends View {
         auraPaint.setShader(null);
     }
 
-    private void drawOuterRing(Canvas canvas, float cx, float cy, float coreR) {
-        float ringR = coreR + 3.2f * density;
+    private void drawOuterRing(Canvas canvas, float cx, float cy, float coreR, float unit) {
+        float ringR = coreR + 3.2f * unit;
         arcRect.set(cx - ringR, cy - ringR, cx + ringR, cy + ringR);
         switch (state) {
+            case IDLE_READY -> {
+                // 12 段静止虚线细环：清晰表达“未接通 / 准备就绪”
+                ringPaint.setStrokeWidth(1.4f * unit);
+                ringPaint.setColor(ColorUtils.setAlphaComponent(currentSecondary, 118));
+                for (int i = 0; i < 12; i++) {
+                    canvas.drawArc(arcRect, i * 30f + 4f, 18f, false, ringPaint);
+                }
+            }
+            case WAKEUP_STANDBY -> {
+                // 离线待命底环 + 单扇区雷达微光慢扫弧
+                ringPaint.setStrokeWidth(1.0f * unit);
+                ringPaint.setColor(ColorUtils.setAlphaComponent(currentSecondary, 52));
+                canvas.drawCircle(cx, cy, ringR, ringPaint);
+                ringPaint.setStrokeWidth(1.8f * unit);
+                ringPaint.setColor(ColorUtils.setAlphaComponent(currentSecondary, 155));
+                canvas.save();
+                canvas.rotate((phase * 48f) % 360f, cx, cy);
+                canvas.drawArc(arcRect, 0f, 68f, false, ringPaint);
+                canvas.restore();
+            }
             case CONNECTING -> {
-                ringPaint.setStrokeWidth(2.4f * density);
+                ringPaint.setStrokeWidth(2.4f * unit);
                 ringPaint.setShader(new SweepGradient(cx, cy,
                         new int[]{Color.TRANSPARENT, currentSecondary, currentPrimary},
                         new float[]{0f, 0.7f, 1f}));
@@ -237,43 +321,91 @@ public final class AiAvatarOrbView extends View {
                 canvas.restore();
                 ringPaint.setShader(null);
             }
+            case CONNECTED_READY -> {
+                // 双层常亮翡翠细环：直观表达「云端通路已接通，按住即可发即时消息」
+                float glow = 0.5f + 0.5f * (float) Math.sin(phase * 1.5f);
+                ringPaint.setStrokeWidth(1.8f * unit);
+                ringPaint.setColor(ColorUtils.setAlphaComponent(currentSecondary, 195));
+                canvas.drawCircle(cx, cy, ringR, ringPaint);
+                ringPaint.setStrokeWidth(1.0f * unit);
+                ringPaint.setColor(ColorUtils.setAlphaComponent(currentSecondary, (int) (70 + 45 * glow)));
+                canvas.drawCircle(cx, cy, ringR + 2.8f * unit, ringPaint);
+            }
+            case WAKING -> {
+                float p = (phase * 1.4f) % 1f;
+                drawRipple(canvas, cx, cy, coreR, p, unit);
+                ringPaint.setStrokeWidth(1.8f * unit);
+                ringPaint.setColor(ColorUtils.setAlphaComponent(currentSecondary, 175));
+                canvas.drawCircle(cx, cy, ringR, ringPaint);
+            }
             case LISTENING_ACTIVE -> {
                 float p1 = (phase * 0.9f) % 1f;
                 float p2 = ((phase * 0.9f) + 0.5f) % 1f;
-                drawRipple(canvas, cx, cy, coreR, p1);
-                drawRipple(canvas, cx, cy, coreR, p2);
+                drawRipple(canvas, cx, cy, coreR, p1, unit);
+                drawRipple(canvas, cx, cy, coreR, p2, unit);
             }
             case THINKING -> {
-                ringPaint.setStrokeWidth(1.4f * density);
+                ringPaint.setStrokeWidth(1.4f * unit);
                 ringPaint.setColor(ColorUtils.setAlphaComponent(currentSecondary, 110));
                 canvas.drawCircle(cx, cy, ringR, ringPaint);
                 float a1 = phase * 3.4f;
                 float a2 = a1 + (float) Math.PI;
                 badgePaint.setColor(0xFFFFFFFF);
-                canvas.drawCircle(cx + ringR * (float) Math.cos(a1), cy + ringR * (float) Math.sin(a1), 2.8f * density, badgePaint);
+                canvas.drawCircle(cx + ringR * (float) Math.cos(a1), cy + ringR * (float) Math.sin(a1), 2.8f * unit, badgePaint);
                 badgePaint.setColor(currentSecondary);
-                canvas.drawCircle(cx + ringR * (float) Math.cos(a2), cy + ringR * (float) Math.sin(a2), 2.0f * density, badgePaint);
+                canvas.drawCircle(cx + ringR * (float) Math.cos(a2), cy + ringR * (float) Math.sin(a2), 2.0f * unit, badgePaint);
             }
             case SPEAKING -> {
                 float wave = 0.5f + 0.5f * (float) Math.sin(phase * 8.5f);
-                ringPaint.setStrokeWidth((1.8f + 1.4f * wave) * density);
+                ringPaint.setStrokeWidth((1.8f + 1.4f * wave) * unit);
                 ringPaint.setColor(ColorUtils.setAlphaComponent(currentSecondary, 180));
-                canvas.drawCircle(cx, cy, ringR + 1.4f * wave * density, ringPaint);
+                canvas.drawCircle(cx, cy, ringR + 1.4f * wave * unit, ringPaint);
             }
-            case AMBIENT_OBSERVING, AMBIENT_IDLE -> {
+            case SILENT_LISTENING -> {
+                // 双层柔和靛青同心波纹呼吸环，直观传达「静默聆听中（不打扰）」
+                float pulse = 0.5f + 0.5f * (float) Math.sin(phase * 1.6f);
+                ringPaint.setStrokeWidth(1.5f * unit);
+                ringPaint.setColor(ColorUtils.setAlphaComponent(currentSecondary, (int) (75 + 75 * pulse)));
+                canvas.drawCircle(cx, cy, ringR, ringPaint);
+                ringPaint.setStrokeWidth(1.0f * unit);
+                ringPaint.setColor(ColorUtils.setAlphaComponent(currentSecondary, (int) (40 + 45 * (1f - pulse))));
+                canvas.drawCircle(cx, cy, ringR + (2.6f + 1.4f * pulse) * unit, ringPaint);
+            }
+            case VISUAL_OBSERVING -> {
+                // 四角相机取景框动态光弧（4×42°），一眼识别「视觉感知中」
                 float pulse = 0.5f + 0.5f * (float) Math.sin(phase * 2.2f);
-                ringPaint.setStrokeWidth(1.5f * density);
-                ringPaint.setColor(ColorUtils.setAlphaComponent(currentSecondary, (int) (80 + 90 * pulse)));
+                float vr = ringR + 0.8f * pulse * unit;
+                arcRect.set(cx - vr, cy - vr, cx + vr, cy + vr);
+                ringPaint.setStrokeWidth(2.0f * unit);
+                ringPaint.setColor(ColorUtils.setAlphaComponent(currentSecondary, (int) (135 + 85 * pulse)));
+                for (int i = 0; i < 4; i++) {
+                    canvas.drawArc(arcRect, 24f + i * 90f, 42f, false, ringPaint);
+                }
+            }
+            case SUSPENDED -> {
+                // 琥珀暖橙对称双断弧缓转，表达「弱网挂起 / 正在重连」
+                ringPaint.setStrokeWidth(1.9f * unit);
+                ringPaint.setColor(ColorUtils.setAlphaComponent(currentSecondary, 185));
+                canvas.save();
+                canvas.rotate((phase * 85f) % 360f, cx, cy);
+                canvas.drawArc(arcRect, 0f, 115f, false, ringPaint);
+                canvas.drawArc(arcRect, 180f, 115f, false, ringPaint);
+                canvas.restore();
+            }
+            case ENDED -> {
+                // 极淡完全静止单细环：清晰传达通话已安全结束（零旋转、零呼吸）
+                ringPaint.setStrokeWidth(1.1f * unit);
+                ringPaint.setColor(ColorUtils.setAlphaComponent(currentSecondary, 82));
                 canvas.drawCircle(cx, cy, ringR, ringPaint);
             }
             case MUTED -> {
-                ringPaint.setStrokeWidth(1.3f * density);
+                ringPaint.setStrokeWidth(1.3f * unit);
                 ringPaint.setColor(ColorUtils.setAlphaComponent(currentSecondary, 130));
                 canvas.drawCircle(cx, cy, ringR, ringPaint);
             }
             case ERROR -> {
                 float alert = 0.5f + 0.5f * (float) Math.sin(phase * 5.2f);
-                ringPaint.setStrokeWidth(2.2f * density);
+                ringPaint.setStrokeWidth(2.2f * unit);
                 ringPaint.setColor(ColorUtils.setAlphaComponent(0xFFFF6B57, (int) (130 + 120 * alert)));
                 canvas.drawCircle(cx, cy, ringR, ringPaint);
             }
@@ -282,9 +414,9 @@ public final class AiAvatarOrbView extends View {
         }
     }
 
-    private void drawRipple(Canvas canvas, float cx, float cy, float coreR, float progress) {
-        float r = coreR + (2f + progress * (7.5f + 3f * smoothAudioLevel)) * density;
-        ringPaint.setStrokeWidth((2.0f * (1f - progress * 0.5f)) * density);
+    private void drawRipple(Canvas canvas, float cx, float cy, float coreR, float progress, float unit) {
+        float r = coreR + (2f + progress * (7.5f + 3f * smoothAudioLevel)) * unit;
+        ringPaint.setStrokeWidth((2.0f * (1f - progress * 0.5f)) * unit);
         ringPaint.setColor(ColorUtils.setAlphaComponent(currentSecondary, (int) (190 * (1f - progress))));
         canvas.drawCircle(cx, cy, r, ringPaint);
     }
@@ -309,7 +441,7 @@ public final class AiAvatarOrbView extends View {
         highlightPaint.setShader(null);
     }
 
-    private void drawEyes(Canvas canvas, float cx, float cy, float coreR) {
+    private void drawEyes(Canvas canvas, float cx, float cy, float coreR, float unit) {
         float eyeOffsetX = coreR * 0.30f;
         float eyeY = cy + coreR * 0.04f;
         float blinkCycle = phase % 3.6f;
@@ -317,65 +449,115 @@ public final class AiAvatarOrbView extends View {
                 ? Math.max(0.15f, Math.abs((blinkCycle - 3.51f) / 0.09f)) : 1f;
 
         switch (state) {
+            case IDLE_READY -> {
+                // 未接通 / 空态：柔和静态双圆点眸（绝不与已结束闭眼弧撞脸）
+                eyePaint.setStyle(Paint.Style.FILL);
+                float r = (2.3f + 0.25f * (float) Math.sin(phase * 1.4f)) * unit;
+                canvas.drawCircle(cx - eyeOffsetX, eyeY, r, eyePaint);
+                canvas.drawCircle(cx + eyeOffsetX, eyeY, r, eyePaint);
+            }
+            case WAKEUP_STANDBY -> {
+                // 离线待命唤醒：轻眯守望双短横（窄于静音线，带微弱呼吸感）
+                eyePaint.setStyle(Paint.Style.STROKE);
+                eyePaint.setStrokeWidth(1.7f * unit);
+                int savedColor = eyePaint.getColor();
+                int alpha = (int) (155 + 75 * (0.5f + 0.5f * (float) Math.sin(phase * 1.2f)));
+                eyePaint.setColor(ColorUtils.setAlphaComponent(savedColor, alpha));
+                float halfW = 2.2f * unit;
+                canvas.drawLine(cx - eyeOffsetX - halfW, eyeY + 0.4f * unit, cx - eyeOffsetX + halfW, eyeY + 0.4f * unit, eyePaint);
+                canvas.drawLine(cx + eyeOffsetX - halfW, eyeY + 0.4f * unit, cx + eyeOffsetX + halfW, eyeY + 0.4f * unit, eyePaint);
+                eyePaint.setColor(savedColor);
+            }
             case CONNECTING -> {
                 eyePaint.setStyle(Paint.Style.FILL);
-                float lR = (2.2f + 0.9f * (float) Math.sin(phase * 5.0f)) * density;
-                float rR = (2.2f + 0.9f * (float) Math.sin(phase * 5.0f + 1.4f)) * density;
+                float lR = (2.2f + 0.9f * (float) Math.sin(phase * 5.0f)) * unit;
+                float rR = (2.2f + 0.9f * (float) Math.sin(phase * 5.0f + 1.4f)) * unit;
                 canvas.drawCircle(cx - eyeOffsetX, eyeY, lR, eyePaint);
                 canvas.drawCircle(cx + eyeOffsetX, eyeY, rR, eyePaint);
             }
-            case AMBIENT_OBSERVING -> {
+            case CONNECTED_READY -> {
+                // 云端已接通热备（半双工）：清澈睁眼圆润双眸（带自然眨眼，清晰传达“已在线就绪”）
                 eyePaint.setStyle(Paint.Style.FILL);
-                float scanX = (float) Math.sin(phase * 1.1f) * 1.6f * density;
-                drawCapsuleEye(canvas, cx - eyeOffsetX + scanX, eyeY, 2.3f * density, 4.0f * density * blinkScale);
-                drawCapsuleEye(canvas, cx + eyeOffsetX + scanX, eyeY, 2.3f * density, 4.0f * density * blinkScale);
+                float h = 3.2f * unit * blinkScale;
+                drawCapsuleEye(canvas, cx - eyeOffsetX, eyeY, 3.0f * unit, h);
+                drawCapsuleEye(canvas, cx + eyeOffsetX, eyeY, 3.0f * unit, h);
             }
-            case AMBIENT_IDLE -> {
+            case WAKING -> {
+                eyePaint.setStyle(Paint.Style.FILL);
+                float openH = (3.8f + 0.9f * (float) Math.sin(phase * 6.0f)) * unit;
+                drawCapsuleEye(canvas, cx - eyeOffsetX, eyeY - 0.6f * unit, 2.6f * unit, openH);
+                drawCapsuleEye(canvas, cx + eyeOffsetX, eyeY - 0.6f * unit, 2.6f * unit, openH);
+            }
+            case VISUAL_OBSERVING -> {
+                eyePaint.setStyle(Paint.Style.FILL);
+                float scanX = (float) Math.sin(phase * 1.1f) * 1.6f * unit;
+                drawCapsuleEye(canvas, cx - eyeOffsetX + scanX, eyeY, 2.3f * unit, 4.0f * unit * blinkScale);
+                drawCapsuleEye(canvas, cx + eyeOffsetX + scanX, eyeY, 2.3f * unit, 4.0f * unit * blinkScale);
+            }
+            case SILENT_LISTENING -> {
+                // 温和半垂聆听半月眸（上半平直、下半圆弧填充，平静专注且与睁眼/闭眼截然不同）
+                eyePaint.setStyle(Paint.Style.FILL);
+                drawHalfMoonEye(canvas, cx - eyeOffsetX, eyeY, 3.3f * unit, 2.8f * unit * blinkScale);
+                drawHalfMoonEye(canvas, cx + eyeOffsetX, eyeY, 3.3f * unit, 2.8f * unit * blinkScale);
+            }
+            case ENDED -> {
+                // 舒缓闭目休息弧（∪ ∪，全系统唯一闭目休息态，温和谢幕）
                 eyePaint.setStyle(Paint.Style.STROKE);
-                eyePaint.setStrokeWidth(2.2f * density);
-                drawArcEye(canvas, cx - eyeOffsetX, eyeY, 3.6f * density, true);
-                drawArcEye(canvas, cx + eyeOffsetX, eyeY, 3.6f * density, true);
+                eyePaint.setStrokeWidth(2.1f * unit);
+                drawArcEye(canvas, cx - eyeOffsetX, eyeY + 0.5f * unit, 3.5f * unit, false);
+                drawArcEye(canvas, cx + eyeOffsetX, eyeY + 0.5f * unit, 3.5f * unit, false);
             }
             case LISTENING_ACTIVE -> {
                 eyePaint.setStyle(Paint.Style.FILL);
-                float lift = -1.2f * smoothAudioLevel * density;
-                float h = (4.6f + 1.4f * smoothAudioLevel) * density;
-                drawCapsuleEye(canvas, cx - eyeOffsetX, eyeY + lift, 2.7f * density, h);
-                drawCapsuleEye(canvas, cx + eyeOffsetX, eyeY + lift, 2.7f * density, h);
+                float lift = -1.2f * smoothAudioLevel * unit;
+                float h = (4.6f + 1.4f * smoothAudioLevel) * unit;
+                drawCapsuleEye(canvas, cx - eyeOffsetX, eyeY + lift, 2.7f * unit, h);
+                drawCapsuleEye(canvas, cx + eyeOffsetX, eyeY + lift, 2.7f * unit, h);
             }
             case THINKING -> {
                 eyePaint.setStyle(Paint.Style.FILL);
-                float lookUp = -1.8f * density;
-                drawCapsuleEye(canvas, cx - eyeOffsetX, eyeY + lookUp, 2.1f * density, 3.0f * density);
-                drawCapsuleEye(canvas, cx + eyeOffsetX, eyeY + lookUp - 0.8f * density, 2.8f * density, 4.4f * density);
+                float lookUp = -1.8f * unit;
+                drawCapsuleEye(canvas, cx - eyeOffsetX, eyeY + lookUp, 2.1f * unit, 3.0f * unit);
+                drawCapsuleEye(canvas, cx + eyeOffsetX, eyeY + lookUp - 0.8f * unit, 2.8f * unit, 4.4f * unit);
             }
             case SPEAKING -> {
                 eyePaint.setStyle(Paint.Style.STROKE);
-                eyePaint.setStrokeWidth(2.4f * density);
-                float bounce = -1.3f * (float) Math.abs(Math.sin(phase * 6.5f)) * density;
-                drawSmileEye(canvas, cx - eyeOffsetX, eyeY + bounce, 3.8f * density);
-                drawSmileEye(canvas, cx + eyeOffsetX, eyeY + bounce, 3.8f * density);
+                eyePaint.setStrokeWidth(2.4f * unit);
+                float bounce = -1.3f * (float) Math.abs(Math.sin(phase * 6.5f)) * unit;
+                drawSmileEye(canvas, cx - eyeOffsetX, eyeY + bounce, 3.8f * unit, unit);
+                drawSmileEye(canvas, cx + eyeOffsetX, eyeY + bounce, 3.8f * unit, unit);
+            }
+            case SUSPENDED -> {
+                eyePaint.setStyle(Paint.Style.FILL);
+                float lBob = (float) Math.sin(phase * 3.2f) * 1.1f * unit;
+                float rBob = (float) Math.sin(phase * 3.2f + Math.PI) * 1.1f * unit;
+                canvas.drawCircle(cx - eyeOffsetX, eyeY + lBob, 2.1f * unit, eyePaint);
+                canvas.drawCircle(cx + eyeOffsetX, eyeY + rBob, 2.1f * unit, eyePaint);
             }
             case MUTED -> {
-                // 休眠平直短线眼眸
                 eyePaint.setStyle(Paint.Style.STROKE);
-                eyePaint.setStrokeWidth(2.2f * density);
-                float halfW = 3.2f * density;
+                eyePaint.setStrokeWidth(2.2f * unit);
+                float halfW = 3.2f * unit;
                 canvas.drawLine(cx - eyeOffsetX - halfW, eyeY, cx - eyeOffsetX + halfW, eyeY, eyePaint);
                 canvas.drawLine(cx + eyeOffsetX - halfW, eyeY, cx + eyeOffsetX + halfW, eyeY, eyePaint);
             }
             case ERROR -> {
                 eyePaint.setStyle(Paint.Style.STROKE);
-                eyePaint.setStrokeWidth(2.2f * density);
-                float halfW = 3.4f * density;
-                canvas.drawLine(cx - eyeOffsetX - halfW, eyeY - 1.5f * density,
-                        cx - eyeOffsetX + halfW, eyeY + 1.5f * density, eyePaint);
-                canvas.drawLine(cx + eyeOffsetX - halfW, eyeY + 1.5f * density,
-                        cx + eyeOffsetX + halfW, eyeY - 1.5f * density, eyePaint);
+                eyePaint.setStrokeWidth(2.2f * unit);
+                float halfW = 3.4f * unit;
+                canvas.drawLine(cx - eyeOffsetX - halfW, eyeY - 1.5f * unit,
+                        cx - eyeOffsetX + halfW, eyeY + 1.5f * unit, eyePaint);
+                canvas.drawLine(cx + eyeOffsetX - halfW, eyeY + 1.5f * unit,
+                        cx + eyeOffsetX + halfW, eyeY - 1.5f * unit, eyePaint);
             }
             case HIDDEN -> {
             }
         }
+    }
+
+    private void drawHalfMoonEye(Canvas canvas, float x, float y, float rx, float ry) {
+        eyeRect.set(x - rx, y - ry, x + rx, y + ry);
+        canvas.drawArc(eyeRect, 0f, 180f, true, eyePaint);
     }
 
     private void drawCapsuleEye(Canvas canvas, float x, float y, float rx, float ry) {
@@ -388,31 +570,31 @@ public final class AiAvatarOrbView extends View {
         canvas.drawArc(eyeRect, gentle ? 15f : 0f, gentle ? 150f : 180f, false, eyePaint);
     }
 
-    private void drawSmileEye(Canvas canvas, float x, float y, float halfW) {
+    private void drawSmileEye(Canvas canvas, float x, float y, float halfW, float unit) {
         eyePath.reset();
-        eyePath.moveTo(x - halfW, y + 1.2f * density);
-        eyePath.quadTo(x, y - 4.2f * density, x + halfW, y + 1.2f * density);
+        eyePath.moveTo(x - halfW, y + 1.2f * unit);
+        eyePath.quadTo(x, y - 4.2f * unit, x + halfW, y + 1.2f * unit);
         canvas.drawPath(eyePath, eyePaint);
     }
 
-    private void drawVisionBadge(Canvas canvas, float cx, float cy, float coreR) {
+    private void drawVisionBadge(Canvas canvas, float cx, float cy, float coreR, float unit) {
         float bx = cx + coreR * 0.68f;
         float by = cy - coreR * 0.68f;
         badgePaint.setColor(0xFF0A1426);
-        canvas.drawCircle(bx, by, 4.6f * density, badgePaint);
+        canvas.drawCircle(bx, by, 4.6f * unit, badgePaint);
         badgePaint.setColor(0xFF2FE6C8);
-        canvas.drawCircle(bx, by, 3.0f * density, badgePaint);
+        canvas.drawCircle(bx, by, 3.0f * unit, badgePaint);
     }
 
-    private void drawMuteBadge(Canvas canvas, float cx, float cy, float coreR) {
+    private void drawMuteBadge(Canvas canvas, float cx, float cy, float coreR, float unit) {
         float bx = cx + coreR * 0.68f;
         float by = cy + coreR * 0.68f;
         badgePaint.setColor(0xFF1F2633);
-        canvas.drawCircle(bx, by, 6.0f * density, badgePaint);
+        canvas.drawCircle(bx, by, 6.0f * unit, badgePaint);
         badgePaint.setColor(0xFFD94A38);
-        canvas.drawCircle(bx, by, 4.8f * density, badgePaint);
-        slashPaint.setStrokeWidth(1.5f * density);
-        float d = 2.4f * density;
+        canvas.drawCircle(bx, by, 4.8f * unit, badgePaint);
+        slashPaint.setStrokeWidth(1.5f * unit);
+        float d = 2.4f * unit;
         canvas.drawLine(bx - d, by - d, bx + d, by + d, slashPaint);
     }
 }

@@ -89,6 +89,21 @@ public final class FakeAgentPorts implements AgentRealtimePort, AgentTextChatPor
     }
 
     @Override
+    public void beginInstantMessage() {
+        log.add("beginInstantMessage");
+    }
+
+    @Override
+    public void commitInstantMessage() {
+        log.add("commitInstantMessage");
+    }
+
+    @Override
+    public void cancelInstantMessage() {
+        log.add("cancelInstantMessage");
+    }
+
+    @Override
     public void sendVoiceText(@NonNull String text) {
         log.add("sendVoiceText:" + text);
     }

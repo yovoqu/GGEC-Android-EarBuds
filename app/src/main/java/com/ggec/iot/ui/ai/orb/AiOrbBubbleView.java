@@ -272,11 +272,14 @@ final class AiOrbBubbleView extends LinearLayout {
 
     private int accentFor(@NonNull OrbVisualState state) {
         return switch (state) {
-            case AMBIENT_OBSERVING -> 0xFF2FE6C8;
-            case THINKING -> 0xFFA678FF;
+            case CONNECTED_READY -> 0xFF2CE5A7;
+            case VISUAL_OBSERVING -> 0xFF2EF2CE;
+            case SILENT_LISTENING -> 0xFF38B6C8;
+            case THINKING -> 0xFFB080FF;
+            case SUSPENDED -> theme.warning;
             case ERROR -> 0xFFE5534B;
-            case LISTENING_ACTIVE, SPEAKING, CONNECTING -> theme.brand;
-            case MUTED, AMBIENT_IDLE, HIDDEN -> theme.text3;
+            case LISTENING_ACTIVE, SPEAKING, CONNECTING, WAKING -> theme.brand;
+            case MUTED, IDLE_READY, WAKEUP_STANDBY, ENDED, HIDDEN -> theme.text3;
         };
     }
 
@@ -287,9 +290,15 @@ final class AiOrbBubbleView extends LinearLayout {
             case SPEAKING -> c.getString(R.string.ai_orb_state_speaking);
             case THINKING -> c.getString(R.string.ai_orb_state_thinking);
             case LISTENING_ACTIVE -> c.getString(R.string.ai_orb_state_qa);
-            case AMBIENT_OBSERVING -> c.getString(R.string.ai_orb_state_watching);
+            case VISUAL_OBSERVING -> c.getString(R.string.ai_orb_state_watching);
+            case SILENT_LISTENING -> c.getString(R.string.ai_orb_state_silent_listening);
+            case CONNECTED_READY -> c.getString(R.string.ai_orb_state_connected_ready);
+            case WAKEUP_STANDBY -> c.getString(R.string.ai_orb_state_standby);
+            case WAKING -> c.getString(R.string.ai_orb_state_waking);
             case CONNECTING -> c.getString(R.string.ai_orb_state_connecting);
+            case SUSPENDED -> c.getString(R.string.ai_orb_state_reconnecting);
             case MUTED -> c.getString(R.string.ai_orb_state_muted);
+            case ENDED -> c.getString(R.string.ai_orb_state_ended);
             case ERROR -> c.getString(R.string.ai_orb_state_error);
             default -> c.getString(R.string.ai_orb_state_listening);
         };

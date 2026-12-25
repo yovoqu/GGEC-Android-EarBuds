@@ -176,13 +176,13 @@ public class AiSettingsModelTest {
     @Test
     public void defaultDuplexIsIndependentFromProviderSwitchesAndCredentialDerivation() {
         AiVoiceConfig config = AiFixtures.voice(AiVoiceModel.QWEN, "sk-qwen")
-                .withDefaultDuplex(VoiceDuplex.FULL_DUPLEX)
+                .withDefaultDuplex(VoiceDuplex.HALF_DUPLEX)
                 .withModel(AiVoiceModel.CHATGPT)
                 .withConfigured(true)
                 .withConfiguredProviders(Set.of(AiVoiceModel.CHATGPT));
 
-        assertEquals(VoiceDuplex.FULL_DUPLEX, config.defaultDuplex());
-        assertEquals(VoiceDuplex.HALF_DUPLEX, AiVoiceConfig.DEFAULT.defaultDuplex());
+        assertEquals(VoiceDuplex.HALF_DUPLEX, config.defaultDuplex());
+        assertEquals(VoiceDuplex.FULL_DUPLEX, AiVoiceConfig.DEFAULT.defaultDuplex());
     }
 
     @Test

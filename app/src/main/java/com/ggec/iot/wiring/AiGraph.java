@@ -38,18 +38,12 @@ import com.ggec.iot.domain.ai.usecase.SaveAiSettings;
 import com.ggec.iot.domain.ai.usecase.SavePlatform;
 import com.ggec.iot.domain.ai.usecase.SaveVoiceApiKey;
 import com.ggec.iot.domain.ai.usecase.SelectModel;
-import com.ggec.iot.domain.device.port.DeviceAiPort;
+import com.ggec.iot.domain.device.port.AgentEndpointPort;
 import com.ggec.iot.platform.ai.KeystoreSecretCipher;
 import com.ggec.iot.platform.ai.voice.AndroidAudioPlayback;
 import com.ggec.iot.platform.ai.voice.AndroidAudioRouter;
 import com.ggec.iot.platform.ai.voice.AndroidVoiceCapture;
 import com.ggec.iot.provider.biz_agent.AgentPlatformProviders;
-import com.ggec.iot.provider.lib_ai.chat.LibAiSpeedTestGateway;
-import com.ggec.iot.provider.lib_ai.platform.LibAiClientPool;
-import com.ggec.iot.provider.lib_ai.platform.LibAiModelGateway;
-import com.ggec.iot.provider.lib_ai.platform.LibAiPlatformCatalog;
-import com.ggec.iot.provider.lib_ai.platform.LibAiProvider;
-import com.ggec.iot.provider.lib_ai.platform.LibAiVoiceModelGateway;
 import com.ggec.iot.ui.ai.call.AiCallViewModel;
 import com.ggec.iot.ui.ai.call.AiVoiceModelSelectViewModel;
 import com.ggec.iot.ui.ai.chat.AiChatUiMapper;
@@ -79,8 +73,6 @@ public final class AiGraph {
     private final AiClock clock;
     private final Executor settingsOperation;
     private final Executor realtimeFetch;
-    private final LibAiClientPool clients;
-    private final LibAiPlatformCatalog catalog = new LibAiPlatformCatalog();
     private final AndroidAudioRouter audioRouter;
     private final AiIdGenerator ids;
     private final AgentPlatformProviders agentProviders;
@@ -89,8 +81,7 @@ public final class AiGraph {
     public AiGraph(
             @NonNull Context context,
             @NonNull AppExecutors executors,
-            @NonNull List<DeviceAiPort> devicePorts) {
-        LibAiProvider.bootstrap(context);
+            @NonNull List<AgentEndpointPort> endpoints) {
         this.clock = System::currentTimeMillis;
         DocumentStore documents = new FileDocumentStore(new File(context.getFilesDir(), "ai"));
         DocumentStore secretDocuments =
@@ -102,7 +93,6 @@ public final class AiGraph {
         this.credentials = new EncryptedCredentialStore(secrets);
         this.settings = new AiSettingsRepositoryImpl(
                 documents, secrets, new AiSettingsJson(), executors.settingsPersistence());
-        this.clients = new LibAiClientPool(executors.aiCallbacks());
         this.ids = () -> UUID.randomUUID().toString();
         this.settingsOperation = executors.settingsOperation();
         this.realtimeFetch = executors.realtimeFetch();
@@ -114,7 +104,7 @@ public final class AiGraph {
                 new AndroidVoiceCapture(context),
                 mediaUsage -> new AndroidAudioPlayback(audioRouter, mediaUsage),
                 audioRouter,
-                devicePorts);
+                endpoints);
     }
 
     @NonNull
@@ -164,23 +154,23 @@ public final class AiGraph {
                 return modelClass.cast(new AiSettingsViewModel(
                         new LoadAiSettings(settings), new ObserveAiSettings(settings),
                         new ObserveAiSettingsPersistence(settings),
-                        new FetchVoiceModels(settings, new LibAiVoiceModelGateway(), credentials),
+                        new FetchVoiceModels(settings, agentProviders.voiceModelGateway(), credentials),
                         new SaveAiSettings(settings),
                         realtimeFetch,
-                        new LoadPlatformTemplates(catalog),
+                        new LoadPlatformTemplates(agentProviders.platformCatalog()),
                         new SaveVoiceApiKey(settings),
                         new AiSettingsUiMapper()));
             }
             if (AiPlatformViewModel.class.equals(modelClass)) {
                 return modelClass.cast(new AiPlatformViewModel(
                         new LoadAiSettings(settings), new ObserveAiSettings(settings),
-                        new LoadPlatformTemplates(catalog),
-                        new SavePlatform(settings, catalog, new AiApiKeyPolicy(),
-                                new AiBaseUrlPolicy(catalog), ids),
-                        new FetchPlatformModels(settings, new LibAiModelGateway(clients, credentials), clock),
+                        new LoadPlatformTemplates(agentProviders.platformCatalog()),
+                        new SavePlatform(settings, agentProviders.platformCatalog(), new AiApiKeyPolicy(),
+                                new AiBaseUrlPolicy(agentProviders.platformCatalog()), ids),
+                        new FetchPlatformModels(settings, agentProviders.modelGateway(), clock),
                         new AddManualModel(settings, new AiModelIdPolicy()),
                         new RemoveModel(settings), new SelectModel(settings),
-                        new RunSpeedTest(settings, new LibAiSpeedTestGateway(clients, credentials), clock),
+                        new RunSpeedTest(settings, agentProviders.speedTestGateway(), clock),
                         new RemovePlatform(settings),
                         settingsOperation, new AiPlatformUiMapper()));
             }

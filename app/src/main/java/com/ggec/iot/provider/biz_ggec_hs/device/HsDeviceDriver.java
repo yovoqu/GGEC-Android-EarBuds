@@ -21,6 +21,7 @@ import com.ggec.iot.domain.device.model.RecordFileView;
 import com.ggec.iot.domain.device.model.RefreshScope;
 import com.ggec.iot.domain.device.model.ScanResult;
 import com.ggec.iot.domain.device.model.WearState;
+import com.ggec.iot.domain.device.port.AgentEndpointPort;
 import com.ggec.iot.domain.device.port.DeviceCapabilityCatalog;
 import com.ggec.iot.domain.device.port.DeviceDriverPort;
 import com.ggec.iot.domain.device.port.RecordPort;
@@ -54,6 +55,7 @@ public final class HsDeviceDriver implements DeviceDriverPort {
     private final YoHsSdk sdk;
     private final DeviceCapabilityCatalog catalog;
     private final RecordPort recordPort;
+    private final HsAiClipEndpoint agentEndpoint;
     private final Object lock = new Object();
     private final CopyOnWriteArrayList<Consumer<DeviceSnapshot>> listeners = new CopyOnWriteArrayList<>();
     private final Observer observer = new Observer();
@@ -74,6 +76,7 @@ public final class HsDeviceDriver implements DeviceDriverPort {
         this.sdk = Objects.requireNonNull(sdk, "sdk");
         this.catalog = Objects.requireNonNull(catalog, "catalog");
         this.recordPort = Objects.requireNonNull(recordPort, "recordPort");
+        this.agentEndpoint = new HsAiClipEndpoint(() -> current.connection());
         this.sdk.watch(observer);
     }
 
@@ -93,6 +96,12 @@ public final class HsDeviceDriver implements DeviceDriverPort {
     @Override
     public RecordPort recordPort() {
         return recordPort;
+    }
+
+    @NonNull
+    @Override
+    public AgentEndpointPort agentEndpoint() {
+        return agentEndpoint;
     }
 
     @NonNull

@@ -13,6 +13,7 @@ import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
 import com.ggec.iot.domain.ai.agent.AgentUiActivity;
 import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.model.AiSettings;
+import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.port.AiAudioRoute;
 import com.ggec.iot.domain.ai.port.AiAudioRoutePort;
 import com.ggec.iot.domain.ai.port.AiAudioRouteSnapshot;
@@ -25,6 +26,7 @@ import com.yovo.lib_common.event.OneShotLiveData;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -52,6 +54,7 @@ public final class AiCallViewModel extends ViewModel {
 
     private boolean duplexOverridden;
     private boolean attached;
+    private boolean sessionObservedLive;
     private boolean detachedByUser;
     private AiAudioInputSource selectedInputSource;
 
@@ -94,14 +97,13 @@ public final class AiCallViewModel extends ViewModel {
             if (!initial.isCompletedExceptionally()) {
                 AiSettings loaded = initial.getNow(null);
                 if (loaded != null) {
-                    applyConfiguredDuplex(loaded.voice().defaultDuplex());
+                    applySettings(loaded);
                 }
             }
         } else {
             initial.whenComplete((loaded, failure) -> {
                 if (failure == null && loaded != null) {
-                    VoiceDuplex configured = loaded.voice().defaultDuplex();
-                    ticker.post(() -> applyConfiguredDuplex(configured));
+                    ticker.post(() -> applySettings(loaded));
                 }
             });
         }
@@ -131,11 +133,12 @@ public final class AiCallViewModel extends ViewModel {
     public void retry() {
         stopTimer();
         attached = false;
+        sessionObservedLive = false;
         realtimePort.hangUpVoiceCall();
         start();
     }
 
-    /** 启动或无缝接管当前活着的实时会话（零断连热交接至 VoiceDialogPlugin）。 */
+    /** 启动或无缝接管当前活着的实时会话（同一灵眸 Agent 原地切换模式，零断连）。 */
     public void start() {
         if (attached) {
             return;
@@ -145,13 +148,16 @@ public final class AiCallViewModel extends ViewModel {
         AiCallUiState current = requireState(uiState.getValue());
         boolean privateCapable = realtimePort.canUseExternalDeviceAudio();
         AgentRealtimeView existing = realtimePort.realtimeSnapshot().activeRealtime();
-        if (existing == null || !existing.running()) {
+        sessionObservedLive = existing != null && existing.running();
+        if (!sessionObservedLive) {
             uiState.setValue(AiCallUiState.connecting(current.duplex())
                     .withMicMuted(current.micMuted())
                     .withAudioRoute(audioRoutePort.snapshot())
                     .withCaptionsVisible(current.captionsVisible())
                     .withPrivateStreamCapable(privateCapable)
                     .withInputSource(selectedInputSource)
+                    .withActiveVoiceModel(current.activeVoiceModel())
+                    .withConfiguredVoiceModels(current.configuredVoiceModels())
                     .withDurationSeconds(0)
                     .withMeter(0f)
                     .withSubtitleItems(List.of()));
@@ -235,8 +241,42 @@ public final class AiCallViewModel extends ViewModel {
         uiState.setValue(current.withCaptionsVisible(!current.captionsVisible()));
     }
 
+    public void switchVoiceModel(@NonNull AiVoiceModel model) {
+        Objects.requireNonNull(model, "model");
+        AiCallUiState current = requireState(uiState.getValue());
+        if (current.activeVoiceModel() == model) {
+            return;
+        }
+        uiState.setValue(current.withActiveVoiceModel(model));
+        realtimePort.switchVoiceModel(model);
+    }
+
     public void interrupt() {
         realtimePort.interruptVoice();
+    }
+
+    /** 按住中央 AI 形象发起用户即时消息（强制打断当前播报/静默态并开启上行音频采集）。 */
+    public void beginInstantMessage() {
+        if (!attached) {
+            return;
+        }
+        realtimePort.beginInstantMessage();
+    }
+
+    /** 松手提交用户即时消息。 */
+    public void commitInstantMessage() {
+        if (!attached) {
+            return;
+        }
+        realtimePort.commitInstantMessage();
+    }
+
+    /** 上滑或意外取消用户即时消息，丢弃当前音频并恢复原态。 */
+    public void cancelInstantMessage() {
+        if (!attached) {
+            return;
+        }
+        realtimePort.cancelInstantMessage();
     }
 
     public void commitTurn() {
@@ -257,21 +297,21 @@ public final class AiCallViewModel extends ViewModel {
         stopTimer();
         if (attached) {
             attached = false;
+            sessionObservedLive = false;
             realtimePort.releaseVoiceCallUi();
         }
     }
 
-    /** 用户显式点击挂断：彻底结束底层实时会话。 */
+    /** 用户显式点击挂断：彻底结束底层实时会话，呈现静谧 ENDED 态（非红球异常态）。 */
     public void hangUp() {
         detachedByUser = true;
         stopTimer();
         attached = false;
+        sessionObservedLive = false;
         realtimePort.hangUpVoiceCall();
         AiCallUiState current = requireState(uiState.getValue());
         if (current.live()) {
-            uiState.setValue(current.withPhase(AiCallUiState.Phase.OFFLINE, R.string.ai_call_phase_ended)
-                    .withAudioRoute(audioRoutePort.snapshot())
-                    .withMeter(0f));
+            uiState.setValue(current.withNormalEnded(audioRoutePort.snapshot()));
         }
     }
 
@@ -297,19 +337,21 @@ public final class AiCallViewModel extends ViewModel {
     }
 
     private void onSettings(@NonNull AiSettings settings) {
-        VoiceDuplex configured = settings.voice().defaultDuplex();
-        ticker.post(() -> applyConfiguredDuplex(configured));
+        ticker.post(() -> applySettings(settings));
     }
 
-    private void applyConfiguredDuplex(@NonNull VoiceDuplex configured) {
-        if (duplexOverridden || attached) {
-            return;
-        }
+    private void applySettings(@NonNull AiSettings settings) {
         AiCallUiState current = requireState(uiState.getValue());
-        if (current.live() || current.duplex() == configured) {
-            return;
+        AiCallUiState next = current
+                .withActiveVoiceModel(settings.voice().model())
+                .withConfiguredVoiceModels(settings.voice().configuredProviders());
+        VoiceDuplex configured = settings.voice().defaultDuplex();
+        if (!duplexOverridden && !attached && !current.live() && current.duplex() != configured) {
+            next = next.withDuplex(configured);
         }
-        uiState.setValue(current.withDuplex(configured));
+        if (!Objects.equals(current, next)) {
+            uiState.setValue(next);
+        }
     }
 
     private void onRealtimeSnapshot(@NonNull AgentRealtimeSnapshot snapshot) {
@@ -320,25 +362,35 @@ public final class AiCallViewModel extends ViewModel {
         AiCallUiState previous = requireState(uiState.getValue());
         boolean privateCapable = realtimePort.canUseExternalDeviceAudio();
         if (rt == null) {
+            // 尚未收到本次 open() 对应的首次活跃会话快照前，忽略中间的 wakeup/idle 空快照，避免抢跑置为 ENDED
+            if (!sessionObservedLive) {
+                return;
+            }
             stopTimer();
             attached = false;
+            sessionObservedLive = false;
             if (previous.live()) {
-                uiState.setValue(previous
-                        .withPhase(AiCallUiState.Phase.OFFLINE, R.string.ai_call_phase_ended)
-                        .withAudioRoute(audioRoutePort.snapshot())
-                        .withMeter(0f));
+                uiState.setValue(previous.withNormalEnded(audioRoutePort.snapshot()));
             }
             return;
         }
-        float level = (rt.activity() == AgentUiActivity.LISTENING || rt.activity() == AgentUiActivity.OBSERVING)
+        if (rt.running()) {
+            sessionObservedLive = true;
+        }
+        float level = (rt.activity() == AgentUiActivity.LISTENING || rt.activity() == AgentUiActivity.SILENT_LISTENING)
                 ? rt.audioLevel() : 0f;
         int duration = previous.durationSeconds();
         if (duration == 0 && rt.startedAtMs() > 0L) {
             duration = (int) Math.max(0L, (System.currentTimeMillis() - rt.startedAtMs()) / 1000L);
         }
+        AiVoiceModel resolvedModel = rt.activeVoiceModel() != null
+                ? rt.activeVoiceModel()
+                : previous.activeVoiceModel();
         AiCallUiState mapped = AiCallUiState.fromRealtime(
                         rt, audioRoutePort.snapshot(), privateCapable, selectedInputSource)
                 .withCaptionsVisible(previous.captionsVisible())
+                .withActiveVoiceModel(resolvedModel)
+                .withConfiguredVoiceModels(previous.configuredVoiceModels())
                 .withDurationSeconds(duration)
                 .withMeter(level)
                 .withSubtitleItems(AiSubtitleMapper.fromAgentTurns(rt.turns()));

@@ -20,7 +20,7 @@ import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
 
 /**
- * 应用内全局「灵眸 / Lumina」AI 悬浮球宿主容器：
+ * 应用内全局 GGEC Bot AI 悬浮球宿主容器：
  * <ul>
  *   <li>任意方向拖拽 + 240ms 磁吸左/右边缘停靠，跨 Activity 持久化 {@link DockPosition}；</li>
  *   <li>自动翻转气泡与长按快捷药丸弹出方向；</li>
@@ -31,7 +31,7 @@ import com.ggec.iot.ui.design.motion.AppMotion;
  */
 public final class AiOrbOverlayHost {
 
-    private static final String TAG_HOST = "ai_lumina_orb_host";
+    private static final String TAG_HOST = "ai_orb_host";
     private static final float EDGE_MARGIN_DP = 10f;
     private static final float BUBBLE_GAP_DP = 6f;
     private static final long LONG_PRESS_MS = 420L;

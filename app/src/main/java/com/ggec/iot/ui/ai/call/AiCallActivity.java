@@ -17,6 +17,7 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.lifecycle.ViewModelProvider;
 
 import com.ggec.iot.domain.ai.model.AiAudioInputSource;
+import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.port.AiAudioRoute;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.settings.AiSettingsActivity;
@@ -104,11 +105,8 @@ public final class AiCallActivity extends AppCompatActivity {
             }
         });
 
-        boolean autoStart = getIntent() != null
-                && getIntent().getBooleanExtra(EXTRA_AUTO_START_FROM_DEVICE, false);
-        if (autoStart || viewModel.hasActiveRealtimeSession()) {
-            handleStartCall();
-        }
+        // 进入 AI 通话页即自动建连或无缝接管活会话，接通后可直接按住中央 AI 形象发送即时消息
+        handleStartCall();
     }
 
     @Override
@@ -182,6 +180,11 @@ public final class AiCallActivity extends AppCompatActivity {
         }
 
         @Override
+        public void onSwitchVoiceModel(@NonNull AiVoiceModel model) {
+            viewModel.switchVoiceModel(model);
+        }
+
+        @Override
         public void onStartCall() {
             handleStartCall();
         }
@@ -189,6 +192,21 @@ public final class AiCallActivity extends AppCompatActivity {
         @Override
         public void onInterrupt() {
             viewModel.interrupt();
+        }
+
+        @Override
+        public void onBeginInstantMessage() {
+            viewModel.beginInstantMessage();
+        }
+
+        @Override
+        public void onCommitInstantMessage() {
+            viewModel.commitInstantMessage();
+        }
+
+        @Override
+        public void onCancelInstantMessage() {
+            viewModel.cancelInstantMessage();
         }
 
         @Override

@@ -6,7 +6,7 @@ import com.ggec.iot.domain.ai.model.AiFailureKind;
 import com.ggec.iot.domain.ai.port.AiAudioCapture;
 import com.ggec.iot.domain.ai.port.AiAudioPlayback;
 import com.ggec.iot.domain.ai.port.AiAudioRoutePort;
-import com.ggec.iot.domain.device.port.DeviceAiPort;
+import com.ggec.iot.domain.device.port.AgentEndpointPort;
 import com.ggec.iot.domain.device.port.Subscription;
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.api.AudioInputStream;
@@ -38,18 +38,19 @@ final class AgentMediaBridge {
     }
 
     @NonNull
-    AudioInputStream wrapDeviceAudioStream(@NonNull DeviceAiPort port) {
+    AudioInputStream wrapEndpointAudioStream(@NonNull AgentEndpointPort endpoint) {
         return new AudioInputStream() {
             @NonNull
             @Override
             public AudioStreamDescriptor descriptor() {
-                return new AudioStreamDescriptor("external_device_audio", 16_000, 1, false);
+                return new AudioStreamDescriptor(
+                        endpoint.endpointId() + ":audio", 16_000, 1, endpoint.supportsHardwareVad());
             }
 
             @NonNull
             @Override
             public AgentSubscription open(@NonNull AudioFrameConsumer consumer) {
-                Subscription sub = port.subscribeAudioStream((pcm, rate) ->
+                Subscription sub = endpoint.subscribeAudioStream((pcm, rate) ->
                         consumer.onPcm16(pcm, rate, System.currentTimeMillis()));
                 return sub::unsubscribe;
             }
@@ -57,18 +58,18 @@ final class AgentMediaBridge {
     }
 
     @NonNull
-    VisualInputStream wrapDeviceVisualStream(@NonNull DeviceAiPort port) {
+    VisualInputStream wrapEndpointVisualStream(@NonNull AgentEndpointPort endpoint) {
         return new VisualInputStream() {
             @NonNull
             @Override
             public String streamId() {
-                return "device_visual";
+                return endpoint.endpointId() + ":visual";
             }
 
             @NonNull
             @Override
             public AgentSubscription open(@NonNull VisualFrameConsumer consumer) {
-                Subscription sub = port.subscribeImageStream((jpeg, ts) ->
+                Subscription sub = endpoint.subscribeImageStream((jpeg, ts) ->
                         consumer.onImageFrame(jpeg, "image/jpeg", ts));
                 return sub::unsubscribe;
             }
@@ -121,6 +122,11 @@ final class AgentMediaBridge {
             @Override
             public void writePcm16(@NonNull byte[] pcm16) {
                 playback.write(pcm16, "live", 0);
+            }
+
+            @Override
+            public void writePcm16(@NonNull byte[] pcm16, @NonNull String itemId, int contentIndex) {
+                playback.write(pcm16, itemId, contentIndex);
             }
 
             @Override

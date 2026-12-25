@@ -34,8 +34,8 @@ public final class AppContainer {
         shell = new ShellGraph();
         device = new DeviceGraph(appContext, executors.deviceStore(), System::currentTimeMillis);
         device.start();
-        ai = new AiGraph(appContext, executors, device.deviceAiPorts());
-        agentWiring = new AgentWiring(application, ai.agentProviders(), ai.settingsRepository(), device.deviceAiPorts());
+        ai = new AiGraph(appContext, executors, device.agentEndpoints());
+        agentWiring = new AgentWiring(application, ai.agentProviders(), ai.settingsRepository(), device.agentEndpoints());
         agentWiring.start();
         YoDownloadProvider.install(appContext);
         appUpdate = new AppUpdateProviders(appContext);

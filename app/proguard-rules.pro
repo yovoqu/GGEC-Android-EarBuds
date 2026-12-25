@@ -14,12 +14,19 @@
 # ViewModel & Factory
 -keep class * implements androidx.lifecycle.ViewModelProvider$Factory {
     public androidx.lifecycle.ViewModel create(java.lang.Class);
+    public androidx.lifecycle.ViewModel create(java.lang.Class, androidx.lifecycle.viewmodel.CreationExtras);
 }
 -keepclassmembers class com.ggec.iot.** extends androidx.lifecycle.ViewModel {
     public <init>(...);
 }
 -keepclassmembers class com.ggec.iot.** extends androidx.lifecycle.AndroidViewModel {
     public <init>(...);
+}
+
+# 持久化到 JSON 的领域枚举（按名称读写）
+-keepclassmembers enum com.ggec.iot.domain.ai.model.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
 }
 
 # 自定义 View（XML 反射构造）
@@ -36,5 +43,5 @@
     native <methods>;
 }
 
-# 保留行号以便排查线上堆栈
--keepattributes SourceFile,LineNumberTable
+# 保留行号与常见元数据（显式声明，不隐式依赖第三方库附带）
+-keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod,Exceptions

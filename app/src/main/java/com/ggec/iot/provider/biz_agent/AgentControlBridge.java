@@ -5,8 +5,8 @@ import androidx.annotation.NonNull;
 import com.ggec.iot.domain.ai.agent.AgentControlPort;
 import com.ggec.iot.domain.ai.agent.AgentModelOption;
 import com.ggec.iot.domain.ai.port.Subscription;
-import com.ggec.iot.domain.device.port.DeviceAiPort;
-import com.yovo.biz_agent.agents.voice.VoiceDialogPlugin;
+import com.ggec.iot.domain.device.port.AgentEndpointPort;
+import com.yovo.biz_agent.agents.lingmou.LingmouAgentPlugin;
 import com.yovo.biz_agent.api.GovernanceApi;
 import com.yovo.biz_agent.api.ModelRoutingApi;
 import com.yovo.biz_agent.model.model.ModelCandidate;
@@ -24,16 +24,16 @@ final class AgentControlBridge implements AgentControlPort {
 
     private final ModelRoutingApi models;
     private final GovernanceApi governance;
-    private final List<DeviceAiPort> devicePorts;
+    private final List<AgentEndpointPort> endpoints;
     private final CopyOnWriteArrayList<Consumer<Boolean>> globalEnableObservers = new CopyOnWriteArrayList<>();
 
     AgentControlBridge(
             @NonNull ModelRoutingApi models,
             @NonNull GovernanceApi governance,
-            @NonNull List<DeviceAiPort> devicePorts) {
+            @NonNull List<AgentEndpointPort> endpoints) {
         this.models = Objects.requireNonNull(models, "models");
         this.governance = Objects.requireNonNull(governance, "governance");
-        this.devicePorts = List.copyOf(Objects.requireNonNull(devicePorts, "devicePorts"));
+        this.endpoints = List.copyOf(Objects.requireNonNull(endpoints, "endpoints"));
     }
 
     void clear() {
@@ -43,7 +43,7 @@ final class AgentControlBridge implements AgentControlPort {
     @NonNull
     @Override
     public List<AgentModelOption> compatibleVoiceModels() {
-        List<ModelCandidate> candidates = models.compatibleModelsFor(VoiceDialogPlugin.AGENT_ID);
+        List<ModelCandidate> candidates = models.compatibleModelsFor(LingmouAgentPlugin.AGENT_ID);
         List<AgentModelOption> out = new ArrayList<>(candidates.size());
         for (ModelCandidate c : candidates) {
             out.add(AgentValueMapper.mapModelOption(c));
@@ -59,24 +59,22 @@ final class AgentControlBridge implements AgentControlPort {
     @Override
     public void setGlobalEnabled(boolean enabled) {
         governance.setGlobalEnabled(enabled);
-        for (DeviceAiPort port : devicePorts) {
-            if (port.isConnected()) {
-                port.setAiEnable(enabled);
-            }
+        for (AgentEndpointPort endpoint : endpoints) {
+            endpoint.syncHostAiEnable(enabled);
         }
         notifyEnableListeners(enabled);
     }
 
-    void syncGlobalEnabledFromDevice(boolean enabled) {
+    void syncGlobalEnabledFromEndpoint(boolean enabled) {
         governance.setGlobalEnabled(enabled);
         notifyEnableListeners(enabled);
     }
 
     @Override
     public void refreshGlobalEnable() {
-        for (DeviceAiPort port : devicePorts) {
-            if (port.isConnected()) {
-                port.refreshAiEnable();
+        for (AgentEndpointPort endpoint : endpoints) {
+            if (endpoint.isConnected()) {
+                endpoint.refreshEndpointAiEnable();
             }
         }
     }
@@ -84,6 +82,9 @@ final class AgentControlBridge implements AgentControlPort {
     @Override
     public void setNetworkAvailable(boolean online) {
         governance.setNetworkAvailable(online);
+        for (AgentEndpointPort endpoint : endpoints) {
+            endpoint.syncHostNetworkState(online);
+        }
     }
 
     @NonNull

@@ -19,7 +19,7 @@ import com.ggec.iot.domain.device.model.DeviceWriteResult;
 import com.ggec.iot.domain.device.model.RefreshScope;
 import com.ggec.iot.domain.device.model.ScanResult;
 import com.ggec.iot.domain.device.model.WearState;
-import com.ggec.iot.domain.device.port.DeviceAiPort;
+import com.ggec.iot.domain.device.port.AgentEndpointPort;
 import com.ggec.iot.domain.device.port.DeviceCapabilityCatalog;
 import com.ggec.iot.domain.device.port.DeviceDriverPort;
 import com.ggec.iot.domain.device.port.RecordPort;
@@ -55,7 +55,7 @@ public final class RecordDeviceDriver implements DeviceDriverPort {
     private final RecordRuntime runtime;
     private final DeviceCapabilityCatalog catalog;
     private final RecordPort recordPort;
-    private final RecordDeviceAiPort aiPort;
+    private final RecordAgentEndpoint agentEndpoint;
     private final Object lock = new Object();
     private final CopyOnWriteArrayList<Consumer<DeviceSnapshot>> listeners = new CopyOnWriteArrayList<>();
     private final Observer observer = new Observer();
@@ -75,11 +75,11 @@ public final class RecordDeviceDriver implements DeviceDriverPort {
     public RecordDeviceDriver(@NonNull RecordRuntime runtime,
                               @NonNull DeviceCapabilityCatalog catalog,
                               @NonNull RecordPort recordPort,
-                              @NonNull RecordDeviceAiPort aiPort) {
+                              @NonNull RecordAgentEndpoint agentEndpoint) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.catalog = Objects.requireNonNull(catalog, "catalog");
         this.recordPort = Objects.requireNonNull(recordPort, "recordPort");
-        this.aiPort = Objects.requireNonNull(aiPort, "aiPort");
+        this.agentEndpoint = Objects.requireNonNull(agentEndpoint, "agentEndpoint");
         this.runtime.watch(observer);
     }
 
@@ -103,8 +103,8 @@ public final class RecordDeviceDriver implements DeviceDriverPort {
 
     @NonNull
     @Override
-    public DeviceAiPort aiPort() {
-        return aiPort;
+    public AgentEndpointPort agentEndpoint() {
+        return agentEndpoint;
     }
 
     @NonNull

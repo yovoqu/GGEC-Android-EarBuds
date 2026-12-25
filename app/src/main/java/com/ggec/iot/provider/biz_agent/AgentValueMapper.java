@@ -4,6 +4,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.ggec.iot.domain.ai.agent.AgentModelOption;
+import com.ggec.iot.domain.ai.agent.AgentRealtimeMode;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeSnapshot;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
 import com.ggec.iot.domain.ai.agent.AgentTextChatSnapshot;
@@ -21,8 +22,8 @@ import com.ggec.iot.domain.ai.model.AiMessageStatus;
 import com.ggec.iot.domain.ai.model.AiRole;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiUsage;
+import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.voice.VoiceDuplex;
-import com.yovo.biz_agent.agents.companion.ProactiveCompanionPlugin;
 import com.yovo.biz_agent.model.model.ModelCandidate;
 import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.session.AgentActivityState;
@@ -32,7 +33,10 @@ import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentRuntimeSnapshot;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
 import com.yovo.biz_agent.model.session.AgentSessionSummary;
+import com.yovo.biz_agent.model.session.CloudStreamState;
 import com.yovo.biz_agent.model.session.ContentPart;
+import com.yovo.biz_agent.model.session.RealtimeSessionMode;
+import com.yovo.biz_agent.model.wakeup.WakeupState;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -50,6 +54,7 @@ final class AgentValueMapper {
         return new AgentRealtimeSnapshot(
                 raw.globalEnabled(),
                 raw.networkAvailable(),
+                mapWakeupActivity(raw.wakeupState()),
                 realtime,
                 raw.revision());
     }
@@ -59,7 +64,7 @@ final class AgentValueMapper {
             @NonNull AgentRuntimeSnapshot raw,
             @NonNull AiSettings settings,
             int historyRevision) {
-        AgentTextView text = mapText(raw.activeTextSession(), settings, historyRevision);
+        AgentTextView text = mapText(raw.activeTextSession(), raw.sessionHistory(), settings, historyRevision);
         List<AiConversationSummary> history = new ArrayList<>(raw.sessionHistory().size());
         for (AgentSessionSummary s : raw.sessionHistory()) {
             history.add(new AiConversationSummary(
@@ -95,26 +100,40 @@ final class AgentValueMapper {
             turns.add(new AgentTurnView(
                     m.id(), m.role() == AgentMessage.Role.USER, text, true, img, mime));
         }
+        if (s.liveUserText() != null && !s.liveUserText().isBlank()) {
+            String trimmedUser = s.liveUserText().trim();
+            if (!matchesLastTurnOfRole(turns, true, trimmedUser)) {
+                turns.add(new AgentTurnView(
+                        "live_user", true, trimmedUser, false, null, null));
+            }
+        }
         if (s.liveAssistantText() != null && !s.liveAssistantText().isBlank()) {
-            boolean alreadyFinalized = !turns.isEmpty()
-                    && !turns.get(turns.size() - 1).user()
-                    && turns.get(turns.size() - 1).text().equals(s.liveAssistantText().trim());
-            if (!alreadyFinalized) {
+            String trimmedAssistant = s.liveAssistantText().trim();
+            if (!matchesLastTurnOfRole(turns, false, trimmedAssistant)) {
                 turns.add(new AgentTurnView(
                         "live_assistant", false, s.liveAssistantText(), false, null, null));
             }
         }
+        AiVoiceModel activeVoiceModel = s.activeModelRef() != null
+                ? AppModelPoolAdapter.voicePresetFromProviderId(s.activeModelRef().providerId())
+                : null;
+        AgentRealtimeMode mode = mapMode(s.mode());
+        boolean ambientCompanion = mode == AgentRealtimeMode.AMBIENT_COMPANION;
+        boolean cloudConnected = s.cloudStreamState() == CloudStreamState.CONNECTED;
         return new AgentRealtimeView(
                 s.sessionId(),
                 s.activeAgentId(),
+                mode,
                 mapActivity(s.activity()),
                 s.isRunning(),
+                cloudConnected,
                 s.activeModelLabel(),
+                activeVoiceModel,
                 s.duplex() == AgentDuplex.HALF_DUPLEX ? VoiceDuplex.HALF_DUPLEX : VoiceDuplex.FULL_DUPLEX,
                 s.muted(),
                 s.visualStreamActive(),
                 s.explicitTurnActive(),
-                ProactiveCompanionPlugin.AGENT_ID.equals(s.activeAgentId()),
+                ambientCompanion,
                 s.inputAudioLevel(),
                 s.liveUserText(),
                 s.liveAssistantText(),
@@ -127,6 +146,7 @@ final class AgentValueMapper {
     @NonNull
     static AgentTextView mapText(
             @Nullable AgentSessionSnapshot raw,
+            @NonNull List<AgentSessionSummary> history,
             @NonNull AiSettings settings,
             int historyRevision) {
         AiActiveModel activeModel = settings.textModel().orElse(null);
@@ -177,9 +197,16 @@ final class AgentValueMapper {
                     elapsed,
                     usage));
         }
+        String title = "";
+        for (AgentSessionSummary summary : history) {
+            if (raw.sessionId().equals(summary.sessionId()) && summary.title() != null) {
+                title = summary.title();
+                break;
+            }
+        }
         AiConversation conv = new AiConversation(
                 raw.sessionId(),
-                "",
+                title,
                 raw.startedAtMs(),
                 raw.updatedAtMs(),
                 messages);
@@ -215,15 +242,52 @@ final class AgentValueMapper {
     static AgentUiActivity mapActivity(@NonNull AgentActivityState state) {
         return switch (state) {
             case IDLE -> AgentUiActivity.IDLE;
+            case STANDBY -> AgentUiActivity.STANDBY;
+            case WAKING -> AgentUiActivity.WAKING;
             case CONNECTING -> AgentUiActivity.CONNECTING;
-            case OBSERVING -> AgentUiActivity.OBSERVING;
+            case CONNECTED_READY -> AgentUiActivity.CONNECTED_READY;
+            case SILENT_LISTENING -> AgentUiActivity.SILENT_LISTENING;
             case LISTENING -> AgentUiActivity.LISTENING;
             case THINKING -> AgentUiActivity.THINKING;
             case SPEAKING -> AgentUiActivity.SPEAKING;
             case MUTED -> AgentUiActivity.MUTED;
             case SUSPENDED -> AgentUiActivity.SUSPENDED;
+            case ENDED -> AgentUiActivity.ENDED;
             case ERROR -> AgentUiActivity.ERROR;
         };
+    }
+
+    @NonNull
+    private static AgentRealtimeMode mapMode(@NonNull RealtimeSessionMode mode) {
+        return switch (mode) {
+            case INTERACTIVE_CALL -> AgentRealtimeMode.INTERACTIVE_CALL;
+            case SINGLE_TURN_QA -> AgentRealtimeMode.SINGLE_TURN_QA;
+            case AMBIENT_COMPANION -> AgentRealtimeMode.AMBIENT_COMPANION;
+        };
+    }
+
+    @NonNull
+    private static AgentUiActivity mapWakeupActivity(@NonNull WakeupState state) {
+        return switch (state) {
+            case DORMANT -> AgentUiActivity.IDLE;
+            case ARMED_STANDBY -> AgentUiActivity.STANDBY;
+            case VERIFYING_WAKEUP -> AgentUiActivity.WAKING;
+            case OBSERVING -> AgentUiActivity.SILENT_LISTENING;
+            case ACTIVE_DIALOG -> AgentUiActivity.LISTENING;
+        };
+    }
+
+    private static boolean matchesLastTurnOfRole(
+            @NonNull List<AgentTurnView> turns,
+            boolean userRole,
+            @NonNull String trimmedCandidate) {
+        for (int i = turns.size() - 1; i >= 0; i--) {
+            AgentTurnView t = turns.get(i);
+            if (t.user() == userRole) {
+                return t.text().trim().equals(trimmedCandidate);
+            }
+        }
+        return false;
     }
 
     @NonNull

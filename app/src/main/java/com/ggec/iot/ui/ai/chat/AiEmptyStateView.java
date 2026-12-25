@@ -13,6 +13,8 @@ import androidx.annotation.StringRes;
 
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
+import com.ggec.iot.ui.ai.orb.AiAvatarOrbView;
+import com.ggec.iot.ui.ai.orb.OrbVisualState;
 import com.ggec.iot.ui.design.AppAmbientEmptyView;
 import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
@@ -37,8 +39,11 @@ public final class AiEmptyStateView extends ScrollView {
             R.string.ai_starter_prompt_3
     };
 
+    private static final float EMPTY_AVATAR_SIZE_DP = 88f;
+
     private final AiTheme theme;
     private final Listener listener;
+    private final AiAvatarOrbView avatarOrb;
     private final AppAmbientEmptyView ambient;
     private final LinearLayout promptsContainer;
     private final List<View> starterChips = new ArrayList<>();
@@ -65,6 +70,13 @@ public final class AiEmptyStateView extends ScrollView {
         column.setPadding(padH, theme.dp(AiTheme.SPACE_XL), padH, theme.dp(AiTheme.SPACE_XL));
         addView(column, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        avatarOrb = new AiAvatarOrbView(theme.context);
+        avatarOrb.setOrbState(OrbVisualState.IDLE_READY, false, 0f);
+        int orbPx = theme.dp(EMPTY_AVATAR_SIZE_DP);
+        LinearLayout.LayoutParams orbLp = new LinearLayout.LayoutParams(orbPx, orbPx);
+        orbLp.bottomMargin = theme.dp(AppTokens.SPACE_12);
+        column.addView(avatarOrb, orbLp);
 
         ambient = new AppAmbientEmptyView(theme.context, theme.base);
         column.addView(ambient, new LinearLayout.LayoutParams(
@@ -134,7 +146,8 @@ public final class AiEmptyStateView extends ScrollView {
         boolean animate = isAttachedToWindow() && isLaidOut();
         switch (next) {
             case SUGGESTIONS -> {
-                ambient.setEmblem(R.drawable.ic_ai_bolt, theme.brand, theme.aiGlowMid);
+                avatarOrb.setOrbState(OrbVisualState.IDLE_READY, false, 0f);
+                ambient.setEmblem(0, theme.brand, theme.aiGlowMid);
                 ambient.setTitle(R.string.ai_welcome_title);
                 ambient.setAction(0, null);
                 ambient.setFootnote(0);
@@ -145,14 +158,16 @@ public final class AiEmptyStateView extends ScrollView {
                 }
             }
             case NEEDS_PLATFORM -> {
-                ambient.setEmblem(R.drawable.ic_ai_settings, theme.brand, theme.aiGlowStart);
+                avatarOrb.setOrbState(OrbVisualState.IDLE_READY, false, 0f);
+                ambient.setEmblem(0, theme.brand, theme.aiGlowStart);
                 ambient.setTitle(R.string.ai_setup_title);
                 ambient.setAction(R.string.ai_call_failed_action, v -> listener.onOpenSettings());
                 ambient.setFootnote(R.string.ai_privacy_hint);
                 HeightRevealAnimator.setExpanded(promptsContainer, false, animate);
             }
             case NEEDS_MODEL -> {
-                ambient.setEmblem(R.drawable.ic_ai_bolt, theme.aiGlowMid, theme.aiGlowMid);
+                avatarOrb.setOrbState(OrbVisualState.IDLE_READY, false, 0f);
+                ambient.setEmblem(0, theme.aiGlowMid, theme.aiGlowMid);
                 ambient.setTitle(R.string.ai_pick_model_title);
                 ambient.setAction(R.string.ai_call_failed_action, v -> listener.onOpenSettings());
                 ambient.setFootnote(0);

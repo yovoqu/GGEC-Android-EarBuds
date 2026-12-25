@@ -57,8 +57,13 @@ public final class AiCallViewModelTest {
         assertTrue(vm.isStarted());
         assertTrue(ports.log.stream().anyMatch(s -> s.startsWith("openOrAttachVoiceCall:")));
 
+        // 中间若收到唤醒态变化引发的 rt == null 预连接快照，必须保持 CONNECTING 而不能抢跑结束
+        ports.setRealtimeSnapshot(new AgentRealtimeSnapshot(true, true, AgentUiActivity.WAKING, null, 0L));
+        assertEquals(AiCallUiState.Phase.CONNECTING, vm.uiState().getValue().phase());
+        assertTrue(vm.isStarted());
+
         AgentRealtimeView listening = new AgentRealtimeView(
-                "rt-1", "voice_dialog", AgentUiActivity.LISTENING, true, "gpt-live",
+                "rt-1", "agent.lingmou", AgentUiActivity.LISTENING, true, "qwen3.8-omni-flash-realtime",
                 VoiceDuplex.FULL_DUPLEX, false, false, false, false,
                 0.65f, null, null, List.of(), null, null, System.currentTimeMillis());
         ports.setRealtimeSnapshot(new AgentRealtimeSnapshot(true, true, listening, 1L));
@@ -68,6 +73,13 @@ public final class AiCallViewModelTest {
         vm.setInputSource(AiAudioInputSource.PHONE_MIC);
         assertTrue(ports.log.contains("setAudioInputSource:PHONE_MIC"));
 
+        vm.beginInstantMessage();
+        vm.commitInstantMessage();
+        vm.cancelInstantMessage();
+        assertTrue(ports.log.contains("beginInstantMessage"));
+        assertTrue(ports.log.contains("commitInstantMessage"));
+        assertTrue(ports.log.contains("cancelInstantMessage"));
+
         vm.detachUi();
         assertFalse(vm.isStarted());
         assertTrue(ports.log.contains("releaseVoiceCallUi"));
@@ -76,5 +88,7 @@ public final class AiCallViewModelTest {
         vm.start();
         vm.hangUp();
         assertTrue(ports.log.contains("hangUpVoiceCall"));
+        assertEquals(AiCallUiState.Phase.ENDED, vm.uiState().getValue().phase());
+        assertEquals(AiCallUiState.Action.NONE, vm.uiState().getValue().action());
     }
 }
