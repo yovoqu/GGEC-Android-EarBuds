@@ -5,6 +5,8 @@ import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.os.Handler;
+import android.os.Looper;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -23,12 +25,18 @@ import java.util.Objects;
 
 /**
  * 进程级多 Agent 数据源与系统网络装配桥（严格通过 ISP 窄端口对接）：
- * - 监听外设 {@link DeviceAiPort} 事件并投递给 {@link DeviceSignalBridgePort}
- * - 严格满足固件 3s 超时契约：OpenRequested 在 <50ms 内立即回 ACK/NCK
- * - 监听系统网络可达性并双向同步给 {@link AgentControlPort} 与已连接外设
- * - 安装纯 UI 表面协调器 {@link AiSurfaceCoordinator}
+ * <ul>
+ *   <li>监听外设 {@link DeviceAiPort} 事件并投递给 {@link DeviceSignalBridgePort}；</li>
+ *   <li>严格满足固件 3s 超时契约：OpenRequested 在 &lt;50ms 内立即回 ACK/NCK；</li>
+ *   <li>监听系统网络可达性并始终同步至 {@link DeviceAiPort#notifyNetworkState(boolean)}（无论当前是否已连接，确保建连绑定后第一时间下发 §3.8.4 CmdNetwork），
+ *       并对 Wi-Fi/蜂窝切换时的瞬时断网做 1.5s 防抖，避免误报 0 再报 1；</li>
+ *   <li>安装纯 UI 表面协调器 {@link AiSurfaceCoordinator}。</li>
+ * </ul>
  */
 public final class AgentWiring {
+
+    /** Wi-Fi <-> 蜂窝切换等瞬时断网防抖窗口，防止误发 CmdNetwork(0) 中断设备 AI 会话。 */
+    private static final long OFFLINE_DEBOUNCE_MS = 1_500L;
 
     private final Application application;
     private final AgentPlatformProviders agentProviders;
@@ -37,6 +45,7 @@ public final class AgentWiring {
     private final List<DeviceAiPort> devicePorts;
     private final AiSurfaceCoordinator surfaceCoordinator;
     private final List<Subscription> deviceSubscriptions = new ArrayList<>();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     @Nullable
     private ConnectivityManager connectivityManager;
@@ -44,6 +53,11 @@ public final class AgentWiring {
     private ConnectivityManager.NetworkCallback networkCallback;
     private volatile boolean online = true;
     private boolean started;
+
+    private final Runnable confirmOfflineTask = () -> {
+        boolean stillOnline = queryOnline(connectivityManager);
+        applyOnlineState(stillOnline, false);
+    };
 
     public AgentWiring(
             @NonNull Application application,
@@ -68,8 +82,9 @@ public final class AgentWiring {
         for (DeviceAiPort port : devicePorts) {
             port.setManualOpenReply(true);
             deviceSubscriptions.add(port.observeSessionEvents(event -> handleDeviceEvent(port, event)));
+            // 无论当前是否已连接，都先同步初始网络状态，确保后续 BLE 建连完成 CmdBond 后必发 §3.8.4 CmdNetwork。
+            port.notifyNetworkState(online);
             if (port.isConnected()) {
-                port.notifyNetworkState(online);
                 port.refreshAiEnable();
                 if (port.isAvStreamActive()) {
                     deviceBridge.onDeviceAmbientStreamChanged(port, true, port.isAvVideoEnabled());
@@ -84,6 +99,7 @@ public final class AgentWiring {
             return;
         }
         started = false;
+        mainHandler.removeCallbacks(confirmOfflineTask);
         surfaceCoordinator.release();
         unregisterNetworkMonitor();
         for (Subscription sub : deviceSubscriptions) {
@@ -122,18 +138,49 @@ public final class AgentWiring {
         networkCallback = new ConnectivityManager.NetworkCallback() {
             @Override
             public void onAvailable(@NonNull Network network) {
-                updateOnline(true);
+                scheduleNetworkReevaluation(connectivityManager, network, null);
+            }
+
+            @Override
+            public void onCapabilitiesChanged(@NonNull Network network, @NonNull NetworkCapabilities caps) {
+                scheduleNetworkReevaluation(connectivityManager, network, caps);
             }
 
             @Override
             public void onLost(@NonNull Network network) {
-                updateOnline(queryOnline(connectivityManager));
+                mainHandler.post(() -> {
+                    if (queryOnline(connectivityManager)) {
+                        applyOnlineState(true, false);
+                    } else {
+                        mainHandler.removeCallbacks(confirmOfflineTask);
+                        mainHandler.postDelayed(confirmOfflineTask, OFFLINE_DEBOUNCE_MS);
+                    }
+                });
             }
         };
         try {
             connectivityManager.registerDefaultNetworkCallback(networkCallback);
         } catch (RuntimeException ignored) {
         }
+    }
+
+    private void scheduleNetworkReevaluation(
+            @Nullable ConnectivityManager cm,
+            @NonNull Network network,
+            @Nullable NetworkCapabilities explicitCaps) {
+        mainHandler.post(() -> {
+            NetworkCapabilities caps = explicitCaps != null
+                    ? explicitCaps
+                    : (cm != null ? cm.getNetworkCapabilities(network) : null);
+            boolean hasInternet = hasUsableInternet(caps) || queryOnline(cm);
+            if (hasInternet) {
+                mainHandler.removeCallbacks(confirmOfflineTask);
+                applyOnlineState(true, false);
+            } else {
+                mainHandler.removeCallbacks(confirmOfflineTask);
+                mainHandler.postDelayed(confirmOfflineTask, OFFLINE_DEBOUNCE_MS);
+            }
+        });
     }
 
     private void unregisterNetworkMonitor() {
@@ -147,13 +194,16 @@ public final class AgentWiring {
         connectivityManager = null;
     }
 
-    private void updateOnline(boolean next) {
+    private void applyOnlineState(boolean next, boolean forceNotify) {
+        boolean changed = (online != next);
         online = next;
+        if (!changed && !forceNotify) {
+            return;
+        }
         controlPort.setNetworkAvailable(next);
         for (DeviceAiPort port : devicePorts) {
-            if (port.isConnected()) {
-                port.notifyNetworkState(next);
-            }
+            // 始终更新外设端口缓存，已绑定连接会实时下发 IND，未连接时缓存在建连后第一时间下发。
+            port.notifyNetworkState(next);
         }
     }
 
@@ -165,7 +215,17 @@ public final class AgentWiring {
         if (active == null) {
             return false;
         }
-        NetworkCapabilities caps = cm.getNetworkCapabilities(active);
-        return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        return hasUsableInternet(cm.getNetworkCapabilities(active));
+    }
+
+    private static boolean hasUsableInternet(@Nullable NetworkCapabilities caps) {
+        if (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+            return false;
+        }
+        // 排除仅剩 VPN 虚拟网卡但底层 Wi-Fi/蜂窝/以太网全断的假在线状态（如 v2rayNG/Clash 开启时关闭 Wi-Fi 与流量）。
+        // VPN 底层有实际物理网络时，Android 会将底层传输合并到 Transports（如 WIFI|VPN、CELLULAR|VPN）。
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
     }
 }
