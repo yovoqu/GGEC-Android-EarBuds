@@ -114,20 +114,32 @@ public final class HsDevice {
         public static final String UNKNOWN_FIRMWARE = "";
         public static final int UNKNOWN_EAR_COLOR = -1;
 
-        /** 设备信息/版本条目：由 Biz 决定展示项与文案，APP 侧只做抽象渲染。 */
-        public record InfoItem(String key, String label, String value) {
+        /** Biz 声明的版本字段语义键（不含 UI 文案）。 */
+        public enum VersionKey {
+            FIRMWARE
         }
 
-        /** 返回当前设备声明的设备属性条目列表（未上报时 value 为空串，由 APP 渲染为 "--"）。 */
-        public List<InfoItem> attributes() {
+        /** Biz 声明的属性字段语义键（不含 UI 文案）。 */
+        public enum AttributeKey {
+            EAR_COLOR
+        }
+
+        public record VersionField(VersionKey key, String value) {
+        }
+
+        public record AttributeField(AttributeKey key, String value) {
+        }
+
+        /** 返回当前设备声明的设备属性 Schema（未上报时 value 为空串）。 */
+        public List<AttributeField> attributes() {
             String color = earColor >= 0 ? String.valueOf(earColor) : "";
-            return List.of(new InfoItem("ear_color", "颜色", color));
+            return List.of(new AttributeField(AttributeKey.EAR_COLOR, color));
         }
 
-        /** 返回当前设备声明的版本信息条目列表（未上报时 value 为空串，由 APP 渲染为 "--"）。 */
-        public List<InfoItem> versions() {
+        /** 返回当前设备声明的版本 Schema（未上报时 value 为空串）。 */
+        public List<VersionField> versions() {
             String value = (firmware == null || firmware.isBlank()) ? "" : firmware;
-            return List.of(new InfoItem("firmware", "固件版本", value));
+            return List.of(new VersionField(VersionKey.FIRMWARE, value));
         }
     }
 
