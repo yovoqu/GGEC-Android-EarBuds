@@ -2,6 +2,9 @@ package com.yovo.biz_ggec_record.internal.session;
 
 import android.content.Context;
 import android.media.MediaFormat;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -160,6 +163,9 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private volatile RecordAiSessionState aiSessionState = RecordAiSessionState.empty();
     @Nullable
     private volatile Boolean lastKnownPhoneOnline;
+    @Nullable
+    private volatile Boolean lastSentPhoneOnline;
+    private volatile boolean bondCompleted;
     private volatile boolean manualAiSessionOpenReply;
     private volatile boolean avStreamRequestedByHost;
 
@@ -948,11 +954,36 @@ public final class YoRecordClientImpl implements YoRecordClient {
     @Override
     public void sendPhoneNetworkState(boolean online) {
         lastKnownPhoneOnline = online;
-        if (!isReady() || !link.isProtocolLink()) {
+        if (!isReady() || !link.isProtocolLink() || !bondCompleted) {
             return;
         }
+        if (Boolean.valueOf(online).equals(lastSentPhoneOnline)) {
+            return;
+        }
+        lastSentPhoneOnline = online;
         RecordLog.i(TAG, "Queue AI CmdNetwork IND online=" + online);
         enqueueNoReply(AiCommandCodec.network(online));
+    }
+
+    private boolean querySystemPhoneOnline() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) appContext.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                return true;
+            }
+            Network active = cm.getActiveNetwork();
+            if (active == null) {
+                return false;
+            }
+            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+            return caps != null
+                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    && (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET));
+        } catch (RuntimeException ignored) {
+            return true;
+        }
     }
 
     @Override
@@ -1829,6 +1860,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
         List<QueuedProtocol> cancelled = new java.util.ArrayList<>();
         boolean hadAiSession = aiSessionState.isInSession() || captureMode == MediaCaptureMode.AI_STREAM_ONLY;
         avStreamRequestedByHost = false;
+        bondCompleted = false;
+        lastSentPhoneOnline = null;
         boolean hadPendingOpen;
         synchronized (protocolLock) {
             if (protocolInFlightItem != null) {
@@ -2106,13 +2139,16 @@ public final class YoRecordClientImpl implements YoRecordClient {
         if (biz == Biz.BASE.index) {
             BaseCommandParser.parse(cmd, decoded.data);
             if (cmd == 1) {
-                // CmdBond ACK 完成后排入无应答队列，由 drainProtocolQueue 串行发送（§3.8.4）。
-                Boolean online = lastKnownPhoneOnline;
-                if (online != null) {
-                    RecordLog.i(TAG, "Queue AI CmdNetwork IND after bond online=" + online);
-                    synchronized (protocolLock) {
-                        noReplyOutbox.addLast(AiCommandCodec.network(online));
-                    }
+                // CmdBond ACK 完成后第一时间上报手机网络状态（§3.8.4）：优先取上层状态，未注入时直接兜底查系统网络。
+                bondCompleted = true;
+                boolean effectiveOnline = lastKnownPhoneOnline != null
+                        ? lastKnownPhoneOnline
+                        : querySystemPhoneOnline();
+                lastKnownPhoneOnline = effectiveOnline;
+                lastSentPhoneOnline = effectiveOnline;
+                RecordLog.i(TAG, "Queue AI CmdNetwork IND after bond online=" + effectiveOnline);
+                synchronized (protocolLock) {
+                    noReplyOutbox.addLast(AiCommandCodec.network(effectiveOnline));
                 }
             }
             return;

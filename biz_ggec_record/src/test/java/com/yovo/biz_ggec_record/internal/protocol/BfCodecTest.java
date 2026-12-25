@@ -5,6 +5,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import com.yovo.biz_ggec_record.internal.protocol.aicmd.AiCommandCodec;
 import com.yovo.biz_ggec_record.internal.protocol.basecmd.BaseCommandCodec;
 import com.yovo.biz_ggec_record.internal.protocol.devcmd.DevCommandCodec;
 
@@ -104,5 +105,22 @@ public class BfCodecTest {
         assertTrue(d.complete);
         assertTrue(d.nck);
         assertEquals(RecordErrorCode.ERR_NOT_READY, d.errorCode);
+    }
+
+    @Test
+    public void aiNetworkIndMatchesSpec384() {
+        byte[] onlineFrame = BfCodec.encode(AiCommandCodec.network(true));
+        assertEquals(9, onlineFrame.length);
+        assertTrue(BfChecksum.verify(onlineFrame));
+        assertEquals(0xE2, onlineFrame[6] & 0xFF); // Biz=7, Cmd=2
+        assertEquals(0x31, onlineFrame[7] & 0xFF); // IND (3<<4) | U8 (1)
+        assertEquals(0x01, onlineFrame[8] & 0xFF); // online=1
+
+        byte[] offlineFrame = BfCodec.encode(AiCommandCodec.network(false));
+        assertEquals(9, offlineFrame.length);
+        assertTrue(BfChecksum.verify(offlineFrame));
+        assertEquals(0xE2, offlineFrame[6] & 0xFF);
+        assertEquals(0x31, offlineFrame[7] & 0xFF);
+        assertEquals(0x00, offlineFrame[8] & 0xFF); // offline=0
     }
 }
