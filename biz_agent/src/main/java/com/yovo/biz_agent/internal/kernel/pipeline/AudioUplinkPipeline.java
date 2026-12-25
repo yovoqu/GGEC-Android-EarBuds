@@ -1,0 +1,129 @@
+package com.yovo.biz_agent.internal.kernel.pipeline;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import com.yovo.biz_agent.internal.port.AgentClock;
+import com.yovo.biz_agent.api.AgentSubscription;
+import com.yovo.biz_agent.api.AudioInputStream;
+import com.yovo.biz_agent.model.session.AgentError;
+
+import java.util.List;
+import java.util.Objects;
+import java.util.function.Consumer;
+
+/**
+ * Pipecat 风格上行音频帧管线：
+ * AudioInputStream -> PcmLevelMeter -> (可选 EnergySpeechGate) -> PcmResampler -> 输出消费者。
+ */
+public final class AudioUplinkPipeline {
+
+    public interface OutputConsumer {
+        void onAudioFrame(@NonNull byte[] resampledPcm16);
+
+        void onAudioLevel(float normalizedLevel);
+
+        void onStreamError(@NonNull AgentError error);
+    }
+
+    private final AgentClock clock;
+    private final PcmLevelMeter levelMeter = new PcmLevelMeter();
+    private final EnergySpeechGate speechGate = new EnergySpeechGate();
+
+    @Nullable
+    private AudioInputStream currentStream;
+    @Nullable
+    private AgentSubscription streamSub;
+    private volatile int targetSampleRateHz = 24_000;
+    private volatile boolean localGateEnabled;
+    private volatile boolean muted;
+    private volatile boolean paused;
+
+    public AudioUplinkPipeline(@NonNull AgentClock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock");
+    }
+
+    public synchronized void attach(
+            @NonNull AudioInputStream stream,
+            int targetSampleRateHz,
+            boolean enableLocalGate,
+            @NonNull OutputConsumer output) {
+        detach();
+        this.currentStream = Objects.requireNonNull(stream, "stream");
+        this.targetSampleRateHz = targetSampleRateHz;
+        this.localGateEnabled = enableLocalGate;
+        this.levelMeter.reset();
+        this.speechGate.reset();
+        this.speechGate.setBypass(!enableLocalGate);
+
+        this.streamSub = stream.open(new AudioInputStream.AudioFrameConsumer() {
+            @Override
+            public void onPcm16(@NonNull byte[] pcm16, int sampleRateHz, long timestampMs) {
+                if (muted || paused || pcm16.length < 2) {
+                    return;
+                }
+                float level = levelMeter.update(pcm16);
+                output.onAudioLevel(level);
+                long ts = timestampMs > 0 ? timestampMs : clock.nowMs();
+                if (localGateEnabled) {
+                    List<byte[]> frames = speechGate.process(pcm16, sampleRateHz, ts);
+                    for (byte[] f : frames) {
+                        output.onAudioFrame(PcmResampler.resampleMonoPcm16(f, sampleRateHz, AudioUplinkPipeline.this.targetSampleRateHz));
+                    }
+                } else {
+                    output.onAudioFrame(PcmResampler.resampleMonoPcm16(pcm16, sampleRateHz, AudioUplinkPipeline.this.targetSampleRateHz));
+                }
+            }
+
+            @Override
+            public void onError(@NonNull AgentError error) {
+                output.onStreamError(error);
+            }
+        });
+    }
+
+    public void setTargetSampleRateHz(int sampleRateHz) {
+        if (sampleRateHz > 0) {
+            this.targetSampleRateHz = sampleRateHz;
+        }
+    }
+
+    public void setLocalGateEnabled(boolean enabled) {
+        this.localGateEnabled = enabled;
+        this.speechGate.setBypass(!enabled);
+    }
+
+    public void setMuted(boolean muted) {
+        this.muted = muted;
+        if (muted) {
+            levelMeter.reset();
+        }
+    }
+
+    public void setPaused(boolean paused) {
+        this.paused = paused;
+    }
+
+    public boolean isLocalGateEnabled() {
+        return localGateEnabled;
+    }
+
+    public boolean isPaused() {
+        return paused;
+    }
+
+    @Nullable
+    public synchronized AudioInputStream currentStream() {
+        return currentStream;
+    }
+
+    public synchronized void detach() {
+        if (streamSub != null) {
+            streamSub.cancel();
+            streamSub = null;
+        }
+        currentStream = null;
+        levelMeter.reset();
+        speechGate.reset();
+    }
+}

@@ -1,0 +1,278 @@
+plugins {
+    id 'com.android.library'
+}
+
+android {
+    namespace 'com.yovo.biz_agent'
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
+
+    defaultConfig {
+        minSdk 29
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        consumerProguardFiles "consumer-rules.pro"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+}
+
+dependencies {
+    implementation project(':lib_ai')
+    implementation project(':lib_common')
+    implementation 'androidx.annotation:annotation:1.9.1'
+    implementation 'androidx.core:core:1.18.0'
+
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+}
+
+// ---------------------------------------------------------------------------
+// :biz_agent 自动化架构门禁（高内聚 / 低耦合 / 最小公开 API 面 / 零设备耦合）
+// ---------------------------------------------------------------------------
+
+def relPath = { File f -> project.relativePath(f).replace('\\', '/') }
+
+tasks.register('checkBizAgentCorePureJava') {
+    group = 'verification'
+    description = 'api/spi/model/agents/internal/port/internal/kernel must be pure Java 21.'
+    doLast {
+        def offenders = []
+        ['api', 'spi', 'model', 'agents', 'internal/port', 'internal/kernel'].each { sub ->
+            def dir = project.file("src/main/java/com/yovo/biz_agent/${sub}")
+            if (dir.exists()) {
+                fileTree(dir) { include '**/*.java' }.each { file ->
+                    def rel = relPath(file)
+                    file.eachLine { line, idx ->
+                        def trimmed = line.trim()
+                        if (trimmed =~ /^import\s+(?:static\s+)?(android\.|androidx\.(?!annotation\.)|com\.yovo\.lib_ai\.|com\.yovo\.lib_common\.)/) {
+                            offenders << "${rel}:${idx + 1}: pure Java forbidden import -> ${trimmed}"
+                        }
+                    }
+                }
+            }
+        }
+        if (!offenders.isEmpty()) {
+            throw new GradleException('checkBizAgentCorePureJava failed:\n' + offenders.join('\n'))
+        }
+    }
+}
+
+tasks.register('checkBizAgentPublicBoundary') {
+    group = 'verification'
+    description = 'api/spi/model/agents must not import internal.*; external modules must not import biz_agent.internal.*.'
+    doLast {
+        def offenders = []
+        ['api', 'spi', 'model', 'agents'].each { sub ->
+            def dir = project.file("src/main/java/com/yovo/biz_agent/${sub}")
+            if (dir.exists()) {
+                fileTree(dir) { include '**/*.java' }.each { file ->
+                    def rel = relPath(file)
+                    file.eachLine { line, idx ->
+                        def trimmed = line.trim()
+                        if (trimmed =~ /^import\s+(?:static\s+)?com\.yovo\.biz_agent\.internal\./) {
+                            offenders << "${rel}:${idx + 1}: public/spi/agent package must not import internal -> ${trimmed}"
+                        }
+                    }
+                }
+            }
+        }
+        fileTree(project.rootDir) {
+            include '**/*.java'
+            exclude '**/build/**'
+            exclude '**/.gradle/**'
+            exclude 'biz_agent/**'
+        }.each { file ->
+            def path = project.rootDir.relativePath(file).replace('\\', '/')
+            file.eachLine { line, idx ->
+                if (line =~ /^\s*import\s+(?:static\s+)?com\.yovo\.biz_agent\.internal\./) {
+                    offenders << "${path}:${idx + 1}: external module forbidden import of biz_agent.internal -> ${line.trim()}"
+                }
+            }
+        }
+        if (!offenders.isEmpty()) {
+            throw new GradleException('checkBizAgentPublicBoundary failed:\n' + offenders.join('\n'))
+        }
+    }
+}
+
+tasks.register('checkBizAgentEncapsulation') {
+    group = 'verification'
+    description = 'Each agents/<feature> package exposes at most 1 public *Plugin class; helpers must be package-private.'
+    doLast {
+        def offenders = []
+        def agentsDir = project.file('src/main/java/com/yovo/biz_agent/agents')
+        if (agentsDir.exists()) {
+            agentsDir.eachDir { featureDir ->
+                def publicFiles = []
+                fileTree(featureDir) { include '*.java' }.each { file ->
+                    def hasPublicTopLevel = file.readLines().any {
+                        it =~ /^public\s+(final\s+|abstract\s+|sealed\s+)?(class|interface|enum|record)\s+/
+                    }
+                    if (hasPublicTopLevel) {
+                        publicFiles << file.name
+                        if (!file.name.endsWith('Plugin.java')) {
+                            offenders << "${relPath(file)}: helper inside agents/${featureDir.name} must be package-private, only *Plugin may be public"
+                        }
+                    }
+                }
+                if (publicFiles.size() > 1) {
+                    offenders << "agents/${featureDir.name}: exposes ${publicFiles.size()} public classes (${publicFiles}); max 1 *Plugin allowed"
+                }
+            }
+        }
+        if (!offenders.isEmpty()) {
+            throw new GradleException('checkBizAgentEncapsulation failed:\n' + offenders.join('\n'))
+        }
+    }
+}
+
+tasks.register('checkBizAgentFeatureIsolation') {
+    group = 'verification'
+    description = 'Common platform must not import agents.*; agents/<A> must not import agents/<B>.'
+    doLast {
+        def offenders = []
+        ['api', 'spi', 'model', 'internal'].each { sub ->
+            def dir = project.file("src/main/java/com/yovo/biz_agent/${sub}")
+            if (dir.exists()) {
+                fileTree(dir) { include '**/*.java' }.each { file ->
+                    def rel = relPath(file)
+                    file.eachLine { line, idx ->
+                        def trimmed = line.trim()
+                        if (trimmed =~ /^import\s+(?:static\s+)?com\.yovo\.biz_agent\.agents\./) {
+                            offenders << "${rel}:${idx + 1}: common platform must not import feature agent -> ${trimmed}"
+                        }
+                    }
+                }
+            }
+        }
+        def agentsDir = project.file('src/main/java/com/yovo/biz_agent/agents')
+        if (agentsDir.exists()) {
+            fileTree(agentsDir) { include '**/*.java' }.each { file ->
+                def rel = relPath(file)
+                def after = rel.substring(rel.indexOf('/agents/') + '/agents/'.length())
+                def ownFeature = after.contains('/') ? after.substring(0, after.indexOf('/')) : ''
+                file.eachLine { line, idx ->
+                    def trimmed = line.trim()
+                    def m = trimmed =~ /^import\s+(?:static\s+)?com\.yovo\.biz_agent\.agents\.([A-Za-z0-9_]+)\./
+                    if (m.find()) {
+                        def targetFeature = m.group(1)
+                        if (targetFeature != ownFeature) {
+                            offenders << "${rel}:${idx + 1}: agents/${ownFeature} must not import agents/${targetFeature} -> ${trimmed}"
+                        }
+                    }
+                }
+            }
+        }
+        if (!offenders.isEmpty()) {
+            throw new GradleException('checkBizAgentFeatureIsolation failed:\n' + offenders.join('\n'))
+        }
+    }
+}
+
+tasks.register('checkBizAgentNoDeviceTerms') {
+    group = 'verification'
+    description = 'biz_agent must have zero device/hardware coupling keywords.'
+    doLast {
+        def offenders = []
+        def forbidden = ~/(?i)\b(biz_ggec|lib_bluetooth|pendant|cg01|bes2800|earbuds|headset|hallSensor|BleLink|hs0\d)\b/
+        fileTree(project.file('src/main/java')) { include '**/*.java' }.each { file ->
+            def rel = relPath(file)
+            file.eachLine { line, idx ->
+                if (forbidden.matcher(line).find()) {
+                    offenders << "${rel}:${idx + 1}: device-coupled term forbidden in biz_agent -> ${line.trim()}"
+                }
+            }
+        }
+        if (!offenders.isEmpty()) {
+            throw new GradleException('checkBizAgentNoDeviceTerms failed:\n' + offenders.join('\n'))
+        }
+    }
+}
+
+tasks.register('checkBizAgentLogSeam') {
+    group = 'verification'
+    description = 'Only AgentLogAdapter may import com.yovo.lib_common.log; no android.util.Log or System.out.'
+    doLast {
+        def offenders = []
+        def logSeam = 'src/main/java/com/yovo/biz_agent/internal/android/log/AgentLogAdapter.java'
+        fileTree(project.file('src/main/java')) { include '**/*.java' }.each { file ->
+            def rel = relPath(file)
+            file.eachLine { line, idx ->
+                def trimmed = line.trim()
+                if (trimmed.contains('import android.util.Log')
+                        || trimmed.contains('System.out')
+                        || trimmed.contains('System.err')
+                        || trimmed.contains('printStackTrace')) {
+                    offenders << "${rel}:${idx + 1}: stray logging -> ${trimmed}"
+                }
+                if (rel != logSeam && trimmed =~ /^import\s+(?:static\s+)?com\.yovo\.lib_common\.log\./) {
+                    offenders << "${rel}:${idx + 1}: only AgentLogAdapter may import lib_common.log -> ${trimmed}"
+                }
+            }
+        }
+        if (!offenders.isEmpty()) {
+            throw new GradleException('checkBizAgentLogSeam failed:\n' + offenders.join('\n'))
+        }
+    }
+}
+
+tasks.register('checkBizAgentExplicitImports') {
+    group = 'verification'
+    description = 'Forbid wildcard imports.'
+    doLast {
+        def offenders = []
+        ['src/main/java', 'src/test/java'].each { dir ->
+            def root = project.file(dir)
+            if (root.exists()) {
+                fileTree(root) { include '**/*.java' }.each { file ->
+                    def rel = relPath(file)
+                    file.eachLine { line, idx ->
+                        if (line.trim().matches('import\\s+(static\\s+)?[\\w.]+\\.\\*;')) {
+                            offenders << "${rel}:${idx + 1}: wildcard import forbidden -> ${line.trim()}"
+                        }
+                    }
+                }
+            }
+        }
+        if (!offenders.isEmpty()) {
+            throw new GradleException('checkBizAgentExplicitImports failed:\n' + offenders.join('\n'))
+        }
+    }
+}
+
+tasks.named('check') {
+    dependsOn 'checkBizAgentCorePureJava',
+            'checkBizAgentPublicBoundary',
+            'checkBizAgentEncapsulation',
+            'checkBizAgentFeatureIsolation',
+            'checkBizAgentNoDeviceTerms',
+            'checkBizAgentLogSeam',
+            'checkBizAgentExplicitImports'
+}
+
+tasks.named('preBuild') {
+    dependsOn 'checkBizAgentCorePureJava',
+            'checkBizAgentPublicBoundary',
+            'checkBizAgentEncapsulation',
+            'checkBizAgentFeatureIsolation',
+            'checkBizAgentNoDeviceTerms',
+            'checkBizAgentLogSeam',
+            'checkBizAgentExplicitImports'
+}
