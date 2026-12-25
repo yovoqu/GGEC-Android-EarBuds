@@ -1007,6 +1007,7 @@ public final class YoBleRecordLink {
 
     private final class ProtocolMediaNotifyWatcher implements BleNotificationObserver {
         private final int currentGeneration;
+        private long rxCount;
 
         private ProtocolMediaNotifyWatcher(int currentGeneration) {
             this.currentGeneration = currentGeneration;
@@ -1025,9 +1026,19 @@ public final class YoBleRecordLink {
             if (!isCurrent(currentGeneration) || value.length == 0) {
                 return;
             }
-            RecordLog.i(TAG, "BLE RX PROTOCOL MEDIA [" + target.characteristicUuid()
-                    + "] len=" + value.length
-                    + " head=" + toHex(value, Math.min(8, value.length)));
+            rxCount++;
+            // 热路径节流：仅首 3 包、JPEG START/END 边界帧及每 100 包抽样打日志，避免高频 hex 格式化拖慢 GATT 回调线程。
+            boolean isJpegBoundary = value.length >= 6
+                    && (value[0] & 0xFF) == 0xFF
+                    && (value[1] & 0xFF) == 0xFF
+                    && (value[2] & 0xFF) == 0x02
+                    && (value[5] & 0xFF) != 0x00;
+            if (rxCount <= 3 || isJpegBoundary || (rxCount % 100L) == 0L) {
+                RecordLog.i(TAG, "BLE RX PROTOCOL MEDIA [" + target.characteristicUuid()
+                        + "] #" + rxCount
+                        + " len=" + value.length
+                        + " head=" + toHex(value, Math.min(8, value.length)));
+            }
             Listener current = listener;
             if (current != null) {
                 current.onProtocolMediaBytes(value);

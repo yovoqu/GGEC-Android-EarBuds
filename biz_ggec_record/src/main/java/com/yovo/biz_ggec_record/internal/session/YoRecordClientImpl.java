@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Surface;
 
@@ -168,6 +169,10 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private volatile boolean bondCompleted;
     private volatile boolean manualAiSessionOpenReply;
     private volatile boolean avStreamRequestedByHost;
+    /** AVStart 启动过渡窗口：用于屏蔽固件在 EV_AV_START 完成前对并发 CmdAVStatus GET 误回的瞬态 status=0。 */
+    private static final long AV_START_PENDING_GUARD_MS = 2_000L;
+    private volatile long avStartPendingElapsedMs;
+    private volatile int avStartSid;
 
     private record PendingAiOpenReq(int sid, int ver, int bizVer, int sessionId, int avType) {
     }
@@ -808,6 +813,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
         if (!isReady() || !link.isProtocolLink()) {
             return;
         }
+        avStartPendingElapsedMs = SystemClock.elapsedRealtime();
         // 先开落盘再发 AVStart，避免设备首包早于 App 开盘被丢弃。
         startPendantCapture();
         enqueueProtocol(CameraCommandCodec.avStart());
@@ -818,6 +824,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
         if (!isReady() || !link.isProtocolLink()) {
             return;
         }
+        avStartPendingElapsedMs = 0L;
+        avStartSid = 0;
         enqueueProtocol(CameraCommandCodec.stop());
         // 设备处理 CmdStop 前后仍可能再推几帧；收尾在 recorder 同队列，避免少 1 包。
         scheduleAvStopDrain("AVStop");
@@ -1032,15 +1040,14 @@ public final class YoRecordClientImpl implements YoRecordClient {
         if (avStatus.status() != 1 && avStatus.status() != 2) {
             RecordLog.i(TAG, "startAppAiStream: AV stream idle, sending CmdAVStart");
             avStreamRequestedByHost = true;
+            avStartPendingElapsedMs = SystemClock.elapsedRealtime();
             enqueueProtocol(CameraCommandCodec.avStart());
         }
     }
 
     @Override
     public void stopAppAiStream() {
-        if (!aiSessionState.isInSession() && !isAvStreamActive()) {
-            stopPendantCaptureNow();
-        }
+        stopStreamOnlyCaptureIfIdle();
         stopHostStartedAvStreamIfNeeded();
     }
 
@@ -1606,54 +1613,88 @@ public final class YoRecordClientImpl implements YoRecordClient {
     }
 
     /**
-     * 设备端主动按键触发 AV 流（主动上报 CmdAVStatus）时也要驱动本地落盘：
-     * 1=启动中 / 2=录制中 → 开落盘（幂等）。
-     *
-     * <p>0/3 不做收尾：设备在 AV 流进行中（如刚传完一张图）也会上报 0/3，按“结束”处理会把
-     * 正在录的会话关掉，后续帧全被丢弃。真正结束以 CmdStop ACK / 媒体静默 / 断开为准。</p>
-     */
-    /**
-     * 并行双轨架构：
-     * - 主轨（音视频落盘 & 音视频调试页刷新）：AV 状态为 1/2 时始终保持 {@link #startPendantCapture()}，绝不被 Agent 旁路劫持；
-     * - 旁轨（Agent 消费）：通过 {@code pcmFrameListener} / {@code jpegFrameListener} 对已解码帧只读扇出；
-     * - 仅在无 AV 流且无活跃录制会话的空闲独立 Q&A 场景下，才启动 {@link #startPendantStreamOnlyIfIdle()}。
+     * 并行双轨采集状态机：
+     * - 主轨（AV 落盘）：AV 状态为 1/2 时保持 {@link #startPendantCapture()}，绝不被只读消费者打断；
+     *   仅当本次流由 {@link #startAppAiStream()} 主动发起且处于 {@code AI_STREAM_ONLY} 时保持无落盘流式；
+     * - 停流收尾：收到真实 {@code status=0}（Hall 合盖 / 设备按键停流 / AVStop）时按当前模式静默收尾或停流，
+     *   确保旧文件关闭且下次起流不会残留旧状态；
+     * - 旁轨（只读消费）：经由 {@link PendantMediaRecorder} 内部异步隔离分发器扇出 PCM / JPEG。
      */
     private void syncPendantCaptureWithAvStatus(int status) {
         if (status == 1 || status == 2) {
-            if (pendantMedia.isSessionActive() && pendantMedia.isStreamOnly()) {
-                // 若此前处于空闲独立 Q&A 纯流式解码而现在真正进入 AV 流，平滑升级为完整落盘双轨。
-                startPendantCapture();
-            } else {
-                startPendantCapture();
+            boolean keepStreamOnly;
+            synchronized (protocolLock) {
+                keepStreamOnly = avStreamRequestedByHost && captureMode == MediaCaptureMode.AI_STREAM_ONLY;
+            }
+            if (keepStreamOnly) {
+                return;
+            }
+            startPendantCapture();
+            return;
+        }
+        if (status == 0) {
+            avStreamRequestedByHost = false;
+            MediaCaptureMode mode;
+            synchronized (protocolLock) {
+                mode = captureMode;
+            }
+            if (mode == MediaCaptureMode.DEBUG_FILE_RECORD) {
+                scheduleAvStopDrain("AVStatusStopped");
+            } else if (mode == MediaCaptureMode.AI_STREAM_ONLY && !aiSessionState.isInSession()) {
+                stopPendantCaptureNow();
             }
         }
     }
 
     private void startPendantStreamOnlyIfIdle() {
         synchronized (protocolLock) {
-            if (pendantMedia.isSessionActive()) {
-                RecordLog.i(TAG, "startPendantStreamOnlyIfIdle: active session already running, reusing parallel tap");
+            if (captureMode != MediaCaptureMode.IDLE) {
+                RecordLog.i(TAG, "startPendantStreamOnlyIfIdle: active captureMode=" + captureMode
+                        + ", reusing parallel tap");
                 return;
             }
             captureMode = MediaCaptureMode.AI_STREAM_ONLY;
+            sharedNotifyDemuxer.reset();
+            protocolMediaDemuxer.reset();
             mediaFrameLogCount = 0;
         }
         pendantMedia.startStreamOnly();
     }
 
     private void startPendantCapture() {
+        boolean resetDemuxers;
         synchronized (protocolLock) {
-            if (captureMode == MediaCaptureMode.DEBUG_FILE_RECORD && pendantMedia.isSessionActive() && !pendantMedia.isStreamOnly()) {
+            if (captureMode == MediaCaptureMode.DEBUG_FILE_RECORD) {
                 RecordLog.i(TAG, "startPendantCapture: already active, skip");
                 return;
             }
+            // 仅从 IDLE 启动新会话时重置 demuxer；从 AI_STREAM_ONLY 升级时不清空在途字节流，避免截断在途帧。
+            resetDemuxers = (captureMode == MediaCaptureMode.IDLE);
             captureMode = MediaCaptureMode.DEBUG_FILE_RECORD;
-            sharedNotifyDemuxer.reset();
-            protocolMediaDemuxer.reset();
-            mediaFrameLogCount = 0;
+            if (resetDemuxers) {
+                sharedNotifyDemuxer.reset();
+                protocolMediaDemuxer.reset();
+                mediaFrameLogCount = 0;
+            }
         }
         File out = PendantRecordStorage.newPcmFile(appContext, deviceCode);
         pendantMedia.start(out);
+    }
+
+    /** 仅当处于纯流式模式且无活跃 AV / AI 会话时关闭采集；绝不触碰 DEBUG_FILE_RECORD 主轨。 */
+    private void stopStreamOnlyCaptureIfIdle() {
+        boolean shouldStop;
+        synchronized (protocolLock) {
+            shouldStop = captureMode == MediaCaptureMode.AI_STREAM_ONLY
+                    && !aiSessionState.isInSession()
+                    && !isAvStreamActive();
+            if (shouldStop) {
+                captureMode = MediaCaptureMode.IDLE;
+            }
+        }
+        if (shouldStop) {
+            pendantMedia.stop();
+        }
     }
 
     private void scheduleAvStopDrain(@NonNull String reason) {
@@ -1860,6 +1901,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
         List<QueuedProtocol> cancelled = new java.util.ArrayList<>();
         boolean hadAiSession = aiSessionState.isInSession() || captureMode == MediaCaptureMode.AI_STREAM_ONLY;
         avStreamRequestedByHost = false;
+        avStartPendingElapsedMs = 0L;
+        avStartSid = 0;
         bondCompleted = false;
         lastSentPhoneOnline = null;
         boolean hadPendingOpen;
@@ -2158,7 +2201,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
             return;
         }
         if (biz == Biz.CAMERA.index) {
-            applyParsedCamera(cmd, decoded.data);
+            applyParsedCamera(cmd, decoded.sid, decoded.data);
             return;
         }
         if (biz == Biz.WIFI.index) {
@@ -2310,9 +2353,9 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 pendingAiOpenReq = null;
             }
             aiSessionState = aiSessionState.withSessionStopped(req.reason());
-            // AV 流仍在运行或宿主主动保流时，CmdAiSessionStop 仅代表本轮 Q&A 说话结束，不关闭 AV 流与媒体解码器。
-            if (!isAvStreamActive() && !avStreamRequestedByHost) {
-                stopPendantCaptureNow();
+            // AV 流仍在运行或宿主主动保流时，CmdAiSessionStop 仅代表本轮 Q&A 说话结束，不关闭 AV 流与媒体主轨。
+            if (!avStreamRequestedByHost) {
+                stopStreamOnlyCaptureIfIdle();
             }
             for (RecordSessionObserver session : sessionObservers) {
                 mainHandler.post(() -> session.onAiSessionStopRequested(req.sessionId(), req.reason()));
@@ -2328,9 +2371,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
         if (cmd == 5) {
             RecordLog.i(TAG, "Parsed CmdAiSessionEnd ACK");
             aiSessionState = aiSessionState.withStatus(RecordAiSessionState.STATUS_IDLE);
-            if (!isAvStreamActive() && !avStreamRequestedByHost) {
-                stopPendantCaptureNow();
-                stopHostStartedAvStreamIfNeeded();
+            if (!avStreamRequestedByHost) {
+                stopStreamOnlyCaptureIfIdle();
             }
             notifyAiSessionStatus(RecordAiSessionState.STATUS_IDLE);
             return;
@@ -2340,18 +2382,13 @@ public final class YoRecordClientImpl implements YoRecordClient {
             RecordLog.i(TAG, "Parsed CmdAiSessionStatus: status=" + ss.status());
             aiSessionState = aiSessionState.withStatus(ss.status());
             if (ss.status() == RecordAiSessionState.STATUS_ACTIVE) {
-                if (!isAvStreamActive() && !pendantMedia.isSessionActive()) {
-                    startPendantStreamOnlyIfIdle();
-                }
+                startPendantStreamOnlyIfIdle();
             } else {
                 synchronized (protocolLock) {
                     pendingAiOpenReq = null;
                 }
-                if (!avStreamRequestedByHost && !isAvStreamActive()) {
-                    if (captureMode == MediaCaptureMode.AI_STREAM_ONLY) {
-                        stopPendantCaptureNow();
-                    }
-                    stopHostStartedAvStreamIfNeeded();
+                if (!avStreamRequestedByHost) {
+                    stopStreamOnlyCaptureIfIdle();
                 }
             }
             notifyAiSessionStatus(ss.status());
@@ -2374,12 +2411,16 @@ public final class YoRecordClientImpl implements YoRecordClient {
         notifyControlEvent(new RecordControl.Event.AiSessionStatusChanged(status));
     }
 
-    private void applyParsedCamera(int cmd, @Nullable byte[] data) {
+    private void applyParsedCamera(int cmd, int sid, @Nullable byte[] data) {
         if (cmd == 12) {
-            RecordLog.i(TAG, "Parsed AVStart ACK");
+            avStartSid = sid;
+            avStartPendingElapsedMs = SystemClock.elapsedRealtime();
+            RecordLog.i(TAG, "Parsed AVStart ACK sid=" + sid);
             return;
         }
         if (cmd == 6) {
+            avStartPendingElapsedMs = 0L;
+            avStartSid = 0;
             RecordLog.i(TAG, "Parsed AVStop ACK");
             // ACK 后再拉长最长等待，继续按静默关盘，不提前固定砍断。
             scheduleAvStopDrain("AVStopACK");
@@ -2402,7 +2443,30 @@ public final class YoRecordClientImpl implements YoRecordClient {
         if (parsed instanceof RecordCameraModels.AvStatus status) {
             RecordAvStatus next = new RecordAvStatus(status.status(), status.avType(), status.duration());
             RecordLog.i(TAG, "Parsed AVStatus: status=" + next.status()
-                    + " avType=" + next.avType() + " duration=" + next.duration());
+                    + " avType=" + next.avType() + " duration=" + next.duration() + " sid=" + sid);
+            long pendingStartMs = avStartPendingElapsedMs;
+            if (next.status() == 1) {
+                avStartPendingElapsedMs = SystemClock.elapsedRealtime();
+                if (sid != 0) {
+                    avStartSid = sid;
+                }
+            } else if (next.status() == 2) {
+                avStartPendingElapsedMs = 0L;
+            } else if (next.status() == 0
+                    && next.duration() == 0
+                    && pendingStartMs > 0L
+                    && (SystemClock.elapsedRealtime() - pendingStartMs) < AV_START_PENDING_GUARD_MS
+                    && avStartSid != 0
+                    && sid != 0
+                    && sid != avStartSid) {
+                // 固件在 CmdAVStart 回 status=1 后主循环尚未置 s_running=1，并发 CmdAVStatus GET 会瞬态回 status=0；
+                // 在协议层直接过滤该瞬态抖动，向外保持单调一致的 AV 状态事件。
+                RecordLog.i(TAG, "Ignore transient AVStatus status=0 during AVStart (sid=" + sid
+                        + " avStartSid=" + avStartSid + ")");
+                return;
+            } else if (next.status() == 0) {
+                avStartPendingElapsedMs = 0L;
+            }
             avStatus = next;
             syncPendantCaptureWithAvStatus(next.status());
             for (RecordSessionObserver session : sessionObservers) {

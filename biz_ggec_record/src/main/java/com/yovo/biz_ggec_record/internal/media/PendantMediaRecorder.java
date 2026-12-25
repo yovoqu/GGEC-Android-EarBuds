@@ -20,8 +20,11 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 持续媒体流：FF FF 拆帧后，Opus 逐包解码成 PCM 落盘，JPEG 校验通过后另存文件。
@@ -78,6 +81,31 @@ public final class PendantMediaRecorder {
         thread.setDaemon(true);
         return thread;
     });
+    /**
+     * 通用只读音频帧异步分发器（有界丢最旧），将外部消费者与媒体主轨线程彻底隔离，
+     * 确保外部回调耗时、背压或异常绝不影响 AV 解码与落盘。
+     */
+    private final ExecutorService mediaTapAudioExecutor = new ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(32),
+            r -> {
+                Thread thread = new Thread(r, "pendant-media-tap-audio");
+                thread.setDaemon(true);
+                return thread;
+            },
+            new ThreadPoolExecutor.DiscardOldestPolicy());
+    /**
+     * 通用只读图片帧异步分发器（只保留最新 2 帧），避免外部消费者阻塞媒体主轨。
+     */
+    private final ExecutorService mediaTapImageExecutor = new ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(2),
+            r -> {
+                Thread thread = new Thread(r, "pendant-media-tap-image");
+                thread.setDaemon(true);
+                return thread;
+            },
+            new ThreadPoolExecutor.DiscardOldestPolicy());
     /** JPEG 图片超时定时器：START/DATA 后 10s 无 DATA/END → 到 worker 线程判超时。 */
     private final Runnable jpegTimeoutTask = () -> worker.execute(this::checkJpegTimeout);
 
@@ -361,16 +389,10 @@ public final class PendantMediaRecorder {
         if (parsed.isEmpty()) {
             return;
         }
-        // 收尾期间仍在收帧 → 说明设备没停（如刚传完一张图又上报 0/3），
-        // 只延长收尾窗口，不关盘；帧停了之后仍按静默条件正常关盘。
-        // 收尾期间仍在收帧 → 说明设备没停（例如刚传完一张图又上报 0/3），
-        // 撤销收尾继续落盘；否则会把正在录的会话关掉，后续帧全被丢弃。
-        if (gracefulStopping) {
-            gracefulStopping = false;
+        // 收尾期间仍在收在途尾包 → 仅重置静默确认轮次，继续落盘并由 stopPollTask 按静默或最长等待正常关盘；
+        // 绝不撤销 gracefulStopping，避免 AVStop / Hall 关盖后的在途尾包导致会话永不关闭。
+        if (gracefulStopping && quietArmed) {
             quietArmed = false;
-            stopHandler.removeCallbacks(stopPollTask);
-            RecordLog.i(TAG, "收尾期间仍有媒体帧，撤销收尾继续落盘 count=" + parsed.size()
-                    + " rxPackets=" + rxPackets);
         }
         if (decoder == null || (!streamOnly && writer == null)) {
             int audio = 0;
@@ -542,7 +564,13 @@ public final class PendantMediaRecorder {
         if (pcmListener != null) {
             byte[] mono = stereoToMonoPcm16(pcm);
             if (mono.length > 0) {
-                pcmListener.onPcmFrame(mono, 16_000);
+                mediaTapAudioExecutor.execute(() -> {
+                    try {
+                        pcmListener.onPcmFrame(mono, 16_000);
+                    } catch (RuntimeException e) {
+                        RecordLog.w(TAG, "PCM tap listener failed: " + e.getMessage());
+                    }
+                });
             }
         }
         if (decodeOk == 1 || (decodeOk % 50) == 0) {
@@ -753,7 +781,16 @@ public final class PendantMediaRecorder {
         }
         JpegFrameListener frameListener = jpegFrameListener;
         if (frameListener != null && bytes.length > 0) {
-            frameListener.onJpegFrame(bytes, image.timestampMs(), image.crcOk());
+            byte[] tapCopy = bytes.clone();
+            long ts = image.timestampMs();
+            boolean crcOk = image.crcOk();
+            mediaTapImageExecutor.execute(() -> {
+                try {
+                    frameListener.onJpegFrame(tapCopy, ts, crcOk);
+                } catch (RuntimeException e) {
+                    RecordLog.w(TAG, "JPEG tap listener failed: " + e.getMessage());
+                }
+            });
         }
         File audio = pcmFile;
         if (streamOnly || audio == null) {
