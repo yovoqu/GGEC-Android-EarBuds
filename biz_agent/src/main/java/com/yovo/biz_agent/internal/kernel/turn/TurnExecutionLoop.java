@@ -31,6 +31,9 @@ import com.yovo.biz_agent.spi.AgentSpec;
 import com.yovo.biz_agent.spi.Guardrail;
 import com.yovo.biz_agent.spi.ToolExecutor;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -186,7 +189,7 @@ final class TurnExecutionLoop {
                 activatedSkills);
 
         List<ToolExecutor> allowedTools = endpoint.descriptor().supports(ModelCapability.TOOL_CALLING)
-                ? toolRegistry.resolveFor(spec.toolPolicy(), spec.privateTools())
+                ? toolRegistry.resolveFor(spec.toolPolicy(), spec.privateTools(), endpoint.descriptor().capabilities())
                 : List.of();
         List<ToolSpec> toolSpecs = new ArrayList<>(allowedTools.size());
         for (ToolExecutor exec : allowedTools) {
@@ -346,21 +349,34 @@ final class TurnExecutionLoop {
                         }
                         String outJson;
                         boolean isErr = false;
+                        List<ContentPart> toolParts = new ArrayList<>();
                         if (outcome instanceof ToolOutcome.Respond r) {
                             outJson = r.resultJson();
+                            toolParts.add(new ContentPart.ToolOutput(call.callId(), call.toolName(), outJson, false));
+                            for (ContentPart att : r.attachments()) {
+                                if (att instanceof ContentPart.Image) {
+                                    toolParts.add(att);
+                                }
+                            }
                         } else if (outcome instanceof ToolOutcome.Silence s) {
                             outJson = s.resultJson();
+                            toolParts.add(new ContentPart.ToolOutput(call.callId(), call.toolName(), outJson, false));
                         } else if (outcome instanceof ToolOutcome.Handoff h) {
-                            outJson = "{\"handoff\":\"" + h.targetCapabilityOrAgentId() + "\"}";
+                            outJson = encodeSimpleJson("handoff", h.targetCapabilityOrAgentId());
+                            toolParts.add(new ContentPart.ToolOutput(call.callId(), call.toolName(), outJson, false));
+                        } else if (outcome instanceof ToolOutcome.EscalateToReasoner esc) {
+                            outJson = encodeSimpleJson("escalated_goal", esc.goal());
+                            toolParts.add(new ContentPart.ToolOutput(call.callId(), call.toolName(), outJson, false));
                         } else {
                             ToolOutcome.Failure f = (ToolOutcome.Failure) outcome;
-                            outJson = "{\"error\":\"" + f.errorCode() + "\",\"message\":\"" + f.message() + "\"}";
+                            outJson = encodeFailureJson(f);
                             isErr = true;
+                            toolParts.add(new ContentPart.ToolOutput(call.callId(), call.toolName(), outJson, isErr));
                         }
                         long now = clock.nowMs();
                         AgentMessage toolMsg = new AgentMessage(
                                 TurnHistoryReducer.newMessageId(), AgentMessage.Role.TOOL,
-                                List.of(new ContentPart.ToolOutput(call.callId(), call.toolName(), outJson, isErr)),
+                                toolParts,
                                 AgentMessage.Status.COMPLETE, plugin.spec().descriptor().id(), null,
                                 AgentUsage.EMPTY, null, null, now, now);
                         AgentSessionRecord cur = host.currentRecord();
@@ -402,5 +418,27 @@ final class TurnExecutionLoop {
             }
         }
         return null;
+    }
+
+    @NonNull
+    private static String encodeFailureJson(@NonNull ToolOutcome.Failure f) {
+        try {
+            return new JSONObject()
+                    .put("ok", false)
+                    .put("error", f.errorCode())
+                    .put("message", f.message())
+                    .toString();
+        } catch (JSONException ignored) {
+            return "{\"ok\":false,\"error\":\"TOOL_ERROR\"}";
+        }
+    }
+
+    @NonNull
+    private static String encodeSimpleJson(@NonNull String key, @NonNull String value) {
+        try {
+            return new JSONObject().put(key, value).toString();
+        } catch (JSONException ignored) {
+            return "{}";
+        }
     }
 }

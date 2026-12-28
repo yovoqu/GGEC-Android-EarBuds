@@ -1,32 +1,41 @@
 package com.yovo.biz_agent.model.session;
 
-import com.yovo.biz_agent.model.agent.AgentArchetype;
-import com.yovo.biz_agent.model.model.ModelRef;
-import com.yovo.biz_agent.model.tool.PendingApproval;
-
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+
+import com.yovo.biz_agent.model.agent.AgentArchetype;
+import com.yovo.biz_agent.model.media.MediaModality;
+import com.yovo.biz_agent.model.media.MediaPerceptionSnapshot;
+import com.yovo.biz_agent.model.model.ModelRef;
+import com.yovo.biz_agent.model.tool.PendingApproval;
 
 import java.util.List;
 import java.util.Objects;
 
-/** 单条活跃会话的不可变状态快照（悬浮球、通话页、文本页共读，聚合云端流态与交互态双正交维度）。 */
+/**
+ * 单条会话的不可变内核运行事实快照（零 UI/产品展示概念，由三层正交运行态构成）：
+ * <ul>
+ *   <li>层 1 逻辑会话：{@link SessionPhase}（{@code STANDBY / RUNNING / PAUSED}）+ {@link RealtimeSessionMode}；</li>
+ *   <li>层 2 物理通道：{@link TransportState}（{@code DISCONNECTED / CONNECTING / CONNECTED / RECONNECTING}）；</li>
+ *   <li>层 3 实时回合：{@link AgentTurnState}（{@code IDLE / THINKING / SPEAKING}）× {@link AudioGateState}（{@code OPEN / HOLDING / GATED / MUTED}）。</li>
+ * </ul>
+ */
 public record AgentSessionSnapshot(
         @NonNull String sessionId,
         @NonNull String activeAgentId,
         @NonNull AgentArchetype archetype,
         @NonNull ExecutionChannel channel,
         @NonNull RealtimeSessionMode mode,
-        @NonNull CloudStreamState cloudStreamState,
-        @NonNull AgentDialogState dialogState,
-        @NonNull AgentLifecycleState lifecycle,
-        @NonNull AgentActivityState activity,
+        @NonNull SessionPhase sessionPhase,
+        @NonNull TransportState transportState,
+        @NonNull AgentTurnState turnState,
+        @NonNull AudioGateState audioGate,
         @Nullable String activeModelLabel,
         @Nullable ModelRef activeModelRef,
         @NonNull AgentDuplex duplex,
         boolean muted,
-        boolean visualStreamActive,
-        boolean explicitTurnActive,
+        @NonNull MediaPerceptionSnapshot mediaPerception,
+        boolean userSpeaking,
         float inputAudioLevel,
         @Nullable String liveUserText,
         @Nullable String liveAssistantText,
@@ -34,66 +43,9 @@ public record AgentSessionSnapshot(
         @Nullable PendingApproval pendingApproval,
         @Nullable AgentError error,
         long startedAtMs,
-        long updatedAtMs) {
-
-    public AgentSessionSnapshot(
-            @NonNull String sessionId,
-            @NonNull String activeAgentId,
-            @NonNull AgentArchetype archetype,
-            @NonNull ExecutionChannel channel,
-            @NonNull RealtimeSessionMode mode,
-            @NonNull AgentLifecycleState lifecycle,
-            @NonNull AgentActivityState activity,
-            @Nullable String activeModelLabel,
-            @Nullable ModelRef activeModelRef,
-            @NonNull AgentDuplex duplex,
-            boolean muted,
-            boolean visualStreamActive,
-            boolean explicitTurnActive,
-            float inputAudioLevel,
-            @Nullable String liveUserText,
-            @Nullable String liveAssistantText,
-            @NonNull List<AgentMessage> messages,
-            @Nullable PendingApproval pendingApproval,
-            @Nullable AgentError error,
-            long startedAtMs,
-            long updatedAtMs) {
-        this(sessionId, activeAgentId, archetype, channel, mode,
-                deriveCloudStreamState(lifecycle, activity),
-                deriveDialogState(activity, explicitTurnActive, muted),
-                lifecycle, activity, activeModelLabel, activeModelRef, duplex, muted,
-                visualStreamActive, explicitTurnActive, inputAudioLevel, liveUserText,
-                liveAssistantText, messages, pendingApproval, error, startedAtMs, updatedAtMs);
-    }
-
-    public AgentSessionSnapshot(
-            @NonNull String sessionId,
-            @NonNull String activeAgentId,
-            @NonNull AgentArchetype archetype,
-            @NonNull ExecutionChannel channel,
-            @NonNull AgentLifecycleState lifecycle,
-            @NonNull AgentActivityState activity,
-            @Nullable String activeModelLabel,
-            @Nullable ModelRef activeModelRef,
-            @NonNull AgentDuplex duplex,
-            boolean muted,
-            boolean visualStreamActive,
-            boolean explicitTurnActive,
-            float inputAudioLevel,
-            @Nullable String liveUserText,
-            @Nullable String liveAssistantText,
-            @NonNull List<AgentMessage> messages,
-            @Nullable PendingApproval pendingApproval,
-            @Nullable AgentError error,
-            long startedAtMs,
-            long updatedAtMs) {
-        this(sessionId, activeAgentId, archetype, channel, RealtimeSessionMode.INTERACTIVE_CALL,
-                deriveCloudStreamState(lifecycle, activity),
-                deriveDialogState(activity, explicitTurnActive, muted),
-                lifecycle, activity, activeModelLabel, activeModelRef, duplex, muted,
-                visualStreamActive, explicitTurnActive, inputAudioLevel, liveUserText,
-                liveAssistantText, messages, pendingApproval, error, startedAtMs, updatedAtMs);
-    }
+        long updatedAtMs,
+        @Nullable String activeToolName,
+        @Nullable String resumptionHandle) {
 
     public AgentSessionSnapshot {
         Objects.requireNonNull(sessionId, "sessionId");
@@ -101,60 +53,42 @@ public record AgentSessionSnapshot(
         Objects.requireNonNull(archetype, "archetype");
         Objects.requireNonNull(channel, "channel");
         Objects.requireNonNull(mode, "mode");
-        Objects.requireNonNull(cloudStreamState, "cloudStreamState");
-        Objects.requireNonNull(dialogState, "dialogState");
-        Objects.requireNonNull(lifecycle, "lifecycle");
-        Objects.requireNonNull(activity, "activity");
+        Objects.requireNonNull(sessionPhase, "sessionPhase");
+        Objects.requireNonNull(transportState, "transportState");
+        Objects.requireNonNull(turnState, "turnState");
+        Objects.requireNonNull(audioGate, "audioGate");
         Objects.requireNonNull(duplex, "duplex");
+        Objects.requireNonNull(mediaPerception, "mediaPerception");
         inputAudioLevel = Math.max(0f, Math.min(1f, inputAudioLevel));
         messages = List.copyOf(Objects.requireNonNull(messages, "messages"));
     }
 
+    public boolean hasActiveModality(@NonNull MediaModality modality) {
+        return mediaPerception.hasActiveModality(modality);
+    }
+
+    /** 逻辑会话是否仍处于存活周期（RUNNING 或 PAUSED 均属于活跃逻辑会话）。 */
     public boolean isRunning() {
-        return lifecycle == AgentLifecycleState.INITIALIZING
-                || lifecycle == AgentLifecycleState.ACTIVE
-                || lifecycle == AgentLifecycleState.DRAINING;
+        return sessionPhase == SessionPhase.RUNNING || sessionPhase == SessionPhase.PAUSED;
     }
 
-    @NonNull
-    public static CloudStreamState deriveCloudStreamState(
-            @NonNull AgentLifecycleState lifecycle,
-            @NonNull AgentActivityState activity) {
-        if (lifecycle == AgentLifecycleState.FAILED || activity == AgentActivityState.ERROR) {
-            return CloudStreamState.ERROR;
-        }
-        if (lifecycle == AgentLifecycleState.DRAINING) {
-            return CloudStreamState.STOPPING;
-        }
-        if (lifecycle == AgentLifecycleState.STOPPED) {
-            return CloudStreamState.STOPPED;
-        }
-        if (activity == AgentActivityState.SUSPENDED) {
-            return CloudStreamState.RECONNECTING;
-        }
-        if (lifecycle == AgentLifecycleState.INITIALIZING || activity == AgentActivityState.CONNECTING) {
-            return CloudStreamState.CONNECTING;
-        }
-        return CloudStreamState.CONNECTED;
+    public boolean isPaused() {
+        return sessionPhase == SessionPhase.PAUSED;
     }
 
-    @NonNull
-    public static AgentDialogState deriveDialogState(
-            @NonNull AgentActivityState activity,
-            boolean explicitTurnActive,
-            boolean muted) {
-        if (muted && activity == AgentActivityState.MUTED) {
-            return AgentDialogState.MUTED;
-        }
-        return switch (activity) {
-            case IDLE, STANDBY, WAKING, CONNECTING, SUSPENDED, ERROR -> AgentDialogState.IDLE;
-            case CONNECTED_READY -> AgentDialogState.CONNECTED_READY;
-            case SILENT_LISTENING -> AgentDialogState.SILENT_LISTENING;
-            case LISTENING -> AgentDialogState.LISTENING;
-            case THINKING -> AgentDialogState.THINKING;
-            case SPEAKING -> AgentDialogState.SPEAKING;
-            case MUTED -> AgentDialogState.MUTED;
-            case ENDED -> AgentDialogState.ENDED;
-        };
+    public boolean isConnected() {
+        return transportState == TransportState.CONNECTED;
+    }
+
+    public boolean isExplicitTurnActive() {
+        return audioGate == AudioGateState.HOLDING;
+    }
+
+    public boolean isAmbientCompanionMode() {
+        return mode == RealtimeSessionMode.AMBIENT_COMPANION;
+    }
+
+    public boolean isInteractiveCallMode() {
+        return mode == RealtimeSessionMode.INTERACTIVE_CALL;
     }
 }

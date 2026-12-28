@@ -8,92 +8,46 @@ import com.yovo.biz_agent.model.model.ModelRef;
 import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
 
+import java.util.List;
 import java.util.Objects;
 
-/** 打开或附着一条实时流会话的纯抽象请求包（零硬件/UI 概念，统一承载三种实时会话模式与两级唤醒 Pre-roll）。 */
+/**
+ * 打开或附着一条实时多模态流会话的纯抽象请求包（零硬件/UI/视觉硬编码）：
+ * PCM16 低延迟音频走 {@link #audioInputStream}，图像/视频/文档/遥测等所有其他感知源统一走 {@link #mediaSources}。
+ */
 public record RealtimeSessionRequest(
         @NonNull String agentId,
         @Nullable String reuseSessionId,
         @Nullable AudioInputStream audioInputStream,
-        @Nullable VisualInputStream visualInputStream,
+        @NonNull List<MediaInputSource> mediaSources,
         @Nullable AudioOutputSink audioOutputSink,
         @NonNull AudioOutputProfile outputProfile,
         @NonNull AgentDuplex initialDuplex,
         @Nullable ModelRef modelOverride,
         @NonNull RealtimeSessionMode mode,
-        boolean autoCloseAfterSingleTurn,
-        boolean ambientBackgroundStream,
         @Nullable byte[] initialPreRollPcm16,
         int initialPreRollSampleRateHz) {
 
-    public RealtimeSessionRequest(
-            @NonNull String agentId,
-            @Nullable String reuseSessionId,
-            @Nullable AudioInputStream audioInputStream,
-            @Nullable VisualInputStream visualInputStream,
-            @Nullable AudioOutputSink audioOutputSink,
-            @NonNull AudioOutputProfile outputProfile,
-            @NonNull AgentDuplex initialDuplex,
-            @Nullable ModelRef modelOverride,
-            @NonNull RealtimeSessionMode mode,
-            @Nullable byte[] initialPreRollPcm16,
-            int initialPreRollSampleRateHz) {
-        this(agentId, reuseSessionId, audioInputStream, visualInputStream, audioOutputSink,
-                outputProfile, initialDuplex, modelOverride, mode,
-                mode == RealtimeSessionMode.SINGLE_TURN_QA,
-                mode == RealtimeSessionMode.AMBIENT_COMPANION,
-                initialPreRollPcm16, initialPreRollSampleRateHz);
-    }
-
-    public RealtimeSessionRequest(
-            @NonNull String agentId,
-            @Nullable String reuseSessionId,
-            @Nullable AudioInputStream audioInputStream,
-            @Nullable VisualInputStream visualInputStream,
-            @Nullable AudioOutputSink audioOutputSink,
-            @NonNull AudioOutputProfile outputProfile,
-            @NonNull AgentDuplex initialDuplex,
-            @Nullable ModelRef modelOverride,
-            boolean autoCloseAfterSingleTurn,
-            boolean ambientBackgroundStream,
-            @Nullable byte[] initialPreRollPcm16,
-            int initialPreRollSampleRateHz) {
-        this(agentId, reuseSessionId, audioInputStream, visualInputStream, audioOutputSink,
-                outputProfile, initialDuplex, modelOverride,
-                inferMode(autoCloseAfterSingleTurn, ambientBackgroundStream),
-                autoCloseAfterSingleTurn, ambientBackgroundStream,
-                initialPreRollPcm16, initialPreRollSampleRateHz);
-    }
-
-    public RealtimeSessionRequest(
-            @NonNull String agentId,
-            @Nullable String reuseSessionId,
-            @Nullable AudioInputStream audioInputStream,
-            @Nullable VisualInputStream visualInputStream,
-            @Nullable AudioOutputSink audioOutputSink,
-            @NonNull AudioOutputProfile outputProfile,
-            @NonNull AgentDuplex initialDuplex,
-            @Nullable ModelRef modelOverride,
-            boolean autoCloseAfterSingleTurn,
-            boolean ambientBackgroundStream) {
-        this(agentId, reuseSessionId, audioInputStream, visualInputStream, audioOutputSink,
-                outputProfile, initialDuplex, modelOverride,
-                inferMode(autoCloseAfterSingleTurn, ambientBackgroundStream),
-                autoCloseAfterSingleTurn, ambientBackgroundStream, null, 16_000);
-    }
-
     public RealtimeSessionRequest {
         Objects.requireNonNull(agentId, "agentId");
+        mediaSources = List.copyOf(Objects.requireNonNull(mediaSources, "mediaSources"));
         Objects.requireNonNull(outputProfile, "outputProfile");
         Objects.requireNonNull(initialDuplex, "initialDuplex");
         Objects.requireNonNull(mode, "mode");
+        initialPreRollPcm16 = initialPreRollPcm16 != null ? initialPreRollPcm16.clone() : null;
     }
 
-    @NonNull
-    private static RealtimeSessionMode inferMode(boolean singleTurn, boolean ambient) {
-        if (singleTurn) {
-            return RealtimeSessionMode.SINGLE_TURN_QA;
-        }
-        return ambient ? RealtimeSessionMode.AMBIENT_COMPANION : RealtimeSessionMode.INTERACTIVE_CALL;
+    @Nullable
+    @Override
+    public byte[] initialPreRollPcm16() {
+        return initialPreRollPcm16 != null ? initialPreRollPcm16.clone() : null;
+    }
+
+    public boolean autoCloseAfterSingleTurn() {
+        return mode == RealtimeSessionMode.SINGLE_TURN_QA;
+    }
+
+    public boolean ambientBackgroundStream() {
+        return mode == RealtimeSessionMode.AMBIENT_COMPANION;
     }
 }

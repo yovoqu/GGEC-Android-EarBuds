@@ -5,7 +5,6 @@ import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.model.media.AudioStreamDescriptor;
 import com.yovo.biz_agent.model.model.ModelCapability;
-import com.yovo.biz_agent.model.session.AgentActivityState;
 import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
 import com.yovo.biz_agent.model.tool.ToolSpec;
@@ -13,43 +12,28 @@ import com.yovo.biz_agent.model.tool.ToolSpec;
 import java.util.Set;
 
 /**
- * 实时流特性策略钩子（公共 RealtimeRunner 通过此 SPI 委托具体特性 Agent 按模式决策，
- * 公共内核绝不硬编码陪伴模式/stay_silent/PTT 规则）。
+ * 实时流特性策略钩子（纯运行策略 SPI，零 UI/展示状态耦合）：
+ * 公共 {@code RealtimeRunner} 通过此 SPI 委托具体 Agent 插件决定 VAD、门控、工具暴露与行为指令。
  */
 public interface RealtimeBehaviorHook {
 
     RealtimeBehaviorHook DEFAULT = new RealtimeBehaviorHook() {
     };
 
-    /** 按会话模式与双工制式返回就绪活动态（主动陪伴 -> SILENT_LISTENING，半双工按压 -> STANDBY，全双工 -> LISTENING）。 */
-    @NonNull
-    default AgentActivityState idleReadyState(@NonNull RealtimeSessionMode mode, @NonNull AgentDuplex duplex) {
-        return idleReadyState(mode);
-    }
-
-    /** 按会话模式返回就绪活动态。 */
-    @NonNull
-    default AgentActivityState idleReadyState(@NonNull RealtimeSessionMode mode) {
-        return mode == RealtimeSessionMode.AMBIENT_COMPANION
-                ? AgentActivityState.SILENT_LISTENING
-                : AgentActivityState.LISTENING;
-    }
-
     /**
-     * 当前模式与双工下，未处于「用户即时消息输入期」时是否闭合云端音频上行闸门（长连热备按压推流）。
-     * 为 true 时仅在收到 {@code InstantMessageSignal.BeginAudio} 后开闸推音频，松手提交后立即关闸。
+     * 当前模式与双工下，未处于显式 {@code ActivityStart} 按住采集期时是否默认闭合上行音频闸门（如单轮短问答）。
      */
-    default boolean requiresInstantMessageUplinkGate(
+    default boolean requiresManualHoldUplinkGate(
             @NonNull RealtimeSessionMode mode,
             @NonNull AgentDuplex duplex) {
-        return false;
+        return mode == RealtimeSessionMode.SINGLE_TURN_QA;
     }
 
-    /** 在给定音频流、会话模式与显式直接提问态时，是否启用本地能量门控 VAD。 */
+    /** 在给定音频流、会话模式与显式活动态时，是否启用本地能量门控 VAD。 */
     default boolean shouldUseLocalSpeechGate(
             @NonNull AudioStreamDescriptor stream,
             @NonNull RealtimeSessionMode mode,
-            boolean explicitTurnActive) {
+            boolean explicitHoldActive) {
         return false;
     }
 

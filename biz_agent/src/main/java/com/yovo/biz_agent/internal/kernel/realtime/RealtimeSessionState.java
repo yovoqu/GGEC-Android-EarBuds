@@ -4,17 +4,18 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.api.AudioOutputSink;
+import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
 import com.yovo.biz_agent.model.agent.AgentArchetype;
 import com.yovo.biz_agent.model.media.AudioOutputProfile;
+import com.yovo.biz_agent.model.media.MediaPerceptionSnapshot;
 import com.yovo.biz_agent.model.model.ModelRef;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
-import com.yovo.biz_agent.model.session.AgentActivityState;
 import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentError;
-import com.yovo.biz_agent.model.session.AgentLifecycleState;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
+import com.yovo.biz_agent.model.session.AudioGateState;
 import com.yovo.biz_agent.model.session.ExecutionChannel;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
 import com.yovo.biz_agent.spi.AgentPlugin;
@@ -23,10 +24,20 @@ import com.yovo.biz_agent.spi.RealtimeBehaviorHook;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ScheduledExecutorService;
 
 /**
- * 实时双向会话可变状态容器（仅由 actorExecutor 单线程访问，负责快照投影与有界缓冲管理）。
+ * 实时双向会话可变数据容器（仅由 actorExecutor 单线程访问）：
+ * <ul>
+ *   <li>层 1 逻辑会话归口至 {@link LogicalSessionController}；</li>
+ *   <li>层 2 物理通道归口至 {@link TransportChannelFsm}；</li>
+ *   <li>层 3 实时回合归口至 {@link TurnEngine}；</li>
+ *   <li>仅保留会话元数据、音频统计、转写缓冲与有界建连预缓冲（PreConnectAudioBuffer）。</li>
+ * </ul>
  */
 final class RealtimeSessionState {
 
@@ -34,6 +45,10 @@ final class RealtimeSessionState {
 
     record PendingAudioChunk(@NonNull byte[] pcm16, int sampleRateHz) {
     }
+
+    final LogicalSessionController logicalSession;
+    final TransportChannelFsm transportFsm;
+    final TurnEngine turnEngine;
 
     @Nullable
     String sessionId;
@@ -54,30 +69,24 @@ final class RealtimeSessionState {
     RealtimeSessionMode mode = RealtimeSessionMode.INTERACTIVE_CALL;
     RealtimeBehaviorHook.TurnDetectionPreference activeTurnDetection =
             RealtimeBehaviorHook.TurnDetectionPreference.SERVER_VAD_BARGE_IN;
-    AgentLifecycleState lifecycle = AgentLifecycleState.STOPPED;
-    AgentActivityState activity = AgentActivityState.IDLE;
 
     boolean muted;
-    boolean suspendedByNetwork;
-    boolean explicitTurnActive;
     boolean ambientBackgroundStream;
     boolean autoCloseAfterSingleTurn;
-    boolean pendingCommit;
     @Nullable
     String pendingCommitInstructions;
-    boolean channelOpened;
-    boolean responseActive;
     int inputSampleRateHz = 24_000;
     int outputSampleRateHz = 24_000;
+    boolean nativeFullDuplexChannel;
     boolean audioSinkStarted;
     long audioBytesSinceLastCommit;
     long turnAudioBytesSent;
     long totalAudioFramesSent;
     boolean turnHadServerCommit;
+    boolean awaitingPairedResponseAfterCommit;
     boolean turnHadResponse;
     boolean turnSilenced;
     boolean proactiveUtteranceRecordedForTurn;
-    long turnSeq;
     float inputAudioLevel;
     @Nullable
     String liveUserText;
@@ -92,6 +101,10 @@ final class RealtimeSessionState {
     @Nullable
     String activeResponseItemId;
     int activeResponseContentIndex;
+    /** 当前在途未回写的异步工具调用 callId 集合（非空时禁止 response.done 提前回落 IDLE 或关闭单轮会话）。 */
+    final Set<String> inFlightToolCallIds = new LinkedHashSet<>();
+    @Nullable
+    String activeToolName;
     @Nullable
     AgentError lastError;
     long startedAtMs;
@@ -100,11 +113,54 @@ final class RealtimeSessionState {
     final Deque<PendingAudioChunk> pendingAudioFrames = new ArrayDeque<>(MAX_PENDING_AUDIO_CHUNKS);
     final List<AgentMessage> sessionMessages = new ArrayList<>();
 
+    RealtimeSessionState(
+            @NonNull AgentLogger logger,
+            @NonNull Executor actorExecutor,
+            @NonNull ScheduledExecutorService timerExecutor) {
+        this.logicalSession = new LogicalSessionController(logger, actorExecutor, timerExecutor);
+        this.transportFsm = new TransportChannelFsm(logger);
+        this.turnEngine = new TurnEngine(logger, actorExecutor, timerExecutor);
+    }
+
     boolean isRunning() {
-        return sessionId != null
-                && (lifecycle == AgentLifecycleState.INITIALIZING
-                || lifecycle == AgentLifecycleState.ACTIVE
-                || lifecycle == AgentLifecycleState.DRAINING);
+        return sessionId != null && logicalSession.isAlive();
+    }
+
+    boolean isTransportOpened() {
+        return channel != null && transportFsm.isTransportOpened();
+    }
+
+    boolean isExplicitInstantTurn() {
+        return turnEngine.isExplicitOrigin();
+    }
+
+    boolean supportsManualTurnControl() {
+        return channel == null || channel.supportsManualTurnControl();
+    }
+
+    boolean hasTrueHardwareAec() {
+        return duplex == AgentDuplex.FULL_DUPLEX
+                && outputProfile == AudioOutputProfile.VOICE_COMMUNICATION;
+    }
+
+    boolean isHalfDuplexOrNoAec() {
+        return duplex == AgentDuplex.HALF_DUPLEX || !hasTrueHardwareAec();
+    }
+
+    boolean requiresManualHoldGate() {
+        return activePlugin != null
+                && activePlugin.realtimeBehavior().requiresManualHoldUplinkGate(mode, duplex);
+    }
+
+    @NonNull
+    AudioGateState currentAudioGate() {
+        boolean sinkPlaying = audioSink != null && audioSink.isPlaying();
+        return turnEngine.resolveAudioGate(
+                logicalSession.phase(),
+                muted,
+                requiresManualHoldGate(),
+                isHalfDuplexOrNoAec(),
+                sinkPlaying);
     }
 
     long minCommitBytes() {
@@ -113,10 +169,10 @@ final class RealtimeSessionState {
         return (long) rate * 2L * 120L / 1000L;
     }
 
-    void beginFreshTurn() {
-        turnSeq++;
+    void resetTurnCountersAndLiveText() {
         turnAudioBytesSent = 0L;
         turnHadServerCommit = false;
+        awaitingPairedResponseAfterCommit = false;
         turnHadResponse = false;
         turnSilenced = false;
         proactiveUtteranceRecordedForTurn = false;
@@ -135,6 +191,9 @@ final class RealtimeSessionState {
     }
 
     void resetAll() {
+        logicalSession.reset();
+        transportFsm.reset();
+        turnEngine.reset();
         sessionId = null;
         traceId = null;
         activePlugin = null;
@@ -142,30 +201,24 @@ final class RealtimeSessionState {
         activeModelOverride = null;
         channel = null;
         audioSink = null;
-        lifecycle = AgentLifecycleState.STOPPED;
-        activity = AgentActivityState.IDLE;
         mode = RealtimeSessionMode.INTERACTIVE_CALL;
         activeTurnDetection = RealtimeBehaviorHook.TurnDetectionPreference.SERVER_VAD_BARGE_IN;
         muted = false;
-        suspendedByNetwork = false;
-        explicitTurnActive = false;
         ambientBackgroundStream = false;
         autoCloseAfterSingleTurn = false;
-        pendingCommit = false;
         pendingCommitInstructions = null;
-        channelOpened = false;
-        responseActive = false;
         inputSampleRateHz = 24_000;
         outputSampleRateHz = 24_000;
+        nativeFullDuplexChannel = false;
         audioSinkStarted = false;
         audioBytesSinceLastCommit = 0L;
         turnAudioBytesSent = 0L;
         totalAudioFramesSent = 0L;
         turnHadServerCommit = false;
+        awaitingPairedResponseAfterCommit = false;
         turnHadResponse = false;
         turnSilenced = false;
         proactiveUtteranceRecordedForTurn = false;
-        turnSeq = 0L;
         inputAudioLevel = 0f;
         liveUserText = null;
         liveAssistantText = null;
@@ -175,6 +228,8 @@ final class RealtimeSessionState {
         activeResponseId = null;
         activeResponseItemId = null;
         activeResponseContentIndex = 0;
+        inFlightToolCallIds.clear();
+        activeToolName = null;
         lastError = null;
         startedAtMs = 0L;
         seedContextCount = 0;
@@ -183,7 +238,7 @@ final class RealtimeSessionState {
     }
 
     @Nullable
-    AgentSessionSnapshot toSnapshot(boolean visualAttached, long nowMs) {
+    AgentSessionSnapshot toSnapshot(@NonNull MediaPerceptionSnapshot mediaPerception, long nowMs) {
         if (sessionId == null || activePlugin == null) {
             return null;
         }
@@ -193,14 +248,16 @@ final class RealtimeSessionState {
                 AgentArchetype.REALTIME_STREAM,
                 ExecutionChannel.AUDIO_REALTIME,
                 mode,
-                lifecycle,
-                activity,
+                logicalSession.phase(),
+                transportFsm.state(),
+                turnEngine.turnState(),
+                currentAudioGate(),
                 activeEndpoint != null ? activeEndpoint.descriptor().displayName() : null,
                 activeEndpoint != null ? activeEndpoint.descriptor().ref() : null,
                 duplex,
                 muted,
-                visualAttached,
-                explicitTurnActive,
+                mediaPerception,
+                turnEngine.isUserSpeaking(),
                 inputAudioLevel,
                 liveUserText,
                 liveAssistantText,
@@ -208,6 +265,8 @@ final class RealtimeSessionState {
                 null,
                 lastError,
                 startedAtMs,
-                nowMs);
+                nowMs,
+                activeToolName,
+                logicalSession.resumptionHandle());
     }
 }

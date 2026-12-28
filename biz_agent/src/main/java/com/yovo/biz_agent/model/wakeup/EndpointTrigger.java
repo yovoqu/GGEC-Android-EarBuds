@@ -1,11 +1,15 @@
 package com.yovo.biz_agent.model.wakeup;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import com.yovo.biz_agent.model.media.MediaModality;
 
 import java.util.Objects;
+import java.util.Set;
 
 /**
- * 设备无关的统一触发信号契约（将按键/指令、物理 VAD、持续环境流、定时例程统一收敛为平台级 Trigger）。
+ * 设备无关的统一触发信号契约（将指令、物理 VAD、多模态持续感知流、主动事件统一收敛为平台级 Trigger）。
  */
 public sealed interface EndpointTrigger {
 
@@ -36,14 +40,16 @@ public sealed interface EndpointTrigger {
         }
     }
 
-    /** 2. 物理/端侧 VAD 信号状态变化（统一设备无关契约；standaloneAudio 表示本次物理触发携带独立音频流）。 */
+    /** 2. 物理/端侧 VAD 信号状态变化（standaloneAudio 表示本次物理触发携带独立音频流）。 */
     record PhysicalVadActive(
             @NonNull String endpointId,
             boolean speaking,
             float confidence,
-            boolean standaloneAudio) implements EndpointTrigger {
+            boolean standaloneAudio,
+            @Nullable String turnToken) implements EndpointTrigger {
+
         public PhysicalVadActive(@NonNull String endpointId, boolean speaking, float confidence) {
-            this(endpointId, speaking, confidence, false);
+            this(endpointId, speaking, confidence, false, null);
         }
 
         public PhysicalVadActive {
@@ -51,17 +57,26 @@ public sealed interface EndpointTrigger {
         }
     }
 
-    /** 3. 持续环境感知流状态变化。 */
+    /** 3. 持续环境感知流状态变化（严格模态泛化，不再硬编码视觉布尔位）。 */
     record AmbientStreamState(
             @NonNull String endpointId,
-            boolean audioActive,
-            boolean visualActive) implements EndpointTrigger {
+            @NonNull Set<MediaModality> activeModalities) implements EndpointTrigger {
+
         public AmbientStreamState {
             Objects.requireNonNull(endpointId, "endpointId");
+            activeModalities = Set.copyOf(Objects.requireNonNull(activeModalities, "activeModalities"));
+        }
+
+        public boolean isActive() {
+            return !activeModalities.isEmpty();
+        }
+
+        public boolean hasModality(@NonNull MediaModality modality) {
+            return activeModalities.contains(modality);
         }
     }
 
-    /** 4. 外部或后台例程主动事件（Heartbeat / 慢任务完成 / 显著视觉变化）。 */
+    /** 4. 外部或后台例程主动事件（Heartbeat / System 2 完成 / 显著环境变化）。 */
     record ProactiveEvent(
             @NonNull String source,
             @NonNull String payloadJson,

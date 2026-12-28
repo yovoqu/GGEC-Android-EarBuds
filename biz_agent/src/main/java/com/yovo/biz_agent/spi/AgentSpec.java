@@ -59,4 +59,9 @@ public record AgentSpec(
     public ModelRequirement primaryModelRequirement() {
         return Objects.requireNonNull(modelSlots.get(ModelRole.PRIMARY));
     }
+
+    @androidx.annotation.Nullable
+    public ModelRequirement reasonerModelRequirement() {
+        return modelSlots.get(ModelRole.REASONER);
+    }
 }

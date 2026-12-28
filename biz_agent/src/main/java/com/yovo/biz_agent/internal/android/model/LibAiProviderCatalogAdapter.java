@@ -11,6 +11,7 @@ import com.yovo.biz_agent.model.catalog.ProviderEndpointSpec;
 import com.yovo.biz_agent.model.catalog.ProviderErrorKind;
 import com.yovo.biz_agent.model.catalog.ProviderException;
 import com.yovo.biz_agent.model.catalog.ProviderTemplate;
+import com.yovo.biz_agent.model.catalog.RealtimeModelProfile;
 import com.yovo.biz_agent.model.catalog.RemoteModelCategory;
 import com.yovo.biz_agent.model.catalog.RemoteModelFeature;
 import com.yovo.biz_agent.model.catalog.RemoteModelInfo;
@@ -22,6 +23,7 @@ import com.yovo.lib_ai.catalog.YoPlatformDescriptor;
 import com.yovo.lib_ai.catalog.YoPlatformSettings;
 import com.yovo.lib_ai.models.YoModelInfo;
 import com.yovo.lib_ai.models.spec.YoModality;
+import com.yovo.lib_ai.models.spec.YoModelCapability;
 import com.yovo.lib_ai.models.spec.YoModelCategory;
 import com.yovo.lib_ai.models.spec.YoModelSpec;
 import com.yovo.lib_ai.platform.YoPlatform;
@@ -29,6 +31,7 @@ import com.yovo.lib_ai.probe.YoProbeListener;
 import com.yovo.lib_ai.probe.YoProbePlan;
 import com.yovo.lib_ai.probe.YoProbeResult;
 import com.yovo.lib_ai.probe.YoProbeSummary;
+import com.yovo.lib_ai.realtime.YoRealtimeCapabilities;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -95,7 +98,7 @@ public final class LibAiProviderCatalogAdapter implements ProviderCatalogApi {
         }
         try (LibAiClientPool.Lease lease = pool.acquire(
                 endpoint.instanceId(), endpoint.templateId(), endpoint.baseUrl(), endpoint.apiKey())) {
-            return mapModels(lease.client().models(endpoint.instanceId()).list());
+            return mapModels(lease.client().models(endpoint.instanceId()).list(), endpoint.baseUrl());
         } catch (RuntimeException error) {
             throw LibAiErrorMapper.toProviderException(error, endpoint.apiKey());
         }
@@ -125,10 +128,24 @@ public final class LibAiProviderCatalogAdapter implements ProviderCatalogApi {
                 .writeTimeoutMillis(VOICE_WRITE_TIMEOUT_MILLIS)
                 .callbackExecutor(Runnable::run)
                 .build()) {
-            return mapModels(client.models().list());
+            return mapModels(client.models().list(), baseUrl);
         } catch (RuntimeException error) {
             throw LibAiErrorMapper.toProviderException(error, apiKey);
         }
+    }
+
+    @NonNull
+    @Override
+    public RealtimeModelProfile describeRealtimeModel(@NonNull String baseUrl, @NonNull String modelId) {
+        YoRealtimeCapabilities caps = YoRealtimeCapabilities.resolve(baseUrl, modelId);
+        return new RealtimeModelProfile(
+                caps.audioBidi(),
+                caps.visionInput(),
+                caps.toolCalling(),
+                caps.semanticVad(),
+                caps.perTurnInstructions(),
+                caps.nativeFullDuplex(),
+                caps.maxImagePayloadBytes());
     }
 
     @NonNull
@@ -206,7 +223,9 @@ public final class LibAiProviderCatalogAdapter implements ProviderCatalogApi {
     }
 
     @NonNull
-    private static List<RemoteModelInfo> mapModels(@NonNull List<YoModelInfo> infos) {
+    private static List<RemoteModelInfo> mapModels(
+            @NonNull List<YoModelInfo> infos,
+            @NonNull String baseUrl) {
         List<YoModelInfo> selectable = new ArrayList<>();
         for (YoModelInfo info : infos) {
             if (info != null) {
@@ -224,6 +243,21 @@ public final class LibAiProviderCatalogAdapter implements ProviderCatalogApi {
             }
             if (spec.reasoning().reasons()) {
                 features.add(RemoteModelFeature.REASONING);
+            }
+            if (spec.supports(YoModelCapability.FUNCTION_CALLING)) {
+                features.add(RemoteModelFeature.TOOL_CALLING);
+            }
+            if (spec.category() == YoModelCategory.REALTIME) {
+                YoRealtimeCapabilities rt = YoRealtimeCapabilities.resolve(baseUrl, info.id());
+                if (rt.visionInput()) {
+                    features.add(RemoteModelFeature.VISION);
+                }
+                if (rt.toolCalling()) {
+                    features.add(RemoteModelFeature.TOOL_CALLING);
+                }
+                if (rt.nativeFullDuplex()) {
+                    features.add(RemoteModelFeature.NATIVE_FULL_DUPLEX);
+                }
             }
             result.add(new RemoteModelInfo(
                     info.id(),

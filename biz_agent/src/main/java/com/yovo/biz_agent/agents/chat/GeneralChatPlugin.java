@@ -51,7 +51,7 @@ public final class GeneralChatPlugin implements AgentPlugin {
                 descriptor,
                 new GeneralChatPromptPolicy(),
                 Map.of(ModelRole.PRIMARY, primaryReq),
-                ToolPolicy.ALLOW_ALL_STANDARD,
+                ToolPolicy.CONVERSATIONAL_STANDARD,
                 List.of(),
                 List.of(),
                 MemoryPolicy.DEFAULT_CONVERSATIONAL,

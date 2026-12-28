@@ -7,14 +7,13 @@ import static org.junit.Assert.assertTrue;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.yovo.biz_agent.agents.lingmou.LingmouAgentPlugin;
+import com.yovo.biz_agent.agents.yobot.YoBotAgentPlugin;
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.api.AudioInputStream;
-import com.yovo.biz_agent.api.InstantMessageSignal;
+import com.yovo.biz_agent.api.MediaInputSource;
 import com.yovo.biz_agent.api.ModelPoolPort;
 import com.yovo.biz_agent.api.RealtimeSessionRequest;
 import com.yovo.biz_agent.api.SessionSignal;
-import com.yovo.biz_agent.api.VisualInputStream;
 import com.yovo.biz_agent.model.catalog.ProviderTemplate;
 import com.yovo.biz_agent.internal.kernel.background.BackgroundLoopRunner;
 import com.yovo.biz_agent.internal.kernel.context.ContextAssembler;
@@ -23,6 +22,7 @@ import com.yovo.biz_agent.internal.kernel.memory.DefaultMemoryService;
 import com.yovo.biz_agent.internal.kernel.memory.DocumentVaultMemoryEngine;
 import com.yovo.biz_agent.internal.kernel.model.EndpointCircuitBreaker;
 import com.yovo.biz_agent.internal.kernel.model.ModelRouter;
+import com.yovo.biz_agent.internal.kernel.perception.MediaPerceptionHub;
 import com.yovo.biz_agent.internal.kernel.runtime.DefaultResourceRegistry;
 import com.yovo.biz_agent.internal.kernel.runtime.DefaultToolRegistry;
 import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
@@ -37,6 +37,9 @@ import com.yovo.biz_agent.model.background.BackgroundTask;
 import com.yovo.biz_agent.model.background.RoutineSpec;
 import com.yovo.biz_agent.model.media.AudioOutputProfile;
 import com.yovo.biz_agent.model.media.AudioStreamDescriptor;
+import com.yovo.biz_agent.model.media.MediaFrame;
+import com.yovo.biz_agent.model.media.MediaModality;
+import com.yovo.biz_agent.model.media.MediaSourceDescriptor;
 import com.yovo.biz_agent.model.memory.MemoryEpisode;
 import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.model.ModelCapabilitySlot;
@@ -45,15 +48,21 @@ import com.yovo.biz_agent.model.model.ModelRef;
 import com.yovo.biz_agent.model.model.ModelTier;
 import com.yovo.biz_agent.model.model.ModelTransportKind;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
-import com.yovo.biz_agent.model.session.AgentActivityState;
-import com.yovo.biz_agent.model.session.AgentDialogState;
 import com.yovo.biz_agent.model.session.AgentDuplex;
+import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
+import com.yovo.biz_agent.model.session.AgentTurnState;
 import com.yovo.biz_agent.model.session.AgentUsage;
-import com.yovo.biz_agent.model.session.CloudStreamState;
+import com.yovo.biz_agent.model.session.AudioGateState;
 import com.yovo.biz_agent.model.session.ContentPart;
+import com.yovo.biz_agent.model.session.RealtimeSessionMode;
+import com.yovo.biz_agent.model.session.TransportState;
+import com.yovo.biz_agent.model.tool.ToolAnnotations;
+import com.yovo.biz_agent.model.tool.ToolCategory;
+import com.yovo.biz_agent.model.tool.ToolExecutionClass;
 import com.yovo.biz_agent.model.tool.ToolInvocationContext;
+import com.yovo.biz_agent.model.tool.ToolOrigin;
 import com.yovo.biz_agent.model.tool.ToolOutcome;
 import com.yovo.biz_agent.model.tool.ToolRiskTier;
 import com.yovo.biz_agent.model.tool.ToolSpec;
@@ -108,10 +117,13 @@ public final class RealtimeDualLoopAndProactivityTest {
                     "deep_search",
                     "Slow background research tool",
                     ToolSpec.EMPTY_OBJECT_SCHEMA,
-                    Set.of("external"),
+                    ToolCategory.EXTERNAL_SERVICE,
+                    ToolExecutionClass.ASYNC_BACKGROUND,
+                    ToolAnnotations.READ_ONLY_OPEN_WORLD,
+                    ToolOrigin.EXTERNAL_MCP,
                     ToolRiskTier.TIER_0_READ_ONLY,
                     10_000L,
-                    true);
+                    Set.of(ModelCapability.TOOL_CALLING));
             toolRegistry.register(new ToolExecutor() {
                 @NonNull
                 @Override
@@ -289,9 +301,9 @@ public final class RealtimeDualLoopAndProactivityTest {
             List<AgentMessage> finalizedOut = new ArrayList<>();
             RealtimeRunner runner = new RealtimeRunner(
                     new ModelRouter(pool, new EndpointCircuitBreaker(now::get)),
-                    pool, gateway, toolRegistry, dispatcher, resources, assembler, guardrails,
+                    pool, gateway, toolRegistry, dispatcher, resources, new MediaPerceptionHub(now::get), assembler, guardrails,
                     memory, KeepAlivePort.NO_OP, HostPersonaOverride.named("GGEC Bot"),
-                    proactivity, bgLoop, tracer, now::get, AgentLogger.SILENT,
+                    proactivity, bgLoop, null, tracer, now::get, AgentLogger.SILENT,
                     Runnable::run, timer,
                     new RealtimeRunner.Callback() {
                         @Override
@@ -314,7 +326,7 @@ public final class RealtimeDualLoopAndProactivityTest {
                     AgentMessage.Role.USER,
                     List.of(new ContentPart.Text("previous chat message")),
                     AgentMessage.Status.COMPLETE,
-                    LingmouAgentPlugin.AGENT_ID,
+                    YoBotAgentPlugin.AGENT_ID,
                     null,
                     AgentUsage.EMPTY,
                     null,
@@ -323,18 +335,17 @@ public final class RealtimeDualLoopAndProactivityTest {
                     now.get());
             byte[] preRoll16k = new byte[3_200];
             runner.open(
-                    new LingmouAgentPlugin(),
+                    new YoBotAgentPlugin(),
                     new RealtimeSessionRequest(
-                            LingmouAgentPlugin.AGENT_ID,
+                            YoBotAgentPlugin.AGENT_ID,
                             null,
                             null,
-                            null,
+                            List.of(),
                             null,
                             AudioOutputProfile.MEDIA_STREAM,
                             AgentDuplex.FULL_DUPLEX,
                             null,
-                            false,
-                            true,
+                            RealtimeSessionMode.AMBIENT_COMPANION,
                             preRoll16k,
                             16_000),
                     List.of(seedMsg));
@@ -373,23 +384,25 @@ public final class RealtimeDualLoopAndProactivityTest {
             capturedListener.get().onResponseDone(AgentUsage.EMPTY);
             capturedListener.get().onInputCommitted();
             int audioCountBeforeImg = sentAudio.size();
-            AtomicReference<VisualInputStream.VisualFrameConsumer> visualConsumer = new AtomicReference<>();
-            runner.handleSignal(new SessionSignal.AttachVisualStream(new VisualInputStream() {
+            AtomicReference<Consumer<MediaFrame>> imageConsumer = new AtomicReference<>();
+            runner.handleSignal(new SessionSignal.AttachMediaSource(new MediaInputSource() {
                 @NonNull
                 @Override
-                public String streamId() {
-                    return "test:visual";
+                public MediaSourceDescriptor descriptor() {
+                    return new MediaSourceDescriptor("test:image", MediaModality.IMAGE, true, false);
                 }
 
                 @NonNull
                 @Override
-                public AgentSubscription open(@NonNull VisualFrameConsumer consumer) {
-                    visualConsumer.set(consumer);
-                    return () -> visualConsumer.set(null);
+                public AgentSubscription open(
+                        @NonNull Consumer<MediaFrame> onFrame,
+                        @NonNull Consumer<AgentError> onError) {
+                    imageConsumer.set(onFrame);
+                    return () -> imageConsumer.set(null);
                 }
             }));
             now.addAndGet(5_000L);
-            visualConsumer.get().onImageFrame(new byte[]{1, 2, 3, 4}, "image/jpeg", now.get());
+            imageConsumer.get().accept(MediaFrame.image("test:image", new byte[]{1, 2, 3, 4}, "image/jpeg", now.get()));
             assertEquals(audioCountBeforeImg + 1, sentAudio.size());
             assertEquals(1, sentImages.size());
 
@@ -551,9 +564,9 @@ public final class RealtimeDualLoopAndProactivityTest {
             AtomicReference<AgentSessionSnapshot> latestSnapshot = new AtomicReference<>();
             RealtimeRunner runner = new RealtimeRunner(
                     new ModelRouter(pool, new EndpointCircuitBreaker(now::get)),
-                    pool, gateway, toolRegistry, dispatcher, resources, assembler, guardrails,
+                    pool, gateway, toolRegistry, dispatcher, resources, new MediaPerceptionHub(now::get), assembler, guardrails,
                     memory, KeepAlivePort.NO_OP, HostPersonaOverride.named("GGEC Bot"),
-                    null, null, tracer, now::get, AgentLogger.SILENT,
+                    null, null, null, tracer, now::get, AgentLogger.SILENT,
                     Runnable::run, timer,
                     new RealtimeRunner.Callback() {
                         @Override
@@ -589,84 +602,90 @@ public final class RealtimeDualLoopAndProactivityTest {
                 }
             };
 
-            // 1. 交互式半双工语音通话（统一状态机热备按压即时消息模式）-> MANUAL_COMMIT + CONNECTED_READY，未按压时闭合上行闸门
+            // 1. 交互式半双工语音通话（一问一答、助手播报期不打断，绝不锁死成按住说话）-> SERVER_VAD_NO_BARGE_IN + LISTENING
             runner.open(
-                    new LingmouAgentPlugin(),
+                    new YoBotAgentPlugin(),
                     new RealtimeSessionRequest(
-                            LingmouAgentPlugin.AGENT_ID,
+                            YoBotAgentPlugin.AGENT_ID,
                             null,
                             stream,
-                            null,
+                            List.of(),
                             null,
                             AudioOutputProfile.MEDIA_STREAM,
                             AgentDuplex.HALF_DUPLEX,
                             null,
-                            false,
-                            false),
+                            RealtimeSessionMode.INTERACTIVE_CALL,
+                            null,
+                            16_000),
                     List.of());
-            assertEquals(RealtimeBehaviorHook.TurnDetectionPreference.MANUAL_COMMIT, openedTdPrefs.get(0));
+            assertEquals(RealtimeBehaviorHook.TurnDetectionPreference.SERVER_VAD_NO_BARGE_IN, openedTdPrefs.get(0));
             capturedListener.get().onOpened(16_000, 24_000, false);
-            assertEquals(CloudStreamState.CONNECTED, latestSnapshot.get().cloudStreamState());
-            assertEquals(AgentActivityState.CONNECTED_READY, latestSnapshot.get().activity());
-            assertEquals(AgentDialogState.CONNECTED_READY, latestSnapshot.get().dialogState());
+            assertEquals(TransportState.CONNECTED, latestSnapshot.get().transportState());
+            assertEquals(AgentTurnState.IDLE, latestSnapshot.get().turnState());
+            assertEquals(AudioGateState.OPEN, latestSnapshot.get().audioGate());
 
-            // 未按压发送即时消息时，上行音频闸门闭合，零误触发
+            // 半双工空闲聆听态可直接说话，无需按住
             audioConsumer.get().onPcm16(new byte[3_840], 16_000, now.get());
-            assertEquals(0, sentAudio.size());
-
-            // 按住或物理VAD触发即时消息（InstantMessage.BeginAudio）-> 统一进入 LISTENING（正在聆听，绝非正在录音），松手提交不挂断长连
-            runner.handleSignal(new SessionSignal.InstantMessage(
-                    new InstantMessageSignal.BeginAudio("ui_orb", InstantMessageSignal.Priority.HIGH_INTERRUPT)));
-            assertEquals(AgentActivityState.LISTENING, latestSnapshot.get().activity());
-            assertEquals(AgentDialogState.LISTENING, latestSnapshot.get().dialogState());
-            audioConsumer.get().onPcm16(new byte[4_096], 16_000, now.get());
             assertEquals(1, sentAudio.size());
-            runner.handleSignal(new SessionSignal.InstantMessage(
-                    new InstantMessageSignal.CommitAudio("ui_orb", null, false)));
+
+            // 助手回复期间半双工闭合上行闸门，防止打断
+            capturedListener.get().onResponseCreated("resp_half_turn");
+            audioConsumer.get().onPcm16(new byte[3_840], 16_000, now.get());
+            assertEquals(1, sentAudio.size());
+            capturedListener.get().onResponseDone(AgentUsage.EMPTY);
+            assertEquals(AgentTurnState.IDLE, latestSnapshot.get().turnState());
+
+            // 按住或物理VAD触发显式活动（ActivityStart）-> 提交后仍不挂断长连
+            runner.handleSignal(new SessionSignal.ActivityStart("ui_orb", null, true));
+            assertEquals(AudioGateState.HOLDING, latestSnapshot.get().audioGate());
+            audioConsumer.get().onPcm16(new byte[4_096], 16_000, now.get());
+            assertEquals(2, sentAudio.size());
+            runner.handleSignal(new SessionSignal.ActivityEnd("ui_orb", null, null, false));
             capturedListener.get().onResponseCreated("resp_half_instant");
             capturedListener.get().onResponseDone(AgentUsage.EMPTY);
             assertTrue(runner.isRunning());
-            assertEquals(AgentDialogState.CONNECTED_READY, latestSnapshot.get().dialogState());
+            assertEquals(AgentTurnState.IDLE, latestSnapshot.get().turnState());
 
-            // 按住后上滑取消（InstantMessage.Cancel）-> 立刻恢复热备 CONNECTED_READY
-            runner.handleSignal(new SessionSignal.InstantMessage(
-                    new InstantMessageSignal.BeginAudio("ui_orb", InstantMessageSignal.Priority.HIGH_INTERRUPT)));
-            runner.handleSignal(new SessionSignal.InstantMessage(new InstantMessageSignal.Cancel("ui_orb")));
-            assertEquals(AgentDialogState.CONNECTED_READY, latestSnapshot.get().dialogState());
+            // 按住后上滑取消（ActivityCancel）-> 立刻恢复 OPEN
+            runner.handleSignal(new SessionSignal.ActivityStart("ui_orb", null, true));
+            runner.handleSignal(new SessionSignal.ActivityCancel("ui_orb", null));
+            assertEquals(AgentTurnState.IDLE, latestSnapshot.get().turnState());
+            assertEquals(AudioGateState.OPEN, latestSnapshot.get().audioGate());
 
             // 2. 切换至全双工（FULL_DUPLEX）-> 放开自由流式上行；无 AEC 播报期间门控防回声，播报结束自动恢复
             runner.handleSignal(new SessionSignal.SetDuplex(AgentDuplex.FULL_DUPLEX));
-            assertEquals(AgentActivityState.LISTENING, latestSnapshot.get().activity());
+            assertEquals(AudioGateState.OPEN, latestSnapshot.get().audioGate());
             audioConsumer.get().onPcm16(new byte[3_840], 16_000, now.get());
-            assertEquals(2, sentAudio.size());
+            assertEquals(3, sentAudio.size());
 
             capturedListener.get().onResponseCreated("resp_full_1");
             audioConsumer.get().onPcm16(new byte[3_840], 16_000, now.get());
-            assertEquals(2, sentAudio.size()); // MEDIA_STREAM 无硬件 AEC 时播报期间防回声
+            assertEquals(3, sentAudio.size());
 
             capturedListener.get().onResponseDone(AgentUsage.EMPTY);
             audioConsumer.get().onPcm16(new byte[3_840], 16_000, now.get());
-            assertEquals(3, sentAudio.size()); // 播报结束立即恢复多轮聆听
+            assertEquals(4, sentAudio.size());
 
             // 3. 单轮空闲短会话（SINGLE_TURN_QA）-> 必须使用 MANUAL_COMMIT 并在回答后自动关闭
             runner.open(
-                    new LingmouAgentPlugin(),
+                    new YoBotAgentPlugin(),
                     new RealtimeSessionRequest(
-                            LingmouAgentPlugin.AGENT_ID,
+                            YoBotAgentPlugin.AGENT_ID,
                             null,
                             stream,
-                            null,
+                            List.of(),
                             null,
                             AudioOutputProfile.MEDIA_STREAM,
                             AgentDuplex.FULL_DUPLEX,
                             null,
-                            true,
-                            false),
+                            RealtimeSessionMode.SINGLE_TURN_QA,
+                            null,
+                            16_000),
                     List.of());
             assertEquals(RealtimeBehaviorHook.TurnDetectionPreference.MANUAL_COMMIT, openedTdPrefs.get(1));
             capturedListener.get().onOpened(16_000, 24_000, false);
             audioConsumer.get().onPcm16(new byte[4_096], 16_000, now.get());
-            runner.handleSignal(new SessionSignal.EndExplicitTurn(true));
+            runner.handleSignal(new SessionSignal.ActivityEnd("ui_orb", null, null, true));
             capturedListener.get().onResponseCreated("resp_single");
             capturedListener.get().onResponseDone(AgentUsage.EMPTY);
             assertTrue(singleTurnClosed.await(2, TimeUnit.SECONDS));

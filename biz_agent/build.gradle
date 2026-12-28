@@ -233,6 +233,31 @@ tasks.register('checkBizAgentLogSeam') {
     }
 }
 
+tasks.register('checkBizAgentPerceptionDecoupling') {
+    group = 'verification'
+    description = 'realtime/turn/wakeup kernels must never depend on legacy visual streams or concrete modal processors.'
+    doLast {
+        def offenders = []
+        ['internal/kernel/realtime', 'internal/kernel/turn', 'internal/kernel/wakeup'].each { sub ->
+            def dir = project.file("src/main/java/com/yovo/biz_agent/${sub}")
+            if (dir.exists()) {
+                fileTree(dir) { include '**/*.java' }.each { file ->
+                    def rel = relPath(file)
+                    file.eachLine { line, idx ->
+                        def trimmed = line.trim()
+                        if (trimmed =~ /^import\s+(?:static\s+)?com\.yovo\.biz_agent\.(api\.VisualInputStream|internal\.kernel\.pipeline\.AdaptiveImageSampler|internal\.kernel\.perception\.AdaptiveCadenceMediaProcessor|internal\.kernel\.perception\.MediaPerceptionHub)/) {
+                            offenders << "${rel}:${idx + 1}: kernel must depend only on MediaPerceptionPort/MediaInputSource -> ${trimmed}"
+                        }
+                    }
+                }
+            }
+        }
+        if (!offenders.isEmpty()) {
+            throw new GradleException('checkBizAgentPerceptionDecoupling failed:\n' + offenders.join('\n'))
+        }
+    }
+}
+
 tasks.register('checkBizAgentExplicitImports') {
     group = 'verification'
     description = 'Forbid wildcard imports.'
@@ -263,6 +288,7 @@ tasks.named('check') {
             'checkBizAgentEncapsulation',
             'checkBizAgentFeatureIsolation',
             'checkBizAgentNoDeviceTerms',
+            'checkBizAgentPerceptionDecoupling',
             'checkBizAgentLogSeam',
             'checkBizAgentExplicitImports'
 }
@@ -273,6 +299,7 @@ tasks.named('preBuild') {
             'checkBizAgentEncapsulation',
             'checkBizAgentFeatureIsolation',
             'checkBizAgentNoDeviceTerms',
+            'checkBizAgentPerceptionDecoupling',
             'checkBizAgentLogSeam',
             'checkBizAgentExplicitImports'
 }

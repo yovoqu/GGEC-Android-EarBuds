@@ -5,7 +5,7 @@ import static org.junit.Assert.assertTrue;
 
 import androidx.annotation.NonNull;
 
-import com.yovo.biz_agent.agents.lingmou.LingmouAgentPlugin;
+import com.yovo.biz_agent.agents.yobot.YoBotAgentPlugin;
 import com.yovo.biz_agent.internal.kernel.context.ContextAssembler;
 import com.yovo.biz_agent.internal.kernel.context.DefaultSkillRegistry;
 import com.yovo.biz_agent.internal.kernel.memory.DefaultMemoryService;
@@ -59,7 +59,7 @@ public final class BackgroundLoopAndMemoryTest {
                         }
                     });
 
-            String taskId = runner.submitTask("sess_1", LingmouAgentPlugin.AGENT_ID,
+            String taskId = runner.submitTask("sess_1", YoBotAgentPlugin.AGENT_ID,
                     "Summarize daily notes", 6, () -> "3 action items found");
             assertEquals(BackgroundTask.Status.COMPLETED, completed.get().status());
             assertEquals("3 action items found", completed.get().resultSummary());
@@ -67,7 +67,7 @@ public final class BackgroundLoopAndMemoryTest {
             assertEquals(taskId, runner.listTasks().get(0).taskId());
 
             runner.registerRoutine(new RoutineSpec(
-                    "routine_daily", LingmouAgentPlugin.AGENT_ID, "Daily Digest",
+                    "routine_daily", YoBotAgentPlugin.AGENT_ID, "Daily Digest",
                     60_000L, "{\"type\":\"digest\"}", 5, true));
             runner.triggerHeartbeatNow();
             assertEquals(1, routineHits.get());
@@ -92,18 +92,18 @@ public final class BackgroundLoopAndMemoryTest {
         assertTrue(blocks.get(0).content().contains("Prefers concise Chinese replies"));
         assertTrue(!blocks.get(0).content().contains("sk-1234567890abcdef"));
 
-        // 验证灵眸插件 SDK 默认品牌为「灵眸」且支持三种正交唤醒模式，同时宿主覆写为 GGEC Bot 生效
-        LingmouAgentPlugin lingmou = new LingmouAgentPlugin();
-        assertEquals(LingmouAgentPlugin.SDK_BRAND_NAME, lingmou.spec().descriptor().displayName());
-        assertTrue(lingmou.spec().defaultWakeupPolicy().supports(WakeupMode.EXPLICIT_SESSION));
-        assertTrue(lingmou.spec().defaultWakeupPolicy().supports(WakeupMode.HYBRID_VAD_WAKEUP));
-        assertTrue(lingmou.spec().defaultWakeupPolicy().supports(WakeupMode.PROACTIVE_AMBIENT));
+        // 验证 YoBot Personal Agent 默认品牌为「YoBot」且支持三种正交唤醒模式，同时宿主覆写为 GGEC Bot 生效
+        YoBotAgentPlugin yobot = new YoBotAgentPlugin();
+        assertEquals(YoBotAgentPlugin.SDK_BRAND_NAME, yobot.spec().descriptor().displayName());
+        assertTrue(yobot.spec().defaultWakeupPolicy().supports(WakeupMode.EXPLICIT_SESSION));
+        assertTrue(yobot.spec().defaultWakeupPolicy().supports(WakeupMode.HYBRID_VAD_WAKEUP));
+        assertTrue(yobot.spec().defaultWakeupPolicy().supports(WakeupMode.PROACTIVE_AMBIENT));
 
         ContextAssembler assembler = new ContextAssembler(
                 memory, new DefaultResourceRegistry(), new DefaultSkillRegistry(),
                 HostPersonaOverride.named("GGEC Bot"));
         ContextAssembler.AssembledContext assembled = assembler.assemble(
-                lingmou.spec(), Set.of(), 8_000, null, null, List.of(), Map.of());
+                yobot.spec(), Set.of(), 8_000, null, null, List.of(), Map.of());
         assertTrue(assembled.systemPrompt().contains("GGEC Bot"));
         assertTrue(assembled.systemPrompt().contains("Prefers concise Chinese replies"));
     }

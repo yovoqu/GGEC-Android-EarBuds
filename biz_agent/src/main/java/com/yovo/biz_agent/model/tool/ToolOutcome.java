@@ -1,14 +1,15 @@
 package com.yovo.biz_agent.model.tool;
 
-import com.yovo.biz_agent.model.session.ContentPart;
-
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import com.yovo.biz_agent.model.session.ContentPart;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-/** 统一工具执行结果（支持普通回复、静默消费、同会话交接与结构化失败）。 */
+/** 统一工具执行结果（支持普通回复、静默消费、同会话交接、大小脑异步升级与结构化失败）。 */
 public sealed interface ToolOutcome {
 
     record Respond(@NonNull String resultJson, @NonNull List<ContentPart> attachments) implements ToolOutcome {
@@ -39,6 +40,17 @@ public sealed interface ToolOutcome {
             Objects.requireNonNull(targetCapabilityOrAgentId, "targetCapabilityOrAgentId");
             Objects.requireNonNull(summary, "summary");
             stateDelta = Map.copyOf(Objects.requireNonNull(stateDelta, "stateDelta"));
+        }
+    }
+
+    /** 将复杂多步思考/总结/规划任务从 System 1 异步升级至 System 2（DualBrainCoordinator）。 */
+    record EscalateToReasoner(
+            @NonNull String goal,
+            @Nullable String extraContext,
+            int urgency) implements ToolOutcome {
+        public EscalateToReasoner {
+            Objects.requireNonNull(goal, "goal");
+            urgency = Math.max(1, Math.min(10, urgency));
         }
     }
 

@@ -10,21 +10,21 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.agents.chat.GeneralChatPlugin;
-import com.yovo.biz_agent.agents.lingmou.LingmouAgentPlugin;
 import com.yovo.biz_agent.agents.memory_curator.MemoryCuratorPlugin;
+import com.yovo.biz_agent.agents.yobot.YoBotAgentPlugin;
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.api.AudioInputStream;
 import com.yovo.biz_agent.api.AudioOutputSink;
+import com.yovo.biz_agent.api.MediaInputSource;
 import com.yovo.biz_agent.api.ModelPoolPort;
 import com.yovo.biz_agent.api.RealtimeSessionRequest;
 import com.yovo.biz_agent.api.SessionSignal;
-import com.yovo.biz_agent.api.VisualInputStream;
 import com.yovo.biz_agent.internal.kernel.context.DefaultSkillRegistry;
 import com.yovo.biz_agent.internal.kernel.memory.DefaultMemoryService;
 import com.yovo.biz_agent.internal.kernel.memory.DocumentVaultMemoryEngine;
 import com.yovo.biz_agent.internal.kernel.model.EndpointCircuitBreaker;
 import com.yovo.biz_agent.internal.kernel.model.ModelRouter;
-import com.yovo.biz_agent.internal.kernel.pipeline.AdaptiveImageSampler;
+import com.yovo.biz_agent.internal.kernel.perception.MediaPerceptionHub;
 import com.yovo.biz_agent.internal.kernel.pipeline.EnergySpeechGate;
 import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
 import com.yovo.biz_agent.internal.kernel.storage.FileCheckpointStore;
@@ -38,6 +38,9 @@ import com.yovo.biz_agent.model.agent.AgentDescriptor;
 import com.yovo.biz_agent.model.agent.Modality;
 import com.yovo.biz_agent.model.media.AudioOutputProfile;
 import com.yovo.biz_agent.model.media.AudioStreamDescriptor;
+import com.yovo.biz_agent.model.media.MediaFrame;
+import com.yovo.biz_agent.model.media.MediaModality;
+import com.yovo.biz_agent.model.media.MediaSourceDescriptor;
 import com.yovo.biz_agent.model.memory.MemoryEpisode;
 import com.yovo.biz_agent.model.memory.MemoryPolicy;
 import com.yovo.biz_agent.model.model.ModelCapability;
@@ -49,16 +52,21 @@ import com.yovo.biz_agent.model.model.ModelRole;
 import com.yovo.biz_agent.model.model.ModelTier;
 import com.yovo.biz_agent.model.model.ModelTransportKind;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
-import com.yovo.biz_agent.model.session.AgentActivityState;
 import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentError;
-import com.yovo.biz_agent.model.session.AgentLifecycleState;
 import com.yovo.biz_agent.model.session.AgentMessage;
+import com.yovo.biz_agent.model.session.AgentTurnState;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.ExecutionChannel;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
+import com.yovo.biz_agent.model.session.SessionPhase;
+import com.yovo.biz_agent.model.session.TransportState;
+import com.yovo.biz_agent.model.tool.ToolAnnotations;
+import com.yovo.biz_agent.model.tool.ToolCategory;
+import com.yovo.biz_agent.model.tool.ToolExecutionClass;
 import com.yovo.biz_agent.model.tool.ToolInvocationContext;
+import com.yovo.biz_agent.model.tool.ToolOrigin;
 import com.yovo.biz_agent.model.tool.ToolOutcome;
 import com.yovo.biz_agent.model.tool.ToolPolicy;
 import com.yovo.biz_agent.model.tool.ToolRiskTier;
@@ -100,7 +108,7 @@ public final class AgentRuntimeAndHotHandoffTest {
             File root = tempFolder.newFolder("agent_rt");
             FakeGateway gateway = new FakeGateway();
             DefaultAgentRegistry agents = new DefaultAgentRegistry();
-            agents.register(new LingmouAgentPlugin());
+            agents.register(new YoBotAgentPlugin());
             agents.register(new GeneralChatPlugin());
             agents.register(new MemoryCuratorPlugin());
 
@@ -114,8 +122,14 @@ public final class AgentRuntimeAndHotHandoffTest {
                 @Override
                 public ToolSpec spec() {
                     return new ToolSpec("danger_reset", "Dangerous action",
-                            ToolSpec.EMPTY_OBJECT_SCHEMA, Set.of("external"),
-                            ToolRiskTier.TIER_2_CONSEQUENTIAL_HITL, 5_000L);
+                            ToolSpec.EMPTY_OBJECT_SCHEMA,
+                            ToolCategory.EXTERNAL_SERVICE,
+                            ToolExecutionClass.INTERACTIVE_TURN,
+                            ToolAnnotations.DESTRUCTIVE_LOCAL,
+                            ToolOrigin.EXTERNAL_MCP,
+                            ToolRiskTier.TIER_2_CONSEQUENTIAL_HITL,
+                            5_000L,
+                            Set.of(ModelCapability.TOOL_CALLING));
                 }
 
                 @Override
@@ -145,16 +159,16 @@ public final class AgentRuntimeAndHotHandoffTest {
             FakeAudioSink sink = new FakeAudioSink();
             ControllableAudioStream audioStream = new ControllableAudioStream();
             String sid = core.realtime().open(new RealtimeSessionRequest(
-                    LingmouAgentPlugin.AGENT_ID, null,
-                    audioStream, null, sink,
-                    AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX, null, false, true));
+                    YoBotAgentPlugin.AGENT_ID, null,
+                    audioStream, List.of(), sink,
+                    AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX, null,
+                    RealtimeSessionMode.AMBIENT_COMPANION, null, 16_000));
             assertEquals(1, gateway.openCount.get());
-            assertEquals(AgentActivityState.CONNECTING, core.governance().snapshot().activeRealtimeSession().activity());
+            assertEquals(TransportState.CONNECTING, core.governance().snapshot().activeRealtimeSession().transportState());
 
-            core.realtime().sendSignal(sid, new SessionSignal.BeginExplicitTurn());
-            // 200ms @ 16kHz PCM16 mono = 6400 bytes -> resamples to 9600 bytes @ 24kHz (>= 120ms floor)
+            core.realtime().sendSignal(sid, new SessionSignal.ActivityStart("test", null, true));
             audioStream.emitPcm16(new byte[6400], 16_000, clock.get());
-            core.realtime().sendSignal(sid, new SessionSignal.EndExplicitTurn(false));
+            core.realtime().sendSignal(sid, new SessionSignal.ActivityEnd("test", null, null, false));
             gateway.lastRealtimeListener.onOpened(24_000, 24_000, true);
             assertEquals(1, gateway.commitCount.get());
             assertEquals(1, gateway.createResponseCount.get());
@@ -165,30 +179,33 @@ public final class AgentRuntimeAndHotHandoffTest {
             gateway.lastRealtimeListener.onToolCall("call_silent", "stay_silent", "{\"reason\":\"noise\"}");
             assertEquals(1, gateway.toolOutputCount.get());
             assertEquals(beforeCreate, gateway.createResponseCount.get());
-            assertEquals(AgentActivityState.SILENT_LISTENING, core.governance().snapshot().activeRealtimeSession().activity());
+            assertEquals(AgentTurnState.IDLE, core.governance().snapshot().activeRealtimeSession().turnState());
 
-            // 3. Single-track zero-reconnect Mode Switch on LingmouAgentPlugin (AMBIENT_COMPANION -> INTERACTIVE_CALL)!
+            // 3. Single-track zero-reconnect Mode Switch on YoBotAgentPlugin (AMBIENT_COMPANION -> INTERACTIVE_CALL)!
             core.realtime().sendSignal(sid, new SessionSignal.SwitchMode(
                     RealtimeSessionMode.INTERACTIVE_CALL, AgentDuplex.FULL_DUPLEX));
             assertEquals(1, gateway.openCount.get());
             assertEquals(1, gateway.updateSessionCount.get());
-            assertEquals(LingmouAgentPlugin.AGENT_ID, core.governance().snapshot().activeRealtimeSession().activeAgentId());
+            assertEquals(YoBotAgentPlugin.AGENT_ID, core.governance().snapshot().activeRealtimeSession().activeAgentId());
             assertEquals(RealtimeSessionMode.INTERACTIVE_CALL, core.governance().snapshot().activeRealtimeSession().mode());
-            assertEquals(AgentActivityState.LISTENING, core.governance().snapshot().activeRealtimeSession().activity());
+            assertEquals(AgentTurnState.IDLE, core.governance().snapshot().activeRealtimeSession().turnState());
             assertTrue("Interactive call mode must exclude stay_silent from active tool list",
                     gateway.lastUpdatedTools != null
                             && gateway.lastUpdatedTools.stream().noneMatch(t -> "stay_silent".equals(t.name())));
 
-            // 4. Network offline suspends session instead of hard-dropping; network online auto-reconnects!
+            // 4. Network offline suspends transport instead of hard-dropping logical session; network online auto-reconnects!
             core.governance().setNetworkAvailable(false);
-            assertEquals(AgentActivityState.SUSPENDED, core.governance().snapshot().activeRealtimeSession().activity());
+            assertEquals(TransportState.RECONNECTING, core.governance().snapshot().activeRealtimeSession().transportState());
             core.governance().setNetworkAvailable(true);
             assertEquals(2, gateway.openCount.get());
             gateway.lastRealtimeListener.onOpened(24_000, 24_000, true);
-            assertEquals(AgentActivityState.LISTENING, core.governance().snapshot().activeRealtimeSession().activity());
+            assertEquals(TransportState.CONNECTED, core.governance().snapshot().activeRealtimeSession().transportState());
 
             // 5. Text ConversationApi + HITL approval + SecretRedactor + real deleteMessage!
-            String chatSid = core.conversations().create(GeneralChatPlugin.AGENT_ID);
+            // GeneralChatPlugin uses CONVERSATIONAL_STANDARD (max TIER_1), so test HITL with YoBot or register a TIER_2-allowing text plugin?
+            // Let's register a lightweight test HITL text agent that allows PERSONAL_AGENT_FULL!
+            agents.register(hitlChatTestPlugin());
+            String chatSid = core.conversations().create("agent.test.hitl_chat");
             gateway.nextChatTriggersDangerTool = true;
             core.conversations().sendUserMessage(chatSid, List.of(new ContentPart.Text("Run danger tool")), null);
             assertFalse("HITL tool must NOT run before approval", dangerousExecuted.get());
@@ -231,7 +248,7 @@ public final class AgentRuntimeAndHotHandoffTest {
     }
 
     @Test
-    public void speechGateAndAdaptiveImageSamplerWorkCorrectly() {
+    public void speechGateAndMediaPerceptionHubWorkCorrectly() {
         EnergySpeechGate gate = new EnergySpeechGate();
         byte[] silence = new byte[640];
         byte[] loud = new byte[640];
@@ -248,34 +265,38 @@ public final class AgentRuntimeAndHotHandoffTest {
         assertEquals(1, gate.process(silence, 16_000, 3_000L).size());
 
         AtomicLong clock = new AtomicLong(10_000L);
-        AdaptiveImageSampler sampler = new AdaptiveImageSampler(clock::get);
+        MediaPerceptionHub hub = new MediaPerceptionHub(clock::get);
         List<Long> emittedTimestamps = new ArrayList<>();
-        List<VisualInputStream.VisualFrameConsumer> holders = new ArrayList<>();
-        sampler.attach(new VisualInputStream() {
+        List<Consumer<MediaFrame>> holders = new ArrayList<>();
+        hub.attachSource(new MediaInputSource() {
             @NonNull
             @Override
-            public String streamId() {
-                return "cam";
+            public MediaSourceDescriptor descriptor() {
+                return new MediaSourceDescriptor("cam", MediaModality.IMAGE, true, false);
             }
 
             @NonNull
             @Override
-            public AgentSubscription open(@NonNull VisualFrameConsumer consumer) {
-                holders.add(consumer);
-                return () -> holders.remove(consumer);
+            public AgentSubscription open(
+                    @NonNull Consumer<MediaFrame> onFrame,
+                    @NonNull Consumer<AgentError> onError) {
+                holders.add(onFrame);
+                return () -> holders.remove(onFrame);
             }
-        }, true, (data, mime, ts) -> emittedTimestamps.add(ts));
+        }, perceived -> emittedTimestamps.add(perceived.capturedAtMs()));
 
-        holders.get(0).onImageFrame(new byte[]{1, 2, 3}, "image/jpeg", 10_000L);
-        holders.get(0).onImageFrame(new byte[]{1, 2, 3}, "image/jpeg", 11_000L);
-        holders.get(0).onImageFrame(new byte[]{1, 2, 3}, "image/jpeg", 13_500L);
+        holders.get(0).accept(MediaFrame.image("cam", new byte[]{1, 2, 3}, "image/jpeg", 10_000L));
+        clock.set(11_000L);
+        holders.get(0).accept(MediaFrame.image("cam", new byte[]{1, 2, 3}, "image/jpeg", 11_000L));
+        clock.set(13_500L);
+        holders.get(0).accept(MediaFrame.image("cam", new byte[]{1, 2, 3}, "image/jpeg", 13_500L));
         assertEquals(2, emittedTimestamps.size());
 
-        sampler.setModelSpeaking(true);
+        hub.onAssistantSpeakingChanged(true);
         clock.set(17_000L);
-        holders.get(0).onImageFrame(new byte[]{9, 9}, "image/jpeg", 17_000L);
+        holders.get(0).accept(MediaFrame.image("cam", new byte[]{9, 9}, "image/jpeg", 17_000L));
         assertEquals(2, emittedTimestamps.size());
-        sampler.setModelSpeaking(false);
+        hub.onAssistantSpeakingChanged(false);
         assertEquals(3, emittedTimestamps.size());
     }
 
@@ -288,7 +309,7 @@ public final class AgentRuntimeAndHotHandoffTest {
             File root = tempFolder.newFolder("agent_rt_resilience");
             FakeGateway gateway = new FakeGateway();
             DefaultAgentRegistry agents = new DefaultAgentRegistry();
-            agents.register(new LingmouAgentPlugin());
+            agents.register(new YoBotAgentPlugin());
 
             ModelPoolPort pool = fakePool();
             DocumentVaultMemoryEngine vault = new DocumentVaultMemoryEngine(root, clock::get, AgentLogger.SILENT);
@@ -306,35 +327,36 @@ public final class AgentRuntimeAndHotHandoffTest {
 
             ControllableAudioStream audioStream = new ControllableAudioStream();
             String sid = core.realtime().open(new RealtimeSessionRequest(
-                    LingmouAgentPlugin.AGENT_ID, null,
-                    audioStream, null, new FakeAudioSink(),
-                    AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX, null, false, true));
+                    YoBotAgentPlugin.AGENT_ID, null,
+                    audioStream, List.of(), new FakeAudioSink(),
+                    AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX, null,
+                    RealtimeSessionMode.AMBIENT_COMPANION, null, 16_000));
             gateway.lastRealtimeListener.onOpened(24_000, 24_000, true);
-            assertEquals(AgentActivityState.SILENT_LISTENING, core.governance().snapshot().activeRealtimeSession().activity());
+            assertEquals(AgentTurnState.IDLE, core.governance().snapshot().activeRealtimeSession().turnState());
 
             // 1. Explicit turn with <120ms audio MUST NOT send invalid empty commitAudio()
-            core.realtime().sendSignal(sid, new SessionSignal.BeginExplicitTurn());
+            core.realtime().sendSignal(sid, new SessionSignal.ActivityStart("test", null, true));
             audioStream.emitPcm16(new byte[640], 16_000, clock.get()); // only 20ms
-            core.realtime().sendSignal(sid, new SessionSignal.EndExplicitTurn(false));
+            core.realtime().sendSignal(sid, new SessionSignal.ActivityEnd("test", null, null, false));
             assertEquals(0, gateway.commitCount.get());
             assertEquals(0, gateway.createResponseCount.get());
-            assertEquals(AgentActivityState.SILENT_LISTENING, core.governance().snapshot().activeRealtimeSession().activity());
+            assertEquals(AgentTurnState.IDLE, core.governance().snapshot().activeRealtimeSession().turnState());
 
             // 2. Explicit turn where server VAD already committed & started response -> skip duplicate commit
-            core.realtime().sendSignal(sid, new SessionSignal.BeginExplicitTurn());
+            core.realtime().sendSignal(sid, new SessionSignal.ActivityStart("test", null, true));
             audioStream.emitPcm16(new byte[6400], 16_000, clock.get());
             gateway.lastRealtimeListener.onInputCommitted();
             gateway.lastRealtimeListener.onResponseCreated();
-            core.realtime().sendSignal(sid, new SessionSignal.EndExplicitTurn(false));
+            core.realtime().sendSignal(sid, new SessionSignal.ActivityEnd("test", null, null, false));
             assertEquals(0, gateway.commitCount.get());
             assertEquals(0, gateway.createResponseCount.get());
             gateway.lastRealtimeListener.onResponseDone(AgentUsage.EMPTY);
 
             // 3. Explicit turn where server VAD committed & stayed silent -> skip empty commit, still trigger reply!
-            core.realtime().sendSignal(sid, new SessionSignal.BeginExplicitTurn());
+            core.realtime().sendSignal(sid, new SessionSignal.ActivityStart("test", null, true));
             audioStream.emitPcm16(new byte[6400], 16_000, clock.get());
             gateway.lastRealtimeListener.onInputCommitted();
-            core.realtime().sendSignal(sid, new SessionSignal.EndExplicitTurn(false));
+            core.realtime().sendSignal(sid, new SessionSignal.ActivityEnd("test", null, null, false));
             assertEquals(0, gateway.commitCount.get());
             assertEquals(1, gateway.createResponseCount.get());
 
@@ -343,17 +365,17 @@ public final class AgentRuntimeAndHotHandoffTest {
                     AgentError.Kind.TURN_REJECTED,
                     "Error committing input audio buffer: buffer too small. Expected at least 100ms of audio, but buffer only has 0.00ms of audio."));
             assertEquals("Channel must remain open on TURN_REJECTED", 0, gateway.closeCount.get());
-            assertEquals(AgentLifecycleState.ACTIVE, core.governance().snapshot().activeRealtimeSession().lifecycle());
-            assertEquals(AgentActivityState.SILENT_LISTENING, core.governance().snapshot().activeRealtimeSession().activity());
+            assertEquals(SessionPhase.RUNNING, core.governance().snapshot().activeRealtimeSession().sessionPhase());
+            assertEquals(AgentTurnState.IDLE, core.governance().snapshot().activeRealtimeSession().turnState());
 
             // 5. Normal explicit turn with >=120ms audio commits & requests response cleanly
-            core.realtime().sendSignal(sid, new SessionSignal.BeginExplicitTurn());
+            core.realtime().sendSignal(sid, new SessionSignal.ActivityStart("test", null, true));
             audioStream.emitPcm16(new byte[6400], 16_000, clock.get());
-            core.realtime().sendSignal(sid, new SessionSignal.EndExplicitTurn(false));
+            core.realtime().sendSignal(sid, new SessionSignal.ActivityEnd("test", null, null, false));
             assertEquals(1, gateway.commitCount.get());
             assertEquals(2, gateway.createResponseCount.get());
 
-            // 5b. Finalized turns move cleanly into sessionMessages and clear liveUserText/liveAssistantText (zero duplicate bubbles!)
+            // 5b. Finalized turns move cleanly into sessionMessages and clear liveUserText/liveAssistantText
             gateway.lastRealtimeListener.onUserTranscriptDone("What is the weather?");
             gateway.lastRealtimeListener.onResponseCreated();
             gateway.lastRealtimeListener.onAudioDelta("item_1", 0, new byte[640]);
@@ -368,57 +390,72 @@ public final class AgentRuntimeAndHotHandoffTest {
             assertEquals(2, rtMsgs.size());
             assertEquals("What is the weather?", rtMsgs.get(0).plainText());
             assertEquals("It is sunny today.", rtMsgs.get(1).plainText());
-            assertEquals(AgentActivityState.SPEAKING, core.governance().snapshot().activeRealtimeSession().activity());
+            assertEquals(AgentTurnState.SPEAKING, core.governance().snapshot().activeRealtimeSession().turnState());
 
-            // Second EndExplicitTurn while response already started MUST NOT trigger duplicate commit/create
-            core.realtime().sendSignal(sid, new SessionSignal.EndExplicitTurn(false));
+            // Second ActivityEnd while response already started MUST NOT trigger duplicate commit/create
+            core.realtime().sendSignal(sid, new SessionSignal.ActivityEnd("test", null, null, false));
             assertEquals(1, gateway.commitCount.get());
             assertEquals(2, gateway.createResponseCount.get());
 
             // MEDIA_STREAM (no hardware AEC) speech_started during playback MUST NOT self-interrupt!
             gateway.lastRealtimeListener.onSpeechStarted();
             assertEquals("Speaker echo in MEDIA_STREAM must keep SPEAKING state intact",
-                    AgentActivityState.SPEAKING, core.governance().snapshot().activeRealtimeSession().activity());
+                    AgentTurnState.SPEAKING, core.governance().snapshot().activeRealtimeSession().turnState());
 
-            // Pressing BeginExplicitTurn again MUST immediately wipe any in-flight live text
-            core.realtime().sendSignal(sid, new SessionSignal.BeginExplicitTurn());
-            assertNull("BeginExplicitTurn must clear stale liveUserText",
+            // Pressing ActivityStart again MUST immediately wipe any in-flight live text
+            core.realtime().sendSignal(sid, new SessionSignal.ActivityStart("test", null, true));
+            assertNull("ActivityStart must clear stale liveUserText",
                     core.governance().snapshot().activeRealtimeSession().liveUserText());
-            assertNull("BeginExplicitTurn must clear stale liveAssistantText",
+            assertNull("ActivityStart must clear stale liveAssistantText",
                     core.governance().snapshot().activeRealtimeSession().liveAssistantText());
 
             core.realtime().close(sid);
             assertEquals(1, gateway.closeCount.get());
 
-            // 6. Idle Q&A (SINGLE_TURN_QA) on unified LingmouAgentPlugin where EndExplicitTurn fires BEFORE onOpened:
-            // lifecycle transitions to DRAINING, yet pendingCommit MUST still be queued and flushed onOpened!
+            // 6. Idle Q&A (SINGLE_TURN_QA) where ActivityEnd fires BEFORE onOpened
             ControllableAudioStream idleAudio = new ControllableAudioStream();
             String idleSid = core.realtime().open(new RealtimeSessionRequest(
-                    LingmouAgentPlugin.AGENT_ID, null,
-                    idleAudio, null, new FakeAudioSink(),
-                    AudioOutputProfile.MEDIA_STREAM, AgentDuplex.HALF_DUPLEX, null, true, false));
+                    YoBotAgentPlugin.AGENT_ID, null,
+                    idleAudio, List.of(), new FakeAudioSink(),
+                    AudioOutputProfile.MEDIA_STREAM, AgentDuplex.HALF_DUPLEX, null,
+                    RealtimeSessionMode.SINGLE_TURN_QA, null, 16_000));
             idleAudio.emitPcm16(new byte[6400], 16_000, clock.get());
-            core.realtime().sendSignal(idleSid, new SessionSignal.EndExplicitTurn(true));
+            core.realtime().sendSignal(idleSid, new SessionSignal.ActivityEnd("test", null, null, true));
             int commitsBeforeOpen = gateway.commitCount.get();
             int responsesBeforeOpen = gateway.createResponseCount.get();
             gateway.lastRealtimeListener.onOpened(24_000, 24_000, true);
-            assertEquals("Queued commit must fire onOpened even when lifecycle already transitioned to DRAINING",
+            assertEquals("Queued commit must fire onOpened even when drainClose is already armed",
                     commitsBeforeOpen + 1, gateway.commitCount.get());
             assertEquals(responsesBeforeOpen + 1, gateway.createResponseCount.get());
             core.realtime().close(idleSid);
 
-            // And if idle Q&A releases before onOpened with 0ms audio, onOpened must cleanly auto-close without hanging!
+            // Empty idle Q&A turn releases before onOpened -> auto-closes cleanly onOpened
             String emptyIdleSid = core.realtime().open(new RealtimeSessionRequest(
-                    LingmouAgentPlugin.AGENT_ID, null,
-                    new ControllableAudioStream(), null, new FakeAudioSink(),
-                    AudioOutputProfile.MEDIA_STREAM, AgentDuplex.HALF_DUPLEX, null, true, false));
-            core.realtime().sendSignal(emptyIdleSid, new SessionSignal.EndExplicitTurn(true));
+                    YoBotAgentPlugin.AGENT_ID, null,
+                    new ControllableAudioStream(), List.of(), new FakeAudioSink(),
+                    AudioOutputProfile.MEDIA_STREAM, AgentDuplex.HALF_DUPLEX, null,
+                    RealtimeSessionMode.SINGLE_TURN_QA, null, 16_000));
+            core.realtime().sendSignal(emptyIdleSid, new SessionSignal.ActivityEnd("test", null, null, true));
             gateway.lastRealtimeListener.onOpened(24_000, 24_000, true);
             assertNull("Empty idle Q&A turn must auto-close cleanly onOpened instead of hanging FGS",
                     core.governance().snapshot().activeRealtimeSession());
         } finally {
             timer.shutdownNow();
         }
+    }
+
+    private static AgentPlugin hitlChatTestPlugin() {
+        AgentDescriptor desc = new AgentDescriptor(
+                "agent.test.hitl_chat", "HITL Chat", "Test HITL tool approval",
+                AgentArchetype.TURN_BASED, ExecutionChannel.TEXT_CONCURRENT, 50,
+                Set.of(Modality.TEXT), Set.of(Modality.TEXT), Set.of("hitl_chat"));
+        AgentSpec spec = new AgentSpec(
+                desc, caps -> "Test HITL",
+                Map.of(ModelRole.PRIMARY, new ModelRequirement(
+                        ModelCapabilitySlot.DEFAULT_CHAT, Set.of(ModelCapability.TEXT_STREAM),
+                        Set.of(ModelCapability.TOOL_CALLING), ModelTier.BALANCED, 0)),
+                ToolPolicy.PERSONAL_AGENT_FULL, List.of(), List.of(), MemoryPolicy.DEFAULT_CONVERSATIONAL, List.of());
+        return () -> spec;
     }
 
     private static AgentPlugin approvalTestWorkflowPlugin(AtomicBoolean finishedFlag) {

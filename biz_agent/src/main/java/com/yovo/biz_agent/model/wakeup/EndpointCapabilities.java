@@ -1,25 +1,40 @@
 package com.yovo.biz_agent.model.wakeup;
 
+import androidx.annotation.NonNull;
+
+import com.yovo.biz_agent.model.media.MediaModality;
+
+import java.util.Objects;
+import java.util.Set;
+
 /**
- * 终端能力契约（Meta Muse Gadget 范式，零具体硬件产品名称）：
- * 描述任意物理终端或本地 UI 通道所具备的感知、唤醒与工具能力。
+ * 泛化终端能力契约（零具体硬件产品名称、零视觉硬编码）：
+ * 描述任意物理终端或本地通道所具备的触发、唤醒、媒体感知模态与外设工具能力。
  */
 public record EndpointCapabilities(
         boolean explicitCommandTrigger,
         boolean continuousAmbientStream,
         boolean hardwareVad,
-        boolean visionCapture,
+        @NonNull Set<MediaModality> supportedModalities,
         boolean deviceTools) {
 
-    /** 标准显式语音交互终端（如标准蓝牙音频外设）。 */
+    /** 标准显式语音交互终端。 */
     public static final EndpointCapabilities EXPLICIT_AUDIO_ENDPOINT =
-            new EndpointCapabilities(true, false, false, false, false);
+            new EndpointCapabilities(true, false, false, Set.of(MediaModality.AUDIO), false);
 
-    /** 多模态持续感知穿戴终端。 */
+    /** 多模态持续感知终端。 */
     public static final EndpointCapabilities MULTIMODAL_AMBIENT_ENDPOINT =
-            new EndpointCapabilities(true, true, false, true, true);
+            new EndpointCapabilities(true, true, false, Set.of(MediaModality.AUDIO, MediaModality.IMAGE), true);
 
-    /** 本地手机端。 */
+    /** 本地终端。 */
     public static final EndpointCapabilities LOCAL_PHONE_ENDPOINT =
-            new EndpointCapabilities(true, false, false, false, false);
+            new EndpointCapabilities(true, false, false, Set.of(MediaModality.AUDIO), false);
+
+    public EndpointCapabilities {
+        supportedModalities = Set.copyOf(Objects.requireNonNull(supportedModalities, "supportedModalities"));
+    }
+
+    public boolean supportsModality(@NonNull MediaModality modality) {
+        return supportedModalities.contains(modality);
+    }
 }

@@ -18,17 +18,21 @@ import com.yovo.biz_agent.internal.port.SessionStore;
 import com.yovo.biz_agent.internal.port.ToolRegistry;
 import com.yovo.biz_agent.model.agent.AgentArchetype;
 import com.yovo.biz_agent.model.agent.Modality;
+import com.yovo.biz_agent.model.media.MediaPerceptionSnapshot;
 import com.yovo.biz_agent.model.memory.MemoryEpisode;
 import com.yovo.biz_agent.model.model.ModelRef;
-import com.yovo.biz_agent.model.session.AgentActivityState;
 import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentError;
-import com.yovo.biz_agent.model.session.AgentLifecycleState;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
+import com.yovo.biz_agent.model.session.AgentTurnState;
 import com.yovo.biz_agent.model.session.AgentUsage;
+import com.yovo.biz_agent.model.session.AudioGateState;
 import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.ExecutionChannel;
+import com.yovo.biz_agent.model.session.RealtimeSessionMode;
+import com.yovo.biz_agent.model.session.SessionPhase;
+import com.yovo.biz_agent.model.session.TransportState;
 import com.yovo.biz_agent.spi.AgentPlugin;
 import com.yovo.biz_agent.spi.Guardrail;
 
@@ -40,8 +44,7 @@ import java.util.UUID;
 import java.util.concurrent.Executor;
 
 /**
- * Turn 型 Agent 协调器（高内聚精简版：历史归约委托 {@link TurnHistoryReducer}，
- * 流式 + ReAct 工具循环委托 {@link TurnExecutionLoop}，完整支持单条消息删除与会话管理）。
+ * Turn 型 Agent 协调器（使用三层极简内核快照，彻底清除旧 UI 态耦合）。
  */
 public final class TurnRunner {
 
@@ -56,11 +59,9 @@ public final class TurnRunner {
     private final SnapshotSink sink;
     private final TurnExecutionLoop executionLoop;
 
-    // 仅在 actorExecutor 单线程访问
     private AgentPlugin activePlugin;
     private AgentSessionRecord record;
-    private AgentActivityState activity = AgentActivityState.IDLE;
-    private final AgentLifecycleState lifecycle = AgentLifecycleState.ACTIVE;
+    private AgentTurnState turnState = AgentTurnState.IDLE;
     @Nullable
     private String activeModelLabel;
     @Nullable
@@ -110,12 +111,12 @@ public final class TurnRunner {
                 activeModelLabel = modelLabel;
                 activeModelRef = modelRef;
                 lastError = null;
-                activity = AgentActivityState.THINKING;
+                turnState = AgentTurnState.THINKING;
             }
 
             @Override
             public void onTurnCompleted(@Nullable AgentMessage finalized) {
-                activity = AgentActivityState.IDLE;
+                turnState = AgentTurnState.IDLE;
                 if (finalized != null) {
                     persistAndRecordEpisode(finalized);
                 } else if (record != null) {
@@ -127,7 +128,7 @@ public final class TurnRunner {
             @Override
             public void onTurnFailed(@NonNull AgentError error, boolean persistRecord) {
                 lastError = error;
-                activity = AgentActivityState.ERROR;
+                turnState = AgentTurnState.IDLE;
                 if (persistRecord && record != null) {
                     sessionStore.save(record);
                 }
@@ -143,7 +144,7 @@ public final class TurnRunner {
         long now = clock.nowMs();
         String id = "sess_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         this.record = AgentSessionRecord.empty(id, plugin.spec().descriptor().id(), now);
-        this.activity = AgentActivityState.IDLE;
+        this.turnState = AgentTurnState.IDLE;
         this.lastError = null;
         this.activatedSkills.clear();
         publish(false);
@@ -157,7 +158,7 @@ public final class TurnRunner {
         this.record = loaded == null
                 ? AgentSessionRecord.empty(sessionId, fallbackPlugin.spec().descriptor().id(), clock.nowMs())
                 : TurnHistoryReducer.recoverInterrupted(loaded);
-        this.activity = AgentActivityState.IDLE;
+        this.turnState = AgentTurnState.IDLE;
         this.lastError = null;
         this.activatedSkills.clear();
         publish(false);
@@ -184,7 +185,7 @@ public final class TurnRunner {
                     "NETWORK_OFFLINE".equals(block.code())
                             ? AgentError.Kind.NETWORK_OFFLINE : AgentError.Kind.GUARDRAIL_BLOCKED,
                     block.code(), block.reason(), false);
-            this.activity = AgentActivityState.ERROR;
+            this.turnState = AgentTurnState.IDLE;
             publish(false);
             return;
         }
@@ -209,7 +210,7 @@ public final class TurnRunner {
             record = stopped;
             sessionStore.save(record);
         }
-        activity = AgentActivityState.IDLE;
+        turnState = AgentTurnState.IDLE;
         publish(true);
     }
 
@@ -261,7 +262,6 @@ public final class TurnRunner {
         executionLoop.run(plugin, modelOverride, null, activatedSkills, 0);
     }
 
-    /** 完整实现单条消息删除并同步持久化。 */
     public void deleteMessage(@NonNull String sessionId, @NonNull String messageId) {
         if (record != null && record.sessionId().equals(sessionId)) {
             executionLoop.cancel();
@@ -337,13 +337,16 @@ public final class TurnRunner {
                 agentId,
                 AgentArchetype.TURN_BASED,
                 ExecutionChannel.TEXT_CONCURRENT,
-                lifecycle,
-                activity,
+                RealtimeSessionMode.INTERACTIVE_CALL,
+                SessionPhase.RUNNING,
+                TransportState.CONNECTED,
+                turnState,
+                AudioGateState.MUTED,
                 activeModelLabel,
                 activeModelRef,
                 AgentDuplex.FULL_DUPLEX,
                 false,
-                false,
+                MediaPerceptionSnapshot.EMPTY,
                 false,
                 0f,
                 null,
@@ -352,7 +355,9 @@ public final class TurnRunner {
                 null,
                 lastError,
                 record.createdAtMs(),
-                record.updatedAtMs());
+                record.updatedAtMs(),
+                null,
+                null);
     }
 
     private void persistAndRecordEpisode(@NonNull AgentMessage message) {

@@ -7,6 +7,7 @@ import com.yovo.biz_agent.model.catalog.LatencyProbeListener;
 import com.yovo.biz_agent.model.catalog.ProviderEndpointSpec;
 import com.yovo.biz_agent.model.catalog.ProviderException;
 import com.yovo.biz_agent.model.catalog.ProviderTemplate;
+import com.yovo.biz_agent.model.catalog.RealtimeModelProfile;
 import com.yovo.biz_agent.model.catalog.RemoteModelInfo;
 
 import java.util.List;
@@ -28,6 +29,10 @@ public interface ProviderCatalogApi {
 
     @NonNull
     List<RemoteModelInfo> fetchVoiceModels(@NonNull String baseUrl, @NonNull String apiKey) throws ProviderException;
+
+    /** 根据端点与模型 ID 查询权威实时协议能力画像（单一真源，供路由与 UI 能力标签共用）。 */
+    @NonNull
+    RealtimeModelProfile describeRealtimeModel(@NonNull String baseUrl, @NonNull String modelId);
 
     @NonNull
     AgentSubscription probeLatency(

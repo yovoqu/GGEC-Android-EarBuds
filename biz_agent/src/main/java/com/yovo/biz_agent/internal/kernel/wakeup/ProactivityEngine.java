@@ -60,11 +60,11 @@ public final class ProactivityEngine {
         if (!policy.enabled()) {
             return new Decision.Suppress("proactivity_disabled");
         }
-        if (userInActiveDialog) {
-            return new Decision.Suppress("user_in_active_dialog");
-        }
         long now = clock.nowMs();
         boolean urgentBypass = urgency >= policy.minUrgencyToBypassCooldown();
+        if (!urgentBypass && userInActiveDialog) {
+            return new Decision.Suppress("user_in_active_dialog");
+        }
 
         if (!urgentBypass && policy.suppressDuringQuietHours() && isQuietHour(now)) {
             return new Decision.Suppress("quiet_hours");

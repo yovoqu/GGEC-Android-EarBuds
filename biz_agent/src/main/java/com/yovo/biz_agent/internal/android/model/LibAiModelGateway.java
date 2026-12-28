@@ -1,10 +1,14 @@
 package com.yovo.biz_agent.internal.android.model;
 
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
+import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
@@ -43,6 +47,7 @@ import com.yovo.lib_ai.messages.YoMessageTurn;
 import com.yovo.lib_ai.messages.YoMessageUsage;
 import com.yovo.lib_ai.realtime.YoChatGptRealtime;
 import com.yovo.lib_ai.realtime.YoRealtime;
+import com.yovo.lib_ai.realtime.YoRealtimeCapabilities;
 import com.yovo.lib_ai.realtime.YoRealtimeConfig;
 import com.yovo.lib_ai.realtime.YoRealtimeDialect;
 import com.yovo.lib_ai.realtime.YoRealtimeInput;
@@ -54,10 +59,13 @@ import com.yovo.lib_ai.realtime.YoRealtimeUsage;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.Executor;
 
 /**
@@ -193,8 +201,7 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             builder.addMessage(YoChatMessage.system(request.systemPrompt()));
         }
         for (AgentMessage msg : request.messages()) {
-            YoChatMessage mapped = toChatMessage(msg);
-            if (mapped != null) {
+            for (YoChatMessage mapped : toChatMessages(msg)) {
                 builder.addMessage(mapped);
             }
         }
@@ -315,6 +322,31 @@ public final class LibAiModelGateway implements ModelGatewayPort {
 
     @NonNull
     @Override
+    public Set<ModelCapability> resolveRealtimeCapabilities(
+            @NonNull String baseUrl,
+            @NonNull String modelId) {
+        YoRealtimeCapabilities caps = YoRealtimeCapabilities.resolve(baseUrl, modelId);
+        EnumSet<ModelCapability> out = EnumSet.noneOf(ModelCapability.class);
+        if (caps.audioBidi()) {
+            out.add(ModelCapability.AUDIO_BIDI);
+        }
+        if (caps.visionInput()) {
+            out.add(ModelCapability.VISION_IMAGE);
+        }
+        if (caps.toolCalling()) {
+            out.add(ModelCapability.TOOL_CALLING);
+        }
+        if (caps.semanticVad()) {
+            out.add(ModelCapability.SEMANTIC_VAD);
+        }
+        if (caps.perTurnInstructions()) {
+            out.add(ModelCapability.PER_TURN_INSTRUCTION_OVERRIDE);
+        }
+        return Set.copyOf(out);
+    }
+
+    @NonNull
+    @Override
     public RealtimeChannel openRealtime(
             @NonNull ResolvedModelEndpoint endpoint,
             @NonNull RealtimeOpenRequest request,
@@ -323,7 +355,8 @@ public final class LibAiModelGateway implements ModelGatewayPort {
         String requestedModel = endpoint.descriptor().ref().modelId();
         String effectiveModel = YoChatGptRealtime.resolveModelForCapabilities(
                 endpoint.baseUrl(), requestedModel, requiresTools);
-        YoRealtimeDialect dialect = YoRealtimeDialect.infer(endpoint.baseUrl(), effectiveModel);
+        YoRealtimeCapabilities effectiveCaps = YoRealtimeCapabilities.resolve(endpoint.baseUrl(), effectiveModel);
+        YoRealtimeDialect dialect = effectiveCaps.dialect();
         YoRealtimeTurnDetection td = mapTurnDetection(dialect, effectiveModel, request.turnDetection());
 
         YoRealtimeConfig.Builder builder = YoRealtimeConfig.builder()
@@ -406,13 +439,36 @@ public final class LibAiModelGateway implements ModelGatewayPort {
 
         return new RealtimeChannel() {
             @Override
+            public boolean supportsManualTurnControl() {
+                return dialect.supportsManualTurnControl();
+            }
+
+            @Override
+            public boolean supportsDynamicSessionUpdate() {
+                return dialect.supportsDynamicSessionUpdate();
+            }
+
+            @Override
+            public boolean nativeFullDuplex() {
+                return dialect.nativeFullDuplex();
+            }
+
+            @Override
             public void sendAudio(@NonNull byte[] pcm16) {
                 conn.send(new YoRealtimeInput.Audio(pcm16));
             }
 
             @Override
             public void sendImage(@NonNull byte[] data, @NonNull String mimeType) {
-                conn.send(new YoRealtimeInput.Image(data, mimeType));
+                int maxBytes = effectiveCaps.maxImagePayloadBytes();
+                if (maxBytes <= 0 || data.length == 0) {
+                    return;
+                }
+                byte[] wireData = (data.length > maxBytes)
+                        ? compressImageToBudget(data, maxBytes)
+                        : data;
+                String wireMime = wireData != data ? "image/jpeg" : mimeType;
+                conn.send(new YoRealtimeInput.Image(wireData, wireMime));
             }
 
             @Override
@@ -476,6 +532,95 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                 conn.close();
             }
         };
+    }
+
+    @NonNull
+    private static List<YoChatMessage> toChatMessages(@NonNull AgentMessage msg) {
+        if (msg.role() == AgentMessage.Role.TOOL) {
+            YoChatMessage toolResultMsg = null;
+            List<YoChatContentPart> imageParts = new ArrayList<>();
+            String toolName = null;
+            for (ContentPart part : msg.parts()) {
+                if (part instanceof ContentPart.ToolOutput out && toolResultMsg == null) {
+                    toolName = out.toolName();
+                    toolResultMsg = YoChatMessage.tool(out.callId(), out.resultJson());
+                } else if (part instanceof ContentPart.Image img && img.data().length > 0) {
+                    String mime = normalizeImageMime(img.mimeType());
+                    String b64 = Base64.getEncoder().encodeToString(img.data());
+                    imageParts.add(YoChatContentPart.imageUrl("data:" + mime + ";base64," + b64));
+                }
+            }
+            if (toolResultMsg == null) {
+                return List.of();
+            }
+            if (imageParts.isEmpty()) {
+                return List.of(toolResultMsg);
+            }
+            // OpenAI Chat Completions 的 role=tool 不支持内嵌 image_url，紧随一条多模态 user 附件帧供视觉模型识图
+            List<YoChatContentPart> attachmentParts = new ArrayList<>(imageParts.size() + 1);
+            attachmentParts.add(YoChatContentPart.text(
+                    "Visual attachment returned by tool " + (toolName != null ? toolName : "external") + ":"));
+            attachmentParts.addAll(imageParts);
+            YoChatMessage attachmentMsg = YoChatMessage.builder()
+                    .role("user")
+                    .parts(attachmentParts.toArray(new YoChatContentPart[0]))
+                    .build();
+            return List.of(toolResultMsg, attachmentMsg);
+        }
+        YoChatMessage single = toChatMessage(msg);
+        return single == null ? List.of() : List.of(single);
+    }
+
+    @NonNull
+    private static byte[] compressImageToBudget(@NonNull byte[] raw, int maxBytes) {
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            Bitmap bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.length, opts);
+            if (bitmap == null) {
+                return raw;
+            }
+            try {
+                Bitmap working = bitmap;
+                int quality = 76;
+                for (int attempt = 0; attempt < 10; attempt++) {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    working.compress(Bitmap.CompressFormat.JPEG, quality, out);
+                    byte[] candidate = out.toByteArray();
+                    if (candidate.length <= maxBytes) {
+                        if (working != bitmap) {
+                            working.recycle();
+                        }
+                        return candidate;
+                    }
+                    if (quality > 46) {
+                        quality -= 15;
+                    } else {
+                        int nextW = Math.max(240, (working.getWidth() * 3) / 4);
+                        int nextH = Math.max(180, (working.getHeight() * 3) / 4);
+                        if (nextW == working.getWidth() && nextH == working.getHeight()) {
+                            quality = Math.max(25, quality - 10);
+                        } else {
+                            Bitmap scaled = Bitmap.createScaledBitmap(working, nextW, nextH, true);
+                            if (working != bitmap) {
+                                working.recycle();
+                            }
+                            working = scaled;
+                            quality = 68;
+                        }
+                    }
+                }
+                ByteArrayOutputStream fallback = new ByteArrayOutputStream();
+                working.compress(Bitmap.CompressFormat.JPEG, 35, fallback);
+                if (working != bitmap) {
+                    working.recycle();
+                }
+                return fallback.toByteArray();
+            } finally {
+                bitmap.recycle();
+            }
+        } catch (RuntimeException ignored) {
+            return raw;
+        }
     }
 
     @Nullable
@@ -593,9 +738,25 @@ public final class LibAiModelGateway implements ModelGatewayPort {
     private static YoMessageTurn toAnthropicTurn(@NonNull AgentMessage msg) {
         if (msg.role() == AgentMessage.Role.TOOL) {
             List<YoMessageContent> blocks = new ArrayList<>();
+            List<YoMessageContent> imageBlocks = new ArrayList<>();
+            for (ContentPart part : msg.parts()) {
+                if (part instanceof ContentPart.Image img && img.data().length > 0) {
+                    String mime = normalizeImageMime(img.mimeType());
+                    String b64 = Base64.getEncoder().encodeToString(img.data());
+                    imageBlocks.add(YoMessageContent.imageBase64(mime, b64));
+                }
+            }
             for (ContentPart part : msg.parts()) {
                 if (part instanceof ContentPart.ToolOutput out) {
-                    blocks.add(YoMessageContent.toolResult(out.callId(), out.resultJson()));
+                    if (imageBlocks.isEmpty()) {
+                        blocks.add(YoMessageContent.toolResult(out.callId(), out.resultJson()));
+                    } else {
+                        List<YoMessageContent> nested = new ArrayList<>(imageBlocks.size() + 1);
+                        nested.add(YoMessageContent.text(out.resultJson()));
+                        nested.addAll(imageBlocks);
+                        blocks.add(YoMessageContent.toolResult(out.callId(), nested));
+                        imageBlocks = List.of();
+                    }
                 }
             }
             return blocks.isEmpty() ? null : YoMessageTurn.of("user", blocks);

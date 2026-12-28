@@ -3,16 +3,21 @@ package com.yovo.biz_agent.internal.kernel.memory;
 import androidx.annotation.NonNull;
 
 import com.yovo.biz_agent.internal.port.MemoryService;
-import com.yovo.biz_agent.spi.ToolExecutor;
 import com.yovo.biz_agent.model.memory.MemoryCategory;
 import com.yovo.biz_agent.model.memory.MemoryFact;
 import com.yovo.biz_agent.model.memory.MemoryHit;
 import com.yovo.biz_agent.model.memory.MemoryQuery;
 import com.yovo.biz_agent.model.memory.MemoryScope;
+import com.yovo.biz_agent.model.model.ModelCapability;
+import com.yovo.biz_agent.model.tool.ToolAnnotations;
+import com.yovo.biz_agent.model.tool.ToolCategory;
+import com.yovo.biz_agent.model.tool.ToolExecutionClass;
 import com.yovo.biz_agent.model.tool.ToolInvocationContext;
+import com.yovo.biz_agent.model.tool.ToolOrigin;
 import com.yovo.biz_agent.model.tool.ToolOutcome;
 import com.yovo.biz_agent.model.tool.ToolRiskTier;
 import com.yovo.biz_agent.model.tool.ToolSpec;
+import com.yovo.biz_agent.spi.ToolExecutor;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -24,7 +29,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 
-/** 公共基础记忆工具集（标记为 "memory"，所有允许该标签的 Agent 共用）。 */
+/** 平台基座内置记忆工具集（归属 {@link ToolCategory#COGNITION_MEMORY}，仅在记忆开启时动态挂载）。 */
 public final class MemoryTools {
 
     public static final String TOOL_RECALL = "recall_memory";
@@ -50,9 +55,13 @@ public final class MemoryTools {
                 TOOL_RECALL,
                 "Search the user's local long-term memory for relevant preferences, past events, or facts.",
                 "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"top_k\":{\"type\":\"integer\"}},\"required\":[\"query\"]}",
-                Set.of("memory"),
+                ToolCategory.COGNITION_MEMORY,
+                ToolExecutionClass.INTERACTIVE_TURN,
+                ToolAnnotations.READ_ONLY_LOCAL,
+                ToolOrigin.BUILTIN_CORE,
                 ToolRiskTier.TIER_0_READ_ONLY,
-                5_000L);
+                5_000L,
+                Set.of(ModelCapability.TOOL_CALLING));
         return new ToolExecutor() {
             @NonNull
             @Override
@@ -96,9 +105,13 @@ public final class MemoryTools {
                 TOOL_SAVE,
                 "Save an explicit user fact, preference, or reminder to local long-term memory.",
                 "{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"category\":{\"type\":\"string\"},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"title\",\"content\"]}",
-                Set.of("memory"),
+                ToolCategory.COGNITION_MEMORY,
+                ToolExecutionClass.INTERACTIVE_TURN,
+                ToolAnnotations.STATE_MUTATING_LOCAL,
+                ToolOrigin.BUILTIN_CORE,
                 ToolRiskTier.TIER_1_STATE_MUTATING,
-                5_000L);
+                5_000L,
+                Set.of(ModelCapability.TOOL_CALLING));
         return new ToolExecutor() {
             @NonNull
             @Override
@@ -144,11 +157,15 @@ public final class MemoryTools {
     private static ToolExecutor updateCoreTool(MemoryService memoryService) {
         ToolSpec spec = new ToolSpec(
                 TOOL_UPDATE_CORE,
-                "Update a pinned core memory block (such as user_profile or active_context).",
+                "Update a pinned core memory block (such as USER or ACTIVE_CONTEXT).",
                 "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"key\",\"content\"]}",
-                Set.of("memory"),
+                ToolCategory.COGNITION_MEMORY,
+                ToolExecutionClass.INTERACTIVE_TURN,
+                ToolAnnotations.STATE_MUTATING_LOCAL,
+                ToolOrigin.BUILTIN_CORE,
                 ToolRiskTier.TIER_1_STATE_MUTATING,
-                5_000L);
+                5_000L,
+                Set.of(ModelCapability.TOOL_CALLING));
         return new ToolExecutor() {
             @NonNull
             @Override
@@ -183,9 +200,13 @@ public final class MemoryTools {
                 TOOL_APPEND_CORE,
                 "Append a concise preference or fact to a core memory block (SOUL, USER, or ACTIVE_CONTEXT) without overwriting existing lines.",
                 "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\",\"description\":\"SOUL, USER, or ACTIVE_CONTEXT\"},\"addition\":{\"type\":\"string\"}},\"required\":[\"key\",\"addition\"]}",
-                Set.of("memory"),
+                ToolCategory.COGNITION_MEMORY,
+                ToolExecutionClass.INTERACTIVE_TURN,
+                ToolAnnotations.STATE_MUTATING_LOCAL,
+                ToolOrigin.BUILTIN_CORE,
                 ToolRiskTier.TIER_1_STATE_MUTATING,
-                5_000L);
+                5_000L,
+                Set.of(ModelCapability.TOOL_CALLING));
         return new ToolExecutor() {
             @NonNull
             @Override

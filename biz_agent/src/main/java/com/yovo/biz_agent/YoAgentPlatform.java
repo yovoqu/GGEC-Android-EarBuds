@@ -55,6 +55,7 @@ import com.yovo.biz_agent.internal.port.ToolRegistry;
 import com.yovo.biz_agent.model.agent.HostPersonaOverride;
 import com.yovo.biz_agent.model.background.RoutineSpec;
 import com.yovo.biz_agent.model.memory.MemoryBackendMode;
+import com.yovo.biz_agent.model.session.SessionPhase;
 import com.yovo.biz_agent.spi.AgentPlugin;
 import com.yovo.biz_agent.spi.Guardrail;
 import com.yovo.lib_ai.wiring.YoAiRuntime;
@@ -283,11 +284,13 @@ public final class YoAgentPlatform implements AutoCloseable {
 
             DefaultMemoryService memoryService = new DefaultMemoryService(
                     memoryStore, clock, memoryInitiallyEnabled);
-            String soulName = hostPersona.hasDisplayName() ? hostPersona.displayName().trim() : "灵眸";
+            String soulName = hostPersona.hasDisplayName()
+                    ? hostPersona.displayName().trim() : "Personal Assistant";
             memoryService.bootstrapCoreDefaults(
                     "Identity: " + soulName + "\nStyle: Warm, concise, privacy-first personal assistant.");
-            for (var tool : MemoryTools.createAll(memoryService)) {
-                toolRegistry.register(tool);
+            // 记忆工具仅在 memoryEnabled=true 时动态挂载，避免关闭记忆时向模型下发 4 个死工具
+            if (memoryInitiallyEnabled) {
+                toolRegistry.replaceOwnerTools("builtin.memory", MemoryTools.createAll(memoryService));
             }
 
             SessionStore sessionStore = new FileSessionStore(storageRootDir, clock, logger);
@@ -323,7 +326,8 @@ public final class YoAgentPlatform implements AutoCloseable {
                     appContext, focused -> core.governance().setAudioFocus(focused));
             final boolean[] hasFocus = {false};
             com.yovo.biz_agent.api.AgentSubscription focusSub = core.governance().observe(snap -> {
-                boolean active = snap.activeRealtimeSession() != null && snap.activeRealtimeSession().isRunning();
+                boolean active = snap.activeRealtimeSession() != null
+                        && snap.activeRealtimeSession().sessionPhase() == SessionPhase.RUNNING;
                 if (active && !hasFocus[0]) {
                     hasFocus[0] = focusGuard.requestFocus();
                 } else if (!active && hasFocus[0]) {

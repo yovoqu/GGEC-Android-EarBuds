@@ -6,7 +6,7 @@ import androidx.annotation.Nullable;
 /**
  * 宿主应用级品牌身份覆写配置：
  * <ul>
- *   <li>SDK 内部内置 Agent（例如「灵眸 / Lingmou」）保留默认 SDK 身份；</li>
+ *   <li>SDK 内置垂直 Agent 插件（例如 Personal Agent）保留其自身默认身份；</li>
  *   <li>宿主应用可通过该配置统一覆写对外展示名称（如「GGEC Bot」）与可选品牌人格引导。</li>
  * </ul>
  */

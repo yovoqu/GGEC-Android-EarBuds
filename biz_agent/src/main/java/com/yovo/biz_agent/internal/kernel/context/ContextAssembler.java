@@ -3,24 +3,25 @@ package com.yovo.biz_agent.internal.kernel.context;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.yovo.biz_agent.spi.AgentSpec;
+import com.yovo.biz_agent.internal.kernel.cognition.WorkingBeliefState;
 import com.yovo.biz_agent.internal.port.MemoryService;
 import com.yovo.biz_agent.internal.port.ResourceRegistry;
 import com.yovo.biz_agent.internal.port.SkillRegistry;
 import com.yovo.biz_agent.model.agent.AgentArchetype;
 import com.yovo.biz_agent.model.agent.HostPersonaOverride;
-import com.yovo.biz_agent.model.session.AgentMessage;
-import com.yovo.biz_agent.model.session.ContentPart;
+import com.yovo.biz_agent.model.cognition.WorkingBeliefSnapshot;
 import com.yovo.biz_agent.model.memory.CoreMemoryBlock;
 import com.yovo.biz_agent.model.memory.MemoryHit;
 import com.yovo.biz_agent.model.memory.MemoryPolicy;
 import com.yovo.biz_agent.model.memory.MemoryQuery;
 import com.yovo.biz_agent.model.memory.MemoryScope;
 import com.yovo.biz_agent.model.model.ModelCapability;
+import com.yovo.biz_agent.model.session.AgentMessage;
+import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.tool.SkillDescriptor;
+import com.yovo.biz_agent.spi.AgentSpec;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -29,10 +30,13 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 /**
- * Token 预算感知的四层上下文装配器（Context Engineering）：
- * 统一装配 Procedural + Core Memory + MCP Resources + Retrieved Memory + Working Turns。
+ * Token 预算感知的上下文装配器（Context Engineering）：
+ * 统一整合 Prompt Cache 静态前缀、Core Memory、大小脑 {@link WorkingBeliefState}、
+ * {@link ConversationCompactor}（原子回合组保配对 + 旧工具输出裁剪 + 滚动摘要）、
+ * 语义记忆检索与 MCP Resources。
  */
 public final class ContextAssembler {
 
@@ -50,23 +54,27 @@ public final class ContextAssembler {
     private final ResourceRegistry resourceRegistry;
     private final SkillRegistry skillRegistry;
     private final HostPersonaOverride hostPersona;
-
-    public ContextAssembler(
-            @NonNull MemoryService memoryService,
-            @NonNull ResourceRegistry resourceRegistry,
-            @NonNull SkillRegistry skillRegistry) {
-        this(memoryService, resourceRegistry, skillRegistry, HostPersonaOverride.NONE);
-    }
+    private final Supplier<WorkingBeliefSnapshot> beliefSupplier;
 
     public ContextAssembler(
             @NonNull MemoryService memoryService,
             @NonNull ResourceRegistry resourceRegistry,
             @NonNull SkillRegistry skillRegistry,
             @NonNull HostPersonaOverride hostPersona) {
+        this(memoryService, resourceRegistry, skillRegistry, hostPersona, () -> WorkingBeliefSnapshot.EMPTY);
+    }
+
+    public ContextAssembler(
+            @NonNull MemoryService memoryService,
+            @NonNull ResourceRegistry resourceRegistry,
+            @NonNull SkillRegistry skillRegistry,
+            @NonNull HostPersonaOverride hostPersona,
+            @NonNull Supplier<WorkingBeliefSnapshot> beliefSupplier) {
         this.memoryService = Objects.requireNonNull(memoryService, "memoryService");
         this.resourceRegistry = Objects.requireNonNull(resourceRegistry, "resourceRegistry");
         this.skillRegistry = Objects.requireNonNull(skillRegistry, "skillRegistry");
         this.hostPersona = Objects.requireNonNull(hostPersona, "hostPersona");
+        this.beliefSupplier = Objects.requireNonNull(beliefSupplier, "beliefSupplier");
     }
 
     @NonNull
@@ -162,25 +170,32 @@ public final class ContextAssembler {
             }
         }
 
-        List<SkillDescriptor> skills = skillRegistry.listDescriptors();
-        String systemPrompt = PromptComposer.compose(
-                baseInstructions,
-                skills,
-                activatedSkills,
-                rules,
-                userCustomInstructions,
-                coreBlocks,
-                retrieved,
-                resources);
+        // 4. Shared Dual-Brain Working Belief
+        WorkingBeliefSnapshot belief = beliefSupplier.get();
+        String beliefSection = belief != null ? WorkingBeliefState.renderCompactSection(belief) : "";
 
-        int systemTokens = estimateTokens(systemPrompt);
-        int historyBudget = Math.max(400, totalBudget - systemTokens);
-        List<AgentMessage> trimmedTurns = trimHistoryToBudget(fullHistory, historyBudget);
-        int totalEstimated = systemTokens;
-        for (AgentMessage msg : trimmedTurns) {
+        // 5. 先估算无摘要系统提示开销，再按原子回合组压缩多轮历史并回填滚动摘要
+        List<SkillDescriptor> skills = skillRegistry.listDescriptors();
+        String prelimSystem = PromptComposer.compose(
+                baseInstructions, skills, activatedSkills, rules, userCustomInstructions,
+                coreBlocks, beliefSection, null, retrieved, resources);
+        int prelimSystemTokens = estimateTokens(prelimSystem);
+        int historyBudget = Math.max(400, totalBudget - prelimSystemTokens - 320);
+
+        ConversationCompactor.CompactedHistory compacted =
+                ConversationCompactor.compact(fullHistory, historyBudget);
+
+        String finalSystem = compacted.rollingSummary() != null
+                ? PromptComposer.compose(
+                        baseInstructions, skills, activatedSkills, rules, userCustomInstructions,
+                        coreBlocks, beliefSection, compacted.rollingSummary(), retrieved, resources)
+                : prelimSystem;
+
+        int totalEstimated = estimateTokens(finalSystem);
+        for (AgentMessage msg : compacted.keptMessages()) {
             totalEstimated += estimateTokens(msg.plainText());
         }
-        return new AssembledContext(systemPrompt, trimmedTurns, totalEstimated);
+        return new AssembledContext(finalSystem, compacted.keptMessages(), totalEstimated);
     }
 
     @Nullable
@@ -212,28 +227,6 @@ public final class ContextAssembler {
             Thread.currentThread().interrupt();
         }
         return out.length() == 0 ? null : out.toString();
-    }
-
-    @NonNull
-    private static List<AgentMessage> trimHistoryToBudget(
-            @NonNull List<AgentMessage> history,
-            int budgetTokens) {
-        if (history.isEmpty()) {
-            return List.of();
-        }
-        List<AgentMessage> reversed = new ArrayList<>();
-        int used = 0;
-        for (int i = history.size() - 1; i >= 0; i--) {
-            AgentMessage msg = history.get(i);
-            int cost = Math.max(8, estimateTokens(msg.plainText()));
-            if (!reversed.isEmpty() && used + cost > budgetTokens) {
-                break;
-            }
-            reversed.add(msg);
-            used += cost;
-        }
-        Collections.reverse(reversed);
-        return List.copyOf(reversed);
     }
 
     public static int estimateTokens(@Nullable String text) {

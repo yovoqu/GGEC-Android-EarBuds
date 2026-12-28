@@ -17,8 +17,12 @@ import com.yovo.biz_agent.api.SessionSignal;
 import com.yovo.biz_agent.api.WakeupApi;
 import com.yovo.biz_agent.api.WorkflowApi;
 import com.yovo.biz_agent.internal.kernel.background.BackgroundLoopRunner;
+import com.yovo.biz_agent.internal.kernel.cognition.DualBrainCoordinator;
+import com.yovo.biz_agent.internal.kernel.cognition.WorkingBeliefState;
 import com.yovo.biz_agent.internal.kernel.context.ContextAssembler;
+import com.yovo.biz_agent.internal.kernel.memory.MemoryTools;
 import com.yovo.biz_agent.internal.kernel.model.ModelRouter;
+import com.yovo.biz_agent.internal.kernel.perception.MediaPerceptionHub;
 import com.yovo.biz_agent.internal.kernel.realtime.RealtimeRunner;
 import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
 import com.yovo.biz_agent.internal.kernel.security.ToolDispatcher;
@@ -44,6 +48,8 @@ import com.yovo.biz_agent.model.agent.HostPersonaOverride;
 import com.yovo.biz_agent.model.agent.Modality;
 import com.yovo.biz_agent.model.background.BackgroundTask;
 import com.yovo.biz_agent.model.background.RoutineSpec;
+import com.yovo.biz_agent.model.media.MediaModality;
+import com.yovo.biz_agent.model.media.MediaPerceptionSnapshot;
 import com.yovo.biz_agent.model.memory.CoreMemoryBlock;
 import com.yovo.biz_agent.model.memory.MemoryBackendMode;
 import com.yovo.biz_agent.model.memory.MemoryEpisode;
@@ -51,17 +57,20 @@ import com.yovo.biz_agent.model.memory.MemoryHit;
 import com.yovo.biz_agent.model.memory.MemoryQuery;
 import com.yovo.biz_agent.model.model.ModelCandidate;
 import com.yovo.biz_agent.model.model.ModelRef;
-import com.yovo.biz_agent.model.session.AgentActivityState;
 import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentError;
-import com.yovo.biz_agent.model.session.AgentLifecycleState;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentRuntimeSnapshot;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
 import com.yovo.biz_agent.model.session.AgentSessionSummary;
+import com.yovo.biz_agent.model.session.AgentTurnState;
+import com.yovo.biz_agent.model.session.AudioGateState;
 import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.ExecutionChannel;
 import com.yovo.biz_agent.model.session.HandoffOptions;
+import com.yovo.biz_agent.model.session.RealtimeSessionMode;
+import com.yovo.biz_agent.model.session.SessionPhase;
+import com.yovo.biz_agent.model.session.TransportState;
 import com.yovo.biz_agent.model.telemetry.AgentSpan;
 import com.yovo.biz_agent.model.telemetry.EventEnvelope;
 import com.yovo.biz_agent.model.telemetry.TopicId;
@@ -71,7 +80,7 @@ import com.yovo.biz_agent.model.wakeup.EndpointCapabilities;
 import com.yovo.biz_agent.model.wakeup.EndpointTrigger;
 import com.yovo.biz_agent.model.wakeup.ProactivityPolicy;
 import com.yovo.biz_agent.model.wakeup.WakeupPolicy;
-import com.yovo.biz_agent.model.wakeup.WakeupState;
+import com.yovo.biz_agent.model.wakeup.WakeupStandbyStatus;
 import com.yovo.biz_agent.spi.AgentPlugin;
 import com.yovo.biz_agent.spi.Guardrail;
 import com.yovo.biz_agent.spi.ResourceProvider;
@@ -81,6 +90,7 @@ import com.yovo.biz_agent.spi.WakeupDetector;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -120,6 +130,9 @@ public final class AgentRuntimeCore {
     private final ProactivityEngine proactivityEngine;
     private final WakeupEngine wakeupEngine;
     private final BackgroundLoopRunner backgroundLoop;
+    private final WorkingBeliefState workingBeliefState;
+    private final DualBrainCoordinator dualBrainCoordinator;
+    private final MediaPerceptionHub mediaPerceptionHub;
 
     private final CopyOnWriteArrayList<RuntimeObserver> observers = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<WakeupApi.WakeupListener> wakeupListeners = new CopyOnWriteArrayList<>();
@@ -229,9 +242,20 @@ public final class AgentRuntimeCore {
             }
         });
 
+        this.workingBeliefState = new WorkingBeliefState(clock);
+        this.mediaPerceptionHub = new MediaPerceptionHub(clock);
+        this.mediaPerceptionHub.setObserverHook(frame -> {
+            String note = frame.modality().name().toLowerCase() + " perceived from " + frame.sourceId();
+            if (frame.textSummary() != null && !frame.textSummary().isBlank()) {
+                note = note + ": " + frame.textSummary();
+            }
+            workingBeliefState.recordPerceptionNote(note);
+        });
+
         ContextAssembler contextAssembler = new ContextAssembler(
                 memoryService, resourceRegistry, skillRegistry,
-                Objects.requireNonNull(hostPersona, "hostPersona"));
+                Objects.requireNonNull(hostPersona, "hostPersona"),
+                workingBeliefState::snapshot);
         this.turnRunner = new TurnRunner(
                 modelRouter, modelPool, modelGateway, toolRegistry, toolDispatcher,
                 contextAssembler, guardrailChain, sessionStore, memoryService,
@@ -250,11 +274,18 @@ public final class AgentRuntimeCore {
                 new BackgroundLoopRunner.Listener() {
                     @Override
                     public void onTaskCompleted(@NonNull BackgroundTask task, int urgency) {
+                        workingBeliefState.upsertTask(task.taskId(), task.description(), task.status().name());
+                        if (task.status() == BackgroundTask.Status.COMPLETED
+                                && task.resultSummary() != null && !task.resultSummary().isBlank()) {
+                            workingBeliefState.addInsight(task.taskId(), "background:" + task.agentId(),
+                                    task.resultSummary(), urgency);
+                        }
                         String payload = "{\"taskId\":\"" + task.taskId()
                                 + "\",\"status\":\"" + task.status().name()
                                 + "\",\"summary\":\"" + (task.resultSummary() != null ? task.resultSummary() : "") + "\"}";
                         wakeupEngine.dispatch(new EndpointTrigger.ProactiveEvent(
                                 "background_task:" + task.agentId(), payload, urgency));
+                        actorExecutor.execute(AgentRuntimeCore.this::publishRuntimeSnapshot);
                     }
 
                     @Override
@@ -268,22 +299,17 @@ public final class AgentRuntimeCore {
                                 "routine:" + routine.routineId(), routine.payloadJson(), routine.urgency()));
                     }
                 });
+        this.dualBrainCoordinator = new DualBrainCoordinator(
+                workingBeliefState, backgroundLoop, modelRouter, modelGateway, memoryService, logger);
 
         this.realtimeRunner = new RealtimeRunner(
                 modelRouter, modelPool, modelGateway, toolRegistry, toolDispatcher,
-                resourceRegistry, contextAssembler, guardrailChain, memoryService, keepAlivePort,
-                hostPersona, proactivityEngine, backgroundLoop, tracer, clock, logger, actorExecutor, timerExecutor,
+                resourceRegistry, mediaPerceptionHub, contextAssembler, guardrailChain, memoryService, keepAlivePort,
+                hostPersona, proactivityEngine, backgroundLoop, dualBrainCoordinator, tracer, clock, logger, actorExecutor, timerExecutor,
                 new RealtimeRunner.Callback() {
                     @Override
                     public void onRealtimeSnapshot(@Nullable AgentSessionSnapshot snapshot) {
                         realtimeSnapshot = snapshot;
-                        boolean active = snapshot != null && snapshot.isRunning()
-                                && snapshot.activity() != AgentActivityState.SILENT_LISTENING;
-                        boolean observing = snapshot != null && snapshot.isRunning()
-                                && snapshot.activity() == AgentActivityState.SILENT_LISTENING;
-                        WakeupState prev = wakeupEngine.state();
-                        wakeupEngine.syncDialogState(active, observing);
-                        notifyWakeupStateIfChanged(prev, wakeupEngine.state(), false);
                         publishRuntimeSnapshot();
                     }
 
@@ -316,6 +342,12 @@ public final class AgentRuntimeCore {
             }
 
             @Override
+            public boolean isUserInActiveTurn() {
+                // 暂停态下视为抑制主动打扰，防止后台任务唤醒已暂停会话
+                return realtimeRunner.isPaused() || realtimeRunner.isTurnInFlight();
+            }
+
+            @Override
             public void onExplicitSessionRequested(@NonNull String endpointId, boolean singleTurn, boolean interactiveUi) {
                 publishEvent(TopicId.SESSION, realtimeRunner.activeSessionId(), endpointId,
                         "TRIGGER_EXPLICIT_START:" + singleTurn);
@@ -343,42 +375,60 @@ public final class AgentRuntimeCore {
             }
 
             @Override
-            public void onPhysicalVadInstantBegin(
+            public void onPhysicalActivityStart(
                     @NonNull String endpointId,
                     boolean standaloneAudio,
-                    boolean allowEphemeral) {
+                    boolean allowEphemeral,
+                    @Nullable String turnToken) {
                 publishEvent(TopicId.SESSION, realtimeRunner.activeSessionId(), endpointId,
-                        "PHYSICAL_VAD_INSTANT_BEGIN:standalone=" + standaloneAudio);
+                        "PHYSICAL_ACTIVITY_START:standalone=" + standaloneAudio
+                                + (turnToken != null ? ":token=" + turnToken : ""));
                 for (WakeupApi.WakeupListener l : wakeupListeners) {
-                    callbackExecutor.execute(() -> l.onPhysicalVadInstantBegin(
-                            endpointId, standaloneAudio, allowEphemeral));
+                    callbackExecutor.execute(() -> l.onPhysicalActivityStart(
+                            endpointId, standaloneAudio, allowEphemeral, turnToken));
                 }
             }
 
             @Override
-            public void onPhysicalVadInstantCommit(
+            public void onPhysicalActivityEnd(
                     @NonNull String endpointId,
-                    boolean standaloneAudio) {
+                    boolean standaloneAudio,
+                    @Nullable String turnToken) {
                 publishEvent(TopicId.SESSION, realtimeRunner.activeSessionId(), endpointId,
-                        "PHYSICAL_VAD_INSTANT_COMMIT:standalone=" + standaloneAudio);
+                        "PHYSICAL_ACTIVITY_END:standalone=" + standaloneAudio
+                                + (turnToken != null ? ":token=" + turnToken : ""));
                 for (WakeupApi.WakeupListener l : wakeupListeners) {
-                    callbackExecutor.execute(() -> l.onPhysicalVadInstantCommit(
-                            endpointId, standaloneAudio));
+                    callbackExecutor.execute(() -> l.onPhysicalActivityEnd(
+                            endpointId, standaloneAudio, turnToken));
                 }
             }
 
             @Override
-            public void onAmbientStreamChanged(@NonNull String endpointId, boolean audioActive, boolean visualActive) {
+            public void onAmbientStreamChanged(
+                    @NonNull String endpointId,
+                    @NonNull Set<MediaModality> activeModalities) {
                 publishEvent(TopicId.SYSTEM, realtimeRunner.activeSessionId(), endpointId,
-                        "AMBIENT_STREAM:" + audioActive + ":" + visualActive);
+                        "AMBIENT_STREAM:" + activeModalities);
             }
 
             @Override
             public void onProactiveEventAllowed(@NonNull String source, @NonNull String payloadJson, int urgency) {
                 actorExecutor.execute(() -> {
-                    if (realtimeRunner.isRunning()) {
-                        realtimeRunner.handleSignal(new SessionSignal.SubmitText(
+                    if (realtimeRunner.isActivelyRunning()) {
+                        realtimeRunner.handleSignal(new SessionSignal.SendContent(
+                                "proactive:" + source,
                                 "[Proactive Event from " + source + "] " + payloadJson));
+                    } else if (memoryService.isEnabled()) {
+                        memoryService.recordEpisode(new MemoryEpisode(
+                                "ep_pro_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
+                                "proactive_deferred",
+                                source,
+                                Modality.TEXT,
+                                "system",
+                                "[Deferred] " + payloadJson,
+                                0.5,
+                                false,
+                                clock.nowMs()));
                     }
                     publishEvent(TopicId.SYSTEM, realtimeRunner.activeSessionId(), source,
                             "PROACTIVE_ALLOWED:" + urgency);
@@ -409,8 +459,8 @@ public final class AgentRuntimeCore {
         });
 
         this.currentSnapshot = new AgentRuntimeSnapshot(
-                globalEnabled, networkAvailable, memoryService.mode(), wakeupEngine.state(),
-                null, null, List.of(), List.of(), 0L);
+                globalEnabled, networkAvailable, memoryService.mode(), wakeupEngine.standbyStatus(),
+                null, null, List.of(), List.of(), workingBeliefState.snapshot(), 0L);
 
         this.realtimeApi = buildRealtimeApi();
         this.conversationApi = buildConversationApi();
@@ -420,6 +470,12 @@ public final class AgentRuntimeCore {
         this.governanceApi = buildGovernanceApi();
         this.memoryApi = buildMemoryApi();
         this.wakeupApi = buildWakeupApi();
+
+        this.toolRegistry.addChangeListener(() -> actorExecutor.execute(() -> {
+            if (realtimeRunner.isRunning()) {
+                realtimeRunner.onToolsChanged();
+            }
+        }));
 
         actorExecutor.execute(() -> {
             this.sessionHistory = sessionStore.listSummaries();
@@ -477,15 +533,15 @@ public final class AgentRuntimeCore {
         });
     }
 
-    private void notifyWakeupStateIfChanged(
-            @NonNull WakeupState prev,
-            @NonNull WakeupState next,
+    private void notifyStandbyStatusIfChanged(
+            @NonNull WakeupStandbyStatus prev,
+            @NonNull WakeupStandbyStatus next,
             boolean republishSnapshot) {
         if (prev == next) {
             return;
         }
         for (WakeupApi.WakeupListener l : wakeupListeners) {
-            callbackExecutor.execute(() -> l.onStateChanged(next));
+            callbackExecutor.execute(() -> l.onStandbyStatusChanged(next));
         }
         if (republishSnapshot) {
             actorExecutor.execute(this::publishRuntimeSnapshot);
@@ -765,6 +821,23 @@ public final class AgentRuntimeCore {
 
             @NonNull
             @Override
+            public AgentSubscription registerTool(@NonNull String ownerId, @NonNull ToolExecutor tool) {
+                return toolRegistry.register(ownerId, tool);
+            }
+
+            @NonNull
+            @Override
+            public AgentSubscription registerTools(@NonNull String ownerId, @NonNull List<ToolExecutor> tools) {
+                return toolRegistry.replaceOwnerTools(ownerId, tools);
+            }
+
+            @Override
+            public void unregisterToolsByOwner(@NonNull String ownerId) {
+                toolRegistry.unregisterOwner(ownerId);
+            }
+
+            @NonNull
+            @Override
             public AgentSubscription registerResource(@NonNull ResourceProvider resource) {
                 return resourceRegistry.register(resource);
             }
@@ -872,6 +945,23 @@ public final class AgentRuntimeCore {
             @Override
             public void setEnabled(boolean enabled) {
                 memoryService.setEnabled(enabled);
+                if (enabled) {
+                    toolRegistry.replaceOwnerTools("builtin.memory", MemoryTools.createAll(memoryService));
+                    AgentPlugin curator = agentRegistry.findByCapability("memory_consolidation");
+                    if (curator != null && curator.workflowGraph() != null) {
+                        backgroundLoop.registerRoutine(new RoutineSpec(
+                                "routine.memory_consolidation",
+                                curator.spec().descriptor().id(),
+                                "Periodic Memory Consolidation",
+                                30 * 60_000L,
+                                "{\"kind\":\"memory_consolidation\"}",
+                                2,
+                                true));
+                    }
+                } else {
+                    toolRegistry.unregisterOwner("builtin.memory");
+                    backgroundLoop.unregisterRoutine("routine.memory_consolidation");
+                }
                 actorExecutor.execute(AgentRuntimeCore.this::publishRuntimeSnapshot);
             }
 
@@ -965,22 +1055,22 @@ public final class AgentRuntimeCore {
 
             @NonNull
             @Override
-            public WakeupState wakeupState() {
-                return wakeupEngine.state();
+            public WakeupStandbyStatus standbyStatus() {
+                return wakeupEngine.standbyStatus();
             }
 
             @Override
             public void dispatchTrigger(@NonNull EndpointTrigger trigger) {
-                WakeupState prev = wakeupEngine.state();
+                WakeupStandbyStatus prev = wakeupEngine.standbyStatus();
                 wakeupEngine.dispatch(trigger);
-                notifyWakeupStateIfChanged(prev, wakeupEngine.state(), true);
+                notifyStandbyStatusIfChanged(prev, wakeupEngine.standbyStatus(), true);
             }
 
             @Override
             public void feedStandbyAudio(@NonNull String endpointId, @NonNull byte[] pcm16Mono, int sampleRateHz) {
-                WakeupState prev = wakeupEngine.state();
+                WakeupStandbyStatus prev = wakeupEngine.standbyStatus();
                 wakeupEngine.feedStandbyAudio(endpointId, pcm16Mono, sampleRateHz);
-                notifyWakeupStateIfChanged(prev, wakeupEngine.state(), true);
+                notifyStandbyStatusIfChanged(prev, wakeupEngine.standbyStatus(), true);
             }
 
             @NonNull
@@ -988,8 +1078,8 @@ public final class AgentRuntimeCore {
             public AgentSubscription observeWakeup(@NonNull WakeupListener listener) {
                 Objects.requireNonNull(listener, "listener");
                 wakeupListeners.addIfAbsent(listener);
-                WakeupState current = wakeupEngine.state();
-                callbackExecutor.execute(() -> listener.onStateChanged(current));
+                WakeupStandbyStatus current = wakeupEngine.standbyStatus();
+                callbackExecutor.execute(() -> listener.onStandbyStatusChanged(current));
                 return () -> wakeupListeners.remove(listener);
             }
         };
@@ -1006,14 +1096,12 @@ public final class AgentRuntimeCore {
                 request.agentId(),
                 preAllocatedId,
                 request.audioInputStream(),
-                request.visualInputStream(),
+                request.mediaSources(),
                 request.audioOutputSink(),
                 request.outputProfile(),
                 request.initialDuplex(),
                 request.modelOverride(),
                 request.mode(),
-                request.autoCloseAfterSingleTurn(),
-                request.ambientBackgroundStream(),
                 request.initialPreRollPcm16(),
                 request.initialPreRollSampleRateHz());
 
@@ -1083,13 +1171,16 @@ public final class AgentRuntimeCore {
                 agentId,
                 AgentArchetype.REALTIME_STREAM,
                 ExecutionChannel.AUDIO_REALTIME,
-                AgentLifecycleState.FAILED,
-                AgentActivityState.ERROR,
+                RealtimeSessionMode.INTERACTIVE_CALL,
+                SessionPhase.STANDBY,
+                TransportState.DISCONNECTED,
+                AgentTurnState.IDLE,
+                AudioGateState.MUTED,
                 null,
                 null,
                 duplex,
                 false,
-                false,
+                MediaPerceptionSnapshot.EMPTY,
                 false,
                 0f,
                 null,
@@ -1098,7 +1189,9 @@ public final class AgentRuntimeCore {
                 null,
                 error,
                 now,
-                now);
+                now,
+                null,
+                null);
         publishRuntimeSnapshot();
     }
 
@@ -1137,11 +1230,12 @@ public final class AgentRuntimeCore {
                 globalEnabled,
                 networkAvailable,
                 memoryService.mode(),
-                wakeupEngine.state(),
+                wakeupEngine.standbyStatus(),
                 realtimeSnapshot,
                 textSnapshot,
                 sessionHistory,
                 toolDispatcher.listPendingApprovals(),
+                workingBeliefState.snapshot(),
                 revision);
         currentSnapshot = next;
         for (RuntimeObserver observer : observers) {
