@@ -67,8 +67,12 @@ public final class PendantMediaRecorder {
         void onJpegFrame(@NonNull byte[] jpegBytes, long timestampMs, boolean crcOk);
     }
 
-    /** 内存缓存的最近一张完整 JPEG 帧。 */
-    public record LatestJpegFrame(@NonNull byte[] jpegBytes, long timestampMs, boolean crcOk) {
+    /** 内存缓存的最近一张完整 JPEG 帧（含单调时钟到达时间，避免时钟漂移）。 */
+    public record LatestJpegFrame(
+            @NonNull byte[] jpegBytes,
+            long timestampMs,
+            long receivedElapsedMs,
+            boolean crcOk) {
     }
 
     private final AudioCodecProviderPort codecs;
@@ -777,7 +781,8 @@ public final class PendantMediaRecorder {
     private void saveJpeg(@NonNull JpegAssembler.JpegImage image) {
         byte[] bytes = image.jpeg();
         if (bytes.length > 0 && image.crcOk()) {
-            latestJpegFrame = new LatestJpegFrame(bytes.clone(), image.timestampMs(), true);
+            latestJpegFrame = new LatestJpegFrame(
+                    bytes.clone(), image.timestampMs(), SystemClock.elapsedRealtime(), true);
         }
         JpegFrameListener frameListener = jpegFrameListener;
         if (frameListener != null && bytes.length > 0) {

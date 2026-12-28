@@ -10,6 +10,7 @@ import com.yovo.biz_ggec_record.model.RecordAudioCodec;
 import com.yovo.biz_ggec_record.model.RecordAvParams;
 import com.yovo.biz_ggec_record.model.RecordAvStatus;
 import com.yovo.biz_ggec_record.model.RecordDeviceInfo;
+import com.yovo.biz_ggec_record.model.RecordPhotoFailure;
 import com.yovo.biz_ggec_record.model.RecordVideoCodec;
 import com.yovo.biz_ggec_record.model.RecordWifiStatus;
 
@@ -303,11 +304,11 @@ public interface YoRecordClient {
         void onJpeg(@NonNull byte[] jpegBytes, long timestampMs);
     }
 
-    /** AI 拍照工具获取最新一帧 JPEG 的异步回调。 */
-    interface AiPhotoCallback {
-        void onPhoto(@NonNull byte[] jpegBytes);
+    /** 获取设备最新一帧实时照片（复用 AV 流 JPEG）的异步回调。 */
+    interface RecordPhotoCallback {
+        void onPhoto(@NonNull byte[] jpegBytes, long capturedAtMs);
 
-        void onFailure(@NonNull String reason);
+        void onFailure(@NonNull RecordPhotoFailure failure, @NonNull String detail);
     }
 
     /** 注册/注销 AI 对话模式实时上行 PCM16 监听。 */
@@ -325,11 +326,15 @@ public interface YoRecordClient {
     }
 
     /**
-     * 获取吊坠最近一张 JPEG 图片：
-     * 优先立即返回 AV 流内存缓存的最新一帧；若暂未收到首帧，短等下一帧到达（超时返回失败）。
+     * 获取设备当前画面（复用 AV 流最新一张有效 JPEG）：
+     * <ul>
+     *   <li>AV 视频流运行中：优先 0ms 返回最新缓存帧，尚在首帧预热期则等待下一帧到达；</li>
+     *   <li>设备空闲且摄像头未遮挡：在 SDK 内自治短时拉起纯流式 AV 取首帧后自动停流复原，不落盘、不干扰外部状态；</li>
+     *   <li>滑盖关闭/会议录音冲突/断连等异常一律返回结构化 {@link RecordPhotoFailure}。</li>
+     * </ul>
      */
-    default void captureLatestAiPhoto(@NonNull AiPhotoCallback callback) {
-        callback.onFailure("unsupported");
+    default void captureLatestPhoto(@NonNull RecordPhotoCallback callback) {
+        callback.onFailure(RecordPhotoFailure.FAILED, "unsupported");
     }
 
     // -------------------------------------------------------------------------

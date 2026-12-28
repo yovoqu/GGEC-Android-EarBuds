@@ -66,6 +66,7 @@ import com.yovo.biz_ggec_record.model.RecordConnectionState;
 import com.yovo.biz_ggec_record.model.RecordDeviceInfo;
 import com.yovo.biz_ggec_record.model.RecordDeviceRecordStatus;
 import com.yovo.biz_ggec_record.model.RecordLinkStats;
+import com.yovo.biz_ggec_record.model.RecordPhotoFailure;
 import com.yovo.biz_ggec_record.model.RecordPreviewMode;
 import com.yovo.biz_ggec_record.model.RecordVideoCodec;
 import com.yovo.biz_ggec_record.model.RecordWifiStatus;
@@ -183,11 +184,20 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private volatile AiAudioStreamListener aiAudioStreamListener;
     @Nullable
     private volatile AiImageStreamListener aiImageStreamListener;
-    private final Object aiPhotoLock = new Object();
+    private final Object photoLock = new Object();
     @Nullable
-    private AiPhotoCallback pendingAiPhotoCallback;
-    private static final long AI_PHOTO_WAIT_TIMEOUT_MS = 4_000L;
-    private final Runnable aiPhotoTimeoutTask = this::onAiPhotoWaitTimeout;
+    private RecordPhotoCallback pendingPhotoCallback;
+    /** 本次拍照是否由 SDK 在设备 IDLE 态自治拉起了短时纯流式 AV（取首帧后自动停流复原）。 */
+    private volatile boolean transientPhotoAvActive;
+    /** 正在收尾自治短开 AV 拍照的 CmdStop 尾包抑制标志。 */
+    private volatile boolean transientPhotoStopping;
+    /** AV 视频流运行中缓存帧的新鲜度窗口（默认 0.2fps = 5s 周期，放宽至 8s）。 */
+    private static final long WARM_PHOTO_CACHE_TTL_MS = 8_000L;
+    /** AV 视频流已运行但尚无新鲜帧时的等待上限（覆盖 3s ISP 预热 + BLE 传图）。 */
+    private static final long WARM_PHOTO_WAIT_TIMEOUT_MS = 7_000L;
+    /** IDLE 态自治短开 AV 抓首帧的等待上限（覆盖 CmdAVStart + 3s ISP 预热 + BLE 传图）。 */
+    private static final long COLD_PHOTO_WAIT_TIMEOUT_MS = 9_500L;
+    private final Runnable photoTimeoutTask = this::onPhotoWaitTimeout;
     private final java.util.concurrent.ConcurrentLinkedQueue<String> pendingDeleteNames =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
 
@@ -306,24 +316,32 @@ public final class YoRecordClientImpl implements YoRecordClient {
         });
         this.pendantMedia.setJpegFrameListener((jpegBytes, timestampMs, crcOk) -> {
             if (!crcOk || jpegBytes.length == 0) {
-                RecordLog.w(TAG, "AI photo JPEG ignored crcOk=" + crcOk + " bytes=" + jpegBytes.length);
+                RecordLog.w(TAG, "Photo JPEG ignored crcOk=" + crcOk + " bytes=" + jpegBytes.length);
                 return;
             }
-            AiImageStreamListener imageListener = aiImageStreamListener;
-            if (imageListener != null) {
-                imageListener.onJpeg(jpegBytes.clone(), timestampMs);
+            if (!transientPhotoAvActive) {
+                AiImageStreamListener imageListener = aiImageStreamListener;
+                if (imageListener != null) {
+                    imageListener.onJpeg(jpegBytes.clone(), timestampMs);
+                }
             }
-            AiPhotoCallback pending;
-            synchronized (aiPhotoLock) {
-                pending = pendingAiPhotoCallback;
-                pendingAiPhotoCallback = null;
+            RecordPhotoCallback pending;
+            boolean stopTransient;
+            synchronized (photoLock) {
+                pending = pendingPhotoCallback;
+                pendingPhotoCallback = null;
+                stopTransient = transientPhotoAvActive;
+                transientPhotoAvActive = false;
+            }
+            if (stopTransient) {
+                mainHandler.post(this::finishTransientPhotoAvCapture);
             }
             if (pending != null) {
-                mainHandler.removeCallbacks(aiPhotoTimeoutTask);
+                mainHandler.removeCallbacks(photoTimeoutTask);
                 byte[] copy = jpegBytes.clone();
-                RecordLog.i(TAG, "captureLatestAiPhoto: received JPEG frame bytes=" + copy.length
-                        + " ts=" + timestampMs);
-                mainHandler.post(() -> pending.onPhoto(copy));
+                RecordLog.i(TAG, "captureLatestPhoto: received JPEG frame bytes=" + copy.length
+                        + " ts=" + timestampMs + " transient=" + stopTransient);
+                mainHandler.post(() -> pending.onPhoto(copy, timestampMs));
             }
         });
         this.rtspPreview = new RtspPreview(this.appContext);
@@ -1157,65 +1175,132 @@ public final class YoRecordClientImpl implements YoRecordClient {
     }
 
     @Override
-    public void captureLatestAiPhoto(@NonNull AiPhotoCallback callback) {
+    public void captureLatestPhoto(@NonNull RecordPhotoCallback callback) {
         Objects.requireNonNull(callback, "callback");
-        RecordAvStatus currentAv = avStatus;
-        PendantMediaRecorder.LatestJpegFrame cached = pendantMedia.latestJpegFrame();
-        if (cached != null && cached.jpegBytes().length > 0) {
-            byte[] copy = cached.jpegBytes().clone();
-            RecordLog.i(TAG, "captureLatestAiPhoto: cache hit bytes=" + copy.length
-                    + " ts=" + cached.timestampMs()
-                    + " avStatus=" + currentAv.status()
-                    + " avType=" + currentAv.avType());
-            mainHandler.post(() -> callback.onPhoto(copy));
-            return;
-        }
         if (!isReady() || !link.isProtocolLink()) {
-            RecordLog.w(TAG, "captureLatestAiPhoto: device not connected");
-            mainHandler.post(() -> callback.onFailure("Device is not connected"));
-            return;
-        }
-        if (currentAv.status() == 2 && currentAv.avType() == 1) {
-            RecordLog.w(TAG, "captureLatestAiPhoto: pendant in audio-only mode (av_type=1), failing immediately");
+            RecordLog.w(TAG, "captureLatestPhoto: device not connected");
             mainHandler.post(() -> callback.onFailure(
-                    "Pendant camera is covered or in audio-only mode (av_type=1)"));
+                    RecordPhotoFailure.NOT_CONNECTED, "Device is not connected"));
             return;
         }
-        RecordLog.i(TAG, "captureLatestAiPhoto: cache miss, waiting up to "
-                + AI_PHOTO_WAIT_TIMEOUT_MS + "ms"
-                + " avStatus=" + currentAv.status()
-                + " avType=" + currentAv.avType());
-        AiPhotoCallback previous;
-        synchronized (aiPhotoLock) {
-            previous = pendingAiPhotoCallback;
-            pendingAiPhotoCallback = callback;
+        RecordAvStatus currentAv = avStatus;
+        if (currentAv.status() == 2 && currentAv.avType() == 1) {
+            RecordLog.w(TAG, "captureLatestPhoto: camera covered (av_type=1)");
+            mainHandler.post(() -> callback.onFailure(
+                    RecordPhotoFailure.CAMERA_COVERED,
+                    "Camera cover is closed (audio-only mode)"));
+            return;
         }
-        if (previous != null) {
-            mainHandler.post(() -> previous.onFailure("Superseded by newer photo request"));
+        if (deviceInfo.hallStatus() == 1) {
+            RecordLog.w(TAG, "captureLatestPhoto: hall sensor reports cover closed");
+            mainHandler.post(() -> callback.onFailure(
+                    RecordPhotoFailure.CAMERA_COVERED,
+                    "Camera cover is closed"));
+            return;
         }
-        mainHandler.removeCallbacks(aiPhotoTimeoutTask);
-        mainHandler.postDelayed(aiPhotoTimeoutTask, AI_PHOTO_WAIT_TIMEOUT_MS);
+
+        // 1. AV 流正在运行（带视频）：优先复用新鲜缓存帧（0ms），无新鲜帧则等待下一帧推送
+        if (isAvStreamActive()) {
+            PendantMediaRecorder.LatestJpegFrame cached = pendantMedia.latestJpegFrame();
+            long nowElapsed = SystemClock.elapsedRealtime();
+            if (cached != null
+                    && cached.jpegBytes().length > 0
+                    && (nowElapsed - cached.receivedElapsedMs()) <= WARM_PHOTO_CACHE_TTL_MS) {
+                byte[] copy = cached.jpegBytes().clone();
+                long ts = cached.timestampMs();
+                RecordLog.i(TAG, "captureLatestPhoto: warm AV cache hit bytes=" + copy.length
+                        + " ageMs=" + (nowElapsed - cached.receivedElapsedMs()));
+                mainHandler.post(() -> callback.onPhoto(copy, ts));
+                return;
+            }
+            RecordLog.i(TAG, "captureLatestPhoto: AV active, waiting up to "
+                    + WARM_PHOTO_WAIT_TIMEOUT_MS + "ms for next JPEG frame");
+            armPendingPhotoCallback(callback, false, WARM_PHOTO_WAIT_TIMEOUT_MS);
+            return;
+        }
+
+        // 2. 非 AV 运行态：校验固件并发互斥条件（会议录音 / 独立 AI 音频会话）
+        if (recordStatus.status() == 1) {
+            RecordLog.w(TAG, "captureLatestPhoto: busy in local meeting recording");
+            mainHandler.post(() -> callback.onFailure(
+                    RecordPhotoFailure.BUSY_MEETING_RECORD,
+                    "Device is currently in local meeting recording mode"));
+            return;
+        }
+        if (aiSessionState.isInSession()) {
+            RecordLog.w(TAG, "captureLatestPhoto: standalone AI audio session active");
+            mainHandler.post(() -> callback.onFailure(
+                    RecordPhotoFailure.BUSY_AUDIO_SESSION,
+                    "Device is currently streaming standalone audio; retry after speaking finishes"));
+            return;
+        }
+
+        // 3. 设备空闲态：自治短时拉起纯流式 AV 取首帧，收到后立即停流复原，不落盘、不污染外部状态
+        RecordLog.i(TAG, "captureLatestPhoto: device idle, starting transient AV stream for single JPEG frame");
+        armPendingPhotoCallback(callback, true, COLD_PHOTO_WAIT_TIMEOUT_MS);
+        startPendantStreamOnlyIfIdle();
+        avStartPendingElapsedMs = SystemClock.elapsedRealtime();
+        enqueueProtocol(CameraCommandCodec.avStart());
     }
 
-    private void onAiPhotoWaitTimeout() {
-        AiPhotoCallback pending;
-        synchronized (aiPhotoLock) {
-            pending = pendingAiPhotoCallback;
-            pendingAiPhotoCallback = null;
+    private void armPendingPhotoCallback(
+            @NonNull RecordPhotoCallback callback,
+            boolean transientAv,
+            long timeoutMs) {
+        RecordPhotoCallback previous;
+        synchronized (photoLock) {
+            previous = pendingPhotoCallback;
+            pendingPhotoCallback = callback;
+            transientPhotoAvActive = transientAv;
+        }
+        if (previous != null) {
+            mainHandler.post(() -> previous.onFailure(
+                    RecordPhotoFailure.FAILED, "Superseded by newer photo request"));
+        }
+        mainHandler.removeCallbacks(photoTimeoutTask);
+        mainHandler.postDelayed(photoTimeoutTask, timeoutMs);
+    }
+
+    private void finishTransientPhotoAvCapture() {
+        if (isReady() && link.isProtocolLink()) {
+            transientPhotoStopping = true;
+            RecordLog.i(TAG, "captureLatestPhoto: stopping transient AV stream (CmdStop)");
+            enqueueProtocol(CameraCommandCodec.stop());
+        }
+        stopStreamOnlyCaptureIfIdle();
+    }
+
+    private void failPendingPhoto(
+            @NonNull RecordPhotoFailure failure,
+            @NonNull String detail,
+            boolean stopTransientIfActive) {
+        RecordPhotoCallback pending;
+        boolean shouldStopTransient;
+        synchronized (photoLock) {
+            pending = pendingPhotoCallback;
+            pendingPhotoCallback = null;
+            shouldStopTransient = stopTransientIfActive && transientPhotoAvActive;
+            transientPhotoAvActive = false;
+        }
+        mainHandler.removeCallbacks(photoTimeoutTask);
+        if (shouldStopTransient) {
+            mainHandler.post(this::finishTransientPhotoAvCapture);
         }
         if (pending != null) {
-            RecordAvStatus currentAv = avStatus;
-            boolean audioOnly = currentAv.status() == 2 && currentAv.avType() == 1;
-            String reason = audioOnly
-                    ? "Pendant is in audio-only mode (av_type=1); no image frame received"
-                    : "No image frame received from pendant within timeout";
-            RecordLog.w(TAG, "captureLatestAiPhoto: timeout after "
-                    + AI_PHOTO_WAIT_TIMEOUT_MS + "ms"
-                    + " avStatus=" + currentAv.status()
-                    + " avType=" + currentAv.avType()
-                    + " reason=" + reason);
-            pending.onFailure(reason);
+            mainHandler.post(() -> pending.onFailure(failure, detail));
         }
+    }
+
+    private void onPhotoWaitTimeout() {
+        RecordAvStatus currentAv = avStatus;
+        boolean audioOnly = currentAv.status() == 2 && currentAv.avType() == 1;
+        RecordPhotoFailure failure = audioOnly ? RecordPhotoFailure.CAMERA_COVERED : RecordPhotoFailure.TIMEOUT;
+        String reason = audioOnly
+                ? "Camera cover is closed (audio-only mode)"
+                : "No image frame received from device within timeout";
+        RecordLog.w(TAG, "captureLatestPhoto: timeout avStatus=" + currentAv.status()
+                + " avType=" + currentAv.avType() + " failure=" + failure);
+        failPendingPhoto(failure, reason, true);
     }
 
     @Override
@@ -1624,7 +1709,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
         if (status == 1 || status == 2) {
             boolean keepStreamOnly;
             synchronized (protocolLock) {
-                keepStreamOnly = avStreamRequestedByHost && captureMode == MediaCaptureMode.AI_STREAM_ONLY;
+                keepStreamOnly = (avStreamRequestedByHost || transientPhotoAvActive)
+                        && captureMode == MediaCaptureMode.AI_STREAM_ONLY;
             }
             if (keepStreamOnly) {
                 return;
@@ -1928,15 +2014,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
         wifiStatus = RecordWifiStatus.empty();
         recordStatus = new RecordDeviceRecordStatus(0, 0L, "");
         aiSessionState = RecordAiSessionState.empty();
-        AiPhotoCallback pendingPhoto;
-        synchronized (aiPhotoLock) {
-            pendingPhoto = pendingAiPhotoCallback;
-            pendingAiPhotoCallback = null;
-        }
-        mainHandler.removeCallbacks(aiPhotoTimeoutTask);
-        if (pendingPhoto != null) {
-            mainHandler.post(() -> pendingPhoto.onFailure("Device disconnected"));
-        }
+        transientPhotoStopping = false;
+        failPendingPhoto(RecordPhotoFailure.NOT_CONNECTED, "Device disconnected", false);
         pendingDeleteNames.clear();
         if (hadAiSession || hadPendingOpen) {
             for (RecordSessionObserver session : sessionObservers) {
@@ -2468,6 +2547,33 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 avStartPendingElapsedMs = 0L;
             }
             avStatus = next;
+            // 若当前处于自治短开 AV 拍照流程，按 AVStatus 实时反馈快速结算（合盖/拒启）且不向外部发射伪环境流事件
+            if (transientPhotoAvActive) {
+                if (next.status() == 2 && next.avType() == 1) {
+                    RecordLog.w(TAG, "captureLatestPhoto: transient AV started audio-only (cover closed)");
+                    failPendingPhoto(
+                            RecordPhotoFailure.CAMERA_COVERED,
+                            "Camera cover is closed (audio-only mode)",
+                            true);
+                    return;
+                }
+                if (next.status() == 0) {
+                    RecordLog.w(TAG, "captureLatestPhoto: transient AV rejected/stopped before frame");
+                    failPendingPhoto(
+                            RecordPhotoFailure.FAILED,
+                            "Device could not start camera stream",
+                            false);
+                    stopStreamOnlyCaptureIfIdle();
+                    return;
+                }
+                syncPendantCaptureWithAvStatus(next.status());
+                return;
+            }
+            if (transientPhotoStopping && next.status() == 0) {
+                transientPhotoStopping = false;
+                syncPendantCaptureWithAvStatus(0);
+                return;
+            }
             syncPendantCaptureWithAvStatus(next.status());
             for (RecordSessionObserver session : sessionObservers) {
                 mainHandler.post(() -> session.onAvStatusUpdated(next));
