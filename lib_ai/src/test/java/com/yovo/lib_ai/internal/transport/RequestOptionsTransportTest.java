@@ -9,6 +9,10 @@ import com.yovo.lib_ai.error.YoAiErrorKind;
 import com.yovo.lib_ai.error.YoAiErrors;
 import com.yovo.lib_ai.error.YoAiTransportException;
 import com.yovo.lib_ai.internal.runtime.CancelToken;
+import com.yovo.lib_ai.provider.lib_common.network.AiHttpRequest;
+import com.yovo.lib_ai.provider.lib_common.network.AiHttpResponse;
+import com.yovo.lib_ai.provider.lib_common.network.AiNetworkPort;
+import com.yovo.lib_ai.provider.lib_common.network.LibCommonNetworkProvider;
 
 import org.junit.After;
 import org.junit.Before;
@@ -18,7 +22,6 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
-import okhttp3.OkHttpClient;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
@@ -26,63 +29,51 @@ import okhttp3.mockwebserver.RecordedRequest;
 public class RequestOptionsTransportTest {
 
     private MockWebServer server;
-    private OkHttpClient client;
-    private OkHttpTransport transport;
+    private AiNetworkPort port;
 
     @Before
     public void setUp() throws Exception {
         server = new MockWebServer();
         server.start();
-        client = new OkHttpClient.Builder().build();
-        transport = new OkHttpTransport(client, 0, 0, 0, Thread::sleep);
+        port = LibCommonNetworkProvider.create(5_000, 5_000, 5_000, 0, 0, 0, false, Thread::sleep);
     }
 
     @After
     public void tearDown() throws Exception {
+        port.close();
         server.shutdown();
-        OkHttpTransport.shutdown(client);
     }
 
     @Test
     public void writesIdempotencyKeyHeader() throws Exception {
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
-        HttpRequestSpec spec = new HttpRequestSpec(
-                "POST",
-                server.url("/x").toString(),
-                Map.of("Content-Type", "application/json"),
-                "{}",
-                false,
-                new CancelToken(),
-                5_000L,
-                "idem-123");
-        HttpExchange exchange = transport.execute(spec);
-        try {
-            assertEquals(200, exchange.statusCode());
-            RecordedRequest request = server.takeRequest(2, TimeUnit.SECONDS);
-            assertEquals("idem-123", request.getHeader("Idempotency-Key"));
-        } finally {
-            exchange.close();
-        }
+        AiHttpRequest request = AiHttpRequest.builder("POST", server.url("/x").toString())
+                .header("Content-Type", "application/json")
+                .jsonBody("{}")
+                .timeoutMillis(5_000L)
+                .idempotencyKey("idem-123")
+                .cancellation(new CancelToken())
+                .build();
+        AiHttpResponse response = port.execute(request);
+        assertEquals(200, response.statusCode());
+        RecordedRequest recorded = server.takeRequest(2, TimeUnit.SECONDS);
+        assertEquals("idem-123", recorded.getHeader("Idempotency-Key"));
     }
 
     @Test
-    public void perRequestTimeoutInterruptsLongCall() throws Exception {
+    public void perRequestTimeoutInterruptsLongCall() {
         server.enqueue(new MockResponse()
                 .setResponseCode(200)
                 .setBody("{}")
                 .setBodyDelay(800, TimeUnit.MILLISECONDS));
-        HttpRequestSpec spec = new HttpRequestSpec(
-                "POST",
-                server.url("/slow").toString(),
-                Map.of("Content-Type", "application/json"),
-                "{}",
-                false,
-                new CancelToken(),
-                100L,
-                null);
+        AiHttpRequest request = AiHttpRequest.builder("POST", server.url("/slow").toString())
+                .header("Content-Type", "application/json")
+                .jsonBody("{}")
+                .timeoutMillis(100L)
+                .cancellation(new CancelToken())
+                .build();
         try {
-            HttpExchange exchange = transport.execute(spec);
-            exchange.close();
+            port.execute(request);
             fail("expected timeout");
         } catch (YoAiTransportException exception) {
             assertEquals(YoAiErrorKind.TIMEOUT, YoAiErrors.kindOf(exception));

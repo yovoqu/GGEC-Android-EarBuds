@@ -36,7 +36,6 @@ import com.yovo.lib_ai.internal.retrieval.QwenEmbeddingsResource;
 import com.yovo.lib_ai.internal.retrieval.QwenRerankResource;
 import com.yovo.lib_ai.internal.runtime.CallRegistry;
 import com.yovo.lib_ai.internal.runtime.OrderedCallbacks;
-import com.yovo.lib_ai.internal.transport.OkHttpTransport;
 import com.yovo.lib_ai.media.YoImageServiceImpl;
 import com.yovo.lib_ai.media.YoVideoServiceImpl;
 import com.yovo.lib_ai.models.YoModelListing;
@@ -46,6 +45,8 @@ import com.yovo.lib_ai.platform.anthropic.AnthropicPlatform;
 import com.yovo.lib_ai.platform.deepseek.DeepSeekPlatform;
 import com.yovo.lib_ai.platform.openai.OpenAiPlatform;
 import com.yovo.lib_ai.platform.qwen.QwenPlatform;
+import com.yovo.lib_ai.provider.lib_common.network.AiNetworkPort;
+import com.yovo.lib_ai.provider.lib_common.network.LibCommonNetworkProvider;
 import com.yovo.lib_ai.speech.YoSpeechSynthesis;
 
 import java.util.LinkedHashMap;
@@ -55,8 +56,6 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-
-import okhttp3.OkHttpClient;
 
 /**
  * lib_ai 的装配根。公开门面只拿到资源接口，不碰传输实现。
@@ -78,10 +77,17 @@ public final class YoAiAssembly {
             long writeTimeoutMillis,
             @Nullable Executor callbackExecutor) {
         YoAiLogger.i(TAG, "opening YoAiClient: platforms=" + platforms.size());
-        OkHttpClient httpClient = OkHttpTransport.newClient(
+        AiNetworkPort transport = LibCommonNetworkProvider.create(
                 connectTimeoutMillis,
                 readTimeoutMillis,
-                writeTimeoutMillis);
+                writeTimeoutMillis,
+                maxRetries,
+                initialRetryDelayMillis,
+                maxRetryDelayMillis,
+                true);
+        // 测速专用：共用同一个连接池，但从不重试，退避等待不能算进延迟。
+        AiNetworkPort probeTransport = transport.derive(
+                connectTimeoutMillis, readTimeoutMillis, writeTimeoutMillis, 0, 0L, 0L, false);
         ExecutorService network = Executors.newCachedThreadPool(runnable -> {
             Thread thread = new Thread(runnable, "lib_ai-http");
             thread.setDaemon(true);
@@ -98,14 +104,6 @@ public final class YoAiAssembly {
             callbacks = ownedCallback;
         }
         CallRegistry registry = new CallRegistry();
-        OkHttpTransport transport = new OkHttpTransport(
-                httpClient,
-                maxRetries,
-                initialRetryDelayMillis,
-                maxRetryDelayMillis,
-                Thread::sleep);
-        // 测速专用：共用同一个连接池，但从不重试，退避等待不能算进延迟。
-        OkHttpTransport probeTransport = new OkHttpTransport(httpClient, 0, 0, 0, Thread::sleep);
         OrderedCallbacks ordered = new OrderedCallbacks(callbacks);
         Map<String, YoChatCompletions> chat = new LinkedHashMap<>();
         Map<String, YoResponses> responses = new LinkedHashMap<>();
@@ -122,7 +120,7 @@ public final class YoAiAssembly {
 
         for (YoPlatform platform : platforms) {
             Protocols standard = protocols(
-                    platform, transport, httpClient, network, ordered, registry, connectTimeoutMillis);
+                    platform, transport, network, ordered, registry, connectTimeoutMillis);
             if (standard.chat != null) {
                 chat.put(platform.id(), standard.chat);
             }
@@ -142,7 +140,7 @@ public final class YoAiAssembly {
                 completions.put(platform.id(), completion);
             }
             Protocols unretried = protocols(
-                    platform, probeTransport, httpClient, network, ordered, registry, connectTimeoutMillis);
+                    platform, probeTransport, network, ordered, registry, connectTimeoutMillis);
             probes.put(platform.id(), new LatencyProbeResource(
                     new CompletionsResource(unretried.chat, unretried.responses, unretried.messages),
                     network,
@@ -151,7 +149,7 @@ public final class YoAiAssembly {
 
             registerRetrievalServices(
                     platform,
-                    httpClient,
+                    transport,
                     registry,
                     embeddings,
                     rerank,
@@ -161,21 +159,13 @@ public final class YoAiAssembly {
                     moderation);
         }
 
-        YoSpeechSynthesis synthesis = YoSpeechSynthesis.builder()
-                .connectTimeoutMillis(connectTimeoutMillis)
-                .readTimeoutMillis(Math.max(readTimeoutMillis, 120_000L))
-                .writeTimeoutMillis(writeTimeoutMillis)
-                .build();
-        YoImageServiceImpl imageGeneration = YoImageServiceImpl.builder()
-                .connectTimeoutMillis(connectTimeoutMillis)
-                .readTimeoutMillis(Math.max(readTimeoutMillis, 120_000L))
-                .writeTimeoutMillis(writeTimeoutMillis)
-                .build();
-        YoVideoServiceImpl videoGeneration = YoVideoServiceImpl.builder()
-                .connectTimeoutMillis(connectTimeoutMillis)
-                .readTimeoutMillis(Math.max(readTimeoutMillis, 120_000L))
-                .writeTimeoutMillis(writeTimeoutMillis)
-                .build();
+        long mediaReadTimeoutMillis = Math.max(readTimeoutMillis, 120_000L);
+        YoSpeechSynthesis synthesis = new YoSpeechSynthesis(transport.derive(
+                connectTimeoutMillis, mediaReadTimeoutMillis, writeTimeoutMillis, 0, 0L, 0L, false));
+        YoImageServiceImpl imageGeneration = new YoImageServiceImpl(transport.derive(
+                connectTimeoutMillis, mediaReadTimeoutMillis, writeTimeoutMillis, 0, 0L, 0L, false));
+        YoVideoServiceImpl videoGeneration = new YoVideoServiceImpl(transport.derive(
+                connectTimeoutMillis, mediaReadTimeoutMillis, writeTimeoutMillis, 0, 0L, 0L, false));
 
         ExecutorService callbackToClose = ownedCallback;
         YoAiDiagnosticsInstaller.installSink();
@@ -212,13 +202,13 @@ public final class YoAiAssembly {
                     synthesis.close();
                     imageGeneration.close();
                     videoGeneration.close();
-                    shutdown(registry, network, httpClient, callbackToClose);
+                    shutdown(registry, network, probeTransport, transport, callbackToClose);
                 }, diagnosticSource);
     }
 
     private static void registerRetrievalServices(
             YoPlatform platform,
-            OkHttpClient httpClient,
+            AiNetworkPort transport,
             CallRegistry registry,
             Map<String, YoEmbeddings> embeddings,
             Map<String, YoRerank> rerank,
@@ -231,29 +221,28 @@ public final class YoAiAssembly {
             return;
         }
         if (platform instanceof OpenAiPlatform) {
-            embeddings.put(platform.id(), new OpenAiEmbeddingsResource(httpClient, target, registry));
-            files.put(platform.id(), new FilesResource(httpClient, target, registry, FilesResource.Dialect.OPENAI));
-            batch.put(platform.id(), new BatchResource(httpClient, target, registry, BatchResource.Dialect.OPENAI));
-            tokenCounters.put(platform.id(), new OpenAiTokenCounterResource(httpClient, target, registry));
-            moderation.put(platform.id(), new OpenAiModerationResource(httpClient, target, registry));
+            embeddings.put(platform.id(), new OpenAiEmbeddingsResource(transport, target, registry));
+            files.put(platform.id(), new FilesResource(transport, target, registry, FilesResource.Dialect.OPENAI));
+            batch.put(platform.id(), new BatchResource(transport, target, registry, BatchResource.Dialect.OPENAI));
+            tokenCounters.put(platform.id(), new OpenAiTokenCounterResource(transport, target, registry));
+            moderation.put(platform.id(), new OpenAiModerationResource(transport, target, registry));
         } else if (platform instanceof QwenPlatform) {
-            embeddings.put(platform.id(), new QwenEmbeddingsResource(httpClient, target, registry));
-            rerank.put(platform.id(), new QwenRerankResource(httpClient, target, registry));
-            files.put(platform.id(), new FilesResource(httpClient, target, registry, FilesResource.Dialect.QWEN));
-            batch.put(platform.id(), new BatchResource(httpClient, target, registry, BatchResource.Dialect.QWEN));
+            embeddings.put(platform.id(), new QwenEmbeddingsResource(transport, target, registry));
+            rerank.put(platform.id(), new QwenRerankResource(transport, target, registry));
+            files.put(platform.id(), new FilesResource(transport, target, registry, FilesResource.Dialect.QWEN));
+            batch.put(platform.id(), new BatchResource(transport, target, registry, BatchResource.Dialect.QWEN));
         } else if (platform instanceof AnthropicPlatform) {
-            files.put(platform.id(), new FilesResource(httpClient, target, registry, FilesResource.Dialect.ANTHROPIC));
-            batch.put(platform.id(), new BatchResource(httpClient, target, registry, BatchResource.Dialect.ANTHROPIC));
-            tokenCounters.put(platform.id(), new AnthropicTokenCounterResource(httpClient, target, registry));
+            files.put(platform.id(), new FilesResource(transport, target, registry, FilesResource.Dialect.ANTHROPIC));
+            batch.put(platform.id(), new BatchResource(transport, target, registry, BatchResource.Dialect.ANTHROPIC));
+            tokenCounters.put(platform.id(), new AnthropicTokenCounterResource(transport, target, registry));
         } else if (platform instanceof DeepSeekPlatform) {
-            files.put(platform.id(), new FilesResource(httpClient, target, registry, FilesResource.Dialect.DEEPSEEK));
+            files.put(platform.id(), new FilesResource(transport, target, registry, FilesResource.Dialect.DEEPSEEK));
         }
     }
 
     private static Protocols protocols(
             YoPlatform platform,
-            OkHttpTransport transport,
-            OkHttpClient httpClient,
+            AiNetworkPort transport,
             Executor network,
             OrderedCallbacks ordered,
             CallRegistry registry,
@@ -272,7 +261,6 @@ public final class YoAiAssembly {
         if (platform.protocols().contains(YoProtocol.RESPONSES)) {
             protocols.responses = new ResponsesResource(
                     transport,
-                    httpClient,
                     requiredTarget(platform, YoProtocol.RESPONSES, platform.responsesTarget()),
                     platform.responsesPolicy(),
                     network,
@@ -304,11 +292,13 @@ public final class YoAiAssembly {
     private static void shutdown(
             CallRegistry registry,
             ExecutorService network,
-            OkHttpClient httpClient,
+            AiNetworkPort probeTransport,
+            AiNetworkPort transport,
             @Nullable ExecutorService ownedCallback) {
         registry.cancelAll();
         network.shutdownNow();
-        OkHttpTransport.shutdown(httpClient);
+        probeTransport.close();
+        transport.close();
         if (ownedCallback != null) {
             ownedCallback.shutdown();
         }

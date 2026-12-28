@@ -6,12 +6,16 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.yovo.lib_ai.provider.lib_common.network.AiMultipartPart;
+import com.yovo.lib_ai.provider.lib_common.network.FakeAiNetworkPort;
+
 import org.json.JSONObject;
 import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.List;
 
 /**
@@ -82,14 +86,26 @@ public final class TranscriptionExtTest {
                 .knownSpeaker("张三")
                 .build();
 
-        String body = new String(SpeechMultipart.encode(request, "BOUNDARY"), StandardCharsets.UTF_8);
+        FakeAiNetworkPort port = new FakeAiNetworkPort()
+                .reply(FakeAiNetworkPort.json(200, "req_ext", "{\"text\":\"ok\"}"));
+        new YoWhisperSpeech(port).transcribe("https://api.openai.com", "sk-test", request);
 
-        assertTrue(body.contains("name=\"response_format\"\r\n\r\nverbose_json"));
-        assertTrue(body.contains("name=\"timestamp_granularities[]\"\r\n\r\nword"));
-        assertTrue(body.contains("name=\"timestamp_granularities[]\"\r\n\r\nsegment"));
-        assertTrue(body.contains("name=\"stream\"\r\n\r\ntrue"));
-        assertTrue(body.contains("name=\"chunking_strategy\"\r\n\r\nauto"));
-        assertTrue(body.contains("name=\"known_speaker_names[]\"\r\n\r\n张三"));
+        List<AiMultipartPart> parts = port.onlyRequest().multipartParts();
+        assertTrue(hasPart(parts, "response_format", "verbose_json"));
+        assertTrue(hasPart(parts, "timestamp_granularities[]", "word"));
+        assertTrue(hasPart(parts, "timestamp_granularities[]", "segment"));
+        assertTrue(hasPart(parts, "stream", "true"));
+        assertTrue(hasPart(parts, "chunking_strategy", "auto"));
+        assertTrue(hasPart(parts, "known_speaker_names[]", "张三"));
+    }
+
+    private static boolean hasPart(List<AiMultipartPart> parts, String name, String value) {
+        for (AiMultipartPart part : parts) {
+            if (name.equals(part.name()) && value.equals(part.textValue())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Test

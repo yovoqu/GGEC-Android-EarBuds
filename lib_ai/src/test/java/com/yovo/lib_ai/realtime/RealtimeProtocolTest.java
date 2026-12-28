@@ -150,6 +150,15 @@ public final class RealtimeProtocolTest {
                 live.onTextFrame("{\"type\":\"session.output_transcript.delta\",\"delta\":\"你好\"}", config));
         assertEquals("你好", assertInstanceOf(YoRealtimeOutput.AssistantText.class, outTranscript.output()).delta());
 
+        RealtimeWireProtocol.InboundAction.Emit outTranscriptDone = assertInstanceOf(
+                RealtimeWireProtocol.InboundAction.Emit.class,
+                live.onTextFrame("{\"type\":\"session.output_transcript.done\",\"transcript\":\"你好\"}", config));
+        assertEquals("completed",
+                assertInstanceOf(YoRealtimeOutput.ResponseDone.class, outTranscriptDone.output()).status());
+
+        assertInstanceOf(RealtimeWireProtocol.InboundAction.Ignore.class,
+                live.onTextFrame("{\"type\":\"session.usage.updated\",\"usage\":{}}", config));
+
         RealtimeWireProtocol.InboundAction.Emit inTranscript = assertInstanceOf(
                 RealtimeWireProtocol.InboundAction.Emit.class,
                 live.onTextFrame("{\"type\":\"session.input_transcript.delta\",\"delta\":\"今天天气\"}", config));

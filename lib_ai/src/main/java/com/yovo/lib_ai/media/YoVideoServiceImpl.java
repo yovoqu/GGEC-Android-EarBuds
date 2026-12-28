@@ -7,6 +7,10 @@ import com.yovo.lib_ai.api.YoJob;
 import com.yovo.lib_ai.api.YoVideoGeneration;
 import com.yovo.lib_ai.error.YoAiProtocolException;
 import com.yovo.lib_ai.platform.YoServiceTarget;
+import com.yovo.lib_ai.provider.lib_common.network.AiHttpRequest;
+import com.yovo.lib_ai.provider.lib_common.network.AiHttpResponse;
+import com.yovo.lib_ai.provider.lib_common.network.AiNetworkPort;
+import com.yovo.lib_ai.provider.lib_common.network.LibCommonNetworkProvider;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -34,21 +38,26 @@ public final class YoVideoServiceImpl implements YoVideoGeneration, AutoCloseabl
     private static final long DEFAULT_TIMEOUT_MILLIS = 10 * 60 * 1000L;
     private static final long DEFAULT_INTERVAL_MILLIS = 2_000L;
 
-    private final MediaTransport transport;
+    private final AiNetworkPort port;
     private final long timeoutMillis;
     private final long intervalMillis;
     private final LongSupplier clock;
     private final YoJobRunner.Sleeper sleeper;
     private final AtomicBoolean closed = new AtomicBoolean();
 
-    /** 供单测注入假传输与假时钟。 */
+    public YoVideoServiceImpl(@NonNull AiNetworkPort port) {
+        this(port, DEFAULT_TIMEOUT_MILLIS, DEFAULT_INTERVAL_MILLIS,
+                YoJobRunner.systemClock(), YoJobRunner.threadSleeper());
+    }
+
+    /** 供单测注入假端口与假时钟。 */
     YoVideoServiceImpl(
-            @NonNull MediaTransport transport,
+            @NonNull AiNetworkPort port,
             long timeoutMillis,
             long intervalMillis,
             @NonNull LongSupplier clock,
             @NonNull YoJobRunner.Sleeper sleeper) {
-        this.transport = transport;
+        this.port = Objects.requireNonNull(port, "port");
         this.timeoutMillis = timeoutMillis;
         this.intervalMillis = intervalMillis;
         this.clock = clock;
@@ -78,18 +87,22 @@ public final class YoVideoServiceImpl implements YoVideoGeneration, AutoCloseabl
         headers.put("X-DashScope-Async", "enable");
         headers.put("User-Agent", "lib_ai");
 
-        MediaTransport.Response response = transport.post(url, headers, body, "application/json");
-        if (!response.isSuccess()) {
+        AiHttpResponse response = port.execute(
+                AiHttpRequest.builder("POST", url)
+                        .headers(headers)
+                        .rawBody(body, "application/json")
+                        .build());
+        if (!response.isSuccessful()) {
             throw YoImageServiceImpl.httpException(response);
         }
-        Submit submit = decodeSubmit(response.text());
+        Submit submit = decodeSubmit(response.bodyString());
         if (submit.videoUrl != null) {
             return YoJobRunner.completed(submit.taskId,
                     new YoVideoResult(submit.videoUrl, submit.taskId, submit.requestId,
-                            submit.taskStatus, response.text()));
+                            submit.taskStatus, response.bodyString()));
         }
         if (submit.taskId == null || submit.taskId.isBlank()) {
-            throw new YoAiProtocolException("Video submit response has no task_id", response.text());
+            throw new YoAiProtocolException("Video submit response has no task_id", response.bodyString());
         }
         YoJobRunner.Poller<YoVideoResult> poller = () -> pollOnce(baseUrl, key, submit.taskId);
         return YoJobRunner.poll(submit.taskId, poller, timeoutMillis, intervalMillis, clock, sleeper);
@@ -98,7 +111,7 @@ public final class YoVideoServiceImpl implements YoVideoGeneration, AutoCloseabl
     @Override
     public void close() {
         if (closed.compareAndSet(false, true)) {
-            transport.close();
+            port.close();
         }
     }
 
@@ -117,11 +130,14 @@ public final class YoVideoServiceImpl implements YoVideoGeneration, AutoCloseabl
         Map<String, String> headers = new LinkedHashMap<>();
         headers.put("Authorization", "Bearer " + apiKey);
         headers.put("Accept", "application/json");
-        MediaTransport.Response response = transport.get(url, headers);
-        if (!response.isSuccess()) {
+        AiHttpResponse response = port.execute(
+                AiHttpRequest.builder("GET", url)
+                        .headers(headers)
+                        .build());
+        if (!response.isSuccessful()) {
             throw YoImageServiceImpl.httpException(response);
         }
-        String raw = response.text();
+        String raw = response.bodyString();
         JSONObject json = objectOf(raw);
         JSONObject output = json.optJSONObject("output");
         String status = output == null ? "" : output.optString("task_status", "");
@@ -288,7 +304,8 @@ public final class YoVideoServiceImpl implements YoVideoGeneration, AutoCloseabl
         @NonNull
         public YoVideoServiceImpl build() {
             return new YoVideoServiceImpl(
-                    new OkHttpMediaTransport(connectTimeoutMillis, readTimeoutMillis, writeTimeoutMillis),
+                    LibCommonNetworkProvider.create(
+                            connectTimeoutMillis, readTimeoutMillis, writeTimeoutMillis, 0, 0L, 0L, false),
                     timeoutMillis,
                     intervalMillis,
                     YoJobRunner.systemClock(),

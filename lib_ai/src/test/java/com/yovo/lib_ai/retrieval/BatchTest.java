@@ -7,8 +7,9 @@ import static org.junit.Assert.assertTrue;
 import com.yovo.lib_ai.internal.retrieval.BatchCodec;
 import com.yovo.lib_ai.internal.retrieval.BatchResource;
 import com.yovo.lib_ai.internal.runtime.CallRegistry;
-import com.yovo.lib_ai.internal.transport.OkHttpTransport;
 import com.yovo.lib_ai.platform.YoServiceTarget;
+import com.yovo.lib_ai.provider.lib_common.network.AiNetworkPort;
+import com.yovo.lib_ai.provider.lib_common.network.LibCommonNetworkProvider;
 
 import org.json.JSONObject;
 import org.junit.Test;
@@ -16,7 +17,6 @@ import org.junit.Test;
 import java.util.List;
 import java.util.Map;
 
-import okhttp3.OkHttpClient;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
@@ -94,10 +94,9 @@ public final class BatchTest {
             server.enqueue(new MockResponse().setBody(EmbeddingsTest.fixture("f16/create.json")));
             server.enqueue(new MockResponse().setBody(EmbeddingsTest.fixture("f16/retrieve.json")));
             server.enqueue(new MockResponse().setBody(EmbeddingsTest.fixture("f16/results.jsonl")));
-            OkHttpClient client = OkHttpTransport.newClient(5_000, 5_000, 5_000);
-            try {
+            try (AiNetworkPort port = LibCommonNetworkProvider.create(5_000, 5_000, 5_000, 2, 200, 5_000, true)) {
                 BatchResource resource = new BatchResource(
-                        client, target(server), new CallRegistry(), BatchResource.Dialect.OPENAI);
+                        port, target(server), new CallRegistry(), BatchResource.Dialect.OPENAI);
                 YoBatchJob created = resource.submit(YoBatchRequest.builder()
                         .inputFileId("file-abc123")
                         .endpoint("/v1/chat/completions")
@@ -120,8 +119,6 @@ public final class BatchTest {
                 RecordedRequest content = server.takeRequest();
                 assertEquals("GET", content.getMethod());
                 assertEquals("/v1/files/file-out-1/content", content.getPath());
-            } finally {
-                OkHttpTransport.shutdown(client);
             }
         }
     }
@@ -134,18 +131,15 @@ public final class BatchTest {
                     {"id":"msgbatch_1","processing_status":"in_progress",
                      "request_counts":{"processing":1,"succeeded":2,"errored":0,"canceled":0,"expired":0}}
                     """));
-            OkHttpClient client = OkHttpTransport.newClient(5_000, 5_000, 5_000);
-            try {
+            try (AiNetworkPort port = LibCommonNetworkProvider.create(5_000, 5_000, 5_000, 2, 200, 5_000, true)) {
                 BatchResource resource = new BatchResource(
-                        client, target(server), new CallRegistry(), BatchResource.Dialect.ANTHROPIC);
+                        port, target(server), new CallRegistry(), BatchResource.Dialect.ANTHROPIC);
                 resource.submit(YoBatchRequest.builder()
                         .addRequest(new JSONObject().put("custom_id", "c1").put("params", new JSONObject()))
                         .build());
                 RecordedRequest recorded = server.takeRequest();
                 assertEquals("/v1/messages/batches", recorded.getPath());
                 assertTrue(recorded.getBody().readUtf8().contains("\"requests\""));
-            } finally {
-                OkHttpTransport.shutdown(client);
             }
         }
     }

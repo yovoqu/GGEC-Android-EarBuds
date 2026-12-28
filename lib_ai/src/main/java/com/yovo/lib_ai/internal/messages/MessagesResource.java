@@ -12,10 +12,9 @@ import com.yovo.lib_ai.internal.protocol.WirePaths;
 import com.yovo.lib_ai.internal.runtime.CallRegistry;
 import com.yovo.lib_ai.internal.runtime.CancelToken;
 import com.yovo.lib_ai.internal.runtime.OrderedCallbacks;
-import com.yovo.lib_ai.internal.transport.HttpExchange;
-import com.yovo.lib_ai.internal.transport.HttpRequestSpec;
-import com.yovo.lib_ai.internal.transport.OkHttpTransport;
-import com.yovo.lib_ai.internal.transport.SseDecoder;
+import com.yovo.lib_ai.provider.lib_common.network.AiHttpRequest;
+import com.yovo.lib_ai.provider.lib_common.network.AiHttpResponse;
+import com.yovo.lib_ai.provider.lib_common.network.AiNetworkPort;
 import com.yovo.lib_ai.messages.YoMessage;
 import com.yovo.lib_ai.messages.YoMessageRequest;
 import com.yovo.lib_ai.messages.YoMessageStreamListener;
@@ -28,7 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MessagesResource implements YoAnthropicMessages {
 
-    private final OkHttpTransport transport;
+    private final AiNetworkPort transport;
     private final YoServiceTarget target;
     private final YoMessagesPolicy policy;
     private final Executor network;
@@ -36,7 +35,7 @@ public final class MessagesResource implements YoAnthropicMessages {
     private final CallRegistry registry;
 
     public MessagesResource(
-            OkHttpTransport transport,
+            AiNetworkPort transport,
             YoServiceTarget target,
             YoMessagesPolicy policy,
             Executor network,
@@ -56,13 +55,9 @@ public final class MessagesResource implements YoAnthropicMessages {
         CancelToken token = new CancelToken();
         registry.register(token);
         try {
-            HttpExchange exchange = transport.execute(spec(request, false, token));
-            try {
-                ProtocolSupport.requireSuccess(exchange);
-                return MessagesCodec.decode(exchange.body() == null ? "" : exchange.body());
-            } finally {
-                exchange.close();
-            }
+            AiHttpResponse response = transport.execute(spec(request, false, token));
+            ProtocolSupport.requireSuccess(response);
+            return MessagesCodec.decode(response.bodyString());
         } finally {
             registry.unregister(token);
         }
@@ -91,19 +86,21 @@ public final class MessagesResource implements YoAnthropicMessages {
             YoMessageStreamListener listener,
             CancelToken token,
             AtomicBoolean settled) {
-        HttpExchange exchange = transport.execute(spec(request, true, token));
         MessageAccumulator accumulator = new MessageAccumulator();
         try {
-            if (exchange.statusCode() < 200 || exchange.statusCode() >= 300) {
+            AiHttpResponse response = transport.streamSse(
+                    spec(request, true, token),
+                    event -> onEvent(event.data(), listener, token, accumulator, settled));
+            if (!response.isSuccessful()) {
                 ProtocolSupport.fail(
                         callbacks,
                         token,
                         settled,
                         listener::onFailure,
-                        ProtocolSupport.httpException(exchange.statusCode(), exchange.requestId(), exchange.body()));
+                        ProtocolSupport.httpException(
+                                response.statusCode(), response.requestId(), response.bodyString()));
                 return;
             }
-            SseDecoder.read(exchange.source(), event -> onEvent(event.data(), listener, token, accumulator, settled));
             if (token.isCancelled() || settled.get()) {
                 return;
             }
@@ -116,8 +113,6 @@ public final class MessagesResource implements YoAnthropicMessages {
             if (!token.isCancelled()) {
                 ProtocolSupport.fail(callbacks, token, settled, listener::onFailure, ProtocolSupport.asAi(exception));
             }
-        } finally {
-            exchange.close();
         }
     }
 
@@ -159,16 +154,14 @@ public final class MessagesResource implements YoAnthropicMessages {
         }
     }
 
-    private HttpRequestSpec spec(YoMessageRequest request, boolean stream, CancelToken token) {
+    private AiHttpRequest spec(YoMessageRequest request, boolean stream, CancelToken token) {
         policy.check(request);
         try {
-            return new HttpRequestSpec(
-                    "POST",
-                    ProtocolSupport.url(target.baseUrl(), WirePaths.MESSAGES),
-                    ProtocolSupport.jsonHeaders(target.headers(), stream),
-                    MessagesCodec.encode(request, stream).toString(),
-                    stream,
-                    token);
+            return AiHttpRequest.builder("POST", ProtocolSupport.url(target.baseUrl(), WirePaths.MESSAGES))
+                    .headers(ProtocolSupport.jsonHeaders(target.headers(), stream))
+                    .jsonBody(MessagesCodec.encode(request, stream).toString())
+                    .cancellation(token)
+                    .build();
         } catch (JSONException exception) {
             throw new YoAiProtocolException("Failed to encode messages request", null, exception);
         }

@@ -32,7 +32,6 @@ android {
 dependencies {
     implementation project(':lib_common')
     implementation 'androidx.annotation:annotation:1.9.1'
-    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
 
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
@@ -172,9 +171,32 @@ tasks.register('checkNoStrayLogging') {
     }
 }
 
+tasks.register('checkLibAiNoOkHttp') {
+    group = 'verification'
+    description = 'Fail if lib_ai main sources import okhttp3 or okio directly.'
+    doLast {
+        def offenders = []
+        fileTree(project.projectDir) {
+            include 'src/main/java/**/*.java'
+        }.each { file ->
+            def rel = project.relativePath(file).replace('\\', '/')
+            file.eachLine { line, index ->
+                if (line =~ /^\s*import\s+(?:static\s+)?(?:okhttp3|okio)\./) {
+                    offenders << "${rel}:${index + 1}: ${line.trim()}"
+                }
+            }
+        }
+        if (!offenders.isEmpty()) {
+            throw new GradleException('lib_ai/src/main/java must not import okhttp3 or okio:\n'
+                    + offenders.join('\n'))
+        }
+    }
+}
+
 tasks.named('check') {
     dependsOn 'checkLibAiPublicBoundary',
             'checkLibAiLogSeam',
             'checkLibAiProviderBoundary',
-            'checkNoStrayLogging'
+            'checkNoStrayLogging',
+            'checkLibAiNoOkHttp'
 }

@@ -44,6 +44,7 @@ final class OpenAiLiveProtocol implements RealtimeWireProtocol {
     static final String TYPE_INPUT_TRANSCRIPT_DONE = "session.input_transcript.done";
     static final String TYPE_OUTPUT_TRANSCRIPT_DELTA = "session.output_transcript.delta";
     static final String TYPE_OUTPUT_TRANSCRIPT_DONE = "session.output_transcript.done";
+    static final String TYPE_SESSION_USAGE_UPDATED = "session.usage.updated";
     static final String TYPE_ERROR = "error";
     static final String TYPE_SESSION_ERROR = "session.error";
 
@@ -129,7 +130,12 @@ final class OpenAiLiveProtocol implements RealtimeWireProtocol {
                         : new InboundAction.Emit(new YoRealtimeOutput.UserTranscript(
                                 transcript, RealtimeWireCodec.itemIdOf(frame)));
             }
-            case TYPE_OUTPUT_TRANSCRIPT_DONE -> InboundAction.Ignore.INSTANCE;
+            case TYPE_OUTPUT_TRANSCRIPT_DONE -> new InboundAction.Emit(
+                    new YoRealtimeOutput.ResponseDone(
+                            "completed",
+                            null,
+                            RealtimeWireCodec.responseIdOf(frame)));
+            case TYPE_SESSION_USAGE_UPDATED -> InboundAction.Ignore.INSTANCE;
             case TYPE_SESSION_CLOSED, TYPE_SESSION_ENDED -> {
                 String reason = frame.optString("reason", "");
                 YoRealtimeUsage usage = RealtimeWireCodec.readUsage(frame.optJSONObject("usage"));

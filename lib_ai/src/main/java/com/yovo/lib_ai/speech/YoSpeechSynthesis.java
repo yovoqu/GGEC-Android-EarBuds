@@ -9,6 +9,10 @@ import com.yovo.lib_ai.error.YoAiException;
 import com.yovo.lib_ai.error.YoAiHttpException;
 import com.yovo.lib_ai.error.YoAiProtocolException;
 import com.yovo.lib_ai.platform.YoServiceTarget;
+import com.yovo.lib_ai.provider.lib_common.network.AiHttpRequest;
+import com.yovo.lib_ai.provider.lib_common.network.AiHttpResponse;
+import com.yovo.lib_ai.provider.lib_common.network.AiNetworkPort;
+import com.yovo.lib_ai.provider.lib_common.network.LibCommonNetworkProvider;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -33,12 +37,12 @@ public final class YoSpeechSynthesis implements YoSynthesis, AutoCloseable {
     private static final long DEFAULT_READ_TIMEOUT_MILLIS = 120_000L;
     private static final long DEFAULT_WRITE_TIMEOUT_MILLIS = 60_000L;
 
-    private final SynthesisTransport transport;
+    private final AiNetworkPort port;
     private final AtomicBoolean closed = new AtomicBoolean();
 
-    /** 供单测注入假传输。 */
-    YoSpeechSynthesis(@NonNull SynthesisTransport transport) {
-        this.transport = transport;
+    /** 供单测或装配根注入共享连接池端口。 */
+    public YoSpeechSynthesis(@NonNull AiNetworkPort port) {
+        this.port = Objects.requireNonNull(port, "port");
     }
 
     @NonNull
@@ -64,8 +68,12 @@ public final class YoSpeechSynthesis implements YoSynthesis, AutoCloseable {
                 ? "audio/*, text/event-stream" : "application/json");
         headers.put("User-Agent", "lib_ai");
 
-        SynthesisTransport.Response response = transport.post(url, headers, body, "application/json");
-        if (!response.isSuccess()) {
+        AiHttpResponse response = port.execute(
+                AiHttpRequest.builder("POST", url)
+                        .headers(headers)
+                        .rawBody(body, "application/json")
+                        .build());
+        if (!response.isSuccessful()) {
             throw httpException(response);
         }
         return decodeSuccess(response, request);
@@ -114,21 +122,21 @@ public final class YoSpeechSynthesis implements YoSynthesis, AutoCloseable {
     @Override
     public void close() {
         if (closed.compareAndSet(false, true)) {
-            transport.close();
+            port.close();
         }
     }
 
     @NonNull
     private YoSynthesisResult decodeSuccess(
-            @NonNull SynthesisTransport.Response response,
+            @NonNull AiHttpResponse response,
             @NonNull YoSynthesisRequest request) {
         String contentType = response.contentType();
         if (request.dialect() == YoSynthesisRequest.Dialect.QWEN) {
-            return YoSynthesisCodec.decodeQwen(response.text(), response.requestId());
+            return YoSynthesisCodec.decodeQwen(response.bodyString(), response.requestId());
         }
         boolean sse = contentType != null && contentType.toLowerCase(java.util.Locale.ROOT).contains("text/event-stream");
         if (sse) {
-            return YoSynthesisCodec.decodeOpenAiSse(response.text(), response.requestId());
+            return YoSynthesisCodec.decodeOpenAiSse(response.bodyString(), response.requestId());
         }
         return YoSynthesisCodec.decodeOpenAiBinary(
                 response.bodyBytes(), contentType, response.requestId(), request.responseFormat());
@@ -149,9 +157,9 @@ public final class YoSpeechSynthesis implements YoSynthesis, AutoCloseable {
     }
 
     @NonNull
-    private static YoAiHttpException httpException(@NonNull SynthesisTransport.Response response) {
+    private static YoAiHttpException httpException(@NonNull AiHttpResponse response) {
         int status = response.statusCode();
-        String body = response.text();
+        String body = response.bodyString();
         String message = "HTTP " + status;
         String type = null;
         if (body.trim().startsWith("{")) {
@@ -225,8 +233,8 @@ public final class YoSpeechSynthesis implements YoSynthesis, AutoCloseable {
 
         @NonNull
         public YoSpeechSynthesis build() {
-            return new YoSpeechSynthesis(
-                    new OkHttpSynthesisTransport(connectTimeoutMillis, readTimeoutMillis, writeTimeoutMillis));
+            return new YoSpeechSynthesis(LibCommonNetworkProvider.create(
+                    connectTimeoutMillis, readTimeoutMillis, writeTimeoutMillis, 0, 0L, 0L, false));
         }
 
         private static long positive(long value, String name) {

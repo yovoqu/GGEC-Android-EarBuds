@@ -11,6 +11,7 @@ import com.yovo.lib_ai.error.YoAiErrorKind;
 import com.yovo.lib_ai.error.YoAiErrors;
 import com.yovo.lib_ai.error.YoAiException;
 import com.yovo.lib_ai.error.YoAiHttpException;
+import com.yovo.lib_ai.provider.lib_common.network.FakeAiNetworkPort;
 
 import org.json.JSONObject;
 import org.junit.Test;
@@ -18,10 +19,6 @@ import org.junit.Test;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
 
 /**
  * F19 图像生成：Qwen 多模态同步与 OpenAI Images 的编码/解码、n 数量、失败可读。
@@ -78,15 +75,13 @@ public final class ImageGenerationTest {
 
     @Test
     public void generateReturnsSucceededJobWithUrl() {
-        FakeTransport transport = new FakeTransport();
+        FakeAiNetworkPort port = new FakeAiNetworkPort();
         try {
-            transport.reply(new MediaTransport.Response(200, "req_img_1",
-                    resource("/fixtures/f19/response.json").getBytes(StandardCharsets.UTF_8),
-                    "application/json"));
+            port.reply(FakeAiNetworkPort.json(200, "req_img_1", resource("/fixtures/f19/response.json")));
         } catch (Exception exception) {
             throw new AssertionError(exception);
         }
-        YoImageServiceImpl service = new YoImageServiceImpl(transport);
+        YoImageServiceImpl service = new YoImageServiceImpl(port);
 
         YoJob<YoImageResult> job = service.generate(
                 "https://dashscope.aliyuncs.com", API_KEY, qwenRequest());
@@ -96,8 +91,8 @@ public final class ImageGenerationTest {
         assertNotNull(job.result());
         assertEquals("https://dashscope-result.oss.aliyuncs.com/img/1.png", job.result().firstUrl());
         assertEquals("https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
-                transport.onlyUrl());
-        assertEquals("Bearer " + API_KEY, transport.onlyHeaders().get("Authorization"));
+                port.onlyRequest().url());
+        assertEquals("Bearer " + API_KEY, port.onlyRequest().headers().get("Authorization"));
     }
 
     @Test
@@ -120,12 +115,10 @@ public final class ImageGenerationTest {
 
     @Test
     public void mapsBadRequestToReadableMessage() {
-        FakeTransport transport = new FakeTransport();
-        transport.reply(new MediaTransport.Response(400, "req_bad",
-                "{\"error\":{\"message\":\"invalid size\",\"type\":\"invalid_request_error\"}}".getBytes(
-                        StandardCharsets.UTF_8),
-                "application/json"));
-        YoImageServiceImpl service = new YoImageServiceImpl(transport);
+        FakeAiNetworkPort port = new FakeAiNetworkPort()
+                .reply(FakeAiNetworkPort.json(400, "req_bad",
+                        "{\"error\":{\"message\":\"invalid size\",\"type\":\"invalid_request_error\"}}"));
+        YoImageServiceImpl service = new YoImageServiceImpl(port);
 
         try {
             service.generate("https://api.openai.com", API_KEY,
@@ -148,8 +141,6 @@ public final class ImageGenerationTest {
             assertTrue(expected.getMessage().contains("n"));
         }
     }
-
-    // ---------------------------------------------------------------- 辅助
 
     private static YoImageRequest qwenRequest() {
         return YoImageRequest.builder()
@@ -174,48 +165,6 @@ public final class ImageGenerationTest {
                 out.write(buffer, 0, read);
             }
             return out.toString(StandardCharsets.UTF_8);
-        }
-    }
-
-    private static final class FakeTransport implements MediaTransport {
-
-        private final ArrayDeque<MediaTransport.Response> replies = new ArrayDeque<>();
-        private final List<String> urls = new ArrayList<>();
-        private final List<Map<String, String>> headers = new ArrayList<>();
-
-        FakeTransport reply(MediaTransport.Response response) {
-            replies.add(response);
-            return this;
-        }
-
-        String onlyUrl() {
-            assertEquals("应当只发一次 POST", 1, urls.size());
-            return urls.get(0);
-        }
-
-        Map<String, String> onlyHeaders() {
-            return headers.get(0);
-        }
-
-        @Override
-        public MediaTransport.Response post(
-                String url, Map<String, String> requestHeaders, byte[] body, String contentType) {
-            urls.add(url);
-            headers.add(Map.copyOf(requestHeaders));
-            MediaTransport.Response response = replies.poll();
-            if (response == null) {
-                throw new AssertionError("unexpected extra request to " + url);
-            }
-            return response;
-        }
-
-        @Override
-        public MediaTransport.Response get(String url, Map<String, String> requestHeaders) {
-            throw new AssertionError("image generation should not GET");
-        }
-
-        @Override
-        public void close() {
         }
     }
 }

@@ -6,6 +6,8 @@ import androidx.annotation.Nullable;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.List;
+
 /**
  * Messages 的一条内容块。图片源的媒体类型和载荷分开存放。
  * 解码出来的服务端工具块保留原始 JSON，便于无损回放。
@@ -48,6 +50,8 @@ public final class YoMessageContent {
     private final JSONObject cacheControl;
     @Nullable
     private final String rawJson;
+    @Nullable
+    private final List<YoMessageContent> contentBlocks;
 
     private YoMessageContent(
             Type type,
@@ -61,6 +65,22 @@ public final class YoMessageContent {
             @Nullable String payload,
             @Nullable JSONObject cacheControl,
             @Nullable String rawJson) {
+        this(type, text, id, name, input, signature, sourceType, mediaType, payload, cacheControl, rawJson, null);
+    }
+
+    private YoMessageContent(
+            Type type,
+            @Nullable String text,
+            @Nullable String id,
+            @Nullable String name,
+            @Nullable JSONObject input,
+            @Nullable String signature,
+            @Nullable String sourceType,
+            @Nullable String mediaType,
+            @Nullable String payload,
+            @Nullable JSONObject cacheControl,
+            @Nullable String rawJson,
+            @Nullable List<YoMessageContent> contentBlocks) {
         this.type = type;
         this.text = text;
         this.id = id;
@@ -72,6 +92,7 @@ public final class YoMessageContent {
         this.payload = payload;
         this.cacheControl = cacheControl;
         this.rawJson = rawJson;
+        this.contentBlocks = contentBlocks == null || contentBlocks.isEmpty() ? null : List.copyOf(contentBlocks);
     }
 
     @NonNull
@@ -127,7 +148,19 @@ public final class YoMessageContent {
         if (toolUseId.isBlank()) {
             throw new IllegalArgumentException("toolUseId is required");
         }
-        return new YoMessageContent(Type.TOOL_RESULT, content, toolUseId, null, null, null, null, null, null, null, null);
+        return new YoMessageContent(Type.TOOL_RESULT, content, toolUseId, null, null, null, null, null, null, null, null, null);
+    }
+
+    /** 多模态工具结果块（如文本 JSON + Base64 图片块）。 */
+    @NonNull
+    public static YoMessageContent toolResult(@NonNull String toolUseId, @NonNull List<YoMessageContent> blocks) {
+        if (toolUseId.isBlank()) {
+            throw new IllegalArgumentException("toolUseId is required");
+        }
+        if (blocks.isEmpty()) {
+            throw new IllegalArgumentException("toolResult blocks must not be empty");
+        }
+        return new YoMessageContent(Type.TOOL_RESULT, null, toolUseId, null, null, null, null, null, null, null, null, blocks);
     }
 
     @NonNull
@@ -207,7 +240,8 @@ public final class YoMessageContent {
                 mediaType,
                 payload,
                 cacheControl == null ? null : copy(cacheControl),
-                rawJson);
+                rawJson,
+                contentBlocks);
     }
 
     @NonNull
@@ -258,6 +292,11 @@ public final class YoMessageContent {
     @Nullable
     public String rawJson() {
         return rawJson;
+    }
+
+    @Nullable
+    public List<YoMessageContent> contentBlocks() {
+        return contentBlocks;
     }
 
     @Nullable

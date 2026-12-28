@@ -13,10 +13,9 @@ import com.yovo.lib_ai.internal.protocol.WirePaths;
 import com.yovo.lib_ai.internal.runtime.CallRegistry;
 import com.yovo.lib_ai.internal.runtime.CancelToken;
 import com.yovo.lib_ai.internal.runtime.OrderedCallbacks;
-import com.yovo.lib_ai.internal.transport.HttpExchange;
-import com.yovo.lib_ai.internal.transport.HttpRequestSpec;
-import com.yovo.lib_ai.internal.transport.OkHttpTransport;
-import com.yovo.lib_ai.internal.transport.SseDecoder;
+import com.yovo.lib_ai.provider.lib_common.network.AiHttpRequest;
+import com.yovo.lib_ai.provider.lib_common.network.AiHttpResponse;
+import com.yovo.lib_ai.provider.lib_common.network.AiNetworkPort;
 import com.yovo.lib_ai.responses.YoResponseObject;
 import com.yovo.lib_ai.responses.YoResponseRequest;
 import com.yovo.lib_ai.responses.YoResponseStreamListener;
@@ -27,12 +26,9 @@ import org.json.JSONObject;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import okhttp3.OkHttpClient;
-
 public final class ResponsesResource implements YoResponses {
 
-    private final OkHttpTransport transport;
-    private final OkHttpClient httpClient;
+    private final AiNetworkPort transport;
     private final YoServiceTarget target;
     private final YoResponsesPolicy policy;
     private final Executor network;
@@ -41,8 +37,7 @@ public final class ResponsesResource implements YoResponses {
     private final long connectTimeoutMillis;
 
     public ResponsesResource(
-            OkHttpTransport transport,
-            OkHttpClient httpClient,
+            AiNetworkPort transport,
             YoServiceTarget target,
             YoResponsesPolicy policy,
             Executor network,
@@ -50,7 +45,6 @@ public final class ResponsesResource implements YoResponses {
             CallRegistry registry,
             long connectTimeoutMillis) {
         this.transport = transport;
-        this.httpClient = httpClient;
         this.target = target;
         this.policy = policy;
         this.network = network;
@@ -65,13 +59,9 @@ public final class ResponsesResource implements YoResponses {
         CancelToken token = new CancelToken();
         registry.register(token);
         try {
-            HttpExchange exchange = transport.execute(spec(request, false, token));
-            try {
-                ProtocolSupport.requireSuccess(exchange);
-                return ResponsesCodec.decodeResponse(exchange.body() == null ? "" : exchange.body());
-            } finally {
-                exchange.close();
-            }
+            AiHttpResponse response = transport.execute(spec(request, false, token));
+            ProtocolSupport.requireSuccess(response);
+            return ResponsesCodec.decodeResponse(response.bodyString());
         } finally {
             registry.unregister(token);
         }
@@ -98,7 +88,7 @@ public final class ResponsesResource implements YoResponses {
     @NonNull
     @Override
     public YoResponsesConnection connect() {
-        return ResponsesSession.open(httpClient, target, policy, callbacks, connectTimeoutMillis);
+        return ResponsesSession.open(transport, target, policy, callbacks, connectTimeoutMillis);
     }
 
     private void read(
@@ -106,33 +96,33 @@ public final class ResponsesResource implements YoResponses {
             YoResponseStreamListener listener,
             CancelToken token,
             AtomicBoolean settled) {
-        HttpExchange exchange = transport.execute(spec(request, true, token));
         ResponsesReducer reducer = new ResponsesReducer();
         try {
-            if (exchange.statusCode() < 200 || exchange.statusCode() >= 300) {
+            AiHttpResponse response = transport.streamSse(
+                    spec(request, true, token),
+                    event -> onEvent(event.data(), listener, token, reducer, settled));
+            if (!response.isSuccessful()) {
                 ProtocolSupport.fail(
                         callbacks,
                         token,
                         settled,
                         listener::onFailure,
-                        ProtocolSupport.httpException(exchange.statusCode(), exchange.requestId(), exchange.body()));
+                        ProtocolSupport.httpException(
+                                response.statusCode(), response.requestId(), response.bodyString()));
                 return;
             }
-            SseDecoder.read(exchange.source(), event -> onEvent(event.data(), listener, token, reducer, settled));
             if (token.isCancelled() || settled.get()) {
                 return;
             }
             if (!settled.compareAndSet(false, true)) {
                 return;
             }
-            YoResponseObject response = reducer.toObject();
-            callbacks.submit(() -> listener.onComplete(response));
+            YoResponseObject responseObj = reducer.toObject();
+            callbacks.submit(() -> listener.onComplete(responseObj));
         } catch (Exception exception) {
             if (!token.isCancelled()) {
                 ProtocolSupport.fail(callbacks, token, settled, listener::onFailure, ProtocolSupport.asAi(exception));
             }
-        } finally {
-            exchange.close();
         }
     }
 
@@ -172,18 +162,16 @@ public final class ResponsesResource implements YoResponses {
         }
     }
 
-    private HttpRequestSpec spec(YoResponseRequest request, boolean stream, CancelToken token) {
+    private AiHttpRequest spec(YoResponseRequest request, boolean stream, CancelToken token) {
         policy.check(request);
         try {
             JSONObject body = ResponsesCodec.encodeHttp(request, stream);
             policy.apply(body);
-            return new HttpRequestSpec(
-                    "POST",
-                    ProtocolSupport.url(target.baseUrl(), WirePaths.RESPONSES),
-                    ProtocolSupport.jsonHeaders(target.headers(), stream),
-                    body.toString(),
-                    stream,
-                    token);
+            return AiHttpRequest.builder("POST", ProtocolSupport.url(target.baseUrl(), WirePaths.RESPONSES))
+                    .headers(ProtocolSupport.jsonHeaders(target.headers(), stream))
+                    .jsonBody(body.toString())
+                    .cancellation(token)
+                    .build();
         } catch (JSONException exception) {
             throw new YoAiProtocolException("Failed to encode responses request", null, exception);
         }

@@ -7,25 +7,23 @@ import com.yovo.lib_ai.error.YoAiProtocolException;
 import com.yovo.lib_ai.internal.protocol.ProtocolSupport;
 import com.yovo.lib_ai.internal.runtime.CallRegistry;
 import com.yovo.lib_ai.internal.runtime.CancelToken;
-import com.yovo.lib_ai.internal.transport.HttpExchange;
 import com.yovo.lib_ai.platform.YoServiceTarget;
+import com.yovo.lib_ai.provider.lib_common.network.AiHttpResponse;
+import com.yovo.lib_ai.provider.lib_common.network.AiMultipartPart;
+import com.yovo.lib_ai.provider.lib_common.network.AiNetworkPort;
 import com.yovo.lib_ai.retrieval.YoFileRef;
 import com.yovo.lib_ai.retrieval.YoFileUploadRequest;
 
-
 import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
-
-import okhttp3.OkHttpClient;
 
 /**
  * 文件服务的阻塞实现。路径按厂商切换：OpenAI / Anthropic / DeepSeek 走 {@code /v1/files}，
- * DashScope 原生走 {@code /api/v1/files}。上传用 OkHttp 的 multipart 原始字节。
+ * DashScope 原生走 {@code /api/v1/files}。
  */
 public final class FilesResource implements YoFiles {
 
-    /** 文件协议方言。 */
     public enum Dialect {
         OPENAI("/v1/files", false),
         ANTHROPIC("/v1/files", false),
@@ -46,25 +44,17 @@ public final class FilesResource implements YoFiles {
         }
     }
 
-    private final RetrievalHttp http;
+    private final AiNetworkPort port;
     private final YoServiceTarget target;
     private final CallRegistry registry;
     private final Dialect dialect;
 
     public FilesResource(
-            @NonNull OkHttpClient client,
+            @NonNull AiNetworkPort port,
             @NonNull YoServiceTarget target,
             @NonNull CallRegistry registry,
             @NonNull Dialect dialect) {
-        this(new RetrievalHttp(client), target, registry, dialect);
-    }
-
-    public FilesResource(
-            @NonNull RetrievalHttp http,
-            @NonNull YoServiceTarget target,
-            @NonNull CallRegistry registry,
-            @NonNull Dialect dialect) {
-        this.http = http;
+        this.port = port;
         this.target = target;
         this.registry = registry;
         this.dialect = dialect;
@@ -76,20 +66,15 @@ public final class FilesResource implements YoFiles {
         CancelToken token = new CancelToken();
         registry.register(token);
         try {
-            MultipartForm form = MultipartForm.of(request);
-            HttpExchange exchange = http.execute(
-                    "POST",
-                    ProtocolSupport.url(target.baseUrl(), dialect.path()),
-                    RetrievalCalls.headers(target),
-                    RetrievalHttp.rawBody(form.body, form.contentType()),
-                    token);
-            try {
-                ProtocolSupport.requireSuccess(exchange);
-                String raw = exchange.body() == null ? "" : exchange.body();
-                return FilesCodec.decodeFile(RetrievalJson.parseObject(raw, "File upload"), raw);
-            } finally {
-                exchange.close();
+            List<AiMultipartPart> parts = new ArrayList<>(2);
+            parts.add(AiMultipartPart.bytes("file", request.filename(), request.dataUnsafe(), request.contentType()));
+            if (request.purpose() != null) {
+                parts.add(AiMultipartPart.text("purpose", request.purpose()));
             }
+            AiHttpResponse response = RetrievalCalls.multipart(port, target, dialect.path(), parts, token);
+            ProtocolSupport.requireSuccess(response);
+            String raw = response.bodyString();
+            return FilesCodec.decodeFile(RetrievalJson.parseObject(raw, "File upload"), raw);
         } finally {
             registry.unregister(token);
         }
@@ -101,18 +86,9 @@ public final class FilesResource implements YoFiles {
         CancelToken token = new CancelToken();
         registry.register(token);
         try {
-            HttpExchange exchange = http.execute(
-                    "GET",
-                    ProtocolSupport.url(target.baseUrl(), dialect.path()),
-                    RetrievalCalls.headers(target),
-                    null,
-                    token);
-            try {
-                ProtocolSupport.requireSuccess(exchange);
-                return FilesCodec.decodeList(exchange.body() == null ? "" : exchange.body());
-            } finally {
-                exchange.close();
-            }
+            AiHttpResponse response = RetrievalCalls.raw(port, target, "GET", dialect.path(), token);
+            ProtocolSupport.requireSuccess(response);
+            return FilesCodec.decodeList(response.bodyString());
         } finally {
             registry.unregister(token);
         }
@@ -124,19 +100,11 @@ public final class FilesResource implements YoFiles {
         CancelToken token = new CancelToken();
         registry.register(token);
         try {
-            HttpExchange exchange = http.execute(
-                    "GET",
-                    ProtocolSupport.url(target.baseUrl(), dialect.path() + "/" + encode(fileId)),
-                    RetrievalCalls.headers(target),
-                    null,
-                    token);
-            try {
-                ProtocolSupport.requireSuccess(exchange);
-                String raw = exchange.body() == null ? "" : exchange.body();
-                return FilesCodec.decodeFile(RetrievalJson.parseObject(raw, "File"), raw);
-            } finally {
-                exchange.close();
-            }
+            AiHttpResponse response = RetrievalCalls.raw(
+                    port, target, "GET", dialect.path() + "/" + encode(fileId), token);
+            ProtocolSupport.requireSuccess(response);
+            String raw = response.bodyString();
+            return FilesCodec.decodeFile(RetrievalJson.parseObject(raw, "File"), raw);
         } finally {
             registry.unregister(token);
         }
@@ -147,22 +115,13 @@ public final class FilesResource implements YoFiles {
         CancelToken token = new CancelToken();
         registry.register(token);
         try {
-            HttpExchange exchange = http.execute(
-                    "DELETE",
-                    ProtocolSupport.url(target.baseUrl(), dialect.path() + "/" + encode(fileId)),
-                    RetrievalCalls.headers(target),
-                    null,
-                    token);
-            try {
-                // 删除幂等：文件已不存在视为成功。
-                if (exchange.statusCode() == 404) {
-                    return true;
-                }
-                ProtocolSupport.requireSuccess(exchange);
+            AiHttpResponse response = RetrievalCalls.raw(
+                    port, target, "DELETE", dialect.path() + "/" + encode(fileId), token);
+            if (response.statusCode() == 404) {
                 return true;
-            } finally {
-                exchange.close();
             }
+            ProtocolSupport.requireSuccess(response);
+            return true;
         } finally {
             registry.unregister(token);
         }
@@ -172,29 +131,20 @@ public final class FilesResource implements YoFiles {
     @Override
     public String temporaryUrl(@NonNull String fileId) {
         if (!dialect.temporaryUrl) {
-            throw new UnsupportedOperationException(
-                    "Temporary file URL is not supported by " + dialect);
+            throw new UnsupportedOperationException("Temporary file URL is not supported by " + dialect);
         }
         CancelToken token = new CancelToken();
         registry.register(token);
         try {
-            HttpExchange exchange = http.execute(
-                    "POST",
-                    ProtocolSupport.url(target.baseUrl(), dialect.path() + "/" + encode(fileId) + "/temporary-url"),
-                    RetrievalCalls.headers(target),
-                    null,
-                    token);
-            try {
-                ProtocolSupport.requireSuccess(exchange);
-                String raw = exchange.body() == null ? "" : exchange.body();
-                String url = FilesCodec.temporaryUrl(raw);
-                if (url == null) {
-                    throw new YoAiProtocolException("Temporary URL response has no url", raw);
-                }
-                return url;
-            } finally {
-                exchange.close();
+            AiHttpResponse response = RetrievalCalls.raw(
+                    port, target, "POST", dialect.path() + "/" + encode(fileId) + "/temporary-url", token);
+            ProtocolSupport.requireSuccess(response);
+            String raw = response.bodyString();
+            String url = FilesCodec.temporaryUrl(raw);
+            if (url == null) {
+                throw new YoAiProtocolException("Temporary URL response has no url", raw);
             }
+            return url;
         } finally {
             registry.unregister(token);
         }
@@ -202,7 +152,7 @@ public final class FilesResource implements YoFiles {
 
     @NonNull
     private static String encode(@NonNull String value) {
-        if (value == null || value.isBlank()) {
+        if (value.isBlank()) {
             throw new IllegalArgumentException("fileId is required");
         }
         try {

@@ -3,39 +3,33 @@ package com.yovo.lib_ai.internal.retrieval;
 import androidx.annotation.NonNull;
 
 import com.yovo.lib_ai.api.YoEmbeddings;
+import com.yovo.lib_ai.error.YoAiProtocolException;
 import com.yovo.lib_ai.internal.protocol.ProtocolSupport;
 import com.yovo.lib_ai.internal.runtime.CallRegistry;
 import com.yovo.lib_ai.internal.runtime.CancelToken;
-import com.yovo.lib_ai.internal.transport.HttpExchange;
 import com.yovo.lib_ai.platform.YoServiceTarget;
+import com.yovo.lib_ai.provider.lib_common.network.AiHttpResponse;
+import com.yovo.lib_ai.provider.lib_common.network.AiNetworkPort;
 import com.yovo.lib_ai.retrieval.YoEmbeddingRequest;
 import com.yovo.lib_ai.retrieval.YoEmbeddingResult;
 
 import org.json.JSONException;
-
-import okhttp3.OkHttpClient;
+import org.json.JSONObject;
 
 /** DashScope 原生 {@code POST /api/v1/services/embeddings/text-embedding/text-embedding}。 */
 public final class QwenEmbeddingsResource implements YoEmbeddings {
 
     public static final String PATH = "/api/v1/services/embeddings/text-embedding/text-embedding";
 
-    private final RetrievalHttp http;
+    private final AiNetworkPort port;
     private final YoServiceTarget target;
     private final CallRegistry registry;
 
     public QwenEmbeddingsResource(
-            @NonNull OkHttpClient client,
+            @NonNull AiNetworkPort port,
             @NonNull YoServiceTarget target,
             @NonNull CallRegistry registry) {
-        this(new RetrievalHttp(client), target, registry);
-    }
-
-    public QwenEmbeddingsResource(
-            @NonNull RetrievalHttp http,
-            @NonNull YoServiceTarget target,
-            @NonNull CallRegistry registry) {
-        this.http = http;
+        this.port = port;
         this.target = target;
         this.registry = registry;
     }
@@ -46,20 +40,15 @@ public final class QwenEmbeddingsResource implements YoEmbeddings {
         CancelToken token = new CancelToken();
         registry.register(token);
         try {
-            org.json.JSONObject body;
+            JSONObject body;
             try {
                 body = EmbeddingCodec.encodeQwen(request);
             } catch (JSONException exception) {
-                throw new com.yovo.lib_ai.error.YoAiProtocolException(
-                        "Failed to encode embedding request", null, exception);
+                throw new YoAiProtocolException("Failed to encode embedding request", null, exception);
             }
-            HttpExchange exchange = RetrievalCalls.json(http, target, "POST", PATH, body, token);
-            try {
-                ProtocolSupport.requireSuccess(exchange);
-                return EmbeddingCodec.decodeQwen(exchange.body() == null ? "" : exchange.body());
-            } finally {
-                exchange.close();
-            }
+            AiHttpResponse response = RetrievalCalls.json(port, target, "POST", PATH, body, token);
+            ProtocolSupport.requireSuccess(response);
+            return EmbeddingCodec.decodeQwen(response.bodyString());
         } finally {
             registry.unregister(token);
         }

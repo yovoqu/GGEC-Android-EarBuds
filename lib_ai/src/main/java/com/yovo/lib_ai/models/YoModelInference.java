@@ -32,8 +32,10 @@ public final class YoModelInference {
     private static final Set<String> GPT = Set.of("gpt");
     private static final Set<String> MODERATION = Set.of("moderation", "moderations");
     private static final Set<String> RECOGNITION = Set.of(
-            "whisper", "transcribe", "transcription", "transcriptions", "asr", "stt");
-    private static final Set<String> SYNTHESIS = Set.of("tts", "speech", "speechsynthesis");
+            "whisper", "transcribe", "transcription", "transcriptions", "asr", "stt", "s2t",
+            "paraformer", "funasr", "sensevoice", "gummy", "diarize", "diarization");
+    private static final Set<String> SYNTHESIS = Set.of(
+            "tts", "t2s", "speech", "speechsynthesis", "cosyvoice", "sambert", "voiceclone");
     private static final Set<String> RERANK = Set.of("rerank", "reranker");
     private static final Set<String> EMBEDDING = Set.of("embed", "embedding", "embeddings", "bge");
     private static final Set<String> IMAGE = Set.of(

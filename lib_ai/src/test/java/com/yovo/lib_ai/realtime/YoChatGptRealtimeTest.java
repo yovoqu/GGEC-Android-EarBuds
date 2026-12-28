@@ -14,14 +14,37 @@ import java.util.List;
 public final class YoChatGptRealtimeTest {
 
     @Test
-    public void chatGptSpeaksLiveGaAndBetaAndDefaultsToLive() {
+    public void chatGptSpeaksGaLiveAndBetaAndDefaultsToFullFeaturedGa() {
         assertEquals(
-                List.of(YoRealtimeDialect.OPENAI_LIVE, YoRealtimeDialect.OPENAI_GA, YoRealtimeDialect.OPENAI_BETA),
+                List.of(YoRealtimeDialect.OPENAI_GA, YoRealtimeDialect.OPENAI_LIVE, YoRealtimeDialect.OPENAI_BETA),
                 YoChatGptRealtime.dialects());
-        assertEquals(YoRealtimeDialect.OPENAI_LIVE, YoChatGptRealtime.defaultDialect());
-        assertEquals("gpt-live-1.1", YoChatGptRealtime.defaultModel());
+        assertEquals(YoRealtimeDialect.OPENAI_GA, YoChatGptRealtime.defaultDialect());
+        assertEquals("gpt-realtime", YoChatGptRealtime.defaultModel());
         assertFalse(YoChatGptRealtime.dialects().contains(YoRealtimeDialect.QWEN));
         assertEquals("https://api.openai.com", YoChatGptRealtime.officialBaseUrl());
+
+        YoRealtimeCapabilities gaCaps = YoRealtimeCapabilities.resolve(
+                YoChatGptRealtime.officialBaseUrl(), "gpt-realtime");
+        assertTrue(gaCaps.isFullFeatured());
+        assertTrue(gaCaps.toolCalling());
+        assertTrue(gaCaps.visionInput());
+        assertFalse(gaCaps.nativeFullDuplex());
+
+        YoRealtimeCapabilities liveCaps = YoRealtimeCapabilities.resolve(
+                YoChatGptRealtime.officialBaseUrl(), "gpt-live-1.1");
+        assertFalse(liveCaps.isFullFeatured());
+        assertFalse(liveCaps.toolCalling());
+        assertFalse(liveCaps.visionInput());
+        assertTrue(liveCaps.nativeFullDuplex());
+
+        YoRealtimeCapabilities qwenCaps = YoRealtimeCapabilities.resolve(
+                "https://dashscope.aliyuncs.com", "qwen3.8-omni-flash-realtime");
+        assertTrue(qwenCaps.isFullFeatured());
+        assertTrue(qwenCaps.semanticVad());
+        assertEquals(YoRealtimeCapabilities.QWEN_MAX_IMAGE_BYTES, qwenCaps.maxImagePayloadBytes());
+        int worstCaseBase64FrameBytes = ((qwenCaps.maxImagePayloadBytes() + 2) / 3) * 4 + 2048;
+        assertTrue("Qwen Base64 + JSON envelope must stay strictly under DashScope 262144-byte WS limit",
+                worstCaseBase64FrameBytes <= 262_144);
     }
 
     @Test

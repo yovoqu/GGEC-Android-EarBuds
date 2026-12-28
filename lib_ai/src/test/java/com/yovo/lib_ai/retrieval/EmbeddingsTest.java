@@ -10,8 +10,9 @@ import com.yovo.lib_ai.internal.retrieval.EmbeddingCodec;
 import com.yovo.lib_ai.internal.retrieval.OpenAiEmbeddingsResource;
 import com.yovo.lib_ai.internal.retrieval.QwenEmbeddingsResource;
 import com.yovo.lib_ai.internal.runtime.CallRegistry;
-import com.yovo.lib_ai.internal.transport.OkHttpTransport;
 import com.yovo.lib_ai.platform.YoServiceTarget;
+import com.yovo.lib_ai.provider.lib_common.network.AiNetworkPort;
+import com.yovo.lib_ai.provider.lib_common.network.LibCommonNetworkProvider;
 
 import org.json.JSONObject;
 import org.junit.Test;
@@ -21,7 +22,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-import okhttp3.OkHttpClient;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
@@ -99,10 +99,9 @@ public final class EmbeddingsTest {
         try (MockWebServer server = new MockWebServer()) {
             server.start();
             server.enqueue(new MockResponse().setBody(fixture("f13/openai_response.json")));
-            OkHttpClient client = OkHttpTransport.newClient(5_000, 5_000, 5_000);
-            try {
+            try (AiNetworkPort port = LibCommonNetworkProvider.create(5_000, 5_000, 5_000, 2, 200, 5_000, true)) {
                 OpenAiEmbeddingsResource resource = new OpenAiEmbeddingsResource(
-                        client, target(server, "Bearer test-key"), new CallRegistry());
+                        port, target(server, "Bearer test-key"), new CallRegistry());
                 YoEmbeddingResult result = resource.embed(YoEmbeddingRequest.builder()
                         .model("text-embedding-3-small")
                         .inputs(List.of("hello", "world"))
@@ -117,8 +116,6 @@ public final class EmbeddingsTest {
                 String body = recorded.getBody().readUtf8();
                 assertTrue(body.contains("\"dimensions\":4"));
                 assertTrue(body.contains("\"input\":[\"hello\",\"world\"]"));
-            } finally {
-                OkHttpTransport.shutdown(client);
             }
         }
     }
@@ -128,10 +125,9 @@ public final class EmbeddingsTest {
         try (MockWebServer server = new MockWebServer()) {
             server.start();
             server.enqueue(new MockResponse().setBody(fixture("f13/qwen_response.json")));
-            OkHttpClient client = OkHttpTransport.newClient(5_000, 5_000, 5_000);
-            try {
+            try (AiNetworkPort port = LibCommonNetworkProvider.create(5_000, 5_000, 5_000, 2, 200, 5_000, true)) {
                 QwenEmbeddingsResource resource = new QwenEmbeddingsResource(
-                        client, target(server, "Bearer qwen-key"), new CallRegistry());
+                        port, target(server, "Bearer qwen-key"), new CallRegistry());
                 resource.embed(YoEmbeddingRequest.builder()
                         .model("text-embedding-v3").inputs(List.of("hello", "world")).dimensions(4).build());
                 RecordedRequest recorded = server.takeRequest();
@@ -139,8 +135,6 @@ public final class EmbeddingsTest {
                 String body = recorded.getBody().readUtf8();
                 assertTrue(body.contains("\"texts\""));
                 assertTrue(body.contains("\"dimension\":4"));
-            } finally {
-                OkHttpTransport.shutdown(client);
             }
         }
     }
@@ -151,17 +145,14 @@ public final class EmbeddingsTest {
             server.start();
             server.enqueue(new MockResponse().setResponseCode(400).setBody(
                     "{\"error\":{\"message\":\"bad input\",\"type\":\"invalid_request_error\"}}"));
-            OkHttpClient client = OkHttpTransport.newClient(5_000, 5_000, 5_000);
-            try {
+            try (AiNetworkPort port = LibCommonNetworkProvider.create(5_000, 5_000, 5_000, 2, 200, 5_000, true)) {
                 OpenAiEmbeddingsResource resource = new OpenAiEmbeddingsResource(
-                        client, target(server, "Bearer secret-key"), new CallRegistry());
+                        port, target(server, "Bearer secret-key"), new CallRegistry());
                 YoAiHttpException error = assertThrows(YoAiHttpException.class, () -> resource.embed(
                         YoEmbeddingRequest.builder().model("m").input("x").build()));
                 assertEquals(400, error.statusCode());
                 assertEquals("bad input", error.getMessage());
                 assertFalse(String.valueOf(error.getMessage()).contains("secret-key"));
-            } finally {
-                OkHttpTransport.shutdown(client);
             }
         }
     }

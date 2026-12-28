@@ -10,13 +10,16 @@ import com.yovo.lib_ai.error.YoAiHttpException;
 import com.yovo.lib_ai.error.YoAiProtocolException;
 import com.yovo.lib_ai.error.YoAiTransportException;
 
+import com.yovo.lib_ai.provider.lib_common.network.AiWebSocket;
+import com.yovo.lib_ai.provider.lib_common.network.AiWebSocketListener;
+import com.yovo.lib_ai.provider.lib_common.network.LibCommonNetworkProvider;
+
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -27,12 +30,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.Response;
-import okhttp3.WebSocket;
-import okhttp3.WebSocketListener;
-
 /**
  * {@link YoRealtime.Connection} 的纯传输 WebSocket 实现。
  * 所有方言/协议细节（URL、握手头、建连首包、帧编解码与优雅关闭帧）一律委托给
@@ -41,12 +38,9 @@ import okhttp3.WebSocketListener;
 final class RealtimeWebSocketLink implements YoRealtime.Connection {
 
     private static final String TAG = "YoRealtime";
-    private static final long CONNECT_TIMEOUT_MILLIS = 25_000L;
-    private static final long WRITE_TIMEOUT_MILLIS = 15_000L;
-    private static final long PING_INTERVAL_MILLIS = 45_000L;
     private static final long QWEN_HANDSHAKE_FALLBACK_MILLIS = 1_500L;
     private static final int MAX_BUFFERED_AUDIO_BYTES = 512 * 1024;
-    private static final int QWEN_MAX_IMAGE_BYTES = 256 * 1024;
+    private static final int QWEN_MAX_IMAGE_BYTES = YoRealtimeCapabilities.QWEN_MAX_IMAGE_BYTES;
     private static final ScheduledExecutorService HANDSHAKE_TIMER =
             Executors.newSingleThreadScheduledExecutor(runnable -> {
                 Thread thread = new Thread(runnable, "lib_ai-realtime-timer");
@@ -54,21 +48,13 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
                 return thread;
             });
 
-    static final OkHttpClient SHARED_CLIENT = new OkHttpClient.Builder()
-            .connectTimeout(CONNECT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
-            .readTimeout(0, TimeUnit.MILLISECONDS)
-            .writeTimeout(WRITE_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
-            .pingInterval(PING_INTERVAL_MILLIS, TimeUnit.MILLISECONDS)
-            .retryOnConnectionFailure(false)
-            .build();
-
     private final AtomicBoolean opened = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean gracefulClosed = new AtomicBoolean();
     private final AtomicBoolean sessionReady = new AtomicBoolean();
     private final AtomicBoolean openedEmitted = new AtomicBoolean();
     private final AtomicBoolean serverErrorSeen = new AtomicBoolean();
-    private final AtomicReference<WebSocket> socket = new AtomicReference<>();
+    private final AtomicReference<AiWebSocket> socket = new AtomicReference<>();
 
     private final Object audioLock = new Object();
     private final ArrayDeque<byte[]> pendingAudio = new ArrayDeque<>();
@@ -116,9 +102,9 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
     @Nullable
     private volatile YoRealtimeListener listener;
 
-    private final WebSocketListener socketListener = new WebSocketListener() {
+    private final AiWebSocketListener socketListener = new AiWebSocketListener() {
         @Override
-        public void onOpen(@NonNull WebSocket webSocket, @NonNull Response response) {
+        public void onOpen(@NonNull AiWebSocket webSocket) {
             socket.set(webSocket);
             YoAiDiagnostics.i(TAG, "websocket opened");
             if (closed.get()) {
@@ -129,15 +115,15 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         }
 
         @Override
-        public void onMessage(@NonNull WebSocket webSocket, @NonNull String text) {
+        public void onTextMessage(@NonNull AiWebSocket webSocket, @NonNull String text) {
             onFrame(text);
         }
 
         @Override
         public void onFailure(
-                @NonNull WebSocket webSocket,
-                @NonNull Throwable throwable,
-                @Nullable Response response) {
+                @NonNull AiWebSocket webSocket,
+                int httpStatusCode,
+                @NonNull Throwable throwable) {
             if (closed.get()) {
                 return;
             }
@@ -146,11 +132,11 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
                 return;
             }
             YoAiDiagnostics.e(TAG, "websocket failure", throwable);
-            terminate(false, failureKind(response, throwable), failureMessage(response, throwable));
+            terminate(false, failureKind(httpStatusCode, throwable), failureMessage(httpStatusCode, throwable));
         }
 
         @Override
-        public void onClosing(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
+        public void onClosing(@NonNull AiWebSocket webSocket, int code, @NonNull String reason) {
             webSocket.close(1000, "bye");
             if (closed.get()) {
                 return;
@@ -166,7 +152,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         }
 
         @Override
-        public void onClosed(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
+        public void onClosed(@NonNull AiWebSocket webSocket, int code, @NonNull String reason) {
             if (closed.get()) {
                 return;
             }
@@ -201,11 +187,8 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         String url = wire.webSocketUrl(config);
         YoAiDiagnostics.i(TAG, "realtime open: " + url);
         try {
-            Request.Builder builder = new Request.Builder().url(url);
-            for (Map.Entry<String, String> header : wire.handshakeHeaders(config).entrySet()) {
-                builder.header(header.getKey(), header.getValue());
-            }
-            WebSocket handle = SHARED_CLIENT.newWebSocket(builder.build(), socketListener);
+            AiWebSocket handle = LibCommonNetworkProvider.sharedRealtimePort().openWebSocket(
+                    url, wire.handshakeHeaders(config), socketListener);
             socket.compareAndSet(null, handle);
             if (closed.get()) {
                 handle.cancel();
@@ -241,7 +224,8 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             }
             if (cfg != null && cfg.dialect() == YoRealtimeDialect.QWEN) {
                 if (image.data().length > QWEN_MAX_IMAGE_BYTES) {
-                    YoAiDiagnostics.w(TAG, "Qwen image payload exceeds 256KB (" + image.data().length + " bytes)");
+                    YoAiDiagnostics.w(TAG, "Qwen image payload exceeds safe wire budget ("
+                            + image.data().length + " > " + QWEN_MAX_IMAGE_BYTES + " bytes)");
                 }
                 // 百炼官方约束：input_image_buffer.append 前必须至少发送过一帧音频，否则服务端返回 BAD_REQUEST
                 if (audioFrameSentInSession.compareAndSet(false, true)) {
@@ -332,7 +316,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
 
     // ---------------------------------------------------------------- 上行
 
-    private void sendStartupFrames(@NonNull WebSocket webSocket) {
+    private void sendStartupFrames(@NonNull AiWebSocket webSocket) {
         YoRealtimeConfig snapshot = config;
         RealtimeWireProtocol wire = protocol;
         if (snapshot == null || wire == null) {
@@ -344,7 +328,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
                 if (closed.get()) {
                     return;
                 }
-                if (!webSocket.send(frame.toString())) {
+                if (!webSocket.sendText(frame.toString())) {
                     terminate(false, YoAiErrorKind.NETWORK, "会话启动帧发送失败");
                     return;
                 }
@@ -496,11 +480,11 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
     }
 
     private boolean sendFrame(@NonNull JSONObject frame) {
-        WebSocket current = socket.get();
+        AiWebSocket current = socket.get();
         if (current == null) {
             return false;
         }
-        return current.send(frame.toString());
+        return current.sendText(frame.toString());
     }
 
     private void buffer(@NonNull byte[] frame) {
@@ -606,14 +590,14 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         cancelQwenHandshakeFallback();
         resetTextDedup();
         boolean wasReady = sessionReady.getAndSet(false);
-        WebSocket current = socket.getAndSet(null);
+        AiWebSocket current = socket.getAndSet(null);
         if (current != null) {
             if (graceful && wasReady) {
                 if (protocol != null) {
                     try {
                         JSONObject closeFrame = protocol.encodeGracefulClose();
                         if (closeFrame != null) {
-                            current.send(closeFrame.toString());
+                            current.sendText(closeFrame.toString());
                         }
                     } catch (JSONException ignored) {
                     }
@@ -665,21 +649,21 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
     // ---------------------------------------------------------------- 失败分类
 
     @NonNull
-    private static YoAiErrorKind failureKind(@Nullable Response response, @NonNull Throwable throwable) {
-        if (response != null) {
+    private static YoAiErrorKind failureKind(int httpStatusCode, @NonNull Throwable throwable) {
+        if (httpStatusCode > 0) {
             return YoAiErrors.kindOf(new YoAiHttpException(
-                    "WebSocket 握手被拒绝", response.code(), null, null, null));
+                    "WebSocket 握手被拒绝", httpStatusCode, null, null, null));
         }
         return YoAiErrors.kindOf(new YoAiTransportException(messageOf(throwable), throwable));
     }
 
     @NonNull
-    private static String failureMessage(@Nullable Response response, @NonNull Throwable throwable) {
+    private static String failureMessage(int httpStatusCode, @NonNull Throwable throwable) {
         String detail = messageOf(throwable);
-        if (response == null) {
+        if (httpStatusCode <= 0) {
             return detail;
         }
-        return "WebSocket 握手被拒绝（HTTP " + response.code() + "）：" + detail;
+        return "WebSocket 握手被拒绝（HTTP " + httpStatusCode + "）：" + detail;
     }
 
     @NonNull

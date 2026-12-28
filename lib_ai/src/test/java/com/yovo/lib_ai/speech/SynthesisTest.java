@@ -11,6 +11,7 @@ import com.yovo.lib_ai.error.YoAiErrorKind;
 import com.yovo.lib_ai.error.YoAiErrors;
 import com.yovo.lib_ai.error.YoAiException;
 import com.yovo.lib_ai.error.YoAiHttpException;
+import com.yovo.lib_ai.provider.lib_common.network.FakeAiNetworkPort;
 
 import org.json.JSONObject;
 import org.junit.Test;
@@ -18,11 +19,9 @@ import org.junit.Test;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
-import java.util.Map;
 
 /**
  * F11 TTS 合成：请求编码、响应解码、二进制/SSE、错误映射。
@@ -150,43 +149,39 @@ public final class SynthesisTest {
     @Test
     public void synthesizeOpenAiReturnsBinaryAndHitsSpeechEndpoint() {
         byte[] audio = new byte[]{'R', 'I', 'F', 'F', 9, 9};
-        FakeTransport transport = new FakeTransport()
-                .reply(new SynthesisTransport.Response(200, "req_ok", audio, "audio/wav"));
-        YoSpeechSynthesis synthesis = new YoSpeechSynthesis(transport);
+        FakeAiNetworkPort port = new FakeAiNetworkPort()
+                .reply(FakeAiNetworkPort.bytes(200, "req_ok", audio, "audio/wav"));
+        YoSpeechSynthesis synthesis = new YoSpeechSynthesis(port);
 
         YoSynthesisResult result = synthesis.synthesize("https://api.openai.com", API_KEY, openAiRequest());
 
         assertTrue(result.hasAudio());
         assertArrayEquals(audio, result.audioBytes());
-        assertEquals("https://api.openai.com/v1/audio/speech", transport.onlyUrl());
-        assertEquals("Bearer " + API_KEY, transport.onlyHeaders().get("Authorization"));
-        assertTrue(new String(transport.onlyBody(), StandardCharsets.UTF_8).contains("\"input\""));
+        assertEquals("https://api.openai.com/v1/audio/speech", port.onlyRequest().url());
+        assertEquals("Bearer " + API_KEY, port.onlyRequest().headers().get("Authorization"));
+        assertTrue(new String(port.onlyRequest().rawBody(), StandardCharsets.UTF_8).contains("\"input\""));
     }
 
     @Test
     public void synthesizeQwenReturnsRemoteUrl() throws Exception {
-        FakeTransport transport = new FakeTransport()
-                .reply(new SynthesisTransport.Response(200, "req_q", resource(
-                        "/fixtures/f11/qwen_response.json").getBytes(StandardCharsets.UTF_8),
-                        "application/json"));
-        YoSpeechSynthesis synthesis = new YoSpeechSynthesis(transport);
+        FakeAiNetworkPort port = new FakeAiNetworkPort()
+                .reply(FakeAiNetworkPort.json(200, "req_q", resource("/fixtures/f11/qwen_response.json")));
+        YoSpeechSynthesis synthesis = new YoSpeechSynthesis(port);
 
         YoSynthesisResult result = synthesis.synthesize(
                 "https://dashscope.aliyuncs.com", API_KEY, qwenRequest());
 
         assertEquals("https://dashscope-result.oss-cn-beijing.aliyuncs.com/tts/out.wav", result.audioUrl());
         assertEquals("https://dashscope.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer",
-                transport.onlyUrl());
+                port.onlyRequest().url());
     }
 
     @Test
     public void mapsUnauthorizedToAuthentication() {
-        FakeTransport transport = new FakeTransport()
-                .reply(new SynthesisTransport.Response(401, "req_1",
-                        "{\"error\":{\"message\":\"bad key\",\"type\":\"authentication_error\"}}".getBytes(
-                                StandardCharsets.UTF_8),
-                        "application/json"));
-        YoSpeechSynthesis synthesis = new YoSpeechSynthesis(transport);
+        FakeAiNetworkPort port = new FakeAiNetworkPort()
+                .reply(FakeAiNetworkPort.json(401, "req_1",
+                        "{\"error\":{\"message\":\"bad key\",\"type\":\"authentication_error\"}}"));
+        YoSpeechSynthesis synthesis = new YoSpeechSynthesis(port);
 
         try {
             synthesis.synthesize("https://api.openai.com", API_KEY, openAiRequest());
@@ -202,9 +197,9 @@ public final class SynthesisTest {
     @Test
     public void streamInvokesAudioThenComplete() {
         byte[] audio = new byte[]{'R', 'I', 'F', 'F', 1};
-        FakeTransport transport = new FakeTransport()
-                .reply(new SynthesisTransport.Response(200, "req_ok", audio, "audio/wav"));
-        YoSpeechSynthesis synthesis = new YoSpeechSynthesis(transport);
+        FakeAiNetworkPort port = new FakeAiNetworkPort()
+                .reply(FakeAiNetworkPort.bytes(200, "req_ok", audio, "audio/wav"));
+        YoSpeechSynthesis synthesis = new YoSpeechSynthesis(port);
         List<byte[]> chunks = new ArrayList<>();
         List<YoSynthesisResult> completed = new ArrayList<>();
 
@@ -266,49 +261,6 @@ public final class SynthesisTest {
                 out.write(buffer, 0, read);
             }
             return out.toString(StandardCharsets.UTF_8);
-        }
-    }
-
-    private static final class FakeTransport implements SynthesisTransport {
-
-        private final ArrayDeque<SynthesisTransport.Response> replies = new ArrayDeque<>();
-        private final List<String> urls = new ArrayList<>();
-        private final List<Map<String, String>> headers = new ArrayList<>();
-        private final List<byte[]> bodies = new ArrayList<>();
-
-        FakeTransport reply(SynthesisTransport.Response response) {
-            replies.add(response);
-            return this;
-        }
-
-        String onlyUrl() {
-            assertEquals("应当只发一次请求", 1, urls.size());
-            return urls.get(0);
-        }
-
-        Map<String, String> onlyHeaders() {
-            return headers.get(0);
-        }
-
-        byte[] onlyBody() {
-            return bodies.get(0);
-        }
-
-        @Override
-        public SynthesisTransport.Response post(
-                String url, Map<String, String> requestHeaders, byte[] body, String contentType) {
-            urls.add(url);
-            headers.add(Map.copyOf(requestHeaders));
-            bodies.add(body.clone());
-            SynthesisTransport.Response response = replies.poll();
-            if (response == null) {
-                throw new AssertionError("unexpected extra request to " + url);
-            }
-            return response;
-        }
-
-        @Override
-        public void close() {
         }
     }
 }

@@ -7,15 +7,15 @@ import static org.junit.Assert.assertTrue;
 import com.yovo.lib_ai.internal.retrieval.QwenRerankResource;
 import com.yovo.lib_ai.internal.retrieval.RerankCodec;
 import com.yovo.lib_ai.internal.runtime.CallRegistry;
-import com.yovo.lib_ai.internal.transport.OkHttpTransport;
 import com.yovo.lib_ai.platform.YoServiceTarget;
+import com.yovo.lib_ai.provider.lib_common.network.AiNetworkPort;
+import com.yovo.lib_ai.provider.lib_common.network.LibCommonNetworkProvider;
 
 import org.json.JSONObject;
 import org.junit.Test;
 
 import java.util.Map;
 
-import okhttp3.OkHttpClient;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
@@ -65,10 +65,9 @@ public final class RerankTest {
         try (MockWebServer server = new MockWebServer()) {
             server.start();
             server.enqueue(new MockResponse().setBody(EmbeddingsTest.fixture("f14/response.json")));
-            OkHttpClient client = OkHttpTransport.newClient(5_000, 5_000, 5_000);
-            try {
+            try (AiNetworkPort port = LibCommonNetworkProvider.create(5_000, 5_000, 5_000, 2, 200, 5_000, true)) {
                 QwenRerankResource resource = new QwenRerankResource(
-                        client, target(server), new CallRegistry());
+                        port, target(server), new CallRegistry());
                 YoRerankResult result = resource.rerank(YoRerankRequest.builder()
                         .model("gte-rerank-v2")
                         .query("什么是文本排序模型")
@@ -84,8 +83,6 @@ public final class RerankTest {
                 String body = recorded.getBody().readUtf8();
                 assertTrue(body.contains("\"top_n\":1"));
                 assertTrue(body.contains("\"return_documents\":true"));
-            } finally {
-                OkHttpTransport.shutdown(client);
             }
         }
     }

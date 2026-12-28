@@ -21,19 +21,22 @@ public final class YoChatGptRealtime {
     /** 官方 OpenAI 主机。APP 可以改成兼容网关，不改时用这个。 */
     public static final String OFFICIAL_BASE_URL = "https://api.openai.com";
 
-    /** OpenAI Live Sessions 稳定默认模型。 */
-    public static final String DEFAULT_MODEL = "gpt-live-1.1";
+    /** 默认全能力实时模型（OpenAI Realtime GA：完整支持双向音频、视觉上下文、工具调用与语义断句）。 */
+    public static final String DEFAULT_MODEL = "gpt-realtime";
 
     /** OpenAI Realtime GA 推荐模型（支持完整工具调用、图片上下文、语义断句与动态 session.update）。 */
     public static final String DEFAULT_GA_MODEL = "gpt-realtime";
+
+    /** OpenAI Live Sessions 原生全双工模型（不支持工具调用与视觉上下文）。 */
+    public static final String DEFAULT_LIVE_MODEL = "gpt-live-1.1";
 
     /** OpenAI Realtime / Live 官方音色清单（按推荐顺序）。 */
     private static final List<String> OFFICIAL_VOICES = List.of(
             "marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse");
 
     private static final List<YoRealtimeDialect> DIALECTS = List.of(
-            YoRealtimeDialect.OPENAI_LIVE,
             YoRealtimeDialect.OPENAI_GA,
+            YoRealtimeDialect.OPENAI_LIVE,
             YoRealtimeDialect.OPENAI_BETA);
 
     private YoChatGptRealtime() {
@@ -83,7 +86,7 @@ public final class YoChatGptRealtime {
 
     /**
      * ChatGPT 这条线能说的方言。通义不在里面：那是另一家产品的线路。
-     * 顺序就是建议的展示顺序，第一项是默认（Live Sessions）。
+     * 顺序就是建议的展示顺序，第一项是默认（OpenAI Realtime GA，全能力）。
      */
     @NonNull
     public static List<YoRealtimeDialect> dialects() {
@@ -92,7 +95,7 @@ public final class YoChatGptRealtime {
 
     @NonNull
     public static YoRealtimeDialect defaultDialect() {
-        return YoRealtimeDialect.OPENAI_LIVE;
+        return YoRealtimeDialect.OPENAI_GA;
     }
 
     /**

@@ -12,48 +12,37 @@ import com.yovo.lib_ai.error.YoAiException;
 import com.yovo.lib_ai.error.YoAiHttpException;
 import com.yovo.lib_ai.error.YoAiProtocolException;
 import com.yovo.lib_ai.error.YoAiTransportException;
+import com.yovo.lib_ai.provider.lib_common.network.AiHttpRequest;
+import com.yovo.lib_ai.provider.lib_common.network.AiMultipartPart;
+import com.yovo.lib_ai.provider.lib_common.network.FakeAiNetworkPort;
 
 import org.junit.Test;
 
-import java.io.IOException;
-import java.net.ConnectException;
 import java.net.SocketTimeoutException;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayDeque;
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 
 /**
- * 转写链路的单测。
- *
- * <p>两种驱动方式，各管一段：
- * <ul>
- *   <li>假 {@link SpeechTransport}：直接喂状态码/异常，钉住"错误映射"与"是否重试"，
- *       不需要网络，也不会因为本机端口被占用而随机失败。</li>
- *   <li>{@link MockWebServer}：跑真的 OkHttp 实现，钉住实际发出的请求行、请求头与
- *       multipart 字节——假实现看不到"到底发了什么"。</li>
- * </ul>
- *
- * <p>这些测试不需要改动别人的类：lib_ai 原本没有可注入的传输抽象
- * （{@code OkHttpTransport} 是具体类且写死 JSON），所以本包自己留了一个包内可见的缝。
+ * 转写链路的单测：
+ * - 假 {@link FakeAiNetworkPort}：钉住 multipart 字段编码、结果解码、错误映射与生命周期；
+ * - {@link MockWebServer}：端到端验证 `lib_common.network` 的真实 HTTP、重试与读超时不重试策略。
  */
 public final class YoWhisperSpeechTest {
 
     private static final String BASE_URL = "https://api.openai.com";
     private static final String API_KEY = "sk-test";
 
-    // ---------------------------------------------------------------- 请求构造
-
     @Test
     public void sendsMultipartWavWithBearerAuth() {
-        FakeTransport transport = new FakeTransport()
-                .reply(ok("{\"text\":\"你好。\",\"language\":\"zh\",\"duration\":1.25}"));
-        YoWhisperSpeech speech = speech(transport, 0);
+        FakeAiNetworkPort port = new FakeAiNetworkPort()
+                .reply(FakeAiNetworkPort.json(200, "req_ok",
+                        "{\"text\":\"你好。\",\"language\":\"zh\",\"duration\":1.25}"));
+        YoWhisperSpeech speech = new YoWhisperSpeech(port);
         byte[] pcm = new byte[]{1, 2, 3, 4, 5, 6};
 
         YoTranscription result = speech.transcribe(BASE_URL, API_KEY, YoTranscriptionRequest.builder()
@@ -69,59 +58,50 @@ public final class YoWhisperSpeechTest {
         assertEquals(1.25, result.durationSeconds(), 0.0001);
         assertTrue(result.rawJson().contains("你好。"));
 
-        RecordedCall call = transport.onlyCall();
-        assertEquals(BASE_URL + "/v1/audio/transcriptions", call.url);
-        assertEquals("Bearer " + API_KEY, call.headers.get("Authorization"));
-        assertTrue(call.contentType.startsWith("multipart/form-data; boundary="));
-        String boundary = call.contentType.substring("multipart/form-data; boundary=".length());
-        assertFalse(boundary.isBlank());
+        AiHttpRequest call = port.onlyRequest();
+        assertEquals(BASE_URL + "/v1/audio/transcriptions", call.url());
+        assertEquals("Bearer " + API_KEY, call.headers().get("Authorization"));
 
-        String body = new String(call.body, StandardCharsets.UTF_8);
-        assertTrue(body.contains("name=\"file\"; filename=\"" + YoTranscriptionRequest.FILENAME + "\""));
-        assertTrue(body.contains("Content-Type: audio/wav"));
-        assertTrue(body.contains("name=\"model\"\r\n\r\nwhisper-1"));
-        assertTrue(body.contains("name=\"response_format\"\r\n\r\njson"));
-        assertTrue(body.contains("name=\"language\"\r\n\r\nzh"));
-        assertTrue(body.contains("name=\"prompt\"\r\n\r\nYoAi 耳机"));
-        assertTrue(body.endsWith("--" + boundary + "--\r\n"));
-        // 裸 PCM 必须在发送前包上 44 字节头，否则服务端无法从字节里认出格式。
-        assertTrue("上传体应包含封装后的 wav",
-                contains(call.body, WavEncoder.encode(pcm)));
+        List<AiMultipartPart> parts = call.multipartParts();
+        AiMultipartPart filePart = findPart(parts, "file");
+        assertNotNull(filePart);
+        assertEquals(YoTranscriptionRequest.FILENAME, filePart.filename());
+        assertEquals("audio/wav", filePart.contentType());
+        assertTrue("裸 PCM 应封装为 wav", Arrays.equals(WavEncoder.encode(pcm), filePart.bytesValue()));
+        assertEquals("whisper-1", findPart(parts, "model").textValue());
+        assertEquals("json", findPart(parts, "response_format").textValue());
+        assertEquals("zh", findPart(parts, "language").textValue());
+        assertEquals("YoAi 耳机", findPart(parts, "prompt").textValue());
     }
 
     @Test
     public void omitsOptionalPartsAndSendsWavAsIs() {
-        FakeTransport transport = new FakeTransport().reply(ok("{\"text\":\"\"}"));
-        YoWhisperSpeech speech = speech(transport, 0);
+        FakeAiNetworkPort port = new FakeAiNetworkPort()
+                .reply(FakeAiNetworkPort.json(200, "req_ok", "{\"text\":\"\"}"));
+        YoWhisperSpeech speech = new YoWhisperSpeech(port);
         byte[] wav = WavEncoder.encode(new byte[]{9, 8, 7, 6});
 
         speech.transcribe(BASE_URL, API_KEY, YoTranscriptionRequest.wav(wav, "whisper-1"));
 
-        RecordedCall call = transport.onlyCall();
-        String body = new String(call.body, StandardCharsets.UTF_8);
-        assertFalse("没给 language 就不该发这个 part", body.contains("name=\"language\""));
-        assertFalse("没给 prompt 就不该发这个 part", body.contains("name=\"prompt\""));
-        assertTrue("已经是 wav 的字节应原样上传", contains(call.body, wav));
+        List<AiMultipartPart> parts = port.onlyRequest().multipartParts();
+        assertNull(findPart(parts, "language"));
+        assertNull(findPart(parts, "prompt"));
+        assertTrue(Arrays.equals(wav, findPart(parts, "file").bytesValue()));
     }
 
     @Test
     public void doesNotDuplicateVersionSegmentInUrl() {
-        FakeTransport transport = new FakeTransport().reply(ok("{\"text\":\"ok\"}"));
-        YoWhisperSpeech speech = speech(transport, 0);
-
-        speech.transcribe(BASE_URL + "/v1", API_KEY, request());
-
-        assertEquals(BASE_URL + "/v1/audio/transcriptions", transport.onlyCall().url);
+        FakeAiNetworkPort port = new FakeAiNetworkPort()
+                .reply(FakeAiNetworkPort.json(200, "req_ok", "{\"text\":\"ok\"}"));
+        new YoWhisperSpeech(port).transcribe(BASE_URL + "/v1", API_KEY, request());
+        assertEquals(BASE_URL + "/v1/audio/transcriptions", port.onlyRequest().url());
     }
-
-    // ---------------------------------------------------------------- 结果解码
 
     @Test
     public void treatsEmptyTextAsSilence() {
-        YoWhisperSpeech speech = speech(new FakeTransport().reply(ok("{\"text\":\"\"}")), 0);
-
-        YoTranscription result = speech.transcribe(BASE_URL, API_KEY, request());
-
+        FakeAiNetworkPort port = new FakeAiNetworkPort()
+                .reply(FakeAiNetworkPort.json(200, "req_ok", "{\"text\":\"\"}"));
+        YoTranscription result = new YoWhisperSpeech(port).transcribe(BASE_URL, API_KEY, request());
         assertEquals("", result.text());
         assertNull(result.language());
         assertNull(result.durationSeconds());
@@ -129,160 +109,84 @@ public final class YoWhisperSpeechTest {
 
     @Test
     public void acceptsDurationGivenAsString() {
-        YoWhisperSpeech speech = speech(
-                new FakeTransport().reply(ok("{\"text\":\"a\",\"duration\":\"2.5\"}")), 0);
-
-        assertEquals(2.5, speech.transcribe(BASE_URL, API_KEY, request()).durationSeconds(), 0.0001);
+        FakeAiNetworkPort port = new FakeAiNetworkPort()
+                .reply(FakeAiNetworkPort.json(200, "req_ok", "{\"text\":\"a\",\"duration\":\"2.5\"}"));
+        assertEquals(2.5, new YoWhisperSpeech(port).transcribe(BASE_URL, API_KEY, request()).durationSeconds(), 0.0001);
     }
 
     @Test
     public void failsWhenResponseHasNoTextField() {
-        YoWhisperSpeech speech = speech(
-                new FakeTransport().reply(ok("{\"language\":\"zh\"}")), 0);
-
-        YoAiException failure = failure(speech);
+        FakeAiNetworkPort port = new FakeAiNetworkPort()
+                .reply(FakeAiNetworkPort.json(200, "req_ok", "{\"language\":\"zh\"}"));
+        YoAiException failure = failure(new YoWhisperSpeech(port));
         assertTrue(failure instanceof YoAiProtocolException);
         assertEquals(YoAiErrorKind.PROTOCOL, YoAiErrors.kindOf(failure));
     }
 
     @Test
     public void failsWhenResponseIsNotJson() {
-        YoWhisperSpeech speech = speech(new FakeTransport().reply(ok("<html>oops</html>")), 0);
-
-        assertEquals(YoAiErrorKind.PROTOCOL, YoAiErrors.kindOf(failure(speech)));
+        FakeAiNetworkPort port = new FakeAiNetworkPort()
+                .reply(FakeAiNetworkPort.json(200, "req_ok", "<html>oops</html>"));
+        assertEquals(YoAiErrorKind.PROTOCOL, YoAiErrors.kindOf(failure(new YoWhisperSpeech(port))));
     }
-
-    // ---------------------------------------------------------------- 错误映射
 
     @Test
     public void mapsUnauthorizedWithoutRetrying() {
-        FakeTransport transport = new FakeTransport().reply(new SpeechTransport.Response(
-                401,
-                "req_1",
-                "{\"error\":{\"message\":\"bad key\",\"type\":\"authentication_error\"}}",
-                null));
-        YoWhisperSpeech speech = speech(transport, 2);
-
-        YoAiException failure = failure(speech);
-
+        FakeAiNetworkPort port = new FakeAiNetworkPort()
+                .reply(FakeAiNetworkPort.json(401, "req_1",
+                        "{\"error\":{\"message\":\"bad key\",\"type\":\"authentication_error\"}}"));
+        YoAiException failure = failure(new YoWhisperSpeech(port));
         assertTrue(failure instanceof YoAiHttpException);
         YoAiHttpException http = (YoAiHttpException) failure;
         assertEquals(401, http.statusCode());
         assertEquals("req_1", http.requestId());
         assertEquals("bad key", http.getMessage());
         assertEquals(YoAiErrorKind.AUTHENTICATION, YoAiErrors.kindOf(failure));
-        assertEquals("鉴权失败重试没有意义", 1, transport.calls.size());
-        assertFalse("错误体里不该出现 API Key",
-                String.valueOf(http.responseBody()).contains(API_KEY));
+        assertEquals(1, port.requests.size());
+        assertFalse(String.valueOf(http.responseBody()).contains(API_KEY));
     }
 
     @Test
-    public void retriesRateLimitThenSucceeds() {
-        FakeTransport transport = new FakeTransport()
-                .reply(new SpeechTransport.Response(
-                        429,
-                        "req_2",
-                        "{\"error\":{\"message\":\"slow down\",\"type\":\"rate_limit\"}}",
-                        0L))
-                .reply(ok("{\"text\":\"好\"}"));
-        YoWhisperSpeech speech = speech(transport, 1);
+    public void mapsReadTimeoutAndCancelledCorrectly() {
+        FakeAiNetworkPort timeoutPort = new FakeAiNetworkPort()
+                .fail(new YoAiTransportException("timeout", new SocketTimeoutException("read timed out")));
+        assertEquals(YoAiErrorKind.TIMEOUT, YoAiErrors.kindOf(failure(new YoWhisperSpeech(timeoutPort))));
 
-        assertEquals("好", speech.transcribe(BASE_URL, API_KEY, request()).text());
-        assertEquals(2, transport.calls.size());
+        FakeAiNetworkPort cancelPort = new FakeAiNetworkPort()
+                .fail(YoAiTransportException.cancelled(null));
+        assertEquals(YoAiErrorKind.CANCELLED, YoAiErrors.kindOf(failure(new YoWhisperSpeech(cancelPort))));
     }
-
-    @Test
-    public void reportsRateLimitedAfterRetriesExhausted() {
-        FakeTransport transport = new FakeTransport()
-                .reply(new SpeechTransport.Response(429, null, "{}", 0L))
-                .reply(new SpeechTransport.Response(429, null, "{}", 0L));
-        YoWhisperSpeech speech = speech(transport, 1);
-
-        assertEquals(YoAiErrorKind.RATE_LIMITED, YoAiErrors.kindOf(failure(speech)));
-        assertEquals(2, transport.calls.size());
-    }
-
-    @Test
-    public void retriesServerErrorThenReportsServer() {
-        FakeTransport transport = new FakeTransport()
-                .reply(new SpeechTransport.Response(503, null, "", 0L))
-                .reply(new SpeechTransport.Response(500, null, "{\"message\":\"boom\"}", 0L));
-        YoWhisperSpeech speech = speech(transport, 1);
-
-        YoAiException failure = failure(speech);
-        assertEquals(YoAiErrorKind.SERVER, YoAiErrors.kindOf(failure));
-        assertEquals("boom", failure.getMessage());
-        assertEquals(2, transport.calls.size());
-    }
-
-    @Test
-    public void mapsReadTimeoutAndDoesNotRetryIt() {
-        FakeTransport transport = new FakeTransport()
-                .fail(new YoAiTransportException("timeout", new SocketTimeoutException("read timed out")))
-                .reply(ok("{\"text\":\"不会走到这里\"}"));
-        YoWhisperSpeech speech = speech(transport, 2);
-
-        assertEquals(YoAiErrorKind.TIMEOUT, YoAiErrors.kindOf(failure(speech)));
-        assertEquals("读超时已经吃满读预算，再等一轮只会让通话页更久", 1, transport.calls.size());
-    }
-
-    @Test
-    public void retriesNetworkFailureThenReportsNetwork() {
-        FakeTransport transport = new FakeTransport()
-                .fail(new YoAiTransportException("refused", new ConnectException("connection refused")))
-                .fail(new YoAiTransportException("refused", new ConnectException("connection refused")));
-        YoWhisperSpeech speech = speech(transport, 1);
-
-        assertEquals(YoAiErrorKind.NETWORK, YoAiErrors.kindOf(failure(speech)));
-        assertEquals(2, transport.calls.size());
-    }
-
-    @Test
-    public void mapsCancelledTransportWithoutRetrying() {
-        FakeTransport transport = new FakeTransport()
-                .fail(YoAiTransportException.cancelled(new IOException("Canceled")));
-        YoWhisperSpeech speech = speech(transport, 2);
-
-        assertEquals(YoAiErrorKind.CANCELLED, YoAiErrors.kindOf(failure(speech)));
-        assertEquals(1, transport.calls.size());
-    }
-
-    // ---------------------------------------------------------------- 入参与生命周期
 
     @Test(expected = IllegalArgumentException.class)
     public void rejectsBlankApiKeyBeforeSending() {
-        FakeTransport transport = new FakeTransport();
+        FakeAiNetworkPort port = new FakeAiNetworkPort();
         try {
-            speech(transport, 0).transcribe(BASE_URL, "  ", request());
+            new YoWhisperSpeech(port).transcribe(BASE_URL, "  ", request());
         } finally {
-            assertEquals(0, transport.calls.size());
+            assertEquals(0, port.requests.size());
         }
     }
 
     @Test
     public void refusesWorkAfterClose() {
-        FakeTransport transport = new FakeTransport();
-        YoWhisperSpeech speech = speech(transport, 0);
+        FakeAiNetworkPort port = new FakeAiNetworkPort();
+        YoWhisperSpeech speech = new YoWhisperSpeech(port);
         speech.close();
-        assertTrue(transport.closed);
+        assertTrue(port.closed);
         try {
             speech.transcribe(BASE_URL, API_KEY, request());
             throw new AssertionError("closed instance should not send");
         } catch (IllegalStateException expected) {
-            assertEquals(0, transport.calls.size());
+            assertEquals(0, port.requests.size());
         }
     }
-
-    // ---------------------------------------------------------------- 真实 HTTP
 
     @Test
     public void roundTripsOverRealHttp() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
             server.start();
             server.enqueue(new MockResponse().setBody("{\"text\":\"真实网络\",\"language\":\"zh\"}"));
-            try (YoWhisperSpeech speech = YoWhisperSpeech.builder()
-                    .initialRetryDelayMillis(0)
-                    .build()) {
+            try (YoWhisperSpeech speech = YoWhisperSpeech.builder().initialRetryDelayMillis(0).build()) {
                 YoTranscription result = speech.transcribe(
                         server.url("/").toString(),
                         API_KEY,
@@ -300,119 +204,69 @@ public final class YoWhisperSpeechTest {
     }
 
     @Test
-    public void retriesRateLimitOverRealHttp() throws Exception {
+    public void retriesRateLimitAndServerErrorOverRealHttp() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
             server.start();
             server.enqueue(new MockResponse()
                     .setResponseCode(429)
                     .setHeader("Retry-After", "0")
                     .setBody("{\"error\":{\"message\":\"slow down\",\"type\":\"rate_limit\"}}"));
-            server.enqueue(new MockResponse().setBody("{\"text\":\"第二次成功\"}"));
+            server.enqueue(new MockResponse().setResponseCode(503));
+            server.enqueue(new MockResponse().setBody("{\"text\":\"第三次成功\"}"));
             try (YoWhisperSpeech speech = YoWhisperSpeech.builder()
-                    .maxRetries(1)
+                    .maxRetries(2)
                     .initialRetryDelayMillis(0)
                     .build()) {
-                assertEquals("第二次成功", speech.transcribe(
+                assertEquals("第三次成功", speech.transcribe(
                         server.url("/").toString(), API_KEY, request()).text());
             }
-            assertEquals(2, server.getRequestCount());
+            assertEquals(3, server.getRequestCount());
         }
     }
 
-    // ---------------------------------------------------------------- 辅助
+    @Test
+    public void doesNotRetryReadTimeoutOverRealHttp() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            server.enqueue(new MockResponse()
+                    .setResponseCode(200)
+                    .setBody("{\"text\":\"late\"}")
+                    .setBodyDelay(500, TimeUnit.MILLISECONDS));
+            try (YoWhisperSpeech speech = YoWhisperSpeech.builder()
+                    .maxRetries(2)
+                    .readTimeoutMillis(120)
+                    .initialRetryDelayMillis(0)
+                    .build()) {
+                YoAiException failure = failure(speech, server.url("/").toString());
+                assertEquals(YoAiErrorKind.TIMEOUT, YoAiErrors.kindOf(failure));
+            }
+            assertEquals(1, server.getRequestCount());
+        }
+    }
 
-    private static YoWhisperSpeech speech(FakeTransport transport, int maxRetries) {
-        return new YoWhisperSpeech(transport, maxRetries, 0L, 0L);
+    private static AiMultipartPart findPart(List<AiMultipartPart> parts, String name) {
+        for (AiMultipartPart part : parts) {
+            if (name.equals(part.name())) {
+                return part;
+            }
+        }
+        return null;
     }
 
     private static YoTranscriptionRequest request() {
         return YoTranscriptionRequest.wav(new byte[]{1, 2, 3, 4}, "whisper-1");
     }
 
-    private static SpeechTransport.Response ok(String body) {
-        return new SpeechTransport.Response(200, "req_ok", body, null);
+    private static YoAiException failure(YoWhisperSpeech speech) {
+        return failure(speech, BASE_URL);
     }
 
-    private static YoAiException failure(YoWhisperSpeech speech) {
+    private static YoAiException failure(YoWhisperSpeech speech, String baseUrl) {
         try {
-            speech.transcribe(BASE_URL, API_KEY, request());
+            speech.transcribe(baseUrl, API_KEY, request());
         } catch (YoAiException expected) {
             return expected;
         }
         throw new AssertionError("expected the request to fail");
-    }
-
-    private static boolean contains(byte[] haystack, byte[] needle) {
-        if (needle.length == 0 || haystack.length < needle.length) {
-            return false;
-        }
-        outer:
-        for (int i = 0; i <= haystack.length - needle.length; i++) {
-            for (int j = 0; j < needle.length; j++) {
-                if (haystack[i + j] != needle[j]) {
-                    continue outer;
-                }
-            }
-            return true;
-        }
-        return false;
-    }
-
-    /** 假传输：按队列吐出预设答复（状态码或异常），并记下每次调用。 */
-    private static final class FakeTransport implements SpeechTransport {
-
-        private final ArrayDeque<Object> replies = new ArrayDeque<>();
-        final List<RecordedCall> calls = new ArrayList<>();
-        boolean closed;
-
-        FakeTransport reply(SpeechTransport.Response response) {
-            replies.add(response == null ? new AssertionError("null reply") : response);
-            return this;
-        }
-
-        FakeTransport fail(RuntimeException error) {
-            replies.add(error);
-            return this;
-        }
-
-        RecordedCall onlyCall() {
-            assertEquals("应当只发一次请求", 1, calls.size());
-            return calls.get(0);
-        }
-
-        @Override
-        public SpeechTransport.Response post(
-                String url, Map<String, String> headers, byte[] body, String contentType) {
-            calls.add(new RecordedCall(url, Map.copyOf(headers), body.clone(), contentType));
-            Object reply = replies.poll();
-            if (reply == null) {
-                throw new AssertionError("unexpected extra request to " + url);
-            }
-            if (reply instanceof RuntimeException error) {
-                throw error;
-            }
-            return (SpeechTransport.Response) reply;
-        }
-
-        @Override
-        public void close() {
-            closed = true;
-        }
-    }
-
-    /** 记下的一次调用。 */
-    private static final class RecordedCall {
-
-        final String url;
-        final Map<String, String> headers;
-        final byte[] body;
-        final String contentType;
-
-        RecordedCall(String url, Map<String, String> headers, byte[] body, String contentType) {
-            this.url = url;
-            this.headers = headers;
-            this.body = body;
-            this.contentType = contentType;
-        }
     }
 }

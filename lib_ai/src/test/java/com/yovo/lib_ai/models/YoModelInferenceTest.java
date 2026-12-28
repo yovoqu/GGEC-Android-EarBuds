@@ -38,9 +38,12 @@ public final class YoModelInferenceTest {
         assertCategory(YoModelCategory.SPEECH_RECOGNITION,
                 "whisper-1", "gpt-4o-transcribe", "acme-whisper-large", "acme-asr-v1",
                 "speech-to-text", "acme-speech-recognition",
-                "gpt-live-transcribe", "gpt-realtime-whisper");
+                "gpt-live-transcribe", "gpt-realtime-whisper",
+                "paraformer-realtime-v2", "gummy-realtime-v1", "fun-asr-realtime",
+                "funasr-realtime", "sensevoice-realtime", "gpt-4o-transcribe-diarize");
         assertCategory(YoModelCategory.SPEECH_SYNTHESIS,
-                "gpt-4o-mini-tts", "tts-1", "acme-speech-synth", "text-to-speech");
+                "gpt-4o-mini-tts", "tts-1", "acme-speech-synth", "text-to-speech",
+                "qwen3-tts-flash-realtime", "cosyvoice-v2", "cosyvoice-realtime", "sambert-zhichu-v1");
         assertCategory(YoModelCategory.TEXT, "face-recognition-v1");
         assertCategory(YoModelCategory.MODERATION, "omni-moderation-latest", "text-moderation-stable");
         assertCategory(YoModelCategory.REALTIME,

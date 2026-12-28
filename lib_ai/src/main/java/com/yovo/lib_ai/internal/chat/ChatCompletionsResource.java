@@ -16,11 +16,10 @@ import com.yovo.lib_ai.internal.protocol.WirePaths;
 import com.yovo.lib_ai.internal.runtime.CallRegistry;
 import com.yovo.lib_ai.internal.runtime.CancelToken;
 import com.yovo.lib_ai.internal.runtime.OrderedCallbacks;
-import com.yovo.lib_ai.internal.transport.HttpExchange;
-import com.yovo.lib_ai.internal.transport.HttpRequestSpec;
-import com.yovo.lib_ai.internal.transport.OkHttpTransport;
-import com.yovo.lib_ai.internal.transport.SseDecoder;
-import com.yovo.lib_ai.internal.transport.SseEvent;
+import com.yovo.lib_ai.provider.lib_common.network.AiHttpRequest;
+import com.yovo.lib_ai.provider.lib_common.network.AiHttpResponse;
+import com.yovo.lib_ai.provider.lib_common.network.AiNetworkPort;
+import com.yovo.lib_ai.provider.lib_common.network.AiSseEvent;
 
 import org.json.JSONException;
 
@@ -29,7 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class ChatCompletionsResource implements YoChatCompletions {
 
-    private final OkHttpTransport transport;
+    private final AiNetworkPort transport;
     private final YoServiceTarget target;
     private final YoChatPartEncoder partEncoder;
     private final YoChatRequestPolicy policy;
@@ -38,7 +37,7 @@ public final class ChatCompletionsResource implements YoChatCompletions {
     private final CallRegistry registry;
 
     public ChatCompletionsResource(
-            OkHttpTransport transport,
+            AiNetworkPort transport,
             YoServiceTarget target,
             YoChatPartEncoder partEncoder,
             YoChatRequestPolicy policy,
@@ -60,13 +59,9 @@ public final class ChatCompletionsResource implements YoChatCompletions {
         CancelToken token = new CancelToken();
         registry.register(token);
         try {
-            HttpExchange exchange = transport.execute(spec(request, false, token));
-            try {
-                ProtocolSupport.requireSuccess(exchange);
-                return ChatCodec.decodeCompletion(exchange.body() == null ? "" : exchange.body());
-            } finally {
-                exchange.close();
-            }
+            AiHttpResponse response = transport.execute(spec(request, false, token));
+            ProtocolSupport.requireSuccess(response);
+            return ChatCodec.decodeCompletion(response.bodyString());
         } finally {
             registry.unregister(token);
         }
@@ -95,23 +90,24 @@ public final class ChatCompletionsResource implements YoChatCompletions {
             YoChatStreamListener listener,
             CancelToken token,
             AtomicBoolean settled) {
-        HttpExchange exchange = transport.execute(spec(request, true, token));
+        ChatAccumulator accumulator = new ChatAccumulator();
+        AtomicBoolean sawDone = new AtomicBoolean();
         try {
-            if (exchange.statusCode() < 200 || exchange.statusCode() >= 300) {
+            AiHttpResponse response = transport.streamSse(
+                    spec(request, true, token),
+                    event -> onEvent(event, listener, token, accumulator, sawDone));
+            if (!response.isSuccessful()) {
                 ProtocolSupport.fail(
                         callbacks,
                         token,
                         settled,
                         listener::onFailure,
                         ProtocolSupport.httpException(
-                                exchange.statusCode(),
-                                exchange.requestId(),
-                                exchange.body()));
+                                response.statusCode(),
+                                response.requestId(),
+                                response.bodyString()));
                 return;
             }
-            ChatAccumulator accumulator = new ChatAccumulator();
-            AtomicBoolean sawDone = new AtomicBoolean();
-            SseDecoder.read(exchange.source(), event -> onEvent(event, listener, token, accumulator, sawDone));
             if (token.isCancelled() || settled.get()) {
                 return;
             }
@@ -125,13 +121,11 @@ public final class ChatCompletionsResource implements YoChatCompletions {
                 return;
             }
             ProtocolSupport.fail(callbacks, token, settled, listener::onFailure, ProtocolSupport.asAi(exception));
-        } finally {
-            exchange.close();
         }
     }
 
     private void onEvent(
-            SseEvent event,
+            AiSseEvent event,
             YoChatStreamListener listener,
             CancelToken token,
             ChatAccumulator accumulator,
@@ -153,7 +147,7 @@ public final class ChatCompletionsResource implements YoChatCompletions {
         });
     }
 
-    private HttpRequestSpec spec(YoChatCompletionRequest request, boolean stream, CancelToken token) {
+    private AiHttpRequest spec(YoChatCompletionRequest request, boolean stream, CancelToken token) {
         policy.check(request);
         try {
             org.json.JSONObject body = ChatCodec.encode(request, stream, partEncoder);
@@ -164,15 +158,13 @@ public final class ChatCompletionsResource implements YoChatCompletions {
             if (requestOptions != null) {
                 headers.putAll(requestOptions.headers());
             }
-            return new HttpRequestSpec(
-                    "POST",
-                    ProtocolSupport.url(target.baseUrl(), WirePaths.CHAT_COMPLETIONS),
-                    headers,
-                    body.toString(),
-                    stream,
-                    token,
-                    requestOptions == null ? null : requestOptions.timeoutMillis(),
-                    requestOptions == null ? null : requestOptions.idempotencyKey());
+            return AiHttpRequest.builder("POST", ProtocolSupport.url(target.baseUrl(), WirePaths.CHAT_COMPLETIONS))
+                    .headers(headers)
+                    .jsonBody(body.toString())
+                    .timeoutMillis(requestOptions == null ? null : requestOptions.timeoutMillis())
+                    .idempotencyKey(requestOptions == null ? null : requestOptions.idempotencyKey())
+                    .cancellation(token)
+                    .build();
         } catch (JSONException exception) {
             throw new com.yovo.lib_ai.error.YoAiProtocolException("Failed to encode chat request", null, exception);
         }

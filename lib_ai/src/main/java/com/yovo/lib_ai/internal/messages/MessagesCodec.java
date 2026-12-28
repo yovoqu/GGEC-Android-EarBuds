@@ -204,7 +204,16 @@ public final class MessagesCodec {
             case TOOL_RESULT -> {
                 json.put("type", "tool_result");
                 json.put("tool_use_id", block.id());
-                json.put("content", block.text());
+                List<YoMessageContent> nested = block.contentBlocks();
+                if (nested != null && !nested.isEmpty()) {
+                    JSONArray arr = new JSONArray();
+                    for (YoMessageContent child : nested) {
+                        arr.put(encodeBlock(child));
+                    }
+                    json.put("content", arr);
+                } else {
+                    json.put("content", block.text());
+                }
             }
             case THINKING -> {
                 json.put("type", "thinking");

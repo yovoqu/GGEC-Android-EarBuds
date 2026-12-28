@@ -8,15 +8,15 @@ import static org.junit.Assert.assertTrue;
 import com.yovo.lib_ai.internal.retrieval.ModerationCodec;
 import com.yovo.lib_ai.internal.retrieval.OpenAiModerationResource;
 import com.yovo.lib_ai.internal.runtime.CallRegistry;
-import com.yovo.lib_ai.internal.transport.OkHttpTransport;
 import com.yovo.lib_ai.platform.YoServiceTarget;
+import com.yovo.lib_ai.provider.lib_common.network.AiNetworkPort;
+import com.yovo.lib_ai.provider.lib_common.network.LibCommonNetworkProvider;
 
 import org.json.JSONObject;
 import org.junit.Test;
 
 import java.util.Map;
 
-import okhttp3.OkHttpClient;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
@@ -68,10 +68,9 @@ public final class ModerationTest {
         try (MockWebServer server = new MockWebServer()) {
             server.start();
             server.enqueue(new MockResponse().setBody(EmbeddingsTest.fixture("f18/response.json")));
-            OkHttpClient client = OkHttpTransport.newClient(5_000, 5_000, 5_000);
-            try {
+            try (AiNetworkPort port = LibCommonNetworkProvider.create(5_000, 5_000, 5_000, 2, 200, 5_000, true)) {
                 OpenAiModerationResource resource = new OpenAiModerationResource(
-                        client, target(server), new CallRegistry());
+                        port, target(server), new CallRegistry());
                 YoModerationResult result = resource.moderate(
                         YoModerationRequest.builder().input("bad text").build());
                 assertTrue(result.flagged());
@@ -79,8 +78,6 @@ public final class ModerationTest {
                 assertEquals("POST", recorded.getMethod());
                 assertEquals("/v1/moderations", recorded.getPath());
                 assertTrue(recorded.getBody().readUtf8().contains("\"input\":\"bad text\""));
-            } finally {
-                OkHttpTransport.shutdown(client);
             }
         }
     }

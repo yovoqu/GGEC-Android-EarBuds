@@ -9,6 +9,10 @@ import com.yovo.lib_ai.api.YoJob;
 import com.yovo.lib_ai.error.YoAiHttpException;
 import com.yovo.lib_ai.error.YoAiProtocolException;
 import com.yovo.lib_ai.platform.YoServiceTarget;
+import com.yovo.lib_ai.provider.lib_common.network.AiHttpRequest;
+import com.yovo.lib_ai.provider.lib_common.network.AiHttpResponse;
+import com.yovo.lib_ai.provider.lib_common.network.AiNetworkPort;
+import com.yovo.lib_ai.provider.lib_common.network.LibCommonNetworkProvider;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -34,11 +38,11 @@ public final class YoImageServiceImpl implements YoImageGeneration, AutoCloseabl
     private static final long DEFAULT_READ_TIMEOUT_MILLIS = 120_000L;
     private static final long DEFAULT_WRITE_TIMEOUT_MILLIS = 60_000L;
 
-    private final MediaTransport transport;
+    private final AiNetworkPort port;
     private final AtomicBoolean closed = new AtomicBoolean();
 
-    YoImageServiceImpl(@NonNull MediaTransport transport) {
-        this.transport = transport;
+    public YoImageServiceImpl(@NonNull AiNetworkPort port) {
+        this.port = Objects.requireNonNull(port, "port");
     }
 
     @NonNull
@@ -65,18 +69,22 @@ public final class YoImageServiceImpl implements YoImageGeneration, AutoCloseabl
         headers.put("Accept", "application/json");
         headers.put("User-Agent", "lib_ai");
 
-        MediaTransport.Response response = transport.post(url, headers, body, "application/json");
-        if (!response.isSuccess()) {
+        AiHttpResponse response = port.execute(
+                AiHttpRequest.builder("POST", url)
+                        .headers(headers)
+                        .rawBody(body, "application/json")
+                        .build());
+        if (!response.isSuccessful()) {
             throw httpException(response);
         }
-        YoImageResult result = decode(request.dialect(), response.text(), response.requestId());
+        YoImageResult result = decode(request.dialect(), response.bodyString(), response.requestId());
         return YoJobRunner.completed(result.taskId(), result);
     }
 
     @Override
     public void close() {
         if (closed.compareAndSet(false, true)) {
-            transport.close();
+            port.close();
         }
     }
 
@@ -237,9 +245,9 @@ public final class YoImageServiceImpl implements YoImageGeneration, AutoCloseabl
     }
 
     @NonNull
-    static YoAiHttpException httpException(@NonNull MediaTransport.Response response) {
+    static YoAiHttpException httpException(@NonNull AiHttpResponse response) {
         int status = response.statusCode();
-        String body = response.text();
+        String body = response.bodyString();
         String message = "HTTP " + status;
         String type = null;
         if (body.trim().startsWith("{")) {
@@ -297,8 +305,8 @@ public final class YoImageServiceImpl implements YoImageGeneration, AutoCloseabl
 
         @NonNull
         public YoImageServiceImpl build() {
-            return new YoImageServiceImpl(
-                    new OkHttpMediaTransport(connectTimeoutMillis, readTimeoutMillis, writeTimeoutMillis));
+            return new YoImageServiceImpl(LibCommonNetworkProvider.create(
+                    connectTimeoutMillis, readTimeoutMillis, writeTimeoutMillis, 0, 0L, 0L, false));
         }
 
         private static long positive(long value, String name) {

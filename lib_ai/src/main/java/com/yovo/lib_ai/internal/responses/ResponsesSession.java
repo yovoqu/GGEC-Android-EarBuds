@@ -12,8 +12,9 @@ import com.yovo.lib_ai.error.YoAiProtocolException;
 import com.yovo.lib_ai.error.YoAiTransportException;
 import com.yovo.lib_ai.internal.protocol.WirePaths;
 import com.yovo.lib_ai.internal.runtime.OrderedCallbacks;
-import com.yovo.lib_ai.internal.transport.OkHttpTransport;
-import com.yovo.lib_ai.internal.transport.WebSocketPipe;
+import com.yovo.lib_ai.provider.lib_common.network.AiNetworkPort;
+import com.yovo.lib_ai.provider.lib_common.network.AiWebSocket;
+import com.yovo.lib_ai.provider.lib_common.network.AiWebSocketListener;
 import com.yovo.lib_ai.responses.YoResponseInput;
 import com.yovo.lib_ai.responses.YoResponseRequest;
 import com.yovo.lib_ai.responses.YoResponseStreamListener;
@@ -22,9 +23,6 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.List;
-
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
 
 /**
  * Responses 的全双工会话。读帧和发送 create、steer 分开。
@@ -35,7 +33,7 @@ public final class ResponsesSession implements YoResponsesConnection {
     private final ResponsesLaneTable lanes = new ResponsesLaneTable();
     private final OrderedCallbacks callbacks;
     private final YoResponsesPolicy policy;
-    private volatile WebSocketPipe pipe;
+    private volatile AiWebSocket pipe;
     private volatile boolean closed;
 
     private ResponsesSession(OrderedCallbacks callbacks, YoResponsesPolicy policy) {
@@ -44,27 +42,33 @@ public final class ResponsesSession implements YoResponsesConnection {
     }
 
     public static YoResponsesConnection open(
-            OkHttpClient client,
+            AiNetworkPort transport,
             YoServiceTarget target,
             YoResponsesPolicy policy,
             OrderedCallbacks callbacks,
             long connectTimeoutMillis) {
         ResponsesSession session = new ResponsesSession(callbacks, policy);
-        Request request = new Request.Builder()
-                .url(webSocketUrl(target.baseUrl()))
-                .headers(OkHttpTransport.headersOf(target.headers()))
-                .build();
-        session.pipe = WebSocketPipe.open(client, request, new WebSocketPipe.Incoming() {
-            @Override
-            public void onText(@NonNull String text) {
-                session.onText(text);
-            }
+        session.pipe = transport.connectWebSocket(
+                webSocketUrl(target.baseUrl()),
+                target.headers(),
+                new AiWebSocketListener() {
+                    @Override
+                    public void onTextMessage(@NonNull AiWebSocket webSocket, @NonNull String text) {
+                        session.onText(text);
+                    }
 
-            @Override
-            public void onTransportClosed(@NonNull Throwable cause) {
-                session.onTransportClosed(cause);
-            }
-        }, connectTimeoutMillis);
+                    @Override
+                    public void onClosed(@NonNull AiWebSocket webSocket, int code, @NonNull String reason) {
+                        session.onTransportClosed(new YoAiTransportException(
+                                reason == null || reason.isBlank() ? "WebSocket closed" : reason, null));
+                    }
+
+                    @Override
+                    public void onFailure(@NonNull AiWebSocket webSocket, int httpStatusCode, @NonNull Throwable cause) {
+                        session.onTransportClosed(cause);
+                    }
+                },
+                connectTimeoutMillis);
         return session;
     }
 
@@ -82,7 +86,7 @@ public final class ResponsesSession implements YoResponsesConnection {
             policy.check(request);
             JSONObject body = ResponsesCodec.encodeWebSocket(request, streamId);
             policy.apply(body);
-            pipe.send(body.toString());
+            pipe.sendText(body.toString());
         } catch (JSONException exception) {
             lanes.cancel(laneKey);
             throw new YoAiProtocolException("Failed to encode response.create", null, exception);
@@ -101,7 +105,7 @@ public final class ResponsesSession implements YoResponsesConnection {
         ensureOpen();
         policy.checkSteer(previousResponseId);
         try {
-            pipe.send(ResponsesCodec.encodeSteer(previousResponseId, inputText).toString());
+            pipe.sendText(ResponsesCodec.encodeSteer(previousResponseId, inputText).toString());
         } catch (JSONException exception) {
             throw new YoAiProtocolException("Failed to encode response.steer", null, exception);
         }
@@ -118,7 +122,7 @@ public final class ResponsesSession implements YoResponsesConnection {
         ensureOpen();
         policy.checkSteer(previousResponseId);
         try {
-            pipe.send(ResponsesCodec.encodeSteer(previousResponseId, ResponsesCodec.encodeItems(inputItems)).toString());
+            pipe.sendText(ResponsesCodec.encodeSteer(previousResponseId, ResponsesCodec.encodeItems(inputItems)).toString());
         } catch (JSONException exception) {
             throw new YoAiProtocolException("Failed to encode response.steer", null, exception);
         }

@@ -8,8 +8,9 @@ import com.yovo.lib_ai.error.YoAiProtocolException;
 import com.yovo.lib_ai.internal.protocol.ProtocolSupport;
 import com.yovo.lib_ai.internal.runtime.CallRegistry;
 import com.yovo.lib_ai.internal.runtime.CancelToken;
-import com.yovo.lib_ai.internal.transport.HttpExchange;
 import com.yovo.lib_ai.platform.YoServiceTarget;
+import com.yovo.lib_ai.provider.lib_common.network.AiHttpResponse;
+import com.yovo.lib_ai.provider.lib_common.network.AiNetworkPort;
 import com.yovo.lib_ai.retrieval.YoBatchJob;
 import com.yovo.lib_ai.retrieval.YoBatchRequest;
 import com.yovo.lib_ai.retrieval.YoBatchResult;
@@ -18,19 +19,13 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
-
-import okhttp3.OkHttpClient;
 
 /**
  * 批量任务的阻塞实现。OpenAI / Qwen 走 {@code /v1/batches}，Anthropic 走 {@code /v1/messages/batches}。
- * 结果下载：OpenAI 先查任务拿到 {@code output_file_id}，再取文件内容（JSONL）；
- * Anthropic 直接用 {@code results_url}。
  */
 public final class BatchResource implements YoBatch {
 
-    /** 批量协议方言。 */
     public enum Dialect {
         OPENAI("/v1/batches", false),
         ANTHROPIC("/v1/messages/batches", true),
@@ -54,25 +49,17 @@ public final class BatchResource implements YoBatch {
         }
     }
 
-    private final RetrievalHttp http;
+    private final AiNetworkPort port;
     private final YoServiceTarget target;
     private final CallRegistry registry;
     private final Dialect dialect;
 
     public BatchResource(
-            @NonNull OkHttpClient client,
+            @NonNull AiNetworkPort port,
             @NonNull YoServiceTarget target,
             @NonNull CallRegistry registry,
             @NonNull Dialect dialect) {
-        this(new RetrievalHttp(client), target, registry, dialect);
-    }
-
-    public BatchResource(
-            @NonNull RetrievalHttp http,
-            @NonNull YoServiceTarget target,
-            @NonNull CallRegistry registry,
-            @NonNull Dialect dialect) {
-        this.http = http;
+        this.port = port;
         this.target = target;
         this.registry = registry;
         this.dialect = dialect;
@@ -90,13 +77,9 @@ public final class BatchResource implements YoBatch {
             } catch (JSONException exception) {
                 throw new YoAiProtocolException("Failed to encode batch request", null, exception);
             }
-            HttpExchange exchange = RetrievalCalls.json(http, target, "POST", dialect.path(), body, token);
-            try {
-                ProtocolSupport.requireSuccess(exchange);
-                return BatchCodec.decodeJob(body(exchange), dialect.anthropic());
-            } finally {
-                exchange.close();
-            }
+            AiHttpResponse response = RetrievalCalls.json(port, target, "POST", dialect.path(), body, token);
+            ProtocolSupport.requireSuccess(response);
+            return BatchCodec.decodeJob(response.bodyString(), dialect.anthropic());
         } finally {
             registry.unregister(token);
         }
@@ -119,15 +102,11 @@ public final class BatchResource implements YoBatch {
         CancelToken token = new CancelToken();
         registry.register(token);
         try {
-            HttpExchange exchange = RetrievalCalls.json(
-                    http, target, suffix.isEmpty() ? "GET" : "POST",
+            AiHttpResponse response = RetrievalCalls.json(
+                    port, target, suffix.isEmpty() ? "GET" : "POST",
                     dialect.path() + "/" + encode(batchId) + suffix, null, token);
-            try {
-                ProtocolSupport.requireSuccess(exchange);
-                return BatchCodec.decodeJob(body(exchange), dialect.anthropic());
-            } finally {
-                exchange.close();
-            }
+            ProtocolSupport.requireSuccess(response);
+            return BatchCodec.decodeJob(response.bodyString(), dialect.anthropic());
         } finally {
             registry.unregister(token);
         }
@@ -139,14 +118,9 @@ public final class BatchResource implements YoBatch {
         CancelToken token = new CancelToken();
         registry.register(token);
         try {
-            HttpExchange exchange = RetrievalCalls.json(
-                    http, target, "GET", dialect.path(), null, token);
-            try {
-                ProtocolSupport.requireSuccess(exchange);
-                return BatchCodec.decodeList(body(exchange), dialect.anthropic());
-            } finally {
-                exchange.close();
-            }
+            AiHttpResponse response = RetrievalCalls.json(port, target, "GET", dialect.path(), null, token);
+            ProtocolSupport.requireSuccess(response);
+            return BatchCodec.decodeList(response.bodyString(), dialect.anthropic());
         } finally {
             registry.unregister(token);
         }
@@ -172,24 +146,12 @@ public final class BatchResource implements YoBatch {
         CancelToken token = new CancelToken();
         registry.register(token);
         try {
-            String url = pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")
-                    ? pathOrUrl
-                    : ProtocolSupport.url(target.baseUrl(), pathOrUrl);
-            HttpExchange exchange = http.execute("GET", url, RetrievalCalls.headers(target), null, token);
-            try {
-                ProtocolSupport.requireSuccess(exchange);
-                return body(exchange);
-            } finally {
-                exchange.close();
-            }
+            AiHttpResponse response = RetrievalCalls.raw(port, target, "GET", pathOrUrl, token);
+            ProtocolSupport.requireSuccess(response);
+            return response.bodyString();
         } finally {
             registry.unregister(token);
         }
-    }
-
-    @NonNull
-    private static String body(@NonNull HttpExchange exchange) {
-        return exchange.body() == null ? "" : exchange.body();
     }
 
     @NonNull

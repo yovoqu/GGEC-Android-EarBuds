@@ -9,7 +9,7 @@ import com.yovo.lib_ai.internal.common.diagnostics.YoAiDiagnosticsBus;
 import com.yovo.lib_ai.internal.json.Jsons;
 import com.yovo.lib_ai.internal.runtime.CancelToken;
 import com.yovo.lib_ai.internal.runtime.OrderedCallbacks;
-import com.yovo.lib_ai.internal.transport.HttpExchange;
+import com.yovo.lib_ai.provider.lib_common.network.AiHttpResponse;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -45,13 +45,11 @@ public final class ProtocolSupport {
         return base + (path == null ? "" : path);
     }
 
-    public static void requireSuccess(HttpExchange exchange) {
-        int status = exchange.statusCode();
-        if (status >= 200 && status < 300) {
+    public static void requireSuccess(AiHttpResponse response) {
+        if (response.isSuccessful()) {
             return;
         }
-        String body = exchange.body() == null ? "" : exchange.body();
-        throw httpException(status, exchange.requestId(), body);
+        throw httpException(response.statusCode(), response.requestId(), response.bodyString());
     }
 
     public static YoAiHttpException httpException(int status, @Nullable String requestId, @Nullable String body) {

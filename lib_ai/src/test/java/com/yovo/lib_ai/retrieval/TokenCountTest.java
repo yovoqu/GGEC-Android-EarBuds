@@ -7,15 +7,15 @@ import com.yovo.lib_ai.internal.retrieval.AnthropicTokenCounterResource;
 import com.yovo.lib_ai.internal.retrieval.OpenAiTokenCounterResource;
 import com.yovo.lib_ai.internal.retrieval.TokenCodec;
 import com.yovo.lib_ai.internal.runtime.CallRegistry;
-import com.yovo.lib_ai.internal.transport.OkHttpTransport;
 import com.yovo.lib_ai.platform.YoServiceTarget;
+import com.yovo.lib_ai.provider.lib_common.network.AiNetworkPort;
+import com.yovo.lib_ai.provider.lib_common.network.LibCommonNetworkProvider;
 
 import org.json.JSONObject;
 import org.junit.Test;
 
 import java.util.Map;
 
-import okhttp3.OkHttpClient;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
@@ -55,10 +55,9 @@ public final class TokenCountTest {
             server.start();
             server.enqueue(new MockResponse().setBody(EmbeddingsTest.fixture("f17/anthropic_response.json")));
             server.enqueue(new MockResponse().setBody(EmbeddingsTest.fixture("f17/openai_response.json")));
-            OkHttpClient client = OkHttpTransport.newClient(5_000, 5_000, 5_000);
-            try {
+            try (AiNetworkPort port = LibCommonNetworkProvider.create(5_000, 5_000, 5_000, 2, 200, 5_000, true)) {
                 AnthropicTokenCounterResource anthropic = new AnthropicTokenCounterResource(
-                        client, target(server), new CallRegistry());
+                        port, target(server), new CallRegistry());
                 assertEquals(17, anthropic.count(YoTokenCountRequest.builder()
                         .model("claude-sonnet-4-5")
                         .addMessage(new JSONObject().put("role", "user").put("content", "Hello"))
@@ -68,14 +67,12 @@ public final class TokenCountTest {
                 assertTrue(first.getBody().readUtf8().contains("\"messages\""));
 
                 OpenAiTokenCounterResource openAi = new OpenAiTokenCounterResource(
-                        client, target(server), new CallRegistry());
+                        port, target(server), new CallRegistry());
                 assertEquals(8, openAi.count(YoTokenCountRequest.builder()
                         .model("gpt-4o").inputText("Hello").build()).inputTokens());
                 RecordedRequest second = server.takeRequest();
                 assertEquals("/v1/responses/input_tokens", second.getPath());
                 assertTrue(second.getBody().readUtf8().contains("\"input\":\"Hello\""));
-            } finally {
-                OkHttpTransport.shutdown(client);
             }
         }
     }
