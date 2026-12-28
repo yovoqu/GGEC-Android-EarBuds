@@ -30,6 +30,7 @@ public final class YoModelInference {
     private static final Set<String> REALTIME = Set.of("realtime");
     private static final Set<String> LIVE = Set.of("live");
     private static final Set<String> GPT = Set.of("gpt");
+    private static final Set<String> GEMINI = Set.of("gemini");
     private static final Set<String> MODERATION = Set.of("moderation", "moderations");
     private static final Set<String> RECOGNITION = Set.of(
             "whisper", "transcribe", "transcription", "transcriptions", "asr", "stt", "s2t",
@@ -88,7 +89,9 @@ public final class YoModelInference {
         if (hasToken(tokens, SYNTHESIS)) {
             return YoModelCategory.SPEECH_SYNTHESIS;
         }
-        if (hasToken(tokens, REALTIME) || (hasToken(tokens, LIVE) && hasToken(tokens, GPT))) {
+        if (hasToken(tokens, REALTIME)
+                || (hasToken(tokens, LIVE) && hasToken(tokens, GPT))
+                || isGeminiLiveModel(id)) {
             return YoModelCategory.REALTIME;
         }
         if (hasToken(tokens, RERANK)) {
@@ -126,10 +129,58 @@ public final class YoModelInference {
     }
 
     /**
+     * 判断是否为 Google Gemini 系列模型。
+     */
+    public static boolean isGeminiModel(@Nullable String id) {
+        if (id == null || id.isBlank()) {
+            return false;
+        }
+        return hasToken(id.toLowerCase(Locale.ROOT).split("[^a-z0-9]+"), GEMINI);
+    }
+
+    /**
+     * 判断是否为 Google Gemini Live 实时音视频模型（走 {@code BidiGenerateContent} WebSocket）。
+     */
+    public static boolean isGeminiLiveModel(@Nullable String id) {
+        if (id == null || id.isBlank()) {
+            return false;
+        }
+        String[] tokens = id.toLowerCase(Locale.ROOT).split("[^a-z0-9]+");
+        if (!hasToken(tokens, GEMINI)) {
+            return false;
+        }
+        if (hasToken(tokens, MODERATION) || hasToken(tokens, RECOGNITION) || hasToken(tokens, SYNTHESIS)
+                || hasToken(tokens, EMBEDDING)) {
+            return false;
+        }
+        return hasToken(tokens, LIVE) || hasAdjacentTokens(tokens, "native", "audio");
+    }
+
+    /**
      * 名字里有没有推理的字样。只用来给没有能力元数据的平台补一个"可能支持推理"的提示。
      */
     public static boolean looksLikeReasoning(@NonNull String id) {
-        return hasToken(id.toLowerCase(Locale.ROOT).split("[^a-z0-9]+"), REASONING);
+        String lower = id.toLowerCase(Locale.ROOT);
+        String[] tokens = lower.split("[^a-z0-9]+");
+        if (hasToken(tokens, REASONING)) {
+            return true;
+        }
+        if (hasToken(tokens, GEMINI)) {
+            return lower.contains("gemini-2.5") || lower.contains("gemini-3");
+        }
+        return false;
+    }
+
+    private static boolean hasAdjacentTokens(
+            @NonNull String[] tokens,
+            @NonNull String first,
+            @NonNull String second) {
+        for (int i = 0; i + 1 < tokens.length; i++) {
+            if (first.equals(tokens[i]) && second.equals(tokens[i + 1])) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

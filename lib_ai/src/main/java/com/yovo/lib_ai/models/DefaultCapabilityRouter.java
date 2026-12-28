@@ -38,7 +38,8 @@ public final class DefaultCapabilityRouter implements YoCapabilityRouter {
     private static final YoServiceKind[] CHAT_PREFERENCE = {
             YoServiceKind.CHAT_COMPLETIONS,
             YoServiceKind.RESPONSES,
-            YoServiceKind.MESSAGES
+            YoServiceKind.MESSAGES,
+            YoServiceKind.GEMINI_GENERATE_CONTENT
     };
 
     private final String baseUrl;

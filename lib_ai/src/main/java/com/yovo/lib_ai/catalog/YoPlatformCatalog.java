@@ -7,6 +7,7 @@ import com.yovo.lib_ai.api.YoProtocol;
 import com.yovo.lib_ai.platform.YoPlatform;
 import com.yovo.lib_ai.platform.anthropic.AnthropicPlatform;
 import com.yovo.lib_ai.platform.deepseek.DeepSeekPlatform;
+import com.yovo.lib_ai.platform.gemini.GeminiPlatform;
 import com.yovo.lib_ai.platform.openai.OpenAiPlatform;
 import com.yovo.lib_ai.platform.qwen.QwenPlatform;
 import com.yovo.lib_ai.platform.sensenova.SenseNovaPlatform;
@@ -119,7 +120,8 @@ public final class YoPlatformCatalog {
 
     private static final String[] STRIPPED_SUFFIXES = {
             "/v1/chat/completions", "/chat/completions", "/v1/responses", "/responses",
-            "/v1/messages", "/messages", "/v1/models", "/models", "/v1"
+            "/v1/messages", "/messages", "/v1/models", "/v1beta/models", "/models",
+            "/v1beta", "/v1"
     };
 
     private static String trimSlashes(String value, int floor) {
@@ -151,6 +153,11 @@ public final class YoPlatformCatalog {
                 AnthropicPlatform.OFFERED, false, "sk-ant-…",
                 "https://console.anthropic.com/settings/keys"),
                 r -> AnthropicPlatform.builder().id(r.instanceId).baseUrl(r.baseUrl).apiKey(r.apiKey).build());
+        register(entries, new YoPlatformDescriptor(
+                GeminiPlatform.ID, "Google Gemini", GeminiPlatform.DEFAULT_BASE_URL,
+                GeminiPlatform.OFFERED, false, "AIza…",
+                "https://aistudio.google.com/apikey"),
+                r -> GeminiPlatform.builder().id(r.instanceId).baseUrl(r.baseUrl).apiKey(r.apiKey).build());
         register(entries, new YoPlatformDescriptor(
                 DeepSeekPlatform.ID, "DeepSeek", "https://api.deepseek.com",
                 DeepSeekPlatform.OFFERED, false, "sk-…",

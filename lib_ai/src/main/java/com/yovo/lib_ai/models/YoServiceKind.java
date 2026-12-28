@@ -23,6 +23,7 @@ public enum YoServiceKind {
     CHAT_COMPLETIONS("chat_completions"),
     MESSAGES("messages"),
     RESPONSES("responses"),
+    GEMINI_GENERATE_CONTENT("gemini_generate_content"),
     AUDIO_TRANSCRIBE("audio_transcribe"),
     AUDIO_SPEECH("audio_speech"),
     EMBEDDINGS("embeddings"),
@@ -51,6 +52,7 @@ public enum YoServiceKind {
             case CHAT_COMPLETIONS -> YoProtocol.CHAT_COMPLETIONS;
             case MESSAGES -> YoProtocol.MESSAGES;
             case RESPONSES -> YoProtocol.RESPONSES;
+            case GEMINI_GENERATE_CONTENT -> YoProtocol.GEMINI_GENERATE_CONTENT;
             case AUDIO_TRANSCRIBE, AUDIO_SPEECH, EMBEDDINGS, REALTIME -> null;
         };
     }
@@ -92,6 +94,7 @@ public enum YoServiceKind {
                 case CHAT_COMPLETIONS -> kinds.add(CHAT_COMPLETIONS);
                 case MESSAGES -> kinds.add(MESSAGES);
                 case RESPONSES -> kinds.add(RESPONSES);
+                case GEMINI_GENERATE_CONTENT -> kinds.add(GEMINI_GENERATE_CONTENT);
             }
         }
         return kinds;

@@ -29,6 +29,7 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
     static final String TYPE_RESPONSE_CANCEL = "response.cancel";
     static final String TYPE_ITEM_TRUNCATE = "conversation.item.truncate";
     static final String TYPE_ITEM_CREATE = "conversation.item.create";
+    static final String TYPE_ITEM_DELETE = "conversation.item.delete";
 
     static final String TYPE_SESSION_CREATED = "session.created";
     static final String TYPE_SESSION_UPDATED = "session.updated";
@@ -170,6 +171,9 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
                     .put("audio_end_ms", Math.max(0, truncate.audioEndMs()));
             case YoRealtimeInput.Commit ignored -> new JSONObject().put("type", TYPE_INPUT_COMMIT);
             case YoRealtimeInput.Clear ignored -> new JSONObject().put("type", TYPE_INPUT_CLEAR);
+            case YoRealtimeInput.DeleteItem delete -> new JSONObject()
+                    .put("type", TYPE_ITEM_DELETE)
+                    .put("item_id", delete.itemId());
             case YoRealtimeInput.CreateResponse create -> encodeCreateResponse(create);
             case YoRealtimeInput.ToolOutput tool -> new JSONObject()
                     .put("type", TYPE_ITEM_CREATE)

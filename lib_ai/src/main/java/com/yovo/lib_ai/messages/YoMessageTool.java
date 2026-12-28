@@ -119,6 +119,14 @@ public final class YoMessageTool {
                 cacheControl == null ? null : copy(cacheControl));
     }
 
+    /**
+     * {@link #withCache(JSONObject)} 的语义别名，方便与 {@link YoSystemBlock} 风格保持一致。
+     */
+    @NonNull
+    public YoMessageTool withCacheControl(@Nullable JSONObject cacheControl) {
+        return withCache(cacheControl);
+    }
+
     private static JSONObject copy(JSONObject json) {
         try {
             return new JSONObject(json.toString());

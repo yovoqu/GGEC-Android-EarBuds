@@ -144,15 +144,88 @@ final class RealtimeWireCodec {
         if (usage == null) {
             return null;
         }
-        int input = UsageFields.intOrZero(usage, "input_tokens", "prompt_tokens");
-        int output = UsageFields.intOrZero(usage, "output_tokens", "completion_tokens");
-        Integer total = UsageFields.firstInt(usage, "total_tokens");
+        int input = UsageFields.intOrZero(usage, "input_tokens", "prompt_tokens", "promptTokenCount");
+        int output = UsageFields.intOrZero(
+                usage, "output_tokens", "completion_tokens", "responseTokenCount", "candidatesTokenCount");
+        Integer total = UsageFields.firstInt(usage, "total_tokens", "totalTokenCount");
+        Integer cached = UsageFields.cachedTokens(usage);
+        if (cached == null) {
+            cached = UsageFields.firstInt(usage, "cachedContentTokenCount");
+        }
         return new YoRealtimeUsage(
                 input,
                 output,
                 total == null ? input + output : total,
-                UsageFields.cachedTokens(usage),
+                cached,
                 UsageFields.cost(usage));
+    }
+
+    /**
+     * 解析 Google Protobuf Duration 字符串（例如 {@code "30s"}、{@code "15.5s"}、{@code "500ms"}、
+     * {@code "1m30s"}）或毫秒数字，无法解析返回 {@code 0}。
+     */
+    static long parseDurationMillis(@Nullable Object raw) {
+        if (raw == null || raw == JSONObject.NULL) {
+            return 0L;
+        }
+        if (raw instanceof Number number) {
+            return Math.max(0L, number.longValue());
+        }
+        String text = String.valueOf(raw).trim().toLowerCase(Locale.ROOT);
+        if (text.isEmpty()) {
+            return 0L;
+        }
+        try {
+            if (text.endsWith("ms")) {
+                return Math.max(0L, Math.round(Double.parseDouble(text.substring(0, text.length() - 2).trim())));
+            }
+            if (text.contains("m") && text.endsWith("s")) {
+                int mIndex = text.indexOf('m');
+                double minutes = Double.parseDouble(text.substring(0, mIndex).trim());
+                String secPart = text.substring(mIndex + 1, text.length() - 1).trim();
+                double seconds = secPart.isEmpty() ? 0.0d : Double.parseDouble(secPart);
+                return Math.max(0L, Math.round((minutes * 60.0d + seconds) * 1000.0d));
+            }
+            if (text.endsWith("s")) {
+                double seconds = Double.parseDouble(text.substring(0, text.length() - 1).trim());
+                return Math.max(0L, Math.round(seconds * 1000.0d));
+            }
+            return Math.max(0L, Math.round(Double.parseDouble(text)));
+        } catch (NumberFormatException ignored) {
+            return 0L;
+        }
+    }
+
+    /**
+     * 对 WebSocket URL 中的敏感查询参数（如 {@code ?key=...}）脱敏，避免密钥进入诊断日志。
+     */
+    @NonNull
+    static String redactUrl(@NonNull String url) {
+        int queryStart = url.indexOf('?');
+        if (queryStart < 0) {
+            return url;
+        }
+        String base = url.substring(0, queryStart);
+        String query = url.substring(queryStart + 1);
+        String[] parts = query.split("&");
+        StringBuilder out = new StringBuilder(url.length());
+        out.append(base).append('?');
+        for (int i = 0; i < parts.length; i++) {
+            if (i > 0) {
+                out.append('&');
+            }
+            String part = parts[i];
+            int eq = part.indexOf('=');
+            if (eq > 0) {
+                String name = part.substring(0, eq).toLowerCase(Locale.ROOT);
+                if ("key".equals(name) || "api_key".equals(name) || "token".equals(name)) {
+                    out.append(part, 0, eq + 1).append("***");
+                    continue;
+                }
+            }
+            out.append(part);
+        }
+        return out.toString();
     }
 
     static void putIfPresent(

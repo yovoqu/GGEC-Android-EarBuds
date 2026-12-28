@@ -10,6 +10,7 @@ import com.yovo.lib_ai.api.YoChatCompletions;
 import com.yovo.lib_ai.api.YoCompletions;
 import com.yovo.lib_ai.api.YoEmbeddings;
 import com.yovo.lib_ai.api.YoFiles;
+import com.yovo.lib_ai.api.YoGeminiContent;
 import com.yovo.lib_ai.api.YoLatencyProbe;
 import com.yovo.lib_ai.api.YoModeration;
 import com.yovo.lib_ai.api.YoModels;
@@ -22,6 +23,9 @@ import com.yovo.lib_ai.internal.common.diagnostics.YoAiDiagnosticsInstaller;
 import com.yovo.lib_ai.internal.common.diagnostics.YoAiLogger;
 import com.yovo.lib_ai.internal.chat.ChatCompletionsResource;
 import com.yovo.lib_ai.internal.completion.CompletionsResource;
+import com.yovo.lib_ai.internal.gemini.GeminiContentResource;
+import com.yovo.lib_ai.internal.gemini.GeminiEmbeddingsResource;
+import com.yovo.lib_ai.internal.gemini.GeminiTokenCounterResource;
 import com.yovo.lib_ai.internal.messages.MessagesResource;
 import com.yovo.lib_ai.internal.models.ModelDirectoryResource;
 import com.yovo.lib_ai.internal.probe.LatencyProbeResource;
@@ -43,6 +47,7 @@ import com.yovo.lib_ai.platform.YoPlatform;
 import com.yovo.lib_ai.platform.YoServiceTarget;
 import com.yovo.lib_ai.platform.anthropic.AnthropicPlatform;
 import com.yovo.lib_ai.platform.deepseek.DeepSeekPlatform;
+import com.yovo.lib_ai.platform.gemini.GeminiPlatform;
 import com.yovo.lib_ai.platform.openai.OpenAiPlatform;
 import com.yovo.lib_ai.platform.qwen.QwenPlatform;
 import com.yovo.lib_ai.provider.lib_common.network.AiNetworkPort;
@@ -108,6 +113,7 @@ public final class YoAiAssembly {
         Map<String, YoChatCompletions> chat = new LinkedHashMap<>();
         Map<String, YoResponses> responses = new LinkedHashMap<>();
         Map<String, YoAnthropicMessages> messages = new LinkedHashMap<>();
+        Map<String, YoGeminiContent> gemini = new LinkedHashMap<>();
         Map<String, YoModels> models = new LinkedHashMap<>();
         Map<String, YoCompletions> completions = new LinkedHashMap<>();
         Map<String, YoLatencyProbe> probes = new LinkedHashMap<>();
@@ -130,19 +136,23 @@ public final class YoAiAssembly {
             if (standard.messages != null) {
                 messages.put(platform.id(), standard.messages);
             }
+            if (standard.gemini != null) {
+                gemini.put(platform.id(), standard.gemini);
+            }
             YoModelListing listing = platform.modelListing();
             if (listing != null) {
                 models.put(platform.id(), new ModelDirectoryResource(transport, listing, registry));
             }
             CompletionsResource completion = new CompletionsResource(
-                    standard.chat, standard.responses, standard.messages);
+                    standard.chat, standard.responses, standard.messages, standard.gemini);
             if (!completion.protocols().isEmpty()) {
                 completions.put(platform.id(), completion);
             }
             Protocols unretried = protocols(
                     platform, probeTransport, network, ordered, registry, connectTimeoutMillis);
             probes.put(platform.id(), new LatencyProbeResource(
-                    new CompletionsResource(unretried.chat, unretried.responses, unretried.messages),
+                    new CompletionsResource(
+                            unretried.chat, unretried.responses, unretried.messages, unretried.gemini),
                     network,
                     ordered,
                     registry));
@@ -184,6 +194,7 @@ public final class YoAiAssembly {
                 chat,
                 responses,
                 messages,
+                gemini,
                 models,
                 completions,
                 probes,
@@ -237,6 +248,9 @@ public final class YoAiAssembly {
             tokenCounters.put(platform.id(), new AnthropicTokenCounterResource(transport, target, registry));
         } else if (platform instanceof DeepSeekPlatform) {
             files.put(platform.id(), new FilesResource(transport, target, registry, FilesResource.Dialect.DEEPSEEK));
+        } else if (platform instanceof GeminiPlatform) {
+            embeddings.put(platform.id(), new GeminiEmbeddingsResource(transport, target, registry));
+            tokenCounters.put(platform.id(), new GeminiTokenCounterResource(transport, target, registry));
         }
     }
 
@@ -277,6 +291,14 @@ public final class YoAiAssembly {
                     ordered,
                     registry);
         }
+        if (platform.protocols().contains(YoProtocol.GEMINI_GENERATE_CONTENT)) {
+            protocols.gemini = new GeminiContentResource(
+                    transport,
+                    requiredTarget(platform, YoProtocol.GEMINI_GENERATE_CONTENT, platform.geminiTarget()),
+                    network,
+                    ordered,
+                    registry);
+        }
         return protocols;
     }
 
@@ -309,7 +331,7 @@ public final class YoAiAssembly {
         }
     }
 
-    /** 一个平台在某条传输上的三条标准协议资源，平台没提供的为空。 */
+    /** 一个平台在某条传输上的标准协议资源，平台没提供的为空。 */
     private static final class Protocols {
         @Nullable
         YoChatCompletions chat;
@@ -317,5 +339,7 @@ public final class YoAiAssembly {
         YoResponses responses;
         @Nullable
         YoAnthropicMessages messages;
+        @Nullable
+        YoGeminiContent gemini;
     }
 }

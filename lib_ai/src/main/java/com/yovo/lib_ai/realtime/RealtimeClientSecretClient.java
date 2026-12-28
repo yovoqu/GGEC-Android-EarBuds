@@ -38,9 +38,12 @@ final class RealtimeClientSecretClient {
                         .build());
         String bodyText = response.bodyString();
         if (!response.isSuccessful()) {
+            long retryAfterMs = response.retryAfterMillis() != null
+                    ? response.retryAfterMillis()
+                    : YoAiHttpException.parseRetryAfterMs(response.header("Retry-After"));
             throw new YoAiHttpException(
                     "签发 client_secret 失败（HTTP " + response.statusCode() + "）",
-                    response.statusCode(), response.requestId(), null, bodyText);
+                    response.statusCode(), response.requestId(), null, bodyText, retryAfterMs);
         }
         return OpenAiRealtimeGaProtocol.parseClientSecret(bodyText);
     }

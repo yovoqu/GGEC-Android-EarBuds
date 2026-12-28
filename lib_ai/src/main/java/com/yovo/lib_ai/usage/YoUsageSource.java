@@ -13,7 +13,9 @@ public enum YoUsageSource {
     RESPONSES,
     /** Anthropic 风格的 {@code /messages}。 */
     ANTHROPIC_MESSAGES,
-    /** 统一补全层 {@code YoCompletions}，它内部按协议转发到上面三者之一。 */
+    /** Google Gemini {@code :generateContent} / {@code :streamGenerateContent}。 */
+    GEMINI_GENERATE_CONTENT,
+    /** 统一补全层 {@code YoCompletions}，它内部按协议转发到各标准协议之一。 */
     COMPLETIONS,
     /** 测速探针。只测首字时没有输出 token，费用只剩首字那一段。 */
     PROBE,

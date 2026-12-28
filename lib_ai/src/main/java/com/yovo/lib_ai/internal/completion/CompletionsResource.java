@@ -7,6 +7,7 @@ import com.yovo.lib_ai.api.YoAiCall;
 import com.yovo.lib_ai.api.YoAnthropicMessages;
 import com.yovo.lib_ai.api.YoChatCompletions;
 import com.yovo.lib_ai.api.YoCompletions;
+import com.yovo.lib_ai.api.YoGeminiContent;
 import com.yovo.lib_ai.api.YoProtocol;
 import com.yovo.lib_ai.api.YoResponses;
 import com.yovo.lib_ai.completion.YoCompletionListener;
@@ -30,6 +31,14 @@ public final class CompletionsResource implements YoCompletions {
             @Nullable YoChatCompletions chat,
             @Nullable YoResponses responses,
             @Nullable YoAnthropicMessages messages) {
+        this(chat, responses, messages, null);
+    }
+
+    public CompletionsResource(
+            @Nullable YoChatCompletions chat,
+            @Nullable YoResponses responses,
+            @Nullable YoAnthropicMessages messages,
+            @Nullable YoGeminiContent gemini) {
         if (chat != null) {
             adapters.put(YoProtocol.CHAT_COMPLETIONS, new ChatCompletionAdapter(chat));
         }
@@ -38,6 +47,9 @@ public final class CompletionsResource implements YoCompletions {
         }
         if (responses != null) {
             adapters.put(YoProtocol.RESPONSES, new ResponsesCompletionAdapter(responses));
+        }
+        if (gemini != null) {
+            adapters.put(YoProtocol.GEMINI_GENERATE_CONTENT, new GeminiCompletionAdapter(gemini));
         }
     }
 
@@ -53,7 +65,10 @@ public final class CompletionsResource implements YoCompletions {
     @Override
     public YoProtocol defaultProtocol() {
         for (YoProtocol protocol : new YoProtocol[] {
-                YoProtocol.CHAT_COMPLETIONS, YoProtocol.MESSAGES, YoProtocol.RESPONSES}) {
+                YoProtocol.CHAT_COMPLETIONS,
+                YoProtocol.MESSAGES,
+                YoProtocol.RESPONSES,
+                YoProtocol.GEMINI_GENERATE_CONTENT}) {
             if (adapters.containsKey(protocol)) {
                 return protocol;
             }

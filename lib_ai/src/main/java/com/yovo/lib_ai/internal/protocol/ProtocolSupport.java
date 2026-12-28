@@ -1,5 +1,6 @@
 package com.yovo.lib_ai.internal.protocol;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.lib_ai.error.YoAiException;
@@ -39,6 +40,9 @@ public final class ProtocolSupport {
         if (base.endsWith("/v1") && path != null && path.startsWith("/v1/")) {
             return base + path.substring(3);
         }
+        if (base.endsWith("/v1beta") && path != null && path.startsWith("/v1beta/")) {
+            return base + path.substring(7);
+        }
         if (path != null && !path.startsWith("/")) {
             return base + "/" + path;
         }
@@ -49,10 +53,35 @@ public final class ProtocolSupport {
         if (response.isSuccessful()) {
             return;
         }
-        throw httpException(response.statusCode(), response.requestId(), response.bodyString());
+        throw httpException(response);
+    }
+
+    public static long resolveRetryAfterMs(@NonNull AiHttpResponse response) {
+        Long parsed = response.retryAfterMillis();
+        if (parsed != null && parsed >= 0L) {
+            return parsed;
+        }
+        String header = response.header("Retry-After");
+        return YoAiHttpException.parseRetryAfterMs(header);
+    }
+
+    public static YoAiHttpException httpException(@NonNull AiHttpResponse response) {
+        return httpException(
+                response.statusCode(),
+                response.requestId(),
+                response.bodyString(),
+                resolveRetryAfterMs(response));
     }
 
     public static YoAiHttpException httpException(int status, @Nullable String requestId, @Nullable String body) {
+        return httpException(status, requestId, body, -1L);
+    }
+
+    public static YoAiHttpException httpException(
+            int status,
+            @Nullable String requestId,
+            @Nullable String body,
+            long retryAfterMs) {
         String message = "HTTP " + status;
         String type = null;
         if (body != null && body.trim().startsWith("{")) {
@@ -65,6 +94,9 @@ public final class ProtocolSupport {
                         message = errorMessage;
                     }
                     type = Jsons.optString(error, "type");
+                    if (type == null || type.isBlank()) {
+                        type = Jsons.optString(error, "status");
+                    }
                 } else {
                     String topMessage = Jsons.optString(json, "message");
                     if (topMessage != null && !topMessage.isBlank()) {
@@ -76,7 +108,7 @@ public final class ProtocolSupport {
             }
         }
         YoAiHttpException exception = new YoAiHttpException(
-                message, status, requestId, type, Jsons.truncate(body, 8192));
+                message, status, requestId, type, Jsons.truncate(body, 8192), retryAfterMs);
         YoAiDiagnosticsBus.get().recordFailure(exception);
         return exception;
     }

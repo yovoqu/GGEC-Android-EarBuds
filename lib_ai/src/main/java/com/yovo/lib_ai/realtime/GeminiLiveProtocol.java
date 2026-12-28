@@ -1,0 +1,366 @@
+package com.yovo.lib_ai.realtime;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import com.yovo.lib_ai.api.YoAiDiagnostics;
+import com.yovo.lib_ai.error.YoAiProtocolException;
+import com.yovo.lib_ai.models.YoServiceEndpoints;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Google Gemini Live 双向实时协议（{@code BidiGenerateContent} WebSocket）。
+ *
+ * <p>核心契约：
+ * <ul>
+ *   <li>端点：{@code wss://{host}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=...}
+ *       并同时携带 {@code x-goog-api-key} 握手头；</li>
+ *   <li>建连首发 {@code setup} 帧（含 {@code model}、{@code systemInstruction}、{@code generationConfig}、
+ *       {@code tools}、{@code sessionResumption}），收到 {@code setupComplete} 后放行缓存音频；</li>
+ *   <li>上行编码 {@code realtimeInput}（PCM16 音频、JPEG 图像帧、{@code activityEnd}）、
+ *       {@code clientContent}（文本轮次）、{@code toolResponse}；</li>
+ *   <li>下行解码 {@code setupComplete}、{@code serverContent}（{@code modelTurn} 文本/PCM16 音频、
+ *       {@code inputTranscription}、{@code outputTranscription}、{@code interrupted}、{@code turnComplete}）、
+ *       {@code toolCall}、{@code sessionResumptionUpdate}、{@code goAway}。</li>
+ * </ul>
+ */
+final class GeminiLiveProtocol implements RealtimeWireProtocol {
+
+    static final GeminiLiveProtocol INSTANCE = new GeminiLiveProtocol();
+
+    private static final String HEADER_API_KEY = "x-goog-api-key";
+    private final Map<String, String> toolCallNames = new ConcurrentHashMap<>();
+
+    GeminiLiveProtocol() {
+    }
+
+    @NonNull
+    @Override
+    public String webSocketUrl(@NonNull YoRealtimeConfig config) {
+        return YoServiceEndpoints.geminiLive(config.baseUrl(), config.apiKey());
+    }
+
+    @NonNull
+    @Override
+    public Map<String, String> handshakeHeaders(@NonNull YoRealtimeConfig config) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put(HEADER_API_KEY, config.apiKey());
+        return headers;
+    }
+
+    @NonNull
+    @Override
+    public List<JSONObject> onTransportOpen(@NonNull YoRealtimeConfig config) throws JSONException {
+        return List.of(encodeSetup(config));
+    }
+
+    @NonNull
+    JSONObject encodeSetup(@NonNull YoRealtimeConfig config) throws JSONException {
+        JSONObject setup = new JSONObject();
+        String model = config.model().trim();
+        setup.put("model", model.startsWith("models/") ? model : "models/" + model);
+
+        JSONObject generationConfig = new JSONObject();
+        JSONArray modalities = new JSONArray();
+        List<YoRealtimeOutputModality> configuredModalities = config.outputModalities();
+        if (configuredModalities == null || configuredModalities.isEmpty()) {
+            modalities.put("AUDIO");
+        } else {
+            for (YoRealtimeOutputModality modality : configuredModalities) {
+                modalities.put(modality.wireName().toUpperCase(Locale.ROOT));
+            }
+        }
+        generationConfig.put("responseModalities", modalities);
+        if (config.voice() != null) {
+            generationConfig.put("speechConfig", new JSONObject().put(
+                    "voiceConfig", new JSONObject().put(
+                            "prebuiltVoiceConfig", new JSONObject().put("voiceName", config.voice()))));
+        }
+        setup.put("generationConfig", generationConfig);
+
+        if (config.instructions() != null) {
+            setup.put("systemInstruction", new JSONObject().put(
+                    "parts", new JSONArray().put(new JSONObject().put("text", config.instructions()))));
+        }
+
+        if (!config.tools().isEmpty()) {
+            JSONArray declarations = new JSONArray();
+            for (YoRealtimeTool tool : config.tools()) {
+                JSONObject decl = new JSONObject().put("name", tool.name());
+                RealtimeWireCodec.putIfPresent(decl, "description", tool.description());
+                JSONObject params = tool.parameters();
+                if (params.length() > 0) {
+                    decl.put("parameters", params);
+                }
+                declarations.put(decl);
+            }
+            setup.put("tools", new JSONArray().put(
+                    new JSONObject().put("functionDeclarations", declarations)));
+        }
+
+        setup.put("inputAudioTranscription", new JSONObject());
+        setup.put("outputAudioTranscription", new JSONObject());
+
+        JSONObject resumption = new JSONObject();
+        if (config.resumptionHandle() != null) {
+            resumption.put("handle", config.resumptionHandle());
+        }
+        setup.put("sessionResumption", resumption);
+
+        if (config.turnDetection() instanceof YoRealtimeTurnDetection.Disabled) {
+            setup.put("realtimeInputConfig", new JSONObject().put(
+                    "automaticActivityDetection", new JSONObject().put("disabled", true)));
+        }
+
+        return new JSONObject().put("setup", setup);
+    }
+
+    @NonNull
+    @Override
+    public InboundAction onTextFrame(@NonNull String text, @NonNull YoRealtimeConfig config)
+            throws YoAiProtocolException {
+        JSONObject frame = RealtimeWireCodec.objectOf(text);
+        if (frame.has("setupComplete")) {
+            YoAiDiagnostics.i("YoRealtime", "gemini live setupComplete");
+            return new InboundAction.Handshake(List.of(), true, true);
+        }
+
+        List<InboundAction.Emit> emits = new ArrayList<>();
+
+        if (frame.has("error")) {
+            YoRealtimeOutput.Failed failed = RealtimeWireCodec.errorOf(frame, false);
+            if (failed != null) {
+                emits.add(new InboundAction.Emit(failed));
+            }
+        }
+
+        JSONObject resumption = frame.optJSONObject("sessionResumptionUpdate");
+        if (resumption != null) {
+            String handle = resumption.optString("newHandle", "");
+            if (handle.isEmpty()) {
+                handle = resumption.optString("handle", "");
+            }
+            boolean resumable = resumption.optBoolean("resumable", true);
+            if (!handle.isEmpty()) {
+                emits.add(new InboundAction.Emit(
+                        new YoRealtimeOutput.ResumptionHandleUpdated(handle, resumable)));
+            }
+        }
+
+        JSONObject goAway = frame.optJSONObject("goAway");
+        if (goAway != null) {
+            long timeLeftMs = RealtimeWireCodec.parseDurationMillis(goAway.opt("timeLeft"));
+            String reason = goAway.optString("reason", "");
+            emits.add(new InboundAction.Emit(
+                    new YoRealtimeOutput.GoAway(timeLeftMs, reason.isEmpty() ? null : reason)));
+        }
+
+        JSONObject toolCall = frame.optJSONObject("toolCall");
+        if (toolCall != null) {
+            JSONArray functionCalls = toolCall.optJSONArray("functionCalls");
+            if (functionCalls != null) {
+                for (int i = 0; i < functionCalls.length(); i++) {
+                    JSONObject call = functionCalls.optJSONObject(i);
+                    if (call == null) {
+                        continue;
+                    }
+                    String name = call.optString("name", "");
+                    if (name.isEmpty()) {
+                        continue;
+                    }
+                    String id = call.optString("id", "");
+                    if (id.isEmpty()) {
+                        id = name;
+                    }
+                    JSONObject args = call.optJSONObject("args");
+                    String argsJson = args == null ? "{}" : args.toString();
+                    toolCallNames.put(id, name);
+                    emits.add(new InboundAction.Emit(new YoRealtimeOutput.ToolCall(id, name, argsJson)));
+                }
+            }
+        }
+
+        JSONObject serverContent = frame.optJSONObject("serverContent");
+        if (serverContent != null) {
+            decodeServerContent(serverContent, frame.optJSONObject("usageMetadata"), emits);
+        }
+
+        if (emits.isEmpty()) {
+            return InboundAction.Ignore.INSTANCE;
+        }
+        if (emits.size() == 1) {
+            return emits.get(0);
+        }
+        return new InboundAction.EmitAll(emits);
+    }
+
+    private static void decodeServerContent(
+            @NonNull JSONObject serverContent,
+            @Nullable JSONObject usageMetadata,
+            @NonNull List<InboundAction.Emit> emits) throws YoAiProtocolException {
+        JSONObject inputTranscription = serverContent.optJSONObject("inputTranscription");
+        if (inputTranscription != null) {
+            String transcript = inputTranscription.optString("text", "");
+            if (!transcript.isEmpty()) {
+                boolean finished = !inputTranscription.has("finished")
+                        || inputTranscription.optBoolean("finished", true);
+                emits.add(new InboundAction.Emit(finished
+                        ? new YoRealtimeOutput.UserTranscript(transcript, null)
+                        : new YoRealtimeOutput.UserTranscriptDelta(transcript, null)));
+            }
+        }
+
+        JSONObject modelTurn = serverContent.optJSONObject("modelTurn");
+        if (modelTurn != null) {
+            JSONArray parts = modelTurn.optJSONArray("parts");
+            if (parts != null) {
+                for (int i = 0; i < parts.length(); i++) {
+                    JSONObject part = parts.optJSONObject(i);
+                    if (part == null) {
+                        continue;
+                    }
+                    JSONObject inlineData = part.optJSONObject("inlineData");
+                    if (inlineData != null) {
+                        String mime = inlineData.optString("mimeType", "").toLowerCase(Locale.ROOT);
+                        String data = inlineData.optString("data", "");
+                        if (mime.startsWith("audio/") && !data.isEmpty()) {
+                            byte[] pcm = RealtimeWireCodec.unbase64(data);
+                            emits.add(new InboundAction.Emit(
+                                    new YoRealtimeOutput.AssistantAudio(pcm, null, i, null)));
+                        }
+                    }
+                    if (!part.optBoolean("thought", false)) {
+                        String textPart = part.optString("text", "");
+                        if (!textPart.isEmpty()) {
+                            emits.add(new InboundAction.Emit(
+                                    new YoRealtimeOutput.AssistantText(textPart, null),
+                                    InboundAction.TextChannel.TEXT));
+                        }
+                    }
+                }
+            }
+        }
+
+        JSONObject outputTranscription = serverContent.optJSONObject("outputTranscription");
+        if (outputTranscription != null) {
+            String transcript = outputTranscription.optString("text", "");
+            if (!transcript.isEmpty()) {
+                emits.add(new InboundAction.Emit(
+                        new YoRealtimeOutput.AssistantText(transcript, null),
+                        InboundAction.TextChannel.AUDIO_TRANSCRIPT));
+            }
+        }
+
+        if (serverContent.optBoolean("interrupted", false)) {
+            emits.add(new InboundAction.Emit(new YoRealtimeOutput.SpeechStarted()));
+            emits.add(new InboundAction.Emit(new YoRealtimeOutput.ResponseDone("cancelled", null, null)));
+        }
+
+        if (serverContent.optBoolean("turnComplete", false)) {
+            YoRealtimeUsage usage = RealtimeWireCodec.readUsage(usageMetadata);
+            emits.add(new InboundAction.Emit(new YoRealtimeOutput.ResponseDone("completed", usage, null)));
+        }
+    }
+
+    @Nullable
+    @Override
+    public JSONObject encodeInput(@NonNull YoRealtimeInput input) throws JSONException {
+        return encodeInput(input, null);
+    }
+
+    @Nullable
+    @Override
+    public JSONObject encodeInput(
+            @NonNull YoRealtimeInput input,
+            @Nullable YoRealtimeConfig config) throws JSONException {
+        int inputSampleRate = config != null
+                ? config.inputWireFormat().sampleRateHz()
+                : YoRealtimeConfig.DEFAULT_GEMINI_INPUT_SAMPLE_RATE_HZ;
+        return switch (input) {
+            case YoRealtimeInput.Audio audio -> new JSONObject().put(
+                    "realtimeInput", new JSONObject().put(
+                            "audio", new JSONObject()
+                                    .put("mimeType", "audio/pcm;rate=" + inputSampleRate)
+                                    .put("data", RealtimeWireCodec.base64(audio.pcm16()))));
+            case YoRealtimeInput.Image image -> new JSONObject().put(
+                    "realtimeInput", new JSONObject().put(
+                            "video", new JSONObject()
+                                    .put("mimeType", image.mimeType())
+                                    .put("data", RealtimeWireCodec.base64(image.data()))));
+            case YoRealtimeInput.TextMessage message -> {
+                String role = "assistant".equalsIgnoreCase(message.role())
+                        || "model".equalsIgnoreCase(message.role())
+                        ? "model" : "user";
+                JSONObject turn = new JSONObject()
+                        .put("role", role)
+                        .put("parts", new JSONArray().put(new JSONObject().put("text", message.text())));
+                yield new JSONObject().put(
+                        "clientContent", new JSONObject()
+                                .put("turns", new JSONArray().put(turn))
+                                .put("turnComplete", true));
+            }
+            case YoRealtimeInput.ToolOutput tool -> {
+                String resolvedName = toolCallNames.remove(tool.callId());
+                if (resolvedName == null || resolvedName.isBlank()) {
+                    resolvedName = tool.callId();
+                }
+                JSONObject responsePayload = parseToolOutputJson(tool.output());
+                JSONObject functionResponse = new JSONObject()
+                        .put("id", tool.callId())
+                        .put("name", resolvedName)
+                        .put("response", responsePayload);
+                yield new JSONObject().put(
+                        "toolResponse", new JSONObject().put(
+                                "functionResponses", new JSONArray().put(functionResponse)));
+            }
+            case YoRealtimeInput.Commit ignored -> new JSONObject().put(
+                    "realtimeInput", new JSONObject().put("activityEnd", new JSONObject()));
+            case YoRealtimeInput.CreateResponse create -> {
+                JSONObject clientContent = new JSONObject().put("turnComplete", true);
+                if (create.instructions() != null && !create.instructions().isBlank()) {
+                    JSONObject turn = new JSONObject()
+                            .put("role", "user")
+                            .put("parts", new JSONArray().put(
+                                    new JSONObject().put("text", create.instructions().trim())));
+                    clientContent.put("turns", new JSONArray().put(turn));
+                }
+                yield new JSONObject().put("clientContent", clientContent);
+            }
+            case YoRealtimeInput.Cancel ignored -> null;
+            case YoRealtimeInput.Truncate ignored -> null;
+            case YoRealtimeInput.Clear ignored -> null;
+            case YoRealtimeInput.DeleteItem ignored -> null;
+            case YoRealtimeInput.MuteInput ignored -> null;
+            case YoRealtimeInput.UpdateSession ignored -> null;
+        };
+    }
+
+    @Nullable
+    @Override
+    public JSONObject encodeGracefulClose() {
+        return null;
+    }
+
+    @NonNull
+    private static JSONObject parseToolOutputJson(@NonNull String output) throws JSONException {
+        String trimmed = output.trim();
+        if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+            try {
+                return new JSONObject(trimmed);
+            } catch (JSONException ignored) {
+                // Fall back to wrapping string result.
+            }
+        }
+        return new JSONObject().put("result", output);
+    }
+}

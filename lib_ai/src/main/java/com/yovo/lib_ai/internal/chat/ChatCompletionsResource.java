@@ -102,10 +102,7 @@ public final class ChatCompletionsResource implements YoChatCompletions {
                         token,
                         settled,
                         listener::onFailure,
-                        ProtocolSupport.httpException(
-                                response.statusCode(),
-                                response.requestId(),
-                                response.bodyString()));
+                        ProtocolSupport.httpException(response));
                 return;
             }
             if (token.isCancelled() || settled.get()) {

@@ -28,7 +28,7 @@ public final class PlatformCatalogTest {
     @Test
     public void listsBuiltInPlatformsFollowedByTheCompatibleTemplates() {
         assertEquals(
-                List.of("openai", "anthropic", "deepseek", "sensenova", "qwen",
+                List.of("openai", "anthropic", "gemini", "deepseek", "sensenova", "qwen",
                         YoPlatformCatalog.OPENAI_COMPATIBLE, YoPlatformCatalog.ANTHROPIC_COMPATIBLE),
                 catalog.descriptors().stream().map(YoPlatformDescriptor::templateId).toList());
 
@@ -59,6 +59,7 @@ public final class PlatformCatalogTest {
                     case CHAT_COMPLETIONS -> platform.chatTarget() != null;
                     case RESPONSES -> platform.responsesTarget() != null;
                     case MESSAGES -> platform.messagesTarget() != null;
+                    case GEMINI_GENERATE_CONTENT -> platform.geminiTarget() != null;
                 };
                 assertTrue(descriptor.templateId() + " should provide " + protocol, provided);
             }

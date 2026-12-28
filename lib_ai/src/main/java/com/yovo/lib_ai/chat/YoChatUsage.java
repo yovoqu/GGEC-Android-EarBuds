@@ -108,6 +108,14 @@ public final class YoChatUsage {
     }
 
     /**
+     * {@link #cachedTokens()} 的规范别名，对应跨协议统一的读缓存令牌数。
+     */
+    @Nullable
+    public Integer cacheReadInputTokens() {
+        return cachedTokens;
+    }
+
+    /**
      * 写入提示缓存的令牌数（Anthropic 的 {@code cache_creation_input_tokens}）。
      */
     @Nullable

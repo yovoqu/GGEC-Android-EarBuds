@@ -60,6 +60,14 @@ public final class YoMessageUsage {
     }
 
     /**
+     * {@link #cachedInputTokens()} 的规范别名，对应 {@code cache_read_input_tokens}。
+     */
+    @Nullable
+    public Integer cacheReadInputTokens() {
+        return cachedInputTokens;
+    }
+
+    /**
      * 本次写入缓存的输入令牌，即 {@code cache_creation_input_tokens}。
      */
     @Nullable

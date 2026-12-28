@@ -147,6 +147,62 @@ public final class YoModelCatalog {
         return override(id) != null;
     }
 
+    /**
+     * 从一组模型信息中推断最新且优先级最高的 Gemini 对话旗舰模型 ID；没有候选时返回 {@code null}。
+     */
+    @Nullable
+    public static String inferLatestGeminiFlagship(@Nullable Collection<YoModelInfo> models) {
+        if (models == null || models.isEmpty()) {
+            return null;
+        }
+        String bestId = null;
+        int bestScore = Integer.MIN_VALUE;
+        for (YoModelInfo info : models) {
+            if (info == null || !info.spec().conversational()) {
+                continue;
+            }
+            String id = info.id();
+            if (!YoModelInference.isGeminiModel(id)) {
+                continue;
+            }
+            int score = geminiFlagshipScore(id);
+            if (score > bestScore) {
+                bestScore = score;
+                bestId = id;
+            }
+        }
+        return bestId;
+    }
+
+    private static int geminiFlagshipScore(@NonNull String id) {
+        String lower = id.toLowerCase(Locale.ROOT);
+        int score = 0;
+        if (lower.contains("gemini-3")) {
+            score += 300;
+        } else if (lower.contains("gemini-2.5")) {
+            score += 250;
+        } else if (lower.contains("gemini-2.0")) {
+            score += 200;
+        } else if (lower.contains("gemini-1.5")) {
+            score += 150;
+        } else {
+            score += 100;
+        }
+        if (lower.contains("-pro")) {
+            score += 30;
+        } else if (lower.contains("-flash-lite")) {
+            score += 10;
+        } else if (lower.contains("-flash")) {
+            score += 20;
+        }
+        if (lower.contains("exp") || lower.contains("experimental")) {
+            score -= 5;
+        } else if (lower.contains("preview")) {
+            score -= 2;
+        }
+        return score;
+    }
+
     @NonNull
     private YoModelSpec withOverride(@NonNull YoModelSpec base) {
         YoModelOverride override = overrides.get(key(base.id()));

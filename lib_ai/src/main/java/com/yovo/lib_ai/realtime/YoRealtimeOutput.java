@@ -119,6 +119,22 @@ public sealed interface YoRealtimeOutput {
         }
     }
 
+    /** 服务端下发的实时会话续传句柄更新（如 Gemini Live {@code sessionResumptionUpdate}）。 */
+    record ResumptionHandleUpdated(@NonNull String handle, boolean resumable) implements YoRealtimeOutput {
+        public ResumptionHandleUpdated {
+            Objects.requireNonNull(handle, "handle");
+        }
+    }
+
+    /** 服务端即将结束当前连接的预告（如 Gemini Live {@code goAway}），供上层准备平滑换轨。 */
+    record GoAway(long timeLeftMs, @Nullable String reason) implements YoRealtimeOutput {
+        public GoAway {
+            if (timeLeftMs < 0L) {
+                timeLeftMs = 0L;
+            }
+        }
+    }
+
     /** 会话失败。{@code message} 可直接面向界面展示，不含密钥。 */
     record Failed(@NonNull YoAiErrorKind kind, @NonNull String message) implements YoRealtimeOutput {
         public Failed {

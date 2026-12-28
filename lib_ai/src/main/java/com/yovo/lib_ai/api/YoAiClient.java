@@ -22,6 +22,7 @@ public final class YoAiClient implements AutoCloseable {
     private final Map<String, YoChatCompletions> chat;
     private final Map<String, YoResponses> responses;
     private final Map<String, YoAnthropicMessages> messages;
+    private final Map<String, YoGeminiContent> gemini;
     private final Map<String, YoModels> models;
     private final Map<String, YoCompletions> completions;
     private final Map<String, YoLatencyProbe> probes;
@@ -56,9 +57,50 @@ public final class YoAiClient implements AutoCloseable {
             @NonNull YoVideoGeneration videoGeneration,
             @NonNull Closer closer,
             @NonNull YoAiDiagnosticSource diagnosticSource) {
+        this(
+                chat,
+                responses,
+                messages,
+                Map.of(),
+                models,
+                completions,
+                probes,
+                embeddings,
+                rerank,
+                files,
+                batch,
+                tokenCounters,
+                moderation,
+                synthesis,
+                imageGeneration,
+                videoGeneration,
+                closer,
+                diagnosticSource);
+    }
+
+    public YoAiClient(
+            @NonNull Map<String, YoChatCompletions> chat,
+            @NonNull Map<String, YoResponses> responses,
+            @NonNull Map<String, YoAnthropicMessages> messages,
+            @NonNull Map<String, YoGeminiContent> gemini,
+            @NonNull Map<String, YoModels> models,
+            @NonNull Map<String, YoCompletions> completions,
+            @NonNull Map<String, YoLatencyProbe> probes,
+            @NonNull Map<String, YoEmbeddings> embeddings,
+            @NonNull Map<String, YoRerank> rerank,
+            @NonNull Map<String, YoFiles> files,
+            @NonNull Map<String, YoBatch> batch,
+            @NonNull Map<String, YoTokenCounter> tokenCounters,
+            @NonNull Map<String, YoModeration> moderation,
+            @NonNull YoSynthesis synthesis,
+            @NonNull YoImageGeneration imageGeneration,
+            @NonNull YoVideoGeneration videoGeneration,
+            @NonNull Closer closer,
+            @NonNull YoAiDiagnosticSource diagnosticSource) {
         this.chat = chat;
         this.responses = responses;
         this.messages = messages;
+        this.gemini = gemini;
         this.models = models;
         this.completions = completions;
         this.probes = probes;
@@ -108,6 +150,16 @@ public final class YoAiClient implements AutoCloseable {
     @NonNull
     public YoAnthropicMessages messages(@NonNull String platformId) {
         return require(messages, platformId, "messages");
+    }
+
+    @NonNull
+    public YoGeminiContent gemini() {
+        return only(gemini, "gemini content");
+    }
+
+    @NonNull
+    public YoGeminiContent gemini(@NonNull String platformId) {
+        return require(gemini, platformId, "gemini content");
     }
 
     @NonNull

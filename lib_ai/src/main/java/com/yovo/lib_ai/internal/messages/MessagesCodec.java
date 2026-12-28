@@ -14,6 +14,7 @@ import com.yovo.lib_ai.messages.YoMessageTool;
 import com.yovo.lib_ai.messages.YoMessageToolChoice;
 import com.yovo.lib_ai.messages.YoMessageTurn;
 import com.yovo.lib_ai.messages.YoMessageUsage;
+import com.yovo.lib_ai.messages.YoSystemBlock;
 import com.yovo.lib_ai.messages.YoThinkingConfig;
 
 import org.json.JSONArray;
@@ -37,7 +38,24 @@ public final class MessagesCodec {
             messages.put(encodeTurn(turn));
         }
         json.put("messages", messages);
-        if (request.system() != null) {
+        if (!request.systemBlocks().isEmpty()) {
+            JSONArray system = new JSONArray();
+            if (request.system() != null) {
+                JSONObject legacyBlock = new JSONObject();
+                legacyBlock.put("type", "text");
+                legacyBlock.put("text", request.system());
+                Jsons.put(legacyBlock, "cache_control", request.cacheControl());
+                system.put(legacyBlock);
+            }
+            for (YoSystemBlock systemBlock : request.systemBlocks()) {
+                JSONObject block = new JSONObject();
+                block.put("type", "text");
+                block.put("text", systemBlock.text());
+                Jsons.put(block, "cache_control", systemBlock.cacheControl());
+                system.put(block);
+            }
+            json.put("system", system);
+        } else if (request.system() != null) {
             if (request.cacheControl() != null) {
                 JSONArray system = new JSONArray();
                 JSONObject block = new JSONObject();

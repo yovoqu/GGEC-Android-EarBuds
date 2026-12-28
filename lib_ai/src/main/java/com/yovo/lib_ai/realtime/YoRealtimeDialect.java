@@ -18,7 +18,6 @@ public enum YoRealtimeDialect {
     /**
      * OpenAI Realtime beta：扁平的 {@code input_audio_format=pcm16}，
      * 握手带 {@code OpenAI-Beta: realtime=v1}。采样率写不进协议，字节必须是 24kHz PCM16。
-     * 这是当前默认，已有网关按这个字段集工作。
      */
     OPENAI_BETA,
 
@@ -41,14 +40,22 @@ public enum YoRealtimeDialect {
      * {@code input_audio_transcription}，支持 {@code audio.*.format.sample_rate} 与 {@code modalities}。
      * 等待 {@code session.updated} 后再放行音频/图片（并在传输层附带兼容超时兜底）。
      */
-    QWEN;
+    QWEN,
+
+    /**
+     * Google Gemini Live（{@code BidiGenerateContent} WebSocket）：
+     * 上行默认 16kHz PCM16 + JPEG 视频帧，下行 24kHz PCM16；
+     * 建连后首发 {@code setup} 并等待 {@code setupComplete} 再放行缓存音频，
+     * 支持工具调用、视觉帧、文本注入、手动轮次控制，以及 {@code sessionResumptionUpdate} 与 {@code goAway}。
+     */
+    GEMINI_LIVE;
 
     /**
      * GA 与通义 Omni-Realtime 需等待 {@code session.updated} 确认配置后再放行音频/图片，
-     * Live Sessions 等待 {@code session.started}。
+     * OpenAI Live 等待 {@code session.started}，Gemini Live 等待 {@code setupComplete}。
      */
     public boolean holdsAudioUntilConfigured() {
-        return this == OPENAI_GA || this == OPENAI_LIVE || this == QWEN;
+        return this == OPENAI_GA || this == OPENAI_LIVE || this == QWEN || this == GEMINI_LIVE;
     }
 
     /** 是否由模型原生接管连续全双工对话流（不发射轮次 ResponseDone / SpeechStarted）。 */
@@ -58,7 +65,7 @@ public enum YoRealtimeDialect {
 
     /** 是否支持运行期下发 {@code session.update} 动态调整断句/指令/工具。 */
     public boolean supportsDynamicSessionUpdate() {
-        return this != OPENAI_LIVE;
+        return this != OPENAI_LIVE && this != GEMINI_LIVE;
     }
 
     /** 是否支持实时会话内 Function Calling 工具调用与结果回写。 */
@@ -83,15 +90,21 @@ public enum YoRealtimeDialect {
 
     /** 该方言默认的上行线速率（Hz）。 */
     public int defaultInputSampleRateHz() {
-        return this == QWEN
-                ? YoRealtimeConfig.DEFAULT_QWEN_INPUT_SAMPLE_RATE_HZ
-                : YoRealtimeConfig.DEFAULT_WIRE_SAMPLE_RATE_HZ;
+        return switch (this) {
+            case QWEN -> YoRealtimeConfig.DEFAULT_QWEN_INPUT_SAMPLE_RATE_HZ;
+            case GEMINI_LIVE -> YoRealtimeConfig.DEFAULT_GEMINI_INPUT_SAMPLE_RATE_HZ;
+            case OPENAI_BETA, OPENAI_GA, OPENAI_LIVE -> YoRealtimeConfig.DEFAULT_WIRE_SAMPLE_RATE_HZ;
+        };
     }
 
     /** 该方言推荐的默认音色。 */
     @NonNull
     public String defaultVoice() {
-        return this == QWEN ? "Tina" : "marin";
+        return switch (this) {
+            case QWEN -> "Tina";
+            case GEMINI_LIVE -> "Puck";
+            case OPENAI_BETA, OPENAI_GA, OPENAI_LIVE -> "marin";
+        };
     }
 
     /** 该方言推荐的输入语音转写配置；不需要或不支持时返回 {@code null}。 */
@@ -101,27 +114,30 @@ public enum YoRealtimeDialect {
             case OPENAI_GA -> YoRealtimeTranscription.of("gpt-4o-mini-transcribe");
             case OPENAI_BETA -> YoRealtimeTranscription.of("whisper-1");
             case QWEN -> YoRealtimeTranscription.of("qwen3-asr-flash-realtime");
-            case OPENAI_LIVE -> null;
+            case OPENAI_LIVE, GEMINI_LIVE -> null;
         };
     }
 
     /** 该方言推荐的近场降噪配置；不支持时返回 {@code null}。 */
     @Nullable
     public YoRealtimeNoiseReduction defaultNoiseReduction() {
-        return this == QWEN || this == OPENAI_LIVE ? null : YoRealtimeNoiseReduction.NEAR_FIELD;
+        return this == QWEN || this == OPENAI_LIVE || this == GEMINI_LIVE
+                ? null
+                : YoRealtimeNoiseReduction.NEAR_FIELD;
     }
 
     /**
      * 根据端点基址与模型标识推断适用的方言。
      * 避免调用方在业务层编写厂商特定的字符串嗅探逻辑。
-     *
-     * <p>OpenAI 官方已停用 {@code OpenAI-Beta: realtime=v1}，因此除明确带 {@code preview}
-     * 标记的旧模型与 {@code gpt-live*} 原生全双工模型外，OpenAI 及兼容端点默认走 {@link #OPENAI_GA}。</p>
      */
     @NonNull
     public static YoRealtimeDialect infer(@NonNull String baseUrl, @NonNull String model) {
         String lowerBase = baseUrl.toLowerCase(Locale.ROOT);
         String lowerModel = model.toLowerCase(Locale.ROOT);
+        if (lowerBase.contains("generativelanguage.googleapis.com")
+                || lowerModel.contains("gemini")) {
+            return GEMINI_LIVE;
+        }
         if (lowerBase.contains("dashscope") || lowerBase.contains("aliyuncs")
                 || lowerModel.contains("qwen") || lowerModel.contains("omni")) {
             return QWEN;

@@ -34,6 +34,8 @@ public record YoRealtimeCapabilities(
      * 180KB 原始 JPEG 经 Base64 后约 245,760 字节，留足信封安全余量避免触发 1009 超限断连。
      */
     public static final int QWEN_MAX_IMAGE_BYTES = 180 * 1024;
+    /** Google Gemini Live 单帧 JPEG 图片载荷建议上限（2MB）。 */
+    public static final int GEMINI_MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 
     public YoRealtimeCapabilities {
         Objects.requireNonNull(dialect, "dialect");
@@ -81,6 +83,15 @@ public record YoRealtimeCapabilities(
                     true,
                     false,
                     OPENAI_MAX_IMAGE_BYTES);
+            case GEMINI_LIVE -> new YoRealtimeCapabilities(
+                    dialect,
+                    true,
+                    true,
+                    true,
+                    true,
+                    false,
+                    false,
+                    GEMINI_MAX_IMAGE_BYTES);
             case QWEN -> {
                 boolean isOmni = lower.contains("omni");
                 boolean isSemanticVadOmni = lower.startsWith("qwen3.8-omni")

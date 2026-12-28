@@ -60,6 +60,14 @@ public final class YoResponseUsage {
         return cachedInputTokens;
     }
 
+    /**
+     * {@link #cachedInputTokens()} 的规范别名，对应跨协议统一的读缓存令牌数。
+     */
+    @Nullable
+    public Integer cacheReadInputTokens() {
+        return cachedInputTokens;
+    }
+
     @Nullable
     public Integer cacheCreationInputTokens() {
         return cacheCreationInputTokens;

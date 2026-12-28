@@ -80,6 +80,9 @@ public final class YoChatGptRealtime {
             if (dialect == YoRealtimeDialect.OPENAI_LIVE && !dialect.supportsTools()) {
                 return DEFAULT_GA_MODEL;
             }
+            if (dialect == YoRealtimeDialect.GEMINI_LIVE) {
+                return model;
+            }
         }
         return model;
     }

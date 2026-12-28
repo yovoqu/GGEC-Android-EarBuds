@@ -48,6 +48,19 @@ public sealed interface YoRealtimeInput {
     record Clear() implements YoRealtimeInput {
     }
 
+    /**
+     * 从远端实时会话上下文中删除指定条目（{@code conversation.item.delete}）。
+     * 用于静默陪伴观察期间丢弃非核心环境人声，避免其滞留在服务端上下文中污染后续对话。
+     */
+    record DeleteItem(@NonNull String itemId) implements YoRealtimeInput {
+        public DeleteItem {
+            Objects.requireNonNull(itemId, "itemId");
+            if (itemId.isBlank()) {
+                throw new IllegalArgumentException("itemId is required");
+            }
+        }
+    }
+
     /** 请模型现在开口。多个工具结果都写回之后再发一次；可选附带单次指令覆写（OpenAI 支持）。 */
     record CreateResponse(@Nullable String instructions) implements YoRealtimeInput {
         public CreateResponse() {

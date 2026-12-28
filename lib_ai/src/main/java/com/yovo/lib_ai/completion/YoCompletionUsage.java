@@ -67,6 +67,14 @@ public final class YoCompletionUsage {
     }
 
     /**
+     * {@link #cachedInputTokens()} 的规范别名，对应跨协议统一的读缓存令牌数。
+     */
+    @Nullable
+    public Integer cacheReadInputTokens() {
+        return cachedInputTokens;
+    }
+
+    /**
      * 写入提示缓存的输入令牌（目前只有 Anthropic 报），读不到为 null。
      */
     @Nullable

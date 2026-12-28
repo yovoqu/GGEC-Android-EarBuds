@@ -163,12 +163,16 @@ public final class YoWhisperSpeech implements YoSpeech, AutoCloseable {
                 // 错误体不是 JSON（网关的 HTML 错误页等），保留 "HTTP <status>" 作为消息。
             }
         }
+        long retryAfterMs = response.retryAfterMillis() != null
+                ? response.retryAfterMillis()
+                : YoAiHttpException.parseRetryAfterMs(response.header("Retry-After"));
         YoAiHttpException exception = new YoAiHttpException(
                 message,
                 status,
                 response.requestId(),
                 type,
-                body.length() <= MAX_ERROR_BODY_CHARS ? body : body.substring(0, MAX_ERROR_BODY_CHARS));
+                body.length() <= MAX_ERROR_BODY_CHARS ? body : body.substring(0, MAX_ERROR_BODY_CHARS),
+                retryAfterMs);
         YoAiDiagnostics.recordFailure(exception);
         return exception;
     }

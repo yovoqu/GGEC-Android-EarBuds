@@ -107,8 +107,7 @@ public final class ResponsesResource implements YoResponses {
                         token,
                         settled,
                         listener::onFailure,
-                        ProtocolSupport.httpException(
-                                response.statusCode(), response.requestId(), response.bodyString()));
+                        ProtocolSupport.httpException(response));
                 return;
             }
             if (token.isCancelled() || settled.get()) {

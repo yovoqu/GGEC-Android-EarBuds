@@ -33,6 +33,9 @@ public final class YoServiceEndpoints {
     private static final String REALTIME_PATH = "/realtime";
     private static final String LIVE_SESSIONS_PATH = "/live/sessions";
     private static final String REALTIME_CLIENT_SECRETS_PATH = "/realtime/client_secrets";
+    private static final String GEMINI_VERSION = "/v1beta";
+    private static final String GEMINI_LIVE_WS_PATH =
+            "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 
     private YoServiceEndpoints() {
     }
@@ -50,6 +53,7 @@ public final class YoServiceEndpoints {
             case CHAT_COMPLETIONS -> chatCompletions(baseUrl);
             case MESSAGES -> messages(baseUrl);
             case RESPONSES -> responses(baseUrl);
+            case GEMINI_GENERATE_CONTENT -> geminiGenerateContent(baseUrl, modelId);
             case AUDIO_TRANSCRIBE -> transcriptions(baseUrl);
             case AUDIO_SPEECH -> speech(baseUrl);
             case EMBEDDINGS -> embeddings(baseUrl);
@@ -72,6 +76,44 @@ public final class YoServiceEndpoints {
     @NonNull
     public static String responses(@NonNull String baseUrl) {
         return withPath(baseUrl, RESPONSES_PATH);
+    }
+
+    @NonNull
+    public static String geminiGenerateContent(@NonNull String baseUrl, @Nullable String modelId) {
+        String normalized = YoServiceTarget.normalizeBaseUrl(baseUrl);
+        String prefix = endsWithIgnoreCase(normalized, GEMINI_VERSION)
+                ? normalized : normalized + GEMINI_VERSION;
+        if (modelId == null || modelId.isBlank()) {
+            return prefix + "/models";
+        }
+        String bare = modelId.trim();
+        if (bare.startsWith("models/")) {
+            bare = bare.substring("models/".length());
+        }
+        return prefix + "/models/" + bare + ":generateContent";
+    }
+
+    /**
+     * Google Gemini Live WebSocket 地址：
+     * {@code wss://host/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=…}。
+     */
+    @NonNull
+    public static String geminiLive(@NonNull String baseUrl, @Nullable String apiKey) {
+        String base = webSocketBase(YoServiceTarget.normalizeBaseUrl(baseUrl));
+        for (String suffix : new String[] {GEMINI_LIVE_WS_PATH, GEMINI_VERSION, VERSION}) {
+            if (endsWithIgnoreCase(base, suffix)) {
+                base = base.substring(0, base.length() - suffix.length());
+                break;
+            }
+        }
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        String url = base + GEMINI_LIVE_WS_PATH;
+        if (apiKey == null || apiKey.isBlank()) {
+            return url;
+        }
+        return url + "?key=" + encodeQueryValue(apiKey.trim());
     }
 
     @NonNull

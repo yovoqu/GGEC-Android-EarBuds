@@ -183,8 +183,11 @@ public final class YoSpeechSynthesis implements YoSynthesis, AutoCloseable {
                 // 错误体不是 JSON，保留 "HTTP <status>"。
             }
         }
+        long retryAfterMs = response.retryAfterMillis() != null
+                ? response.retryAfterMillis()
+                : YoAiHttpException.parseRetryAfterMs(response.header("Retry-After"));
         YoAiHttpException exception = new YoAiHttpException(
-                message, status, response.requestId(), type, body);
+                message, status, response.requestId(), type, body, retryAfterMs);
         YoAiDiagnostics.recordFailure(exception);
         return exception;
     }

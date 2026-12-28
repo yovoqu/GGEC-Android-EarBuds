@@ -16,6 +16,7 @@ public final class YoMessageRequest {
     private final List<YoMessageTurn> messages;
     @Nullable
     private final String system;
+    private final List<YoSystemBlock> systemBlocks;
     private final List<YoMessageTool> tools;
     private final List<YoMessageServerTool> serverTools;
     @Nullable
@@ -45,6 +46,7 @@ public final class YoMessageRequest {
             int maxTokens,
             List<YoMessageTurn> messages,
             @Nullable String system,
+            List<YoSystemBlock> systemBlocks,
             List<YoMessageTool> tools,
             List<YoMessageServerTool> serverTools,
             @Nullable YoMessageToolChoice toolChoice,
@@ -62,6 +64,7 @@ public final class YoMessageRequest {
         this.maxTokens = maxTokens;
         this.messages = messages;
         this.system = system;
+        this.systemBlocks = systemBlocks;
         this.tools = tools;
         this.serverTools = serverTools;
         this.toolChoice = toolChoice;
@@ -99,6 +102,15 @@ public final class YoMessageRequest {
     @Nullable
     public String system() {
         return system;
+    }
+
+    /**
+     * 多块 System Prompt（支持每块独立的 {@code cache_control} 缓存断点）。
+     * 当非空时编码器按块数组输出 {@code system} 字段；为空时回落到 {@link #system()}。
+     */
+    @NonNull
+    public List<YoSystemBlock> systemBlocks() {
+        return systemBlocks;
     }
 
     @NonNull
@@ -174,6 +186,7 @@ public final class YoMessageRequest {
         private Integer maxTokens;
         private final List<YoMessageTurn> messages = new ArrayList<>();
         private String system;
+        private final List<YoSystemBlock> systemBlocks = new ArrayList<>();
         private final List<YoMessageTool> tools = new ArrayList<>();
         private final List<YoMessageServerTool> serverTools = new ArrayList<>();
         private YoMessageToolChoice toolChoice;
@@ -220,6 +233,31 @@ public final class YoMessageRequest {
         @NonNull
         public Builder system(@Nullable String system) {
             this.system = system;
+            return this;
+        }
+
+        @NonNull
+        public Builder addSystemBlock(@NonNull YoSystemBlock block) {
+            this.systemBlocks.add(java.util.Objects.requireNonNull(block, "block"));
+            return this;
+        }
+
+        @NonNull
+        public Builder addSystemBlock(@NonNull String text, @Nullable JSONObject cacheControl) {
+            this.systemBlocks.add(new YoSystemBlock(text, cacheControl));
+            return this;
+        }
+
+        @NonNull
+        public Builder systemBlocks(@Nullable List<YoSystemBlock> blocks) {
+            this.systemBlocks.clear();
+            if (blocks != null) {
+                for (YoSystemBlock block : blocks) {
+                    if (block != null) {
+                        this.systemBlocks.add(block);
+                    }
+                }
+            }
             return this;
         }
 
@@ -320,6 +358,7 @@ public final class YoMessageRequest {
                     maxTokens,
                     List.copyOf(messages),
                     system,
+                    List.copyOf(systemBlocks),
                     List.copyOf(tools),
                     List.copyOf(serverTools),
                     toolChoice,

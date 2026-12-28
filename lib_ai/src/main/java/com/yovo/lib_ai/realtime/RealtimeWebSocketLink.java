@@ -185,7 +185,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         this.protocol = wire;
         this.listener = listener;
         String url = wire.webSocketUrl(config);
-        YoAiDiagnostics.i(TAG, "realtime open: " + url);
+        YoAiDiagnostics.i(TAG, "realtime open: " + RealtimeWireCodec.redactUrl(url));
         try {
             AiWebSocket handle = LibCommonNetworkProvider.sharedRealtimePort().openWebSocket(
                     url, wire.handshakeHeaders(config), socketListener);
@@ -297,9 +297,9 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             return;
         }
         try {
-            JSONObject frame = wire.encodeInput(effectiveInput);
+            JSONObject frame = wire.encodeInput(effectiveInput, cfg);
             if (frame != null) {
-                YoAiDiagnostics.d(TAG, "TX control type=" + frame.optString("type", "unknown"));
+                YoAiDiagnostics.d(TAG, "TX control type=" + frame.optString("type", "frame"));
                 sendFrame(frame);
             }
         } catch (JSONException exception) {
@@ -356,7 +356,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             return;
         }
         try {
-            JSONObject frame = wire.encodeInput(new YoRealtimeInput.Audio(pcm16));
+            JSONObject frame = wire.encodeInput(new YoRealtimeInput.Audio(pcm16), config);
             if (frame != null) {
                 audioFrameSentInSession.set(true);
                 audioPendingSinceCommit.set(true);
@@ -405,64 +405,13 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
                     scheduleQwenHandshakeFallback(snapshot);
                 }
             }
-            case RealtimeWireProtocol.InboundAction.Emit emit -> {
-                if (emit.output() instanceof YoRealtimeOutput.Failed failed) {
-                    YoAiDiagnostics.e(TAG, "server error [" + failed.kind() + "]: " + failed.message());
-                    synchronized (responseLock) {
-                        responseInProgress = false;
-                        pendingCreateResponse = null;
-                        toolOutputSentSinceResponse = false;
+            case RealtimeWireProtocol.InboundAction.Emit emit -> handleEmit(emit);
+            case RealtimeWireProtocol.InboundAction.EmitAll emitAll -> {
+                for (RealtimeWireProtocol.InboundAction.Emit emit : emitAll.events()) {
+                    if (closed.get()) {
+                        return;
                     }
-                    resetTextDedup();
-                    serverErrorSeen.set(true);
-                    post(failed);
-                } else {
-                    serverErrorSeen.set(false);
-                    if (emit.textChannel() != RealtimeWireProtocol.InboundAction.TextChannel.NONE
-                            && emit.output() instanceof YoRealtimeOutput.AssistantText assistantText) {
-                        if (!acceptTextChannel(assistantText.responseId(), emit.textChannel())) {
-                            return;
-                        }
-                    }
-                    YoRealtimeInput.CreateResponse flushCreateResponse = null;
-                    if (emit.output() instanceof YoRealtimeOutput.InputCommitted
-                            || emit.output() instanceof YoRealtimeOutput.SpeechStopped) {
-                        audioPendingSinceCommit.set(false);
-                    }
-                    if (emit.output() instanceof YoRealtimeOutput.SpeechStarted) {
-                        synchronized (responseLock) {
-                            pendingCreateResponse = null;
-                            toolOutputSentSinceResponse = false;
-                        }
-                    } else if (emit.output() instanceof YoRealtimeOutput.ResponseCreated created) {
-                        audioPendingSinceCommit.set(false);
-                        synchronized (responseLock) {
-                            responseInProgress = true;
-                            pendingCreateResponse = null;
-                            toolOutputSentSinceResponse = false;
-                        }
-                        synchronized (textDedupLock) {
-                            activeTextResponseId = created.responseId();
-                            activeTextChannel = RealtimeWireProtocol.InboundAction.TextChannel.NONE;
-                        }
-                    } else if (emit.output() instanceof YoRealtimeOutput.ResponseDone done) {
-                        String st = done.status();
-                        boolean cancelledOrFailed = "cancelled".equalsIgnoreCase(st)
-                                || "failed".equalsIgnoreCase(st);
-                        synchronized (responseLock) {
-                            responseInProgress = false;
-                            if (!cancelledOrFailed) {
-                                flushCreateResponse = pendingCreateResponse;
-                            }
-                            pendingCreateResponse = null;
-                            toolOutputSentSinceResponse = false;
-                        }
-                        resetTextDedup();
-                    }
-                    post(emit.output());
-                    if (flushCreateResponse != null && !closed.get()) {
-                        send(flushCreateResponse);
-                    }
+                    handleEmit(emit);
                 }
             }
             case RealtimeWireProtocol.InboundAction.ServerClosed serverClosed -> {
@@ -476,6 +425,67 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
                     terminate(false, YoAiErrorKind.NETWORK, detail);
                 }
             }
+        }
+    }
+
+    private void handleEmit(@NonNull RealtimeWireProtocol.InboundAction.Emit emit) {
+        if (emit.output() instanceof YoRealtimeOutput.Failed failed) {
+            YoAiDiagnostics.e(TAG, "server error [" + failed.kind() + "]: " + failed.message());
+            synchronized (responseLock) {
+                responseInProgress = false;
+                pendingCreateResponse = null;
+                toolOutputSentSinceResponse = false;
+            }
+            resetTextDedup();
+            serverErrorSeen.set(true);
+            post(failed);
+            return;
+        }
+        serverErrorSeen.set(false);
+        if (emit.textChannel() != RealtimeWireProtocol.InboundAction.TextChannel.NONE
+                && emit.output() instanceof YoRealtimeOutput.AssistantText assistantText) {
+            if (!acceptTextChannel(assistantText.responseId(), emit.textChannel())) {
+                return;
+            }
+        }
+        YoRealtimeInput.CreateResponse flushCreateResponse = null;
+        if (emit.output() instanceof YoRealtimeOutput.InputCommitted
+                || emit.output() instanceof YoRealtimeOutput.SpeechStopped) {
+            audioPendingSinceCommit.set(false);
+        }
+        if (emit.output() instanceof YoRealtimeOutput.SpeechStarted) {
+            synchronized (responseLock) {
+                pendingCreateResponse = null;
+                toolOutputSentSinceResponse = false;
+            }
+        } else if (emit.output() instanceof YoRealtimeOutput.ResponseCreated created) {
+            audioPendingSinceCommit.set(false);
+            synchronized (responseLock) {
+                responseInProgress = true;
+                pendingCreateResponse = null;
+                toolOutputSentSinceResponse = false;
+            }
+            synchronized (textDedupLock) {
+                activeTextResponseId = created.responseId();
+                activeTextChannel = RealtimeWireProtocol.InboundAction.TextChannel.NONE;
+            }
+        } else if (emit.output() instanceof YoRealtimeOutput.ResponseDone done) {
+            String st = done.status();
+            boolean cancelledOrFailed = "cancelled".equalsIgnoreCase(st)
+                    || "failed".equalsIgnoreCase(st);
+            synchronized (responseLock) {
+                responseInProgress = false;
+                if (!cancelledOrFailed) {
+                    flushCreateResponse = pendingCreateResponse;
+                }
+                pendingCreateResponse = null;
+                toolOutputSentSinceResponse = false;
+            }
+            resetTextDedup();
+        }
+        post(emit.output());
+        if (flushCreateResponse != null && !closed.get()) {
+            send(flushCreateResponse);
         }
     }
 

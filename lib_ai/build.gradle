@@ -53,6 +53,7 @@ def publicRoots = [
         'src/main/java/com/yovo/lib_ai/chat/',
         'src/main/java/com/yovo/lib_ai/responses/',
         'src/main/java/com/yovo/lib_ai/messages/',
+        'src/main/java/com/yovo/lib_ai/gemini/',
         'src/main/java/com/yovo/lib_ai/platform/',
         'src/main/java/com/yovo/lib_ai/catalog/',
         'src/main/java/com/yovo/lib_ai/models/',
@@ -193,10 +194,31 @@ tasks.register('checkLibAiNoOkHttp') {
     }
 }
 
+tasks.register('checkLibAiNoBusinessTerms') {
+    group = 'verification'
+    description = 'lib_ai must remain a pure AI protocol SDK with zero Agent/Skill/Workflow/device business leakage.'
+    doLast {
+        def offenders = []
+        def forbidden = ~/(?i)\b(biz_agent|biz_ggec|YoBot|pendant|earbuds|headset|WorkflowGraph|SkillManifest|MemoryFact|McpServer)\b/
+        fileTree(project.file('src/main/java')) { include '**/*.java' }.each { file ->
+            def rel = project.relativePath(file).replace('\\', '/')
+            file.eachLine { line, index ->
+                if (forbidden.matcher(line).find()) {
+                    offenders << "${rel}:${index + 1}: business term forbidden in lib_ai -> ${line.trim()}"
+                }
+            }
+        }
+        if (!offenders.isEmpty()) {
+            throw new GradleException('checkLibAiNoBusinessTerms failed:\n' + offenders.join('\n'))
+        }
+    }
+}
+
 tasks.named('check') {
     dependsOn 'checkLibAiPublicBoundary',
             'checkLibAiLogSeam',
             'checkLibAiProviderBoundary',
             'checkNoStrayLogging',
-            'checkLibAiNoOkHttp'
+            'checkLibAiNoOkHttp',
+            'checkLibAiNoBusinessTerms'
 }

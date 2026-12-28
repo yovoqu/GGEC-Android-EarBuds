@@ -23,6 +23,9 @@ public final class YoRealtimeConfig {
     /** 通义 Omni-Realtime 的默认上行线速率（16kHz）。 */
     public static final int DEFAULT_QWEN_INPUT_SAMPLE_RATE_HZ = 16_000;
 
+    /** Google Gemini Live 的默认上行线速率（16kHz）。 */
+    public static final int DEFAULT_GEMINI_INPUT_SAMPLE_RATE_HZ = 16_000;
+
     @NonNull
     private final String baseUrl;
     @NonNull
@@ -51,6 +54,8 @@ public final class YoRealtimeConfig {
     private final List<YoRealtimeOutputModality> outputModalities;
     @Nullable
     private final String translationTarget;
+    @Nullable
+    private final String resumptionHandle;
 
     private YoRealtimeConfig(
             @NonNull String baseUrl,
@@ -66,7 +71,8 @@ public final class YoRealtimeConfig {
             @Nullable YoRealtimeNoiseReduction noiseReduction,
             @NonNull List<YoRealtimeTool> tools,
             @Nullable List<YoRealtimeOutputModality> outputModalities,
-            @Nullable String translationTarget) {
+            @Nullable String translationTarget,
+            @Nullable String resumptionHandle) {
         this.baseUrl = baseUrl;
         this.apiKey = apiKey;
         this.model = model;
@@ -81,6 +87,7 @@ public final class YoRealtimeConfig {
         this.tools = tools;
         this.outputModalities = outputModalities;
         this.translationTarget = translationTarget;
+        this.resumptionHandle = resumptionHandle;
     }
 
     @NonNull
@@ -166,7 +173,13 @@ public final class YoRealtimeConfig {
         return translationTarget;
     }
 
-    /** 故意不带 {@code apiKey}：这个对象很容易被打进日志。 */
+    /** 实时会话续传句柄（如 Gemini Live {@code sessionResumption.handle}）；为空表示开启全新会话。 */
+    @Nullable
+    public String resumptionHandle() {
+        return resumptionHandle;
+    }
+
+    /** 故意不带 {@code apiKey} 与 {@code resumptionHandle} 明文：这个对象很容易被打进日志。 */
     @NonNull
     @Override
     public String toString() {
@@ -179,6 +192,7 @@ public final class YoRealtimeConfig {
                 + ", outputWire=" + outputWireFormat
                 + ", tools=" + tools.size()
                 + ", translationTarget=" + translationTarget
+                + ", hasResumptionHandle=" + (resumptionHandle != null)
                 + '}';
     }
 
@@ -199,6 +213,7 @@ public final class YoRealtimeConfig {
         private final List<YoRealtimeTool> tools = new ArrayList<>();
         private List<YoRealtimeOutputModality> outputModalities;
         private String translationTarget;
+        private String resumptionHandle;
         private boolean useDialectDefaults;
 
         private Builder() {
@@ -298,6 +313,13 @@ public final class YoRealtimeConfig {
             return this;
         }
 
+        /** 实时会话续传句柄（用于断线重连或 GoAway 优雅换轨）；为空表示开启全新会话。 */
+        @NonNull
+        public Builder resumptionHandle(@Nullable String resumptionHandle) {
+            this.resumptionHandle = blankToNull(resumptionHandle);
+            return this;
+        }
+
         /**
          * 为未显式指定的音色、输入语音转写与降噪补齐当前方言的推荐默认值。
          * 调用方显式传入的值始终优先，避免在业务适配器中按厂商/方言写分支判断。
@@ -349,7 +371,8 @@ public final class YoRealtimeConfig {
                     resolvedNoise,
                     List.copyOf(tools),
                     outputModalities == null ? null : List.copyOf(outputModalities),
-                    translationTarget);
+                    translationTarget,
+                    resumptionHandle);
         }
 
         private static void requireTurnDetectionMatchesDialect(
@@ -359,7 +382,7 @@ public final class YoRealtimeConfig {
                 return;
             }
             boolean valid = switch (dialect) {
-                case OPENAI_LIVE -> turnDetection instanceof YoRealtimeTurnDetection.Native;
+                case OPENAI_LIVE, GEMINI_LIVE -> turnDetection instanceof YoRealtimeTurnDetection.Native;
                 case QWEN -> turnDetection instanceof YoRealtimeTurnDetection.Qwen;
                 case OPENAI_GA, OPENAI_BETA -> turnDetection instanceof YoRealtimeTurnDetection.OpenAi;
             };
@@ -367,7 +390,7 @@ public final class YoRealtimeConfig {
                 throw new IllegalArgumentException("turnDetection variant "
                         + turnDetection.getClass().getSimpleName()
                         + " does not match dialect " + dialect
-                        + "; use Native for OPENAI_LIVE, Qwen for QWEN, and OpenAi otherwise");
+                        + "; use Native for OPENAI_LIVE/GEMINI_LIVE, Qwen for QWEN, and OpenAi otherwise");
             }
         }
 

@@ -17,7 +17,8 @@ import java.util.Objects;
  * 传输层（{@link RealtimeWebSocketLink}）不感知任何方言或帧格式，仅向当前策略委托
  * URL、握手头、建连首包、上下行帧编解码与优雅关闭帧。
  */
-sealed interface RealtimeWireProtocol permits BaseRealtimeProtocol, OpenAiLiveProtocol {
+sealed interface RealtimeWireProtocol
+        permits BaseRealtimeProtocol, OpenAiLiveProtocol, GeminiLiveProtocol {
 
     @NonNull
     static RealtimeWireProtocol forDialect(@NonNull YoRealtimeDialect dialect) {
@@ -27,6 +28,7 @@ sealed interface RealtimeWireProtocol permits BaseRealtimeProtocol, OpenAiLivePr
             case OPENAI_GA -> OpenAiRealtimeGaProtocol.INSTANCE;
             case QWEN -> QwenRealtimeProtocol.INSTANCE;
             case OPENAI_LIVE -> OpenAiLiveProtocol.INSTANCE;
+            case GEMINI_LIVE -> new GeminiLiveProtocol();
         };
     }
 
@@ -45,6 +47,13 @@ sealed interface RealtimeWireProtocol permits BaseRealtimeProtocol, OpenAiLivePr
 
     @Nullable
     JSONObject encodeInput(@NonNull YoRealtimeInput input) throws JSONException;
+
+    @Nullable
+    default JSONObject encodeInput(
+            @NonNull YoRealtimeInput input,
+            @Nullable YoRealtimeConfig config) throws JSONException {
+        return encodeInput(input);
+    }
 
     @Nullable
     JSONObject encodeGracefulClose() throws JSONException;
@@ -81,6 +90,13 @@ sealed interface RealtimeWireProtocol permits BaseRealtimeProtocol, OpenAiLivePr
             public Emit {
                 Objects.requireNonNull(output, "output");
                 Objects.requireNonNull(textChannel, "textChannel");
+            }
+        }
+
+        /** 单帧承载多个有序事件（例如 Gemini Live 单帧同时携带音视频块、转写与 turnComplete）。 */
+        record EmitAll(@NonNull List<Emit> events) implements InboundAction {
+            public EmitAll {
+                events = List.copyOf(Objects.requireNonNull(events, "events"));
             }
         }
 

@@ -5,6 +5,7 @@ import androidx.annotation.Nullable;
 
 import com.yovo.lib_ai.chat.YoChatUsage;
 import com.yovo.lib_ai.completion.YoCompletionUsage;
+import com.yovo.lib_ai.gemini.YoGeminiUsage;
 import com.yovo.lib_ai.messages.YoMessageUsage;
 import com.yovo.lib_ai.realtime.YoRealtimeUsage;
 import com.yovo.lib_ai.responses.YoResponseUsage;
@@ -98,6 +99,24 @@ public final class YoUsageRecords {
                 .cachedInputTokens(usage.cachedInputTokens())
                 .cacheCreationInputTokens(usage.cacheCreationInputTokens())
                 .cost(usage.cost())
+                .currency(currency)
+                .build();
+    }
+
+    @NonNull
+    public static YoUsageRecord gemini(
+            @NonNull YoGeminiUsage usage,
+            @NonNull YoUsageSource source,
+            @Nullable String platformId,
+            @Nullable String model,
+            @Nullable String currency) {
+        return YoUsageRecord.builder()
+                .source(source)
+                .platformId(platformId)
+                .model(model)
+                .tokens(usage.promptTokenCount(), usage.candidatesTokenCount())
+                .totalTokens(usage.totalTokenCount())
+                .cachedInputTokens(usage.cachedContentTokenCount())
                 .currency(currency)
                 .build();
     }

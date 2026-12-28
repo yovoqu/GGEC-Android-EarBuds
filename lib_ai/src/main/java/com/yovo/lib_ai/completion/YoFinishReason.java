@@ -61,4 +61,19 @@ public enum YoFinishReason {
         }
         return OTHER;
     }
+
+    /**
+     * Google Gemini 的 {@code finishReason}。
+     */
+    public static YoFinishReason fromGemini(@Nullable String reason) {
+        if (reason == null || "STOP".equals(reason)) {
+            return STOP;
+        }
+        return switch (reason) {
+            case "MAX_TOKENS" -> LENGTH;
+            case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
+                    "IMAGE_SAFETY", "LANGUAGE" -> FILTERED;
+            default -> OTHER;
+        };
+    }
 }

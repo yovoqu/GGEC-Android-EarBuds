@@ -97,8 +97,7 @@ public final class MessagesResource implements YoAnthropicMessages {
                         token,
                         settled,
                         listener::onFailure,
-                        ProtocolSupport.httpException(
-                                response.statusCode(), response.requestId(), response.bodyString()));
+                        ProtocolSupport.httpException(response));
                 return;
             }
             if (token.isCancelled() || settled.get()) {

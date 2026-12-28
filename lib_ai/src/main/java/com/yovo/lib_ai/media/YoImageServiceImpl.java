@@ -271,7 +271,11 @@ public final class YoImageServiceImpl implements YoImageGeneration, AutoCloseabl
                 // 保留 HTTP 状态作为消息。
             }
         }
-        YoAiHttpException exception = new YoAiHttpException(message, status, response.requestId(), type, body);
+        long retryAfterMs = response.retryAfterMillis() != null
+                ? response.retryAfterMillis()
+                : YoAiHttpException.parseRetryAfterMs(response.header("Retry-After"));
+        YoAiHttpException exception = new YoAiHttpException(
+                message, status, response.requestId(), type, body, retryAfterMs);
         YoAiDiagnostics.recordFailure(exception);
         return exception;
     }

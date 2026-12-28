@@ -569,6 +569,12 @@ public final class RealtimeProtocolTest {
         assertEquals("item_1", truncate.getString("item_id"));
         assertEquals(250, truncate.getInt("audio_end_ms"));
 
+        JSONObject deleted = OpenAiRealtimeGaProtocol.INSTANCE
+                .encodeInput(new YoRealtimeInput.DeleteItem("item_amb_1"));
+        assertNotNull(deleted);
+        assertEquals("conversation.item.delete", deleted.getString("type"));
+        assertEquals("item_amb_1", deleted.getString("item_id"));
+
         JSONObject tool = OpenAiRealtimeGaProtocol.INSTANCE
                 .encodeInput(new YoRealtimeInput.ToolOutput("call_1", "{\"ok\":true}"));
         assertNotNull(tool);
