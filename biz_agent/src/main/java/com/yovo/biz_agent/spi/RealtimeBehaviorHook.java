@@ -21,12 +21,13 @@ public interface RealtimeBehaviorHook {
     };
 
     /**
-     * 当前模式与双工下，未处于显式 {@code ActivityStart} 按住采集期时是否默认闭合上行音频闸门（如单轮短问答）。
+     * 当前模式与双工下，未处于显式 {@code ActivityStart} 按住采集期时是否默认闭合上行音频闸门（如触摸触发态与单轮短问答）。
      */
     default boolean requiresManualHoldUplinkGate(
             @NonNull RealtimeSessionMode mode,
             @NonNull AgentDuplex duplex) {
-        return mode == RealtimeSessionMode.SINGLE_TURN_QA;
+        return mode == RealtimeSessionMode.SINGLE_TURN_QA
+                || mode == RealtimeSessionMode.TOUCH_TO_TALK;
     }
 
     /** 在给定音频流、会话模式与显式活动态时，是否启用本地能量门控 VAD。 */
@@ -80,6 +81,8 @@ public interface RealtimeBehaviorHook {
         SERVER_VAD_NO_BARGE_IN,
         SEMANTIC_VAD_LOW_EAGERNESS,
         SEMANTIC_VAD_BARGE_IN,
+        /** 静默陪伴观察模式：允许服务端 VAD 断句与转写，但禁止服务端自动触发回复（create_response=false）。 */
+        AMBIENT_SILENT_OBSERVE,
         MANUAL_COMMIT
     }
 }

@@ -3,11 +3,14 @@ package com.yovo.biz_agent.internal.kernel.memory;
 import androidx.annotation.NonNull;
 
 import com.yovo.biz_agent.internal.port.MemoryService;
+import com.yovo.biz_agent.model.memory.BiTemporalSpan;
+import com.yovo.biz_agent.model.memory.FactLifecycleState;
 import com.yovo.biz_agent.model.memory.MemoryCategory;
 import com.yovo.biz_agent.model.memory.MemoryFact;
 import com.yovo.biz_agent.model.memory.MemoryHit;
 import com.yovo.biz_agent.model.memory.MemoryQuery;
 import com.yovo.biz_agent.model.memory.MemoryScope;
+import com.yovo.biz_agent.model.memory.MemoryStatus;
 import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.tool.ToolAnnotations;
 import com.yovo.biz_agent.model.tool.ToolCategory;
@@ -25,8 +28,10 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Consumer;
 
 /** 平台基座内置记忆工具集（归属 {@link ToolCategory#COGNITION_MEMORY}，仅在记忆开启时动态挂载）。 */
@@ -34,6 +39,7 @@ public final class MemoryTools {
 
     public static final String TOOL_RECALL = "recall_memory";
     public static final String TOOL_SAVE = "save_memory";
+    public static final String TOOL_FORGET = "forget_memory";
     public static final String TOOL_UPDATE_CORE = "update_core_memory";
     public static final String TOOL_APPEND_CORE = "append_core_memory";
 
@@ -46,6 +52,7 @@ public final class MemoryTools {
         return List.of(
                 recallTool(memoryService),
                 saveTool(memoryService),
+                forgetTool(memoryService),
                 updateCoreTool(memoryService),
                 appendCoreTool(memoryService));
     }
@@ -53,8 +60,8 @@ public final class MemoryTools {
     private static ToolExecutor recallTool(MemoryService memoryService) {
         ToolSpec spec = new ToolSpec(
                 TOOL_RECALL,
-                "Search the user's local long-term memory for relevant preferences, past events, or facts.",
-                "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"top_k\":{\"type\":\"integer\"}},\"required\":[\"query\"]}",
+                "Search the user's local long-term memory for relevant preferences, past events, procedural habits, or historical facts.",
+                "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"top_k\":{\"type\":\"integer\"},\"as_of_timestamp_ms\":{\"type\":\"integer\"}},\"required\":[\"query\"]}",
                 ToolCategory.COGNITION_MEMORY,
                 ToolExecutionClass.INTERACTIVE_TURN,
                 ToolAnnotations.READ_ONLY_LOCAL,
@@ -77,12 +84,16 @@ public final class MemoryTools {
                     JSONObject args = new JSONObject(argumentsJson);
                     String query = args.optString("query", "").trim();
                     int topK = Math.max(1, Math.min(10, args.optInt("top_k", 5)));
+                    Long asOf = args.has("as_of_timestamp_ms") && !args.isNull("as_of_timestamp_ms")
+                            ? args.optLong("as_of_timestamp_ms")
+                            : null;
                     List<MemoryHit> hits = memoryService.retrieve(new MemoryQuery(
                             query,
                             null,
                             Set.of(MemoryScope.GLOBAL, MemoryScope.agentPrivate(context.agentId())),
                             topK,
-                            true));
+                            true,
+                            asOf));
                     JSONArray arr = new JSONArray();
                     for (MemoryHit h : hits) {
                         JSONObject o = new JSONObject();
@@ -90,6 +101,12 @@ public final class MemoryTools {
                         o.put("title", h.fact().title());
                         o.put("category", h.fact().category().name());
                         o.put("content", h.fact().content());
+                        o.put("lifecycle_state", h.fact().lifecycleState().name());
+                        if (h.fact().hasTriple()) {
+                            o.put("subject", h.fact().subject());
+                            o.put("predicate", h.fact().predicate());
+                            o.put("object_value", h.fact().objectValue());
+                        }
                         arr.put(o);
                     }
                     callback.accept(ToolOutcome.Respond.json(new JSONObject().put("hits", arr).toString()));
@@ -103,8 +120,8 @@ public final class MemoryTools {
     private static ToolExecutor saveTool(MemoryService memoryService) {
         ToolSpec spec = new ToolSpec(
                 TOOL_SAVE,
-                "Save an explicit user fact, preference, or reminder to local long-term memory.",
-                "{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"category\":{\"type\":\"string\"},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"title\",\"content\"]}",
+                "Save an explicit user fact, preference, procedural rule, or reminder to local long-term memory with bi-temporal conflict resolution.",
+                "{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"category\":{\"type\":\"string\"},\"subject\":{\"type\":\"string\"},\"predicate\":{\"type\":\"string\"},\"object_value\":{\"type\":\"string\"},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"title\",\"content\"]}",
                 ToolCategory.COGNITION_MEMORY,
                 ToolExecutionClass.INTERACTIVE_TURN,
                 ToolAnnotations.STATE_MUTATING_LOCAL,
@@ -133,7 +150,7 @@ public final class MemoryTools {
                     }
                     MemoryCategory category = MemoryCategory.FACT;
                     try {
-                        category = MemoryCategory.valueOf(args.optString("category", "FACT").toUpperCase());
+                        category = MemoryCategory.valueOf(args.optString("category", "FACT").toUpperCase(Locale.ROOT));
                     } catch (IllegalArgumentException ignored) {
                     }
                     List<String> tags = new ArrayList<>();
@@ -143,10 +160,110 @@ public final class MemoryTools {
                             tags.add(tagArr.optString(i, ""));
                         }
                     }
+                    String subject = args.optString("subject", "").trim();
+                    String predicate = args.optString("predicate", "").trim();
+                    String objectValue = args.optString("object_value", "").trim();
+
+                    if (!subject.isEmpty() && !predicate.isEmpty() && memoryService instanceof DefaultMemoryService dms) {
+                        long now = System.currentTimeMillis();
+                        MemoryFact candidate = new MemoryFact(
+                                "fact_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
+                                MemoryScope.GLOBAL,
+                                category,
+                                title,
+                                content,
+                                tags,
+                                List.of(),
+                                0.88,
+                                0.8,
+                                0,
+                                now,
+                                context.sessionId(),
+                                null,
+                                null,
+                                MemoryStatus.ACTIVE,
+                                now,
+                                now,
+                                subject,
+                                predicate,
+                                objectValue,
+                                1,
+                                BiTemporalSpan.activeAt(now),
+                                FactLifecycleState.CANDIDATE,
+                                null,
+                                0,
+                                context.sessionId().isBlank() ? List.of() : List.of(context.sessionId()));
+                        BiTemporalConflictResolver.ResolutionResult res = dms.saveFactWithResolution(candidate);
+                        JSONObject out = new JSONObject()
+                                .put("saved", res.isCommitted())
+                                .put("outcome", res.outcome().name());
+                        if (res.committedFact() != null) {
+                            out.put("fact_id", res.committedFact().id());
+                        }
+                        callback.accept(ToolOutcome.Respond.json(out.toString()));
+                        return;
+                    }
+
                     MemoryFact saved = memoryService.saveFact(
                             MemoryScope.GLOBAL, category, title, content, tags, List.of(), 0.8, context.sessionId());
                     callback.accept(ToolOutcome.Respond.json(
                             new JSONObject().put("saved", true).put("fact_id", saved.id()).toString()));
+                } catch (JSONException ex) {
+                    callback.accept(new ToolOutcome.Failure("INVALID_ARGS", ex.getMessage() != null ? ex.getMessage() : "bad json"));
+                }
+            }
+        };
+    }
+
+    private static ToolExecutor forgetTool(MemoryService memoryService) {
+        ToolSpec spec = new ToolSpec(
+                TOOL_FORGET,
+                "Forget a specific memory fact by ID or cascade-forget all memories matching a topic or entity.",
+                "{\"type\":\"object\",\"properties\":{\"fact_id\":{\"type\":\"string\"},\"topic\":{\"type\":\"string\"}}}",
+                ToolCategory.COGNITION_MEMORY,
+                ToolExecutionClass.INTERACTIVE_TURN,
+                ToolAnnotations.STATE_MUTATING_LOCAL,
+                ToolOrigin.BUILTIN_CORE,
+                ToolRiskTier.TIER_1_STATE_MUTATING,
+                5_000L,
+                Set.of(ModelCapability.TOOL_CALLING));
+        return new ToolExecutor() {
+            @NonNull
+            @Override
+            public ToolSpec spec() {
+                return spec;
+            }
+
+            @Override
+            public void execute(@NonNull ToolInvocationContext context,
+                                @NonNull String argumentsJson,
+                                @NonNull Consumer<ToolOutcome> callback) {
+                try {
+                    JSONObject args = new JSONObject(argumentsJson);
+                    String factId = args.optString("fact_id", "").trim();
+                    String topic = args.optString("topic", "").trim();
+                    if (factId.isEmpty() && topic.isEmpty()) {
+                        callback.accept(new ToolOutcome.Failure("INVALID_ARGS", "fact_id or topic is required"));
+                        return;
+                    }
+                    if (!factId.isEmpty()) {
+                        memoryService.deleteFact(factId);
+                        callback.accept(ToolOutcome.Respond.json(
+                                new JSONObject().put("forgotten", true).put("fact_id", factId).toString()));
+                        return;
+                    }
+                    if (memoryService instanceof DefaultMemoryService dms) {
+                        BiTemporalConflictResolver.ForgetReport report = dms.forgetByTopic(topic);
+                        callback.accept(ToolOutcome.Respond.json(
+                                new JSONObject()
+                                        .put("forgotten", true)
+                                        .put("topic", topic)
+                                        .put("forgotten_fact_count", report.forgottenFactCount())
+                                        .put("removed_relation_count", report.removedRelationCount())
+                                        .toString()));
+                        return;
+                    }
+                    callback.accept(new ToolOutcome.Failure("UNSUPPORTED", "Topic cascade forget requires DefaultMemoryService"));
                 } catch (JSONException ex) {
                     callback.accept(new ToolOutcome.Failure("INVALID_ARGS", ex.getMessage() != null ? ex.getMessage() : "bad json"));
                 }

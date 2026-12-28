@@ -12,29 +12,54 @@ import com.yovo.biz_agent.api.ModelPoolPort;
 import com.yovo.biz_agent.api.ModelRoutingApi;
 import com.yovo.biz_agent.api.RealtimeChannelApi;
 import com.yovo.biz_agent.api.RealtimeSessionRequest;
+import com.yovo.biz_agent.api.RunApi;
 import com.yovo.biz_agent.api.RuntimeObserver;
 import com.yovo.biz_agent.api.SessionSignal;
+import com.yovo.biz_agent.api.SkillApi;
 import com.yovo.biz_agent.api.WakeupApi;
 import com.yovo.biz_agent.api.WorkflowApi;
 import com.yovo.biz_agent.internal.kernel.background.BackgroundLoopRunner;
 import com.yovo.biz_agent.internal.kernel.cognition.DualBrainCoordinator;
 import com.yovo.biz_agent.internal.kernel.cognition.WorkingBeliefState;
+import com.yovo.biz_agent.internal.kernel.context.CalibratedTokenMeter;
+import com.yovo.biz_agent.internal.kernel.context.CompactionCheckpointStore;
 import com.yovo.biz_agent.internal.kernel.context.ContextAssembler;
+import com.yovo.biz_agent.internal.kernel.context.ToolResultCleaner;
+import com.yovo.biz_agent.internal.kernel.core.GuardrailEvaluator;
+import com.yovo.biz_agent.internal.kernel.core.ReasonerEscalator;
+import com.yovo.biz_agent.internal.kernel.core.ReasoningLoop;
+import com.yovo.biz_agent.internal.kernel.core.RunCoordinator;
+import com.yovo.biz_agent.internal.kernel.core.SubAgentRunner;
+import com.yovo.biz_agent.internal.kernel.memory.DefaultMemoryService;
 import com.yovo.biz_agent.internal.kernel.memory.MemoryTools;
+import com.yovo.biz_agent.internal.kernel.memory.SleepTimeConsolidator;
 import com.yovo.biz_agent.internal.kernel.model.ModelRouter;
 import com.yovo.biz_agent.internal.kernel.perception.MediaPerceptionHub;
 import com.yovo.biz_agent.internal.kernel.realtime.RealtimeRunner;
 import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
 import com.yovo.biz_agent.internal.kernel.security.ToolDispatcher;
+import com.yovo.biz_agent.internal.kernel.skill.SkillActivationTools;
+import com.yovo.biz_agent.internal.kernel.skill.SkillEngineImpl;
 import com.yovo.biz_agent.internal.kernel.telemetry.AgentTracer;
+import com.yovo.biz_agent.internal.kernel.tool.FileArtifactSpillStore;
+import com.yovo.biz_agent.internal.kernel.tool.HitlPolicyEngine;
+import com.yovo.biz_agent.internal.kernel.tool.InMemoryArtifactSpillStore;
+import com.yovo.biz_agent.internal.kernel.tool.ToolBatchScheduler;
+import com.yovo.biz_agent.internal.kernel.tool.ToolCircuitBreaker;
+import com.yovo.biz_agent.internal.kernel.tool.ToolEngineImpl;
+import com.yovo.biz_agent.internal.kernel.tool.ToolNamespaceResolver;
+import com.yovo.biz_agent.internal.kernel.tool.ToolRateLimiter;
 import com.yovo.biz_agent.internal.kernel.turn.TurnRunner;
 import com.yovo.biz_agent.internal.kernel.wakeup.ProactivityEngine;
 import com.yovo.biz_agent.internal.kernel.wakeup.WakeupEngine;
+import com.yovo.biz_agent.internal.kernel.workflow.DurableWorkflowCheckpointStore;
+import com.yovo.biz_agent.internal.kernel.workflow.SuperstepWorkflowEngine;
 import com.yovo.biz_agent.internal.kernel.workflow.WorkflowRunner;
 import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.internal.port.AgentEventBus;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.AgentRegistry;
+import com.yovo.biz_agent.internal.port.ArtifactSpillPort;
 import com.yovo.biz_agent.internal.port.CheckpointStore;
 import com.yovo.biz_agent.internal.port.KeepAlivePort;
 import com.yovo.biz_agent.internal.port.MemoryService;
@@ -42,6 +67,8 @@ import com.yovo.biz_agent.internal.port.ModelGatewayPort;
 import com.yovo.biz_agent.internal.port.ResourceRegistry;
 import com.yovo.biz_agent.internal.port.SessionStore;
 import com.yovo.biz_agent.internal.port.SkillRegistry;
+import com.yovo.biz_agent.internal.port.TokenCounterPort;
+import com.yovo.biz_agent.internal.port.ToolPort;
 import com.yovo.biz_agent.internal.port.ToolRegistry;
 import com.yovo.biz_agent.model.agent.AgentArchetype;
 import com.yovo.biz_agent.model.agent.HostPersonaOverride;
@@ -56,7 +83,12 @@ import com.yovo.biz_agent.model.memory.MemoryEpisode;
 import com.yovo.biz_agent.model.memory.MemoryHit;
 import com.yovo.biz_agent.model.memory.MemoryQuery;
 import com.yovo.biz_agent.model.model.ModelCandidate;
+import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.model.ModelRef;
+import com.yovo.biz_agent.model.model.ModelRequirement;
+import com.yovo.biz_agent.model.model.ModelResolution;
+import com.yovo.biz_agent.model.model.ModelRole;
+import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
 import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
@@ -74,28 +106,47 @@ import com.yovo.biz_agent.model.session.TransportState;
 import com.yovo.biz_agent.model.telemetry.AgentSpan;
 import com.yovo.biz_agent.model.telemetry.EventEnvelope;
 import com.yovo.biz_agent.model.telemetry.TopicId;
+import com.yovo.biz_agent.model.tool.ApprovalDecisionKind;
+import com.yovo.biz_agent.model.tool.ApprovalResolution;
 import com.yovo.biz_agent.model.tool.PendingApproval;
 import com.yovo.biz_agent.model.tool.SkillDescriptor;
+import com.yovo.biz_agent.model.tool.ToolCallOutput;
+import com.yovo.biz_agent.model.tool.ToolCallRequest;
+import com.yovo.biz_agent.model.tool.ToolOrigin;
+import com.yovo.biz_agent.model.tool.ToolOutcome;
+import com.yovo.biz_agent.model.tool.ToolPolicy;
+import com.yovo.biz_agent.model.tool.ToolSpec;
 import com.yovo.biz_agent.model.wakeup.EndpointCapabilities;
 import com.yovo.biz_agent.model.wakeup.EndpointTrigger;
 import com.yovo.biz_agent.model.wakeup.ProactivityPolicy;
 import com.yovo.biz_agent.model.wakeup.WakeupPolicy;
 import com.yovo.biz_agent.model.wakeup.WakeupStandbyStatus;
+import com.yovo.biz_agent.model.workflow.WorkflowCommand;
+import com.yovo.biz_agent.model.workflow.WorkflowStateSnapshot;
 import com.yovo.biz_agent.spi.AgentPlugin;
 import com.yovo.biz_agent.spi.Guardrail;
 import com.yovo.biz_agent.spi.ResourceProvider;
+import com.yovo.biz_agent.spi.SubAgentSpec;
 import com.yovo.biz_agent.spi.ToolExecutor;
 import com.yovo.biz_agent.spi.WakeupDetector;
+import com.yovo.biz_agent.spi.WorkflowDefinition;
+import com.yovo.biz_agent.spi.WorkflowExecutionContext;
 
+import java.io.File;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 单线程 Serial Actor 核心引擎（藏于 {@code internal/kernel/runtime}），
@@ -116,6 +167,13 @@ public final class AgentRuntimeCore {
     private final MemoryService memoryService;
     private final GuardrailChain guardrailChain;
     private final ToolDispatcher toolDispatcher;
+    private final ToolEngineImpl toolEngine;
+    private final SkillEngineImpl skillEngine;
+    private final SuperstepWorkflowEngine superstepWorkflowEngine;
+    private final RunCoordinator runCoordinator;
+    @Nullable
+    private final SleepTimeConsolidator sleepTimeConsolidator;
+    private final Map<String, PendingApproval> workflowPendingApprovals = new ConcurrentHashMap<>();
     private final AgentEventBus eventBus;
     private final AgentTracer tracer;
     private final AgentClock clock;
@@ -149,7 +207,7 @@ public final class AgentRuntimeCore {
     private List<AgentSessionSummary> sessionHistory = List.of();
     private long revision;
 
-    // 8 个窄职责 ISP 对外投影句柄
+    // 10 个窄职责 ISP 对外投影句柄
     private final RealtimeChannelApi realtimeApi;
     private final ConversationApi conversationApi;
     private final WorkflowApi workflowApi;
@@ -158,6 +216,8 @@ public final class AgentRuntimeCore {
     private final GovernanceApi governanceApi;
     private final MemoryApi memoryApi;
     private final WakeupApi wakeupApi;
+    private final SkillApi skillApi;
+    private final RunApi runApi;
 
     public AgentRuntimeCore(
             @NonNull AgentRegistry agentRegistry,
@@ -209,6 +269,37 @@ public final class AgentRuntimeCore {
             @NonNull ScheduledExecutorService timerExecutor,
             @NonNull Executor callbackExecutor,
             @NonNull HostPersonaOverride hostPersona) {
+        this(agentRegistry, toolRegistry, resourceRegistry, skillRegistry,
+                modelPool, modelRouter, modelGateway, sessionStore, checkpointStore,
+                memoryService, guardrailChain, keepAlivePort, eventBus, tracer,
+                clock, logger, actorExecutor, ioExecutor, timerExecutor, callbackExecutor,
+                hostPersona, null, null);
+    }
+
+    public AgentRuntimeCore(
+            @NonNull AgentRegistry agentRegistry,
+            @NonNull ToolRegistry toolRegistry,
+            @NonNull ResourceRegistry resourceRegistry,
+            @NonNull SkillRegistry skillRegistry,
+            @NonNull ModelPoolPort modelPool,
+            @NonNull ModelRouter modelRouter,
+            @NonNull ModelGatewayPort modelGateway,
+            @NonNull SessionStore sessionStore,
+            @NonNull CheckpointStore checkpointStore,
+            @NonNull MemoryService memoryService,
+            @NonNull GuardrailChain guardrailChain,
+            @NonNull KeepAlivePort keepAlivePort,
+            @NonNull AgentEventBus eventBus,
+            @NonNull AgentTracer tracer,
+            @NonNull AgentClock clock,
+            @NonNull AgentLogger logger,
+            @NonNull Executor actorExecutor,
+            @NonNull Executor ioExecutor,
+            @NonNull ScheduledExecutorService timerExecutor,
+            @NonNull Executor callbackExecutor,
+            @NonNull HostPersonaOverride hostPersona,
+            @Nullable File storageRootDir,
+            @Nullable TokenCounterPort tokenCounterPort) {
         this.agentRegistry = Objects.requireNonNull(agentRegistry, "agentRegistry");
         this.toolRegistry = Objects.requireNonNull(toolRegistry, "toolRegistry");
         this.resourceRegistry = Objects.requireNonNull(resourceRegistry, "resourceRegistry");
@@ -226,6 +317,40 @@ public final class AgentRuntimeCore {
         this.actorExecutor = Objects.requireNonNull(actorExecutor, "actorExecutor");
         this.callbackExecutor = Objects.requireNonNull(callbackExecutor, "callbackExecutor");
 
+        // Engine 05: 统一 Tool Engine 治理中枢（Schema 校验 / 因果读写屏障 / 熔断限流 / HITL / 产物溢出）
+        ArtifactSpillPort spillPort = storageRootDir != null
+                ? new FileArtifactSpillStore(new File(storageRootDir, "artifacts"), logger)
+                : new InMemoryArtifactSpillStore();
+        this.toolEngine = new ToolEngineImpl(
+                toolRegistry,
+                new ToolNamespaceResolver(),
+                new ToolCircuitBreaker(clock),
+                new ToolRateLimiter(clock),
+                new HitlPolicyEngine(clock, timerExecutor),
+                new ToolBatchScheduler(ioExecutor),
+                guardrailChain,
+                spillPort,
+                eventBus,
+                clock,
+                logger,
+                ioExecutor,
+                timerExecutor,
+                ToolEngineImpl.Config.defaults());
+        this.toolEngine.setApprovalListener(new ToolEngineImpl.ApprovalListener() {
+            @Override
+            public void onApprovalRequested(@NonNull PendingApproval approval) {
+                actorExecutor.execute(() -> {
+                    publishEvent(TopicId.TOOL, approval.sessionId(), approval.agentId(), approval);
+                    publishRuntimeSnapshot();
+                });
+            }
+
+            @Override
+            public void onApprovalResolved(@NonNull String ticketId, @Nullable ApprovalDecisionKind decision) {
+                actorExecutor.execute(AgentRuntimeCore.this::publishRuntimeSnapshot);
+            }
+        });
+
         this.toolDispatcher = new ToolDispatcher(ioExecutor, timerExecutor, clock, logger);
         this.toolDispatcher.setApprovalListener(new ToolDispatcher.ApprovalListener() {
             @Override
@@ -242,7 +367,42 @@ public final class AgentRuntimeCore {
             }
         });
 
-        this.workingBeliefState = new WorkingBeliefState(clock);
+        // Engine 04: Skill Engine（agentskills.io 三阶渐进式披露 + 动态工具依赖联动）
+        this.skillEngine = new SkillEngineImpl(clock, logger);
+        this.toolEngine.registerSourceTools(
+                SkillActivationTools.OWNER_ID,
+                ToolOrigin.BUILTIN_CORE,
+                SkillActivationTools.createAll(this.skillEngine));
+        Runnable syncSkillTools = () -> {
+            Set<String> availableNames = new LinkedHashSet<>();
+            for (ToolSpec spec : toolRegistry.listAllSpecs()) {
+                availableNames.add(spec.name());
+            }
+            skillEngine.onAvailableToolsChanged(availableNames);
+        };
+        this.toolEngine.onToolCatalogChanged(syncSkillTools);
+        syncSkillTools.run();
+
+        // Engine 03: 持久化 L0 WorkingBeliefState + Sleep-Time 潜意识异步巩固器
+        this.workingBeliefState = storageRootDir != null
+                ? new WorkingBeliefState(clock, new File(storageRootDir, "working_belief.json"), logger)
+                : new WorkingBeliefState(clock);
+        if (memoryService instanceof DefaultMemoryService defaultMem) {
+            this.sleepTimeConsolidator = new SleepTimeConsolidator(
+                    defaultMem.underlyingStore(),
+                    defaultMem.conflictResolver(),
+                    defaultMem.embeddingWorker(),
+                    null,
+                    clock,
+                    logger,
+                    timerExecutor,
+                    180_000L,
+                    10,
+                    50);
+        } else {
+            this.sleepTimeConsolidator = null;
+        }
+
         this.mediaPerceptionHub = new MediaPerceptionHub(clock);
         this.mediaPerceptionHub.setObserverHook(frame -> {
             String note = frame.modality().name().toLowerCase() + " perceived from " + frame.sourceId();
@@ -252,21 +412,21 @@ public final class AgentRuntimeCore {
             workingBeliefState.recordPerceptionNote(note);
         });
 
-        ContextAssembler contextAssembler = new ContextAssembler(
-                memoryService, resourceRegistry, skillRegistry,
-                Objects.requireNonNull(hostPersona, "hostPersona"),
-                workingBeliefState::snapshot);
-        this.turnRunner = new TurnRunner(
-                modelRouter, modelPool, modelGateway, toolRegistry, toolDispatcher,
-                contextAssembler, guardrailChain, sessionStore, memoryService,
-                tracer, clock, logger, actorExecutor,
-                (snap, historyChanged) -> {
-                    this.textSnapshot = snap;
-                    if (historyChanged) {
-                        this.sessionHistory = sessionStore.listSummaries();
-                    }
-                    publishRuntimeSnapshot();
-                });
+        // Engine 02: Context Engine（三区结构化 PromptBlock / 校准计量 / 工具清理 / 持久化增量压缩）
+        CompactionCheckpointStore compactionStore = storageRootDir != null
+                ? CompactionCheckpointStore.fileBacked(storageRootDir, logger)
+                : CompactionCheckpointStore.inMemory();
+        CalibratedTokenMeter tokenMeter = new CalibratedTokenMeter(tokenCounterPort);
+        ContextAssembler contextAssembler = ContextAssembler.builder(memoryService, resourceRegistry)
+                .hostPersona(Objects.requireNonNull(hostPersona, "hostPersona"))
+                .legacySkillRegistry(skillRegistry)
+                .skillPort(this.skillEngine)
+                .beliefSupplier(workingBeliefState::snapshot)
+                .tokenMeter(tokenMeter)
+                .cleanerConfig(ToolResultCleaner.Config.DEFAULT)
+                .checkpointStore(compactionStore)
+                .clock(clock)
+                .build();
 
         this.workflowRunner = new WorkflowRunner(checkpointStore, memoryService, tracer, clock, logger, ioExecutor);
         this.proactivityEngine = new ProactivityEngine(clock);
@@ -301,6 +461,72 @@ public final class AgentRuntimeCore {
                 });
         this.dualBrainCoordinator = new DualBrainCoordinator(
                 workingBeliefState, backgroundLoop, modelRouter, modelGateway, memoryService, logger);
+
+        // Engine 01: Agent Core（10 态统一 ReasoningLoop + SubAgentRunner + RunCoordinator）
+        GuardrailEvaluator coreGuardrail = guardrailChain::evaluateChain;
+        ReasonerEscalator coreEscalator = escReq -> {
+            String taskId = dualBrainCoordinator.escalateGoal(
+                    escReq.sessionId(), escReq.agentId(), escReq.goal(),
+                    escReq.extraContext(), null, escReq.urgency());
+            if (taskId.isBlank()) {
+                return CompletableFuture.completedFuture(
+                        ReasonerEscalator.EscalationResult.failure(
+                                AgentError.of(AgentError.Kind.UPSTREAM_UNAVAILABLE, "REASONER_UNAVAILABLE")));
+            }
+            return CompletableFuture.completedFuture(
+                    ReasonerEscalator.EscalationResult.success(
+                            "Escalated asynchronously to System 2 reasoner (taskId=" + taskId + ")",
+                            com.yovo.biz_agent.model.session.AgentUsage.EMPTY));
+        };
+        SubAgentRunner subAgentRunner = new SubAgentRunner(
+                contextAssembler, this.toolEngine, modelGateway, modelRouter, agentRegistry,
+                clock, logger, coreGuardrail, coreEscalator, hostPersona, ioExecutor);
+        ReasoningLoop reasoningLoop = new ReasoningLoop(
+                contextAssembler, this.toolEngine, modelGateway, modelRouter, agentRegistry,
+                sessionStore, subAgentRunner, clock, logger, coreGuardrail, coreEscalator, hostPersona);
+        this.runCoordinator = new RunCoordinator(reasoningLoop, this.toolEngine, clock, logger, ioExecutor);
+
+        this.turnRunner = new TurnRunner(
+                modelRouter, modelPool, modelGateway, this.toolEngine, contextAssembler,
+                this.skillEngine, agentRegistry, hostPersona, guardrailChain, sessionStore, memoryService,
+                tracer, clock, logger, actorExecutor,
+                (snap, historyChanged) -> {
+                    this.textSnapshot = snap;
+                    if (historyChanged) {
+                        this.sessionHistory = sessionStore.listSummaries();
+                    }
+                    publishRuntimeSnapshot();
+                },
+                (sessId, agId, goal, extraCtx, urgency) ->
+                        dualBrainCoordinator.escalateGoal(sessId, agId, goal, extraCtx, null, urgency),
+                () -> {
+                    if (sleepTimeConsolidator != null) {
+                        sleepTimeConsolidator.onUserActivityResumed();
+                    }
+                });
+
+        // Engine 07: Superstep Workflow Engine（强类型 Checkpointer + 并行扇出扇入 + Saga + 一等 interrupt()）
+        DurableWorkflowCheckpointStore wfStore = storageRootDir != null
+                ? DurableWorkflowCheckpointStore.atomicFile(new File(storageRootDir, "workflow_checkpoints").toPath())
+                : DurableWorkflowCheckpointStore.inMemory();
+        this.memoryApi = buildMemoryApi();
+        this.superstepWorkflowEngine = SuperstepWorkflowEngine.builder()
+                .checkpointStore(wfStore)
+                .clock(clock)
+                .logger(logger)
+                .eventBus(eventBus)
+                .memoryApi(this.memoryApi)
+                .modelInvoker(req -> invokeWorkflowModel(modelRouter, modelGateway, req))
+                .toolInvoker((toolName, argsJson) -> invokeWorkflowTool(this.toolEngine, toolName, argsJson))
+                .subAgentInvoker(req -> invokeWorkflowSubAgent(subAgentRunner, req))
+                .approvalPublisher(approval -> {
+                    workflowPendingApprovals.put(approval.approvalId(), approval);
+                    actorExecutor.execute(() -> {
+                        publishEvent(TopicId.TOOL, approval.sessionId(), approval.agentId(), approval);
+                        publishRuntimeSnapshot();
+                    });
+                })
+                .build();
 
         this.realtimeRunner = new RealtimeRunner(
                 modelRouter, modelPool, modelGateway, toolRegistry, toolDispatcher,
@@ -468,8 +694,9 @@ public final class AgentRuntimeCore {
         this.modelRoutingApi = buildModelRoutingApi();
         this.extensionApi = buildExtensionApi();
         this.governanceApi = buildGovernanceApi();
-        this.memoryApi = buildMemoryApi();
         this.wakeupApi = buildWakeupApi();
+        this.skillApi = this.skillEngine;
+        this.runApi = this.runCoordinator;
 
         this.toolRegistry.addChangeListener(() -> actorExecutor.execute(() -> {
             if (realtimeRunner.isRunning()) {
@@ -523,8 +750,33 @@ public final class AgentRuntimeCore {
         return wakeupApi;
     }
 
+    @NonNull
+    public SkillApi skills() {
+        return skillApi;
+    }
+
+    @NonNull
+    public RunApi runs() {
+        return runApi;
+    }
+
+    @NonNull
+    public ToolPort toolPort() {
+        return toolEngine;
+    }
+
+    @Nullable
+    public SleepTimeConsolidator sleepTimeConsolidator() {
+        return sleepTimeConsolidator;
+    }
+
     public void shutdown() {
         backgroundLoop.shutdown();
+        superstepWorkflowEngine.shutdown();
+        runCoordinator.shutdown("Platform shutdown");
+        if (sleepTimeConsolidator != null) {
+            sleepTimeConsolidator.close();
+        }
         wakeupListeners.clear();
         actorExecutor.execute(() -> {
             realtimeRunner.close();
@@ -754,7 +1006,68 @@ public final class AgentRuntimeCore {
 
             @Override
             public void resolveToolApproval(@NonNull String approvalId, boolean approved, @Nullable String modifiedArgsJson) {
-                actorExecutor.execute(() -> toolDispatcher.resolveApproval(approvalId, approved, modifiedArgsJson));
+                actorExecutor.execute(() -> {
+                    PendingApproval wfPending = workflowPendingApprovals.remove(approvalId);
+                    if (wfPending != null) {
+                        if (approved) {
+                            Object payload = modifiedArgsJson != null ? modifiedArgsJson : Boolean.TRUE;
+                            superstepWorkflowEngine.resume(
+                                    wfPending.sessionId(),
+                                    new WorkflowCommand.Resume(approvalId, payload));
+                        } else {
+                            superstepWorkflowEngine.cancel(wfPending.sessionId(), "Approval rejected by user");
+                        }
+                        publishRuntimeSnapshot();
+                        return;
+                    }
+                    ApprovalResolution resolution = approved
+                            ? new ApprovalResolution(approvalId, ApprovalDecisionKind.ALLOW_ONCE, modifiedArgsJson, null)
+                            : ApprovalResolution.denyOnce(approvalId, "Rejected by user");
+                    if (turnRunner.resolveApproval(resolution)) {
+                        return;
+                    }
+                    boolean resolvedByRun = false;
+                    for (com.yovo.biz_agent.model.run.RunHandle activeRun : runCoordinator.listActiveRuns()) {
+                        if (runCoordinator.resolveApproval(activeRun.runId(), resolution)) {
+                            resolvedByRun = true;
+                            break;
+                        }
+                    }
+                    if (!resolvedByRun) {
+                        if (!toolEngine.resolveApproval(resolution, null)) {
+                            toolDispatcher.resolveApproval(approvalId, approved, modifiedArgsJson);
+                        }
+                    }
+                });
+            }
+
+            @Override
+            public void registerGraph(@NonNull WorkflowDefinition graph) {
+                superstepWorkflowEngine.registerGraph(graph);
+            }
+
+            @NonNull
+            @Override
+            public String startGraph(@NonNull String graphId, @NonNull Map<String, Object> inputs) {
+                return superstepWorkflowEngine.start(graphId, inputs);
+            }
+
+            @Override
+            public void resumeGraph(@NonNull String runId, @NonNull WorkflowCommand.Resume command) {
+                workflowPendingApprovals.remove(command.interruptId());
+                superstepWorkflowEngine.resume(runId, command);
+                actorExecutor.execute(AgentRuntimeCore.this::publishRuntimeSnapshot);
+            }
+
+            @Override
+            public void cancelGraph(@NonNull String runId, @NonNull String reason) {
+                superstepWorkflowEngine.cancel(runId, reason);
+            }
+
+            @Nullable
+            @Override
+            public WorkflowStateSnapshot getGraphSnapshot(@NonNull String runId) {
+                return superstepWorkflowEngine.getRunSnapshot(runId);
             }
 
             @NonNull
@@ -973,6 +1286,24 @@ public final class AgentRuntimeCore {
 
             @NonNull
             @Override
+            public List<MemoryHit> searchAsOf(@NonNull MemoryQuery query, long asOfTimestampMs) {
+                return memoryService.retrieveAsOf(query, asOfTimestampMs);
+            }
+
+            @Override
+            public int forgetByTopic(@NonNull String topic) {
+                return memoryService.forgetFactsByTopic(topic);
+            }
+
+            @Override
+            public void triggerSleepConsolidation() {
+                if (sleepTimeConsolidator != null) {
+                    sleepTimeConsolidator.triggerAsyncNow();
+                }
+            }
+
+            @NonNull
+            @Override
             public List<CoreMemoryBlock> listCoreBlocks() {
                 return memoryService.listCoreBlocks();
             }
@@ -1106,6 +1437,9 @@ public final class AgentRuntimeCore {
                 request.initialPreRollSampleRateHz());
 
         actorExecutor.execute(() -> {
+            if (sleepTimeConsolidator != null) {
+                sleepTimeConsolidator.onUserActivityResumed();
+            }
             AgentPlugin plugin = agentRegistry.find(normalized.agentId());
             if (plugin == null) {
                 logger.w(TAG, "Unknown realtime agentId=" + normalized.agentId());
@@ -1226,6 +1560,10 @@ public final class AgentRuntimeCore {
 
     private void publishRuntimeSnapshot() {
         revision++;
+        List<PendingApproval> mergedApprovals = new ArrayList<>();
+        mergedApprovals.addAll(toolEngine.listPendingApprovals());
+        mergedApprovals.addAll(toolDispatcher.listPendingApprovals());
+        mergedApprovals.addAll(workflowPendingApprovals.values());
         AgentRuntimeSnapshot next = new AgentRuntimeSnapshot(
                 globalEnabled,
                 networkAvailable,
@@ -1234,12 +1572,155 @@ public final class AgentRuntimeCore {
                 realtimeSnapshot,
                 textSnapshot,
                 sessionHistory,
-                toolDispatcher.listPendingApprovals(),
+                List.copyOf(mergedApprovals),
                 workingBeliefState.snapshot(),
                 revision);
         currentSnapshot = next;
         for (RuntimeObserver observer : observers) {
             callbackExecutor.execute(() -> observer.onSnapshot(next));
+        }
+    }
+
+    @NonNull
+    private static WorkflowExecutionContext.ModelInvocationResult invokeWorkflowModel(
+            @NonNull ModelRouter router,
+            @NonNull ModelGatewayPort gateway,
+            @NonNull WorkflowExecutionContext.ModelInvocationRequest req) {
+        ModelRequirement requirement = new ModelRequirement(
+                com.yovo.biz_agent.model.model.ModelCapabilitySlot.DEFAULT_CHAT,
+                Set.of(ModelCapability.TEXT_STREAM),
+                Set.of(),
+                null,
+                0);
+        ModelResolution resolution = router.resolveForRole(req.role(), requirement);
+        if (!(resolution instanceof ModelResolution.Resolved resolved)) {
+            throw new IllegalStateException("No compatible model available for workflow LLM node");
+        }
+        ResolvedModelEndpoint endpoint = resolved.endpoint();
+        long now = System.currentTimeMillis();
+        AgentMessage userMsg = new AgentMessage(
+                "wf_u_" + UUID.randomUUID().toString().substring(0, 8),
+                AgentMessage.Role.USER,
+                List.of(new ContentPart.Text(req.userPrompt())),
+                AgentMessage.Status.COMPLETE,
+                null,
+                null,
+                com.yovo.biz_agent.model.session.AgentUsage.EMPTY,
+                null,
+                null,
+                now,
+                now);
+        ModelGatewayPort.StructuredOutputSchema schema = req.outputSchemaJson() != null
+                ? new ModelGatewayPort.StructuredOutputSchema("workflow_output", req.outputSchemaJson(), true)
+                : null;
+        ModelGatewayPort.ChatRequest chatRequest = new ModelGatewayPort.ChatRequest(
+                req.systemPrompt().isBlank()
+                        ? List.of()
+                        : List.of(new com.yovo.biz_agent.model.context.PromptBlock(
+                                "workflow.system",
+                                com.yovo.biz_agent.model.context.PromptZone.ZONE_A_STATIC,
+                                true,
+                                req.systemPrompt())),
+                List.of(userMsg),
+                List.of(),
+                req.temperature(),
+                req.maxOutputTokens(),
+                ModelGatewayPort.ReasoningConfig.DISABLED,
+                schema,
+                null);
+        CompletableFuture<WorkflowExecutionContext.ModelInvocationResult> future = new CompletableFuture<>();
+        StringBuilder text = new StringBuilder();
+        StringBuilder reasoning = new StringBuilder();
+        gateway.streamChat(endpoint, chatRequest, new ModelGatewayPort.ChatListener() {
+            @Override
+            public void onTextDelta(@NonNull String delta) {
+                text.append(delta);
+            }
+
+            @Override
+            public void onReasoningDelta(@NonNull String delta) {
+                reasoning.append(delta);
+            }
+
+            @Override
+            public void onToolCall(@NonNull String callId, @NonNull String name, @NonNull String argumentsJson) {
+            }
+
+            @Override
+            public void onComplete(
+                    @NonNull AgentMessage.FinishReason finishReason,
+                    @NonNull com.yovo.biz_agent.model.session.AgentUsage usage) {
+                future.complete(new WorkflowExecutionContext.ModelInvocationResult(
+                        text.toString(),
+                        reasoning.length() > 0 ? reasoning.toString() : null,
+                        finishReason.name()));
+            }
+
+            @Override
+            public void onError(@NonNull AgentError error) {
+                future.completeExceptionally(new IllegalStateException(
+                        error.kind() + ": " + (error.detail() != null ? error.detail() : error.code())));
+            }
+        });
+        try {
+            return future.get(60_000L, TimeUnit.MILLISECONDS);
+        } catch (Exception ex) {
+            throw new IllegalStateException("Workflow model invocation failed: " + ex.getMessage(), ex);
+        }
+    }
+
+    @NonNull
+    private static ToolOutcome invokeWorkflowTool(
+            @NonNull ToolPort toolPort,
+            @NonNull String toolName,
+            @NonNull String argsJson) {
+        CompletableFuture<ToolCallOutput> future = new CompletableFuture<>();
+        ToolPort.ExecutionContext ctx = new ToolPort.ExecutionContext(
+                "wf_trace_" + UUID.randomUUID().toString().substring(0, 8),
+                "wf_run",
+                "workflow_session",
+                "workflow_engine",
+                null,
+                ToolPolicy.PERSONAL_AGENT_FULL,
+                List.of(),
+                Set.of(ModelCapability.TOOL_CALLING),
+                List.of(),
+                () -> false);
+        toolPort.executeSingle(
+                new ToolCallRequest("wf_call_" + UUID.randomUUID().toString().substring(0, 8), toolName, argsJson),
+                ctx,
+                future::complete);
+        try {
+            ToolCallOutput out = future.get(30_000L, TimeUnit.MILLISECONDS);
+            return out.outcome();
+        } catch (Exception ex) {
+            return new ToolOutcome.Failure("WORKFLOW_TOOL_ERROR", ex.getMessage() != null ? ex.getMessage() : "Tool failed");
+        }
+    }
+
+    @NonNull
+    private static WorkflowExecutionContext.SubAgentInvocationResult invokeWorkflowSubAgent(
+            @NonNull SubAgentRunner runner,
+            @NonNull WorkflowExecutionContext.SubAgentInvocationRequest req) {
+        SubAgentSpec spec = new SubAgentSpec(
+                "wf_sub_" + req.targetAgentIdOrCapability(),
+                req.targetAgentIdOrCapability(),
+                "Workflow sub-agent delegation",
+                null,
+                true);
+        try {
+            com.yovo.biz_agent.internal.port.SubAgentPort.SubAgentResult res = runner.delegate(
+                    "wf_parent", null, spec, req.prompt(),
+                    req.inputs().isEmpty() ? null : req.inputs().toString())
+                    .get(60_000L, TimeUnit.MILLISECONDS);
+            return new WorkflowExecutionContext.SubAgentInvocationResult(
+                    res.isSuccess(),
+                    res.summaryText(),
+                    Map.of("childRunId", res.childRunId()),
+                    res.error() != null ? res.error().detail() : null);
+        } catch (Exception ex) {
+            return new WorkflowExecutionContext.SubAgentInvocationResult(
+                    false, "", Map.of(), ex.getMessage());
         }
     }
 

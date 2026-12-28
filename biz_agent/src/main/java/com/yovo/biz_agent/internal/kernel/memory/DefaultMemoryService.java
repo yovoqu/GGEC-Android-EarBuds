@@ -3,11 +3,15 @@ package com.yovo.biz_agent.internal.kernel.memory;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.biz_agent.internal.kernel.security.SecretRedactor;
 import com.yovo.biz_agent.internal.port.AgentClock;
+import com.yovo.biz_agent.internal.port.AgentLogger;
+import com.yovo.biz_agent.internal.port.EmbeddingPort;
 import com.yovo.biz_agent.internal.port.MemoryService;
 import com.yovo.biz_agent.internal.port.MemoryStore;
-import com.yovo.biz_agent.internal.kernel.security.SecretRedactor;
+import com.yovo.biz_agent.model.memory.BiTemporalSpan;
 import com.yovo.biz_agent.model.memory.CoreMemoryBlock;
+import com.yovo.biz_agent.model.memory.FactLifecycleState;
 import com.yovo.biz_agent.model.memory.MemoryBackendMode;
 import com.yovo.biz_agent.model.memory.MemoryCategory;
 import com.yovo.biz_agent.model.memory.MemoryEpisode;
@@ -20,31 +24,85 @@ import com.yovo.biz_agent.model.memory.MemoryStatus;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 /**
- * 统一记忆门面：包装任意 MemoryStore（DOCUMENT_VAULT / SQLITE_HYBRID / DISABLED），
- * 强制凭据脱敏、作用域隔离与无痕模式开关。
+ * 统一记忆门面：包装任意 {@link MemoryStore}（DOCUMENT_VAULT / SQLITE_HYBRID / DISABLED），
+ * 集成双时态冲突消解（{@link BiTemporalConflictResolver}）、异步实时向量化（{@link AsyncEmbeddingWorker}）、
+ * 实时查询向量检索与无痕模式开关。
  */
-public final class DefaultMemoryService implements MemoryService {
+public final class DefaultMemoryService implements MemoryService, AutoCloseable {
+
+    private static final String TAG = "DefaultMemoryService";
+    private static final long QUERY_EMBED_TIMEOUT_MS = 1_500L;
 
     private final MemoryStore store;
     private final HybridMemoryRetriever retriever;
+    private final BiTemporalConflictResolver conflictResolver;
     private final AgentClock clock;
+    private final AgentLogger logger;
+    @Nullable
+    private volatile EmbeddingPort embeddingPort;
+    @Nullable
+    private volatile AsyncEmbeddingWorker embeddingWorker;
     private volatile boolean enabled;
 
     public DefaultMemoryService(
             @NonNull MemoryStore store,
             @NonNull AgentClock clock,
             boolean initialEnabled) {
+        this(store, clock, initialEnabled, null, AgentLogger.SILENT);
+    }
+
+    public DefaultMemoryService(
+            @NonNull MemoryStore store,
+            @NonNull AgentClock clock,
+            boolean initialEnabled,
+            @Nullable EmbeddingPort embeddingPort,
+            @Nullable AgentLogger logger) {
         this.store = Objects.requireNonNull(store, "store");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.logger = logger != null ? logger : AgentLogger.SILENT;
         this.retriever = new HybridMemoryRetriever(clock);
+        this.conflictResolver = new BiTemporalConflictResolver(store, clock);
         this.enabled = initialEnabled && store.backendMode() != MemoryBackendMode.DISABLED;
+        if (embeddingPort != null) {
+            attachEmbeddingPort(embeddingPort);
+        }
+    }
+
+    /** 运行时挂载或切换 EmbeddingPort（自动激活异步向量化并触发旧模型向量重建）。 */
+    public synchronized void attachEmbeddingPort(@Nullable EmbeddingPort newPort) {
+        this.embeddingPort = newPort;
+        if (newPort == null) {
+            if (embeddingWorker != null) {
+                embeddingWorker.updateEmbeddingPort(null);
+            }
+            return;
+        }
+        if (embeddingWorker == null) {
+            embeddingWorker = new AsyncEmbeddingWorker(store, newPort, clock, logger);
+        } else {
+            embeddingWorker.updateEmbeddingPort(newPort);
+        }
+        if (isEnabled() && newPort.isAvailable()) {
+            embeddingWorker.checkModelVersionAndReindexIfStale();
+        }
     }
 
     @NonNull
     public MemoryStore underlyingStore() {
         return store;
+    }
+
+    @NonNull
+    public BiTemporalConflictResolver conflictResolver() {
+        return conflictResolver;
+    }
+
+    @Nullable
+    public AsyncEmbeddingWorker embeddingWorker() {
+        return embeddingWorker;
     }
 
     @NonNull
@@ -103,6 +161,9 @@ public final class DefaultMemoryService implements MemoryService {
         CoreMemoryBlock existing = store.loadCoreBlock(key);
         String base = existing != null && !existing.content().isBlank() ? existing.content().trim() : "";
         String safeAdd = SecretRedactor.redact(addition.trim());
+        if (!base.isEmpty() && base.contains(safeAdd)) {
+            return;
+        }
         String merged = base.isEmpty() ? safeAdd : (base + "\n- " + safeAdd);
         int limit = maxChars > 0 ? maxChars : (existing != null ? existing.maxChars() : 1_600);
         if (merged.length() > limit) {
@@ -136,6 +197,10 @@ public final class DefaultMemoryService implements MemoryService {
                 SecretRedactor.redact(episode.content()),
                 episode.importance(), episode.consolidated(), episode.createdAtMs());
         store.appendEpisode(safe);
+        AsyncEmbeddingWorker worker = this.embeddingWorker;
+        if (worker != null && worker.isEmbeddingAvailable()) {
+            worker.enqueueEpisode(safe);
+        }
     }
 
     @NonNull
@@ -150,7 +215,7 @@ public final class DefaultMemoryService implements MemoryService {
             double importance,
             @Nullable String sourceEpisodeId) {
         long now = clock.nowMs();
-        MemoryFact fact = new MemoryFact(
+        MemoryFact candidate = new MemoryFact(
                 "fact_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
                 scope,
                 category,
@@ -167,11 +232,38 @@ public final class DefaultMemoryService implements MemoryService {
                 null,
                 MemoryStatus.ACTIVE,
                 now,
-                now);
-        if (isEnabled()) {
-            store.upsertFact(fact);
+                now,
+                "",
+                "",
+                "",
+                1,
+                BiTemporalSpan.activeAt(now),
+                FactLifecycleState.CANDIDATE,
+                null,
+                0,
+                sourceEpisodeId != null && !sourceEpisodeId.isBlank() ? List.of(sourceEpisodeId) : List.of());
+        if (!isEnabled()) {
+            return candidate;
         }
-        return fact;
+        BiTemporalConflictResolver.ResolutionResult result = saveFactWithResolution(candidate);
+        return result.committedFact() != null ? result.committedFact() : candidate;
+    }
+
+    /** 通过双时态冲突消解管线提交候选事实，并在落盘后异步投递向量化队列。 */
+    @NonNull
+    public BiTemporalConflictResolver.ResolutionResult saveFactWithResolution(@NonNull MemoryFact candidate) {
+        if (!isEnabled()) {
+            return new BiTemporalConflictResolver.ResolutionResult(
+                    BiTemporalConflictResolver.ResolutionOutcome.REJECTED,
+                    null,
+                    List.of(),
+                    "memory_disabled");
+        }
+        BiTemporalConflictResolver.ResolutionResult result = conflictResolver.resolveAndCommit(candidate);
+        if (result.isCommitted() && result.committedFact() != null) {
+            enqueueEmbeddingIfNeeded(result.committedFact());
+        }
+        return result;
     }
 
     @NonNull
@@ -180,7 +272,14 @@ public final class DefaultMemoryService implements MemoryService {
         if (!isEnabled()) {
             return List.of();
         }
-        return retriever.search(store, query);
+        MemoryQuery effectiveQuery = enrichQueryWithLiveEmbedding(query);
+        return retriever.search(store, effectiveQuery);
+    }
+
+    /** 双时态时间点回溯检索便捷入口。 */
+    @NonNull
+    public List<MemoryHit> retrieveAsOf(@NonNull MemoryQuery query, long asOfTimestampMs) {
+        return retrieve(query.withAsOfTimestampMs(asOfTimestampMs));
     }
 
     @NonNull
@@ -197,6 +296,14 @@ public final class DefaultMemoryService implements MemoryService {
         if (!isEnabled()) {
             return;
         }
+        if (fact.lifecycleState() == FactLifecycleState.CANDIDATE
+                || fact.lifecycleState() == FactLifecycleState.ACTIVE) {
+            BiTemporalConflictResolver.ResolutionResult result = conflictResolver.resolveAndCommit(fact);
+            if (result.isCommitted() && result.committedFact() != null) {
+                enqueueEmbeddingIfNeeded(result.committedFact());
+            }
+            return;
+        }
         MemoryFact safe = new MemoryFact(
                 fact.id(), fact.scope(), fact.category(),
                 SecretRedactor.redact(fact.title()),
@@ -206,8 +313,28 @@ public final class DefaultMemoryService implements MemoryService {
                 fact.accessCount(), fact.lastAccessedAtMs(),
                 fact.sourceEpisodeId(), fact.supersededById(),
                 fact.embeddingCopy(), fact.status(),
-                fact.createdAtMs(), fact.updatedAtMs());
+                fact.createdAtMs(), fact.updatedAtMs(),
+                SecretRedactor.redact(fact.subject()),
+                SecretRedactor.redact(fact.predicate()),
+                SecretRedactor.redact(fact.objectValue()),
+                fact.evidenceCount(), fact.temporal(), fact.lifecycleState(),
+                fact.embeddingModelId(), fact.embeddingDimensions(), fact.sourceEpisodeIds());
         store.upsertFact(safe);
+    }
+
+    /** Right-to-be-Forgotten 按主题/实体级联遗忘。 */
+    @NonNull
+    public BiTemporalConflictResolver.ForgetReport forgetByTopic(@NonNull String topic) {
+        if (!isEnabled()) {
+            return new BiTemporalConflictResolver.ForgetReport(0, 0, List.of());
+        }
+        return conflictResolver.forgetByTopic(topic);
+    }
+
+    @Override
+    public int forgetFactsByTopic(@NonNull String topic) {
+        BiTemporalConflictResolver.ForgetReport report = forgetByTopic(topic);
+        return report.forgottenFactCount() + report.removedRelationCount();
     }
 
     @NonNull
@@ -223,7 +350,13 @@ public final class DefaultMemoryService implements MemoryService {
         sb.append("## Active Facts (").append(facts.size()).append(")\n");
         for (MemoryFact f : facts) {
             sb.append("- **").append(f.title()).append("** [").append(f.category().name())
-                    .append("]: ").append(f.content()).append('\n');
+                    .append("]: ").append(f.content());
+            if (f.hasTriple()) {
+                sb.append(" _(").append(f.subject()).append(" ")
+                        .append(f.predicate()).append(" ")
+                        .append(f.objectValue()).append(")_");
+            }
+            sb.append('\n');
         }
         return sb.toString();
     }
@@ -239,7 +372,7 @@ public final class DefaultMemoryService implements MemoryService {
         if (!isEnabled()) {
             return;
         }
-        store.deleteFact(factId);
+        conflictResolver.forgetFact(factId);
     }
 
     @Override
@@ -253,5 +386,55 @@ public final class DefaultMemoryService implements MemoryService {
     @Override
     public void clearAll() {
         store.clearAll();
+    }
+
+    public void shutdown() {
+        AsyncEmbeddingWorker worker = this.embeddingWorker;
+        if (worker != null) {
+            worker.shutdown();
+        }
+    }
+
+    @Override
+    public void close() {
+        shutdown();
+    }
+
+    private void enqueueEmbeddingIfNeeded(@NonNull MemoryFact committed) {
+        AsyncEmbeddingWorker worker = this.embeddingWorker;
+        EmbeddingPort port = this.embeddingPort;
+        if (worker == null || port == null || !port.isAvailable() || port.dimensions() <= 0) {
+            return;
+        }
+        if (!committed.matchesEmbeddingSpace(port.activeModelId(), port.dimensions())) {
+            worker.enqueueFact(committed);
+        }
+    }
+
+    @NonNull
+    private MemoryQuery enrichQueryWithLiveEmbedding(@NonNull MemoryQuery query) {
+        EmbeddingPort port = this.embeddingPort;
+        if (port == null || !port.isAvailable() || port.dimensions() <= 0) {
+            return query;
+        }
+        if (query.queryEmbeddingCopy() != null) {
+            return query;
+        }
+        if (query.queryText().isBlank()) {
+            return query;
+        }
+        try {
+            List<float[]> vectors = port.embedBatch(List.of(query.queryText()))
+                    .get(QUERY_EMBED_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            if (vectors != null && !vectors.isEmpty()) {
+                float[] qVec = vectors.get(0);
+                if (qVec != null && qVec.length == port.dimensions()) {
+                    return query.withQueryEmbedding(qVec, port.activeModelId());
+                }
+            }
+        } catch (Exception ex) {
+            logger.w(TAG, "Live query embedding skipped (fallback to lexical+graph): " + ex.getMessage());
+        }
+        return query;
     }
 }

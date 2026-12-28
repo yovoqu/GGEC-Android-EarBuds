@@ -1,0 +1,310 @@
+package com.yovo.biz_agent.internal.kernel.mcp;
+
+import androidx.annotation.NonNull;
+
+import com.yovo.biz_agent.internal.port.AgentLogger;
+import com.yovo.biz_agent.internal.port.ToolRegistry;
+import com.yovo.biz_agent.model.mcp.McpServerConfig;
+import com.yovo.biz_agent.model.mcp.McpToolDefinition;
+import com.yovo.biz_agent.model.session.ContentPart;
+import com.yovo.biz_agent.model.tool.ToolAnnotations;
+import com.yovo.biz_agent.model.tool.ToolCategory;
+import com.yovo.biz_agent.model.tool.ToolExecutionClass;
+import com.yovo.biz_agent.model.tool.ToolInvocationContext;
+import com.yovo.biz_agent.model.tool.ToolOrigin;
+import com.yovo.biz_agent.model.tool.ToolOutcome;
+import com.yovo.biz_agent.model.tool.ToolRiskTier;
+import com.yovo.biz_agent.model.tool.ToolSpec;
+import com.yovo.biz_agent.spi.ToolExecutor;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
+
+/**
+ * Tool Engine 的 MCP 协议接入适配器（Provider）：
+ * <ul>
+ *   <li>将远端 {@code tools/list} 翻译为命名空间隔离的 {@code mcp__<serverId>__<toolName>} 标准 {@link ToolSpec}；</li>
+ *   <li>强制执行零信任风险底线（{@code openWorld} / 写操作至少 {@link ToolRiskTier#TIER_1_STATE_MUTATING}，
+ *       {@code destructive} 强制提权至 {@link ToolRiskTier#TIER_2_CONSEQUENTIAL_HITL}）；</li>
+ *   <li>生成薄 {@link ToolExecutor}，仅负责转发 JSON-RPC {@code tools/call} 并解码结果，
+ *       参数 Schema 校验、并发读写调度、熔断、HITL 审批与产物溢出 100% 由 Tool Engine 统一治理；</li>
+ *   <li>Server 断线 / 会话失效 / 降级下线时原子摘除该命名空间全部工具。</li>
+ * </ul>
+ */
+public final class McpToolBridge {
+
+    private static final String TAG = "McpToolBridge";
+    private static final String OWNER_PREFIX = "mcp:";
+
+    /** 会话层单次工具调用委托（由 {@link McpServerSessionFsm} 实现）。 */
+    @FunctionalInterface
+    public interface RemoteToolInvoker {
+        @NonNull
+        CompletableFuture<McpProtocolCodec.ToolCallResult> invoke(
+                @NonNull String remoteToolName,
+                @NonNull String argumentsJson);
+    }
+
+    private final McpToolSink toolSink;
+    private final AgentLogger logger;
+
+    public McpToolBridge(@NonNull ToolRegistry toolRegistry, @NonNull AgentLogger logger) {
+        this(McpToolSink.forRegistry(toolRegistry), logger);
+    }
+
+    public McpToolBridge(@NonNull McpToolSink toolSink, @NonNull AgentLogger logger) {
+        this.toolSink = Objects.requireNonNull(toolSink, "toolSink");
+        this.logger = Objects.requireNonNull(logger, "logger");
+    }
+
+    @NonNull
+    public static String ownerIdFor(@NonNull String serverId) {
+        return OWNER_PREFIX + Objects.requireNonNull(serverId, "serverId");
+    }
+
+    @NonNull
+    public static String namespacedToolName(@NonNull String serverId, @NonNull String remoteToolName) {
+        return "mcp__" + sanitizeSegment(serverId) + "__" + sanitizeSegment(remoteToolName);
+    }
+
+    /**
+     * 零信任风险底线计算：
+     * <ul>
+     *   <li>永远不低于 {@code defaultRiskFloor}；</li>
+     *   <li>{@code openWorld == true} 或 {@code readOnly == false} 至少为 {@link ToolRiskTier#TIER_1_STATE_MUTATING}；</li>
+     *   <li>{@code destructive == true} 强制提权至 {@link ToolRiskTier#TIER_2_CONSEQUENTIAL_HITL}。</li>
+     * </ul>
+     */
+    @NonNull
+    public static ToolRiskTier computeEffectiveRiskTier(
+            @NonNull ToolRiskTier defaultRiskFloor,
+            @NonNull ToolAnnotations annotations) {
+        Objects.requireNonNull(defaultRiskFloor, "defaultRiskFloor");
+        Objects.requireNonNull(annotations, "annotations");
+
+        ToolRiskTier tier = defaultRiskFloor;
+        if (annotations.openWorld() || !annotations.readOnly()) {
+            tier = maxRisk(tier, ToolRiskTier.TIER_1_STATE_MUTATING);
+        }
+        if (annotations.destructive()) {
+            tier = maxRisk(tier, ToolRiskTier.TIER_2_CONSEQUENTIAL_HITL);
+        }
+        return tier;
+    }
+
+    /**
+     * 将远端工具定义列表全量翻译并原子推送到 Tool Engine。
+     */
+    @NonNull
+    public List<ToolSpec> syncTools(
+            @NonNull McpServerConfig config,
+            @NonNull List<McpToolDefinition> definitions,
+            @NonNull RemoteToolInvoker invoker) {
+        Objects.requireNonNull(config, "config");
+        Objects.requireNonNull(definitions, "definitions");
+        Objects.requireNonNull(invoker, "invoker");
+
+        List<ToolExecutor> executors = new ArrayList<>(definitions.size());
+        List<ToolSpec> specs = new ArrayList<>(definitions.size());
+
+        for (McpToolDefinition def : definitions) {
+            ToolSpec spec = toToolSpec(config, def);
+            specs.add(spec);
+            executors.add(new ThinMcpToolExecutor(spec, def.name(), invoker));
+        }
+
+        String ownerId = ownerIdFor(config.serverId());
+        toolSink.replaceTools(ownerId, executors);
+        logger.i(TAG, "Synchronized " + executors.size() + " MCP tools into Tool Engine for owner=" + ownerId);
+        return List.copyOf(specs);
+    }
+
+    /**
+     * 断线、404 会话失效或移除 Server 时原子摘除全部桥接工具。
+     */
+    public void clearTools(@NonNull String serverId) {
+        String ownerId = ownerIdFor(serverId);
+        toolSink.clearTools(ownerId);
+        logger.i(TAG, "Atomically removed MCP tools from Tool Engine for owner=" + ownerId);
+    }
+
+    @NonNull
+    public static ToolSpec toToolSpec(
+            @NonNull McpServerConfig config,
+            @NonNull McpToolDefinition def) {
+        String mappedName = namespacedToolName(config.serverId(), def.name());
+        ToolRiskTier effectiveRisk = computeEffectiveRiskTier(config.defaultRiskFloor(), def.annotations());
+        String description = def.description().isBlank()
+                ? "MCP tool '" + def.name() + "' from server '" + config.displayName() + "'"
+                : def.description();
+        return new ToolSpec(
+                mappedName,
+                description,
+                def.inputSchemaJson(),
+                ToolCategory.EXTERNAL_SERVICE,
+                ToolExecutionClass.INTERACTIVE_TURN,
+                def.annotations(),
+                ToolOrigin.EXTERNAL_MCP,
+                effectiveRisk,
+                config.requestTimeoutMs(),
+                Set.of());
+    }
+
+    private static final class ThinMcpToolExecutor implements ToolExecutor {
+        private final ToolSpec spec;
+        private final String remoteToolName;
+        private final RemoteToolInvoker invoker;
+
+        ThinMcpToolExecutor(
+                @NonNull ToolSpec spec,
+                @NonNull String remoteToolName,
+                @NonNull RemoteToolInvoker invoker) {
+            this.spec = spec;
+            this.remoteToolName = remoteToolName;
+            this.invoker = invoker;
+        }
+
+        @NonNull
+        @Override
+        public ToolSpec spec() {
+            return spec;
+        }
+
+        @Override
+        public void execute(
+                @NonNull ToolInvocationContext context,
+                @NonNull String argumentsJson,
+                @NonNull Consumer<ToolOutcome> callback) {
+            invoker.invoke(remoteToolName, argumentsJson).whenComplete((result, error) -> {
+                if (error != null) {
+                    Throwable cause = unwrap(error);
+                    String code = mapErrorCode(cause);
+                    String msg = cause.getMessage() != null ? cause.getMessage() : cause.getClass().getSimpleName();
+                    callback.accept(new ToolOutcome.Failure(code, msg));
+                    return;
+                }
+                callback.accept(toToolOutcome(result));
+            });
+        }
+    }
+
+    @NonNull
+    static ToolOutcome toToolOutcome(@NonNull McpProtocolCodec.ToolCallResult result) {
+        if (result.isError()) {
+            String message = extractTextSummary(result.content());
+            if (message.isBlank()) {
+                message = result.structuredContentJson() != null
+                        ? result.structuredContentJson()
+                        : "Remote MCP tool returned isError=true";
+            }
+            return new ToolOutcome.Failure("MCP_TOOL_ERROR", message);
+        }
+
+        List<ContentPart> attachments = new ArrayList<>();
+        for (ContentPart part : result.content()) {
+            if (part instanceof ContentPart.Image || part instanceof ContentPart.DataRef) {
+                attachments.add(part);
+            }
+        }
+
+        if (result.structuredContentJson() != null) {
+            return new ToolOutcome.Respond(result.structuredContentJson(), attachments);
+        }
+
+        String textSummary = extractTextSummary(result.content());
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("text", textSummary);
+            if (!result.content().isEmpty()) {
+                JSONArray items = new JSONArray();
+                for (ContentPart part : result.content()) {
+                    if (part instanceof ContentPart.Text t) {
+                        items.put(t.text());
+                    }
+                }
+                payload.put("content", items);
+            }
+            return new ToolOutcome.Respond(payload.toString(), attachments);
+        } catch (JSONException ex) {
+            return ToolOutcome.Respond.json("{}");
+        }
+    }
+
+    @NonNull
+    private static String extractTextSummary(@NonNull List<ContentPart> parts) {
+        StringBuilder sb = new StringBuilder();
+        for (ContentPart part : parts) {
+            if (part instanceof ContentPart.Text t) {
+                if (sb.length() > 0) {
+                    sb.append('\n');
+                }
+                sb.append(t.text());
+            }
+        }
+        return sb.toString();
+    }
+
+    @NonNull
+    private static String mapErrorCode(@NonNull Throwable cause) {
+        if (cause instanceof java.util.concurrent.TimeoutException) {
+            return "MCP_TIMEOUT";
+        }
+        if (cause instanceof JsonRpc20Exception rpcEx) {
+            return "MCP_RPC_" + rpcEx.code();
+        }
+        if (cause instanceof com.yovo.biz_agent.internal.port.McpTransportPort.McpTransportException transportEx) {
+            if (transportEx.isUnauthorized()) {
+                return "MCP_UNAUTHORIZED";
+            }
+            if (transportEx.isSessionExpired()) {
+                return "MCP_SESSION_EXPIRED";
+            }
+            if (transportEx.retryable()) {
+                return "MCP_NETWORK_TRANSIENT";
+            }
+            return "MCP_HTTP_" + transportEx.httpStatus();
+        }
+        return "MCP_CALL_FAILED";
+    }
+
+    @NonNull
+    private static ToolRiskTier maxRisk(@NonNull ToolRiskTier a, @NonNull ToolRiskTier b) {
+        return a.ordinal() >= b.ordinal() ? a : b;
+    }
+
+    @NonNull
+    private static String sanitizeSegment(@NonNull String raw) {
+        StringBuilder sb = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if ((c >= 'a' && c <= 'z')
+                    || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9')
+                    || c == '_' || c == '-') {
+                sb.append(c);
+            } else {
+                sb.append('_');
+            }
+        }
+        return sb.length() == 0 ? "unnamed" : sb.toString();
+    }
+
+    @NonNull
+    private static Throwable unwrap(@NonNull Throwable t) {
+        Throwable curr = t;
+        while (curr.getCause() != null
+                && (curr instanceof java.util.concurrent.CompletionException
+                || curr instanceof java.util.concurrent.ExecutionException)) {
+            curr = curr.getCause();
+        }
+        return curr;
+    }
+}

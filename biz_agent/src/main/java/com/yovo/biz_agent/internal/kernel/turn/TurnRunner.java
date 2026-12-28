@@ -4,19 +4,21 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.api.ModelPoolPort;
-import com.yovo.biz_agent.internal.kernel.context.ContextAssembler;
 import com.yovo.biz_agent.internal.kernel.model.ModelRouter;
 import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
-import com.yovo.biz_agent.internal.kernel.security.ToolDispatcher;
 import com.yovo.biz_agent.internal.kernel.telemetry.AgentTracer;
 import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.internal.port.AgentLogger;
+import com.yovo.biz_agent.internal.port.AgentRegistry;
 import com.yovo.biz_agent.internal.port.AgentSessionRecord;
+import com.yovo.biz_agent.internal.port.ContextPort;
 import com.yovo.biz_agent.internal.port.MemoryService;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
 import com.yovo.biz_agent.internal.port.SessionStore;
-import com.yovo.biz_agent.internal.port.ToolRegistry;
+import com.yovo.biz_agent.internal.port.SkillPort;
+import com.yovo.biz_agent.internal.port.ToolPort;
 import com.yovo.biz_agent.model.agent.AgentArchetype;
+import com.yovo.biz_agent.model.agent.HostPersonaOverride;
 import com.yovo.biz_agent.model.agent.Modality;
 import com.yovo.biz_agent.model.media.MediaPerceptionSnapshot;
 import com.yovo.biz_agent.model.memory.MemoryEpisode;
@@ -33,18 +35,17 @@ import com.yovo.biz_agent.model.session.ExecutionChannel;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
 import com.yovo.biz_agent.model.session.SessionPhase;
 import com.yovo.biz_agent.model.session.TransportState;
+import com.yovo.biz_agent.model.tool.ApprovalResolution;
 import com.yovo.biz_agent.spi.AgentPlugin;
 import com.yovo.biz_agent.spi.Guardrail;
 
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 
 /**
- * Turn 型 Agent 协调器（使用三层极简内核快照，彻底清除旧 UI 态耦合）。
+ * Turn 型 Agent 协调器（基于统一 {@link ContextPort}、{@link ToolPort}、{@link SkillPort} 与三层极简内核快照）。
  */
 public final class TurnRunner {
 
@@ -52,11 +53,29 @@ public final class TurnRunner {
         void onTextSessionChanged(@NonNull AgentSessionSnapshot snapshot, boolean historyChanged);
     }
 
+    @FunctionalInterface
+    public interface ReasonerEscalationSink {
+        @Nullable
+        String escalate(
+                @NonNull String sessionId,
+                @NonNull String agentId,
+                @NonNull String goal,
+                @Nullable String extraContext,
+                int urgency);
+    }
+
     private final GuardrailChain guardrailChain;
     private final SessionStore sessionStore;
     private final MemoryService memoryService;
+    @Nullable
+    private final SkillPort skillPort;
+    private final ContextPort contextPort;
     private final AgentClock clock;
     private final SnapshotSink sink;
+    @Nullable
+    private final ReasonerEscalationSink escalationSink;
+    @Nullable
+    private final Runnable onUserActivityResumed;
     private final TurnExecutionLoop executionLoop;
 
     private AgentPlugin activePlugin;
@@ -68,15 +87,16 @@ public final class TurnRunner {
     private ModelRef activeModelRef;
     @Nullable
     private AgentError lastError;
-    private final Map<String, String> activatedSkills = new LinkedHashMap<>();
 
     public TurnRunner(
             @NonNull ModelRouter modelRouter,
             @NonNull ModelPoolPort modelPool,
             @NonNull ModelGatewayPort modelGateway,
-            @NonNull ToolRegistry toolRegistry,
-            @NonNull ToolDispatcher toolDispatcher,
-            @NonNull ContextAssembler contextAssembler,
+            @NonNull ToolPort toolPort,
+            @NonNull ContextPort contextPort,
+            @Nullable SkillPort skillPort,
+            @Nullable AgentRegistry agentRegistry,
+            @NonNull HostPersonaOverride hostPersona,
             @NonNull GuardrailChain guardrailChain,
             @NonNull SessionStore sessionStore,
             @NonNull MemoryService memoryService,
@@ -84,57 +104,94 @@ public final class TurnRunner {
             @NonNull AgentClock clock,
             @NonNull AgentLogger logger,
             @NonNull Executor actorExecutor,
-            @NonNull SnapshotSink sink) {
+            @NonNull SnapshotSink sink,
+            @Nullable ReasonerEscalationSink escalationSink,
+            @Nullable Runnable onUserActivityResumed) {
         this.guardrailChain = Objects.requireNonNull(guardrailChain, "guardrailChain");
         this.sessionStore = Objects.requireNonNull(sessionStore, "sessionStore");
         this.memoryService = Objects.requireNonNull(memoryService, "memoryService");
+        this.contextPort = Objects.requireNonNull(contextPort, "contextPort");
+        this.skillPort = skillPort;
         this.clock = Objects.requireNonNull(clock, "clock");
         this.sink = Objects.requireNonNull(sink, "sink");
+        this.escalationSink = escalationSink;
+        this.onUserActivityResumed = onUserActivityResumed;
         Objects.requireNonNull(logger, "logger");
         this.executionLoop = new TurnExecutionLoop(
-                modelRouter, modelPool, modelGateway, toolRegistry, toolDispatcher,
-                contextAssembler, guardrailChain, tracer, clock, actorExecutor, new TurnExecutionLoop.Host() {
-            @NonNull
-            @Override
-            public AgentSessionRecord currentRecord() {
-                return record;
-            }
+                modelRouter, modelPool, modelGateway, toolPort, contextPort,
+                agentRegistry, hostPersona, guardrailChain, tracer, clock, actorExecutor,
+                new TurnExecutionLoop.Host() {
+                    @NonNull
+                    @Override
+                    public AgentSessionRecord currentRecord() {
+                        return record;
+                    }
 
-            @Override
-            public void replaceRecord(@NonNull AgentSessionRecord updated, boolean publishHistory) {
-                record = updated;
-                publish(publishHistory);
-            }
+                    @Override
+                    public void replaceRecord(@NonNull AgentSessionRecord updated, boolean publishHistory) {
+                        record = updated;
+                        publish(publishHistory);
+                    }
 
-            @Override
-            public void onModelSelected(@NonNull String modelLabel, @NonNull ModelRef modelRef) {
-                activeModelLabel = modelLabel;
-                activeModelRef = modelRef;
-                lastError = null;
-                turnState = AgentTurnState.THINKING;
-            }
+                    @Override
+                    public void onModelSelected(@NonNull String modelLabel, @NonNull ModelRef modelRef) {
+                        activeModelLabel = modelLabel;
+                        activeModelRef = modelRef;
+                        lastError = null;
+                        turnState = AgentTurnState.THINKING;
+                    }
 
-            @Override
-            public void onTurnCompleted(@Nullable AgentMessage finalized) {
-                turnState = AgentTurnState.IDLE;
-                if (finalized != null) {
-                    persistAndRecordEpisode(finalized);
-                } else if (record != null) {
-                    sessionStore.save(record);
-                }
-                publish(true);
-            }
+                    @Override
+                    public void onAgentSwitched(@NonNull AgentPlugin newPlugin) {
+                        activePlugin = newPlugin;
+                        if (record != null) {
+                            record = new AgentSessionRecord(
+                                    record.sessionId(),
+                                    newPlugin.spec().descriptor().id(),
+                                    record.title(),
+                                    record.messages(),
+                                    record.metadata(),
+                                    record.createdAtMs(),
+                                    clock.nowMs(),
+                                    record.pinned());
+                        }
+                    }
 
-            @Override
-            public void onTurnFailed(@NonNull AgentError error, boolean persistRecord) {
-                lastError = error;
-                turnState = AgentTurnState.IDLE;
-                if (persistRecord && record != null) {
-                    sessionStore.save(record);
-                }
-                publish(persistRecord);
-            }
-        });
+                    @Nullable
+                    @Override
+                    public String onEscalateToReasoner(
+                            @NonNull String sessionId,
+                            @NonNull String agentId,
+                            @NonNull String goal,
+                            @Nullable String extraContext,
+                            int urgency) {
+                        if (TurnRunner.this.escalationSink == null) {
+                            return null;
+                        }
+                        return TurnRunner.this.escalationSink.escalate(sessionId, agentId, goal, extraContext, urgency);
+                    }
+
+                    @Override
+                    public void onTurnCompleted(@Nullable AgentMessage finalized) {
+                        turnState = AgentTurnState.IDLE;
+                        if (finalized != null) {
+                            persistAndRecordEpisode(finalized);
+                        } else if (record != null) {
+                            sessionStore.save(record);
+                        }
+                        publish(true);
+                    }
+
+                    @Override
+                    public void onTurnFailed(@NonNull AgentError error, boolean persistRecord) {
+                        lastError = error;
+                        turnState = AgentTurnState.IDLE;
+                        if (persistRecord && record != null) {
+                            sessionStore.save(record);
+                        }
+                        publish(persistRecord);
+                    }
+                });
     }
 
     @NonNull
@@ -146,7 +203,6 @@ public final class TurnRunner {
         this.record = AgentSessionRecord.empty(id, plugin.spec().descriptor().id(), now);
         this.turnState = AgentTurnState.IDLE;
         this.lastError = null;
-        this.activatedSkills.clear();
         publish(false);
         return id;
     }
@@ -160,7 +216,6 @@ public final class TurnRunner {
                 : TurnHistoryReducer.recoverInterrupted(loaded);
         this.turnState = AgentTurnState.IDLE;
         this.lastError = null;
-        this.activatedSkills.clear();
         publish(false);
     }
 
@@ -170,6 +225,9 @@ public final class TurnRunner {
             @Nullable ModelRef modelOverride,
             boolean globalEnabled,
             boolean networkAvailable) {
+        if (onUserActivityResumed != null) {
+            onUserActivityResumed.run();
+        }
         if (record == null) {
             createSession(plugin);
         }
@@ -197,7 +255,7 @@ public final class TurnRunner {
                 plugin.spec().descriptor().id(), null, AgentUsage.EMPTY, null, null, now, now);
         record = TurnHistoryReducer.appendUserMessage(record, userMsg, plain, now);
         persistAndRecordEpisode(userMsg);
-        executionLoop.run(plugin, modelOverride, null, activatedSkills, 0);
+        executionLoop.run(plugin, modelOverride, null, 0);
     }
 
     public void stopGeneration() {
@@ -214,6 +272,10 @@ public final class TurnRunner {
         publish(true);
     }
 
+    public boolean resolveApproval(@NonNull ApprovalResolution resolution) {
+        return executionLoop.resolveApproval(resolution);
+    }
+
     public void regenerateLastTurn(@NonNull AgentPlugin plugin, @Nullable ModelRef modelOverride) {
         if (record == null || record.messages().isEmpty()) {
             return;
@@ -226,7 +288,7 @@ public final class TurnRunner {
         }
         record = pruned;
         sessionStore.save(record);
-        executionLoop.run(plugin, modelOverride, null, activatedSkills, 0);
+        executionLoop.run(plugin, modelOverride, null, 0);
     }
 
     public void continueGeneration(@NonNull AgentPlugin plugin, @Nullable ModelRef modelOverride) {
@@ -239,7 +301,7 @@ public final class TurnRunner {
         }
         executionLoop.cancel();
         this.activePlugin = plugin;
-        executionLoop.run(plugin, modelOverride, last.id(), activatedSkills, 0);
+        executionLoop.run(plugin, modelOverride, last.id(), 0);
     }
 
     public void editAndBranch(
@@ -259,7 +321,7 @@ public final class TurnRunner {
         }
         record = branched;
         sessionStore.save(record);
-        executionLoop.run(plugin, modelOverride, null, activatedSkills, 0);
+        executionLoop.run(plugin, modelOverride, null, 0);
     }
 
     public void deleteMessage(@NonNull String sessionId, @NonNull String messageId) {
@@ -319,6 +381,10 @@ public final class TurnRunner {
 
     public void deleteSession(@NonNull String sessionId, @NonNull AgentPlugin defaultPlugin) {
         sessionStore.delete(sessionId);
+        contextPort.clearSession(sessionId);
+        if (skillPort != null) {
+            skillPort.clearSession(sessionId);
+        }
         if (record != null && record.sessionId().equals(sessionId)) {
             createSession(defaultPlugin);
         }

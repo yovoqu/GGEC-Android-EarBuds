@@ -100,7 +100,7 @@ public final class YoBotAgentPlugin implements AgentPlugin {
                         ModelRole.UTILITY_FAST, utilityReq),
                 ToolPolicy.PERSONAL_AGENT_FULL,
                 List.of(new YoBotStaySilentTool(), new YoBotEscalateReasonerTool()),
-                List.of(),
+                List.of("resource://endpoint/skills"),
                 MemoryPolicy.DEFAULT_CONVERSATIONAL,
                 List.of("guardrail.global_enable", "guardrail.network_online", "guardrail.secret_redactor"),
                 WakeupPolicy.PROACTIVE_FULL);

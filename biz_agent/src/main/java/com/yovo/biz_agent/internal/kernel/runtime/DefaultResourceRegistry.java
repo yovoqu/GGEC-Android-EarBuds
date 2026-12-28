@@ -45,6 +45,30 @@ public final class DefaultResourceRegistry implements ResourceRegistry {
                 }
             }
         }
-        callback.onError("Resource not found: " + uri);
+        // 支持 RFC 6570 模板资源提供方（例如 McpResourceBridge）：精确表未命中时按序探测可匹配的模板源
+        List<ResourceProvider> snapshot = new ArrayList<>(providers);
+        tryTemplateProviders(snapshot, 0, uri, callback);
+    }
+
+    private static void tryTemplateProviders(
+            @NonNull List<ResourceProvider> providers,
+            int index,
+            @NonNull String uri,
+            @NonNull ResourceProvider.ResourceCallback callback) {
+        if (index >= providers.size()) {
+            callback.onError("Resource not found: " + uri);
+            return;
+        }
+        providers.get(index).read(uri, new ResourceProvider.ResourceCallback() {
+            @Override
+            public void onResult(@NonNull List<com.yovo.biz_agent.model.session.ContentPart> parts) {
+                callback.onResult(parts);
+            }
+
+            @Override
+            public void onError(@NonNull String message) {
+                tryTemplateProviders(providers, index + 1, uri, callback);
+            }
+        });
     }
 }

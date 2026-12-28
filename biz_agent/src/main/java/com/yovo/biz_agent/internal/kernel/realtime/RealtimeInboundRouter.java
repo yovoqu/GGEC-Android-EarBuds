@@ -58,6 +58,10 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
 
         void recordSilentAmbientObservation(@Nullable String text);
 
+        void onSilentAmbientTranscriptCompleted(@NonNull String transcript, @Nullable String itemId);
+
+        void deleteAmbientServerItem(@Nullable String itemId);
+
         boolean dispatchAsyncBackgroundTool(
                 @NonNull ToolExecutor tool,
                 @NonNull ToolInvocationContext ctx,
@@ -310,6 +314,12 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             if (state.turnEngine.isExplicitHoldActive()) {
                 return;
             }
+            if (state.isSilentAmbientObservation()) {
+                // 静默陪伴观察期间检测到环境人声起音：仅清理私有暂存缓冲，绝不触发 UI 切至 LISTENING！
+                state.ambientStagingBuffer.setLength(0);
+                logger.i(TAG, "Ambient background speech started (keeping silent observing UI)");
+                return;
+            }
             drainController.cancelPlaybackPoll();
             if (hasTrueAec && playbackActive) {
                 actions.interruptPlaybackAndModel();
@@ -334,6 +344,11 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             boolean playbackActive = state.turnEngine.isResponseActive()
                     || state.turnEngine.isDrainingPlayback()
                     || (state.audioSink != null && state.audioSink.isPlaying());
+            if (state.isSilentAmbientObservation()) {
+                // 静默陪伴观察期间环境声停止：等待转写完成送入核心语义仲裁器，绝不抢跑切 THINKING！
+                logger.i(TAG, "Ambient background speech stopped (awaiting transcript for core arbitration)");
+                return;
+            }
             if (!state.muted && !playbackActive && !state.turnEngine.isExplicitHoldActive()) {
                 state.turnEngine.onServerSpeechStopped();
                 state.turnEngine.armCommitWatchdog(actions::onCommitWatchdogTimeout);
@@ -344,6 +359,11 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
 
     @Override
     public void onInputCommitted() {
+        onInputCommitted(null);
+    }
+
+    @Override
+    public void onInputCommitted(@Nullable String itemId) {
         actorExecutor.execute(() -> {
             if (!reconnectPolicy.isCurrent(gen)) {
                 return;
@@ -352,10 +372,13 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             state.audioBytesSinceLastCommit = 0L;
             if (state.turnEngine.isExplicitHoldActive()) {
                 state.turnHadServerCommit = true;
+            } else if (state.isSilentAmbientObservation() && itemId != null && !itemId.isBlank()) {
+                state.pendingAmbientItemIds.add(itemId);
             }
             logger.i(TAG, "Server committed input_audio_buffer prevBytes=" + prevBytes
                     + " turn=" + state.turnEngine.turnState()
-                    + " origin=" + state.turnEngine.origin());
+                    + " origin=" + state.turnEngine.origin()
+                    + (itemId != null ? " itemId=" + itemId : ""));
         });
     }
 
@@ -378,7 +401,21 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 }
                 return;
             }
+            if (state.isSilentAmbientObservation()) {
+                // 双层核心门控防线：未通过 AmbientCoreArbiter 放行前，任何由服务端自动创建的响应一律立刻取消，
+                // 彻底根治 Qwen / Live 等忽略 create_response=false 的通道因声音大而误开口回复的问题。
+                state.turnSilenced = true;
+                state.activeResponseId = null;
+                state.liveAssistantText = null;
+                state.assistantTextBuffer.setLength(0);
+                if (state.isTransportOpened() && state.channel != null) {
+                    state.channel.cancelResponse();
+                }
+                logger.i(TAG, "Cancelled unsolicited ambient response (awaiting core semantic arbitration)");
+                return;
+            }
             if (state.ambientBackgroundStream && !state.isExplicitInstantTurn()
+                    && !state.ambientTurnPromoted
                     && !actions.allowProactiveResponse()) {
                 state.turnSilenced = true;
                 state.activeResponseId = null;
@@ -420,7 +457,8 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             int contentIndex,
             @NonNull byte[] pcm16) {
         actorExecutor.execute(() -> {
-            if (!reconnectPolicy.isCurrent(gen) || state.turnSilenced || state.logicalSession.isPaused()) {
+            if (!reconnectPolicy.isCurrent(gen) || state.turnSilenced
+                    || state.logicalSession.isPaused() || state.isSilentAmbientObservation()) {
                 return;
             }
             if (isStaleResponseFrame(responseId)) {
@@ -428,6 +466,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             }
             if (state.nativeFullDuplexChannel && !state.turnEngine.isResponseActive()) {
                 if (state.ambientBackgroundStream && !state.isExplicitInstantTurn()
+                        && !state.ambientTurnPromoted
                         && !actions.allowProactiveResponse()) {
                     state.turnSilenced = true;
                     return;
@@ -469,7 +508,8 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
     @Override
     public void onAssistantTranscriptDelta(@Nullable String responseId, @NonNull String delta) {
         actorExecutor.execute(() -> {
-            if (!reconnectPolicy.isCurrent(gen) || state.turnSilenced || state.logicalSession.isPaused()) {
+            if (!reconnectPolicy.isCurrent(gen) || state.turnSilenced
+                    || state.logicalSession.isPaused() || state.isSilentAmbientObservation()) {
                 return;
             }
             if (isStaleResponseFrame(responseId)) {
@@ -484,7 +524,8 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
     @Override
     public void onAssistantTranscriptDone(@NonNull String fullText) {
         actorExecutor.execute(() -> {
-            if (!reconnectPolicy.isCurrent(gen) || state.turnSilenced || state.logicalSession.isPaused()) {
+            if (!reconnectPolicy.isCurrent(gen) || state.turnSilenced
+                    || state.logicalSession.isPaused() || state.isSilentAmbientObservation()) {
                 return;
             }
             state.assistantTextBuffer.setLength(0);
@@ -503,6 +544,11 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             if (!reconnectPolicy.isCurrent(gen) || delta.isEmpty() || state.logicalSession.isPaused()) {
                 return;
             }
+            if (state.isSilentAmbientObservation()) {
+                // 严格输入输出规范：静默陪伴态识别到的环境语音仅暂存内部缓冲，绝不暴露至 liveUserText 或 APP UI！
+                state.ambientStagingBuffer.append(delta);
+                return;
+            }
             state.userTextBuffer.append(delta);
             state.liveUserText = SecretRedactor.redact(state.userTextBuffer.toString());
             state.lastTurnUserText = state.liveUserText;
@@ -512,8 +558,24 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
 
     @Override
     public void onUserTranscriptDone(@NonNull String fullText) {
+        onUserTranscriptDone(fullText, null);
+    }
+
+    @Override
+    public void onUserTranscriptDone(@NonNull String fullText, @Nullable String itemId) {
         actorExecutor.execute(() -> {
             if (!reconnectPolicy.isCurrent(gen) || state.logicalSession.isPaused()) {
+                return;
+            }
+            if (state.isSilentAmbientObservation()) {
+                // 严格输入输出规范：静默陪伴态绝不直接写入 sessionMessages 与 UI，统一交由核心意图仲裁器决定升格或静默丢弃（并同步清理服务端上下文）！
+                state.ambientStagingBuffer.setLength(0);
+                String clean = SecretRedactor.redact(fullText.trim());
+                if (clean.isEmpty()) {
+                    actions.deleteAmbientServerItem(itemId);
+                } else {
+                    actions.onSilentAmbientTranscriptCompleted(clean, itemId);
+                }
                 return;
             }
             state.userTextBuffer.setLength(0);
@@ -612,6 +674,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                             actions.recordSilentAmbientObservation(
                                     state.liveUserText != null ? state.liveUserText : state.lastTurnUserText);
                             state.turnSilenced = true;
+                            state.ambientTurnPromoted = false;
                             state.activeResponseId = null;
                             state.liveAssistantText = null;
                             state.liveUserText = null;
@@ -702,6 +765,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
         state.turnEngine.cancelAllWatchdogs();
         state.activeResponseId = null;
         if (state.turnSilenced) {
+            state.ambientTurnPromoted = false;
             mediaPerception.onAssistantSpeakingChanged(false);
             if (drainController.shouldScheduleDrainOnResponseDone()) {
                 actions.closeAfterDrain();
@@ -718,6 +782,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                     () -> reconnectPolicy.isCurrent(gen),
                     () -> state.audioSink,
                     () -> {
+                        state.ambientTurnPromoted = false;
                         mediaPerception.onAssistantSpeakingChanged(false);
                         actions.closeAfterDrain();
                     });
@@ -730,6 +795,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                     () -> reconnectPolicy.isCurrent(gen),
                     () -> state.audioSink,
                     () -> {
+                        state.ambientTurnPromoted = false;
                         mediaPerception.onAssistantSpeakingChanged(false);
                         if (state.turnEngine.isDrainingPlayback() && state.activePlugin != null) {
                             state.turnEngine.onTurnSettled("playback_drained", "");
@@ -738,6 +804,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                     });
             return;
         }
+        state.ambientTurnPromoted = false;
         mediaPerception.onAssistantSpeakingChanged(false);
         state.turnEngine.onTurnSettled(event, "");
         actions.publishSnapshot();

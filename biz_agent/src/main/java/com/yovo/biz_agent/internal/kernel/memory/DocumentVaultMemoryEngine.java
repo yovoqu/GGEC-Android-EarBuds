@@ -3,11 +3,14 @@ package com.yovo.biz_agent.internal.kernel.memory;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.biz_agent.internal.kernel.storage.AtomicFileCodec;
 import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.MemoryStore;
-import com.yovo.biz_agent.internal.kernel.storage.AtomicFileCodec;
+import com.yovo.biz_agent.model.agent.Modality;
+import com.yovo.biz_agent.model.memory.BiTemporalSpan;
 import com.yovo.biz_agent.model.memory.CoreMemoryBlock;
+import com.yovo.biz_agent.model.memory.FactLifecycleState;
 import com.yovo.biz_agent.model.memory.KnowledgeRelation;
 import com.yovo.biz_agent.model.memory.MemoryBackendMode;
 import com.yovo.biz_agent.model.memory.MemoryCategory;
@@ -17,7 +20,6 @@ import com.yovo.biz_agent.model.memory.MemoryHit;
 import com.yovo.biz_agent.model.memory.MemoryQuery;
 import com.yovo.biz_agent.model.memory.MemoryScope;
 import com.yovo.biz_agent.model.memory.MemoryStatus;
-import com.yovo.biz_agent.model.agent.Modality;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -37,25 +39,29 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
 /**
- * 模式 A：完整本地文档记忆引擎（Claude Code / OpenClaw / Obsidian Local-First Vault 架构）：
+ * 模式 A：完整本地文档记忆引擎（Local-First Vault 架构）：
  * <ul>
  *   <li>Markdown + YAML Frontmatter 为唯一人类可读真源（RULES.md / MEMORY.md / core/ / topics/ / daily/）</li>
- *   <li>.index/ 派生加速层：崩溃安全 WAL + 中英文 Okapi BM25 倒排 + [[wikilinks]] 双向图谱 + 向量侧车 + SHA-256 指纹自愈重建</li>
- *   <li>防腐化治理：MEMORY.md 硬限 200 行 / 24KB；冲突事实保留 superseded 历史；定期 WAL 压缩</li>
+ *   <li>.index/ 派生加速层：崩溃安全 WAL + 中英文 Okapi BM25 倒排（活跃/历史双索引）+ [[wikilinks]] 双向图谱 + 模型隔离向量侧车 + SHA-256 指纹自愈重建</li>
+ *   <li>双时态非破坏性演进：支持 {@code asOfTimestampMs} 历史时间点回溯与按主题级联遗忘</li>
  * </ul>
  */
-public final class DocumentVaultMemoryEngine implements MemoryStore {
+public final class DocumentVaultMemoryEngine implements MemoryStore, BiTemporalFactStore {
 
     private static final String TAG = "DocumentVaultMemory";
     private static final int MEMORY_INDEX_MAX_LINES = 200;
     private static final int MEMORY_INDEX_MAX_BYTES = 24 * 1024;
     private static final DateTimeFormatter DAY_FMT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneOffset.UTC);
+
+    private record StoredVector(@Nullable String modelId, int dimensions, @NonNull float[] vector) {
+    }
 
     private final File vaultDir;
     private final File rulesFile;
@@ -72,7 +78,8 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
     private final AgentClock clock;
     private final AgentLogger logger;
 
-    private final Bm25InvertedIndex bm25 = new Bm25InvertedIndex();
+    private final Bm25InvertedIndex activeBm25 = new Bm25InvertedIndex();
+    private final Bm25InvertedIndex historicalBm25 = new Bm25InvertedIndex();
     private final BacklinkGraph graph = new BacklinkGraph();
     private final Map<String, MemoryFact> factsById = new LinkedHashMap<>();
     private final Map<String, String> docHashes = new HashMap<>();
@@ -124,10 +131,11 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
     /** 显式从 Markdown 真源增量同步或自愈重建全部 .index/ 派生索引（支持外部手工编辑 .md）。 */
     public synchronized void rebuildOrSyncFromMarkdownTruth() {
         initialized = true;
-        bm25.clear();
+        activeBm25.clear();
+        historicalBm25.clear();
         factsById.clear();
         docHashes.clear();
-        Map<String, float[]> savedVectors = loadVectorMap();
+        Map<String, StoredVector> savedVectors = loadVectorMap();
 
         File[] files = topicsDir.listFiles((dir, name) -> name.endsWith(".md"));
         if (files != null) {
@@ -140,12 +148,7 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
                     docHashes.put(f.getName(), sha256Hex(raw));
                     MemoryFact fact = decodeFactMarkdown(f.getName(), raw, savedVectors);
                     factsById.put(fact.id(), fact);
-                    if (fact.status() == MemoryStatus.ACTIVE) {
-                        bm25.index(fact.id(), fact.title() + " " + fact.content() + " " + String.join(" ", fact.tags()));
-                        List<String> allLinks = new ArrayList<>(fact.links());
-                        allLinks.addAll(BacklinkGraph.extractWikiLinks(fact.content()));
-                        graph.updateDocumentLinks(fact.title(), allLinks);
-                    }
+                    indexFactInMemory(fact);
                 } catch (IOException ex) {
                     logger.e(TAG, "Failed to load topic file: " + f.getName(), ex);
                 }
@@ -342,17 +345,8 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
             AtomicFileCodec.writeUtf8Atomic(topicFile, markdown);
             docHashes.put(topicFile.getName(), sha256Hex(markdown));
             factsById.put(fact.id(), fact);
-            if (fact.status() == MemoryStatus.ACTIVE) {
-                bm25.index(fact.id(), fact.title() + " " + fact.content() + " " + String.join(" ", fact.tags()));
-                List<String> allLinks = new ArrayList<>(fact.links());
-                allLinks.addAll(BacklinkGraph.extractWikiLinks(fact.content()));
-                graph.updateDocumentLinks(fact.title(), allLinks);
-            } else {
-                bm25.remove(fact.id());
-            }
-            if (fact.embeddingCopy() != null) {
-                saveVectorMap();
-            }
+            indexFactInMemory(fact);
+            saveVectorMap();
             refreshMemoryIndexFile();
             saveManifest();
             wal.commit(tx);
@@ -374,9 +368,24 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
         ensureInitialized();
         List<MemoryFact> out = new ArrayList<>();
         for (MemoryFact f : factsById.values()) {
-            if (f.status() != MemoryStatus.ACTIVE) {
+            if (!f.isCurrentlyActive()) {
                 continue;
             }
+            if (scopeFilter != null && !f.scope().equals(scopeFilter)) {
+                continue;
+            }
+            out.add(f);
+        }
+        out.sort(Comparator.comparingLong(MemoryFact::updatedAtMs).reversed());
+        return List.copyOf(out);
+    }
+
+    /** 返回包含历史 SUPERSEDED / EXPIRED 在内的全部未遗忘事实（供双时态冲突消解、迁移与级联遗忘使用）。 */
+    @NonNull
+    public synchronized List<MemoryFact> listAllFacts(@Nullable MemoryScope scopeFilter) {
+        ensureInitialized();
+        List<MemoryFact> out = new ArrayList<>();
+        for (MemoryFact f : factsById.values()) {
             if (scopeFilter != null && !f.scope().equals(scopeFilter)) {
                 continue;
             }
@@ -396,12 +405,7 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
         if (existing == null) {
             return;
         }
-        MemoryFact updated = new MemoryFact(
-                existing.id(), existing.scope(), existing.category(), existing.title(), existing.content(),
-                existing.tags(), existing.links(), existing.confidence(), existing.importance(),
-                existing.accessCount(), existing.lastAccessedAtMs(), existing.sourceEpisodeId(),
-                newFactId, existing.embeddingCopy(), MemoryStatus.SUPERSEDED,
-                existing.createdAtMs(), nowMs);
+        MemoryFact updated = existing.withSuperseded(newFactId, nowMs, nowMs);
         upsertFact(updated);
     }
 
@@ -409,7 +413,8 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
     public synchronized void deleteFact(@NonNull String factId) {
         ensureInitialized();
         MemoryFact removed = factsById.remove(factId);
-        bm25.remove(factId);
+        activeBm25.remove(factId);
+        historicalBm25.remove(factId);
         if (removed != null) {
             File f = topicFile(removed);
             if (f.exists()) {
@@ -422,6 +427,16 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
         }
     }
 
+    /** 级联清理与主题匹配的图谱边与反向链接。 */
+    public synchronized int removeRelationsMatching(@NonNull String topic) {
+        ensureInitialized();
+        int removed = graph.removeMatchingTopic(BacklinkGraph.normalize(topic));
+        if (removed > 0) {
+            saveRelations();
+        }
+        return removed;
+    }
+
     @Override
     public synchronized void recordFactAccess(@NonNull String factId, long accessedAtMs) {
         ensureInitialized();
@@ -429,13 +444,7 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
         if (f == null) {
             return;
         }
-        MemoryFact touched = new MemoryFact(
-                f.id(), f.scope(), f.category(), f.title(), f.content(),
-                f.tags(), f.links(), f.confidence(), f.importance(),
-                f.accessCount() + 1, accessedAtMs, f.sourceEpisodeId(),
-                f.supersededById(), f.embeddingCopy(), f.status(),
-                f.createdAtMs(), f.updatedAtMs());
-        factsById.put(factId, touched);
+        factsById.put(factId, f.withAccess(accessedAtMs));
     }
 
     @Override
@@ -463,22 +472,30 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
     @Override
     public synchronized List<MemoryHit> searchLexical(@NonNull MemoryQuery query, int limit) {
         ensureInitialized();
-        List<Bm25InvertedIndex.ScoredDoc> hits = bm25.search(query.queryText(), limit * 2);
+        Long asOf = query.asOfTimestampMs();
+        Map<String, Double> candidateScores = new LinkedHashMap<>();
+        int scanLimit = Math.max(limit * 3, 20);
+        for (Bm25InvertedIndex.ScoredDoc h : activeBm25.search(query.queryText(), scanLimit)) {
+            candidateScores.merge(h.docId(), h.score(), Math::max);
+        }
+        if (asOf != null) {
+            for (Bm25InvertedIndex.ScoredDoc h : historicalBm25.search(query.queryText(), scanLimit)) {
+                candidateScores.merge(h.docId(), h.score(), Math::max);
+            }
+        }
         List<MemoryHit> out = new ArrayList<>();
-        for (Bm25InvertedIndex.ScoredDoc h : hits) {
-            MemoryFact fact = factsById.get(h.docId());
-            if (fact == null || fact.status() != MemoryStatus.ACTIVE) {
+        for (Map.Entry<String, Double> entry : candidateScores.entrySet()) {
+            MemoryFact fact = factsById.get(entry.getKey());
+            if (fact == null || !matchesTemporalFilter(fact, asOf)) {
                 continue;
             }
             if (!query.scopes().isEmpty() && !query.scopes().contains(fact.scope())) {
                 continue;
             }
-            out.add(new MemoryHit(fact, h.score(), "vault_bm25"));
-            if (out.size() >= limit) {
-                break;
-            }
+            out.add(new MemoryHit(fact, entry.getValue(), "vault_bm25"));
         }
-        return List.copyOf(out);
+        out.sort(Comparator.comparingDouble(MemoryHit::score).reversed());
+        return out.size() > limit ? List.copyOf(out.subList(0, limit)) : List.copyOf(out);
     }
 
     @NonNull
@@ -489,16 +506,21 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
         if (qVec == null || qVec.length == 0) {
             return List.of();
         }
+        Long asOf = query.asOfTimestampMs();
+        String queryModelId = query.embeddingModelId();
         List<MemoryHit> scored = new ArrayList<>();
         for (MemoryFact fact : factsById.values()) {
-            if (fact.status() != MemoryStatus.ACTIVE) {
+            if (!matchesTemporalFilter(fact, asOf)) {
                 continue;
             }
             if (!query.scopes().isEmpty() && !query.scopes().contains(fact.scope())) {
                 continue;
             }
+            if (!fact.matchesEmbeddingSpace(queryModelId, qVec.length)) {
+                continue;
+            }
             float[] fVec = fact.embeddingCopy();
-            if (fVec == null || fVec.length != qVec.length) {
+            if (fVec == null) {
                 continue;
             }
             double sim = cosineSimilarity(qVec, fVec);
@@ -517,18 +539,24 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
         if (!query.includeGraphNeighbors()) {
             return List.of();
         }
+        Long asOf = query.asOfTimestampMs();
         List<MemoryHit> seedHits = searchLexical(query, 3);
         Set<String> seedTitles = new HashSet<>();
         Set<String> seenIds = new HashSet<>();
         for (MemoryHit h : seedHits) {
             seedTitles.add(h.fact().title());
+            if (!h.fact().subject().isBlank()) {
+                seedTitles.add(h.fact().subject());
+            }
+            if (!h.fact().objectValue().isBlank()) {
+                seedTitles.add(h.fact().objectValue());
+            }
             seenIds.add(h.fact().id());
         }
         Set<String> neighborKeys = new HashSet<>();
         for (String title : seedTitles) {
             neighborKeys.addAll(graph.oneHopNeighbors(title));
         }
-        // 也直接用查询词元探测实体邻域
         for (String tok : HybridTokenizer.tokenize(query.queryText())) {
             neighborKeys.addAll(graph.oneHopNeighbors(tok));
         }
@@ -537,14 +565,18 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
         }
         List<MemoryHit> out = new ArrayList<>();
         for (MemoryFact fact : factsById.values()) {
-            if (fact.status() != MemoryStatus.ACTIVE || seenIds.contains(fact.id())) {
+            if (!matchesTemporalFilter(fact, asOf) || seenIds.contains(fact.id())) {
                 continue;
             }
             if (!query.scopes().isEmpty() && !query.scopes().contains(fact.scope())) {
                 continue;
             }
             String normTitle = BacklinkGraph.normalize(fact.title());
-            if (neighborKeys.contains(normTitle)) {
+            String normSubject = BacklinkGraph.normalize(fact.subject());
+            String normObj = BacklinkGraph.normalize(fact.objectValue());
+            if (neighborKeys.contains(normTitle)
+                    || (!normSubject.isEmpty() && neighborKeys.contains(normSubject))
+                    || (!normObj.isEmpty() && neighborKeys.contains(normObj))) {
                 out.add(new MemoryHit(fact, 0.8 * fact.importance(), "vault_backlink_graph"));
                 if (out.size() >= limit) {
                     break;
@@ -566,7 +598,8 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
 
     @Override
     public synchronized void clearAll() {
-        bm25.clear();
+        activeBm25.clear();
+        historicalBm25.clear();
         graph.clear();
         factsById.clear();
         docHashes.clear();
@@ -575,20 +608,65 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
         initialized = true;
     }
 
+    private void indexFactInMemory(@NonNull MemoryFact fact) {
+        activeBm25.remove(fact.id());
+        historicalBm25.remove(fact.id());
+        if (fact.lifecycleState() == FactLifecycleState.FORGOTTEN
+                || fact.lifecycleState() == FactLifecycleState.CANDIDATE
+                || fact.status() == MemoryStatus.DELETED) {
+            return;
+        }
+        String indexText = buildSearchableText(fact);
+        if (fact.isCurrentlyActive()) {
+            activeBm25.index(fact.id(), indexText);
+            List<String> allLinks = new ArrayList<>(fact.links());
+            allLinks.addAll(BacklinkGraph.extractWikiLinks(fact.content()));
+            graph.updateDocumentLinks(fact.title(), allLinks);
+        } else {
+            historicalBm25.index(fact.id(), indexText);
+        }
+    }
+
+    @NonNull
+    private static String buildSearchableText(@NonNull MemoryFact fact) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(fact.title()).append(' ').append(fact.content());
+        if (!fact.subject().isBlank()) {
+            sb.append(' ').append(fact.subject());
+        }
+        if (!fact.predicate().isBlank()) {
+            sb.append(' ').append(fact.predicate());
+        }
+        if (!fact.objectValue().isBlank()) {
+            sb.append(' ').append(fact.objectValue());
+        }
+        if (!fact.tags().isEmpty()) {
+            sb.append(' ').append(String.join(" ", fact.tags()));
+        }
+        return sb.toString();
+    }
+
+    private static boolean matchesTemporalFilter(@NonNull MemoryFact fact, @Nullable Long asOfTimestampMs) {
+        if (asOfTimestampMs == null) {
+            return fact.isCurrentlyActive();
+        }
+        return fact.isValidAt(asOfTimestampMs);
+    }
+
     /** 维护 MEMORY.md 路由总表，严格守卫 <=200 行 / 24KB 防记忆腐化红线。 */
     private void refreshMemoryIndexFile() {
-        List<MemoryFact> active = listActiveFacts(null);
-        active = new ArrayList<>(active);
+        List<MemoryFact> active = new ArrayList<>(listActiveFacts(null));
         active.sort(Comparator.comparingDouble(MemoryFact::importance).reversed()
                 .thenComparing(Comparator.comparingLong(MemoryFact::lastAccessedAtMs).reversed()));
         StringBuilder sb = new StringBuilder();
         sb.append("# Curated Memory Index\n\n");
         int lines = 2;
         for (MemoryFact f : active) {
-            String line = "- [[" + f.title() + "]] (" + f.category().name().toLowerCase()
+            String line = "- [[" + f.title() + "]] (" + f.category().name().toLowerCase(Locale.ROOT)
                     + "): " + truncateOneLine(f.content(), 100) + "\n";
             if (lines + 1 > MEMORY_INDEX_MAX_LINES
-                    || sb.toString().getBytes(StandardCharsets.UTF_8).length + line.getBytes(StandardCharsets.UTF_8).length > MEMORY_INDEX_MAX_BYTES) {
+                    || sb.toString().getBytes(StandardCharsets.UTF_8).length
+                    + line.getBytes(StandardCharsets.UTF_8).length > MEMORY_INDEX_MAX_BYTES) {
                 break;
             }
             sb.append(line);
@@ -641,19 +719,47 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
         fm.put("scope", f.scope().wireValue());
         fm.put("category", f.category().name());
         fm.put("title", f.title());
+        if (!f.subject().isBlank()) {
+            fm.put("subject", f.subject());
+        }
+        if (!f.predicate().isBlank()) {
+            fm.put("predicate", f.predicate());
+        }
+        if (!f.objectValue().isBlank()) {
+            fm.put("object_value", f.objectValue());
+        }
         fm.put("tags", MarkdownFrontmatterCodec.encodeList(f.tags()));
         fm.put("links", MarkdownFrontmatterCodec.encodeList(f.links()));
         fm.put("confidence", String.valueOf(f.confidence()));
         fm.put("importance", String.valueOf(f.importance()));
+        fm.put("evidence_count", String.valueOf(f.evidenceCount()));
         fm.put("access_count", String.valueOf(f.accessCount()));
         fm.put("last_accessed_at", String.valueOf(f.lastAccessedAtMs()));
         if (f.sourceEpisodeId() != null) {
             fm.put("source_episode_id", f.sourceEpisodeId());
         }
+        if (!f.sourceEpisodeIds().isEmpty()) {
+            fm.put("source_episode_ids", MarkdownFrontmatterCodec.encodeList(f.sourceEpisodeIds()));
+        }
         if (f.supersededById() != null) {
             fm.put("superseded_by", f.supersededById());
         }
         fm.put("status", f.status().name());
+        fm.put("lifecycle_state", f.lifecycleState().name());
+        fm.put("valid_from", String.valueOf(f.temporal().validFromMs()));
+        if (f.temporal().validUntilMs() != null) {
+            fm.put("valid_until", String.valueOf(f.temporal().validUntilMs()));
+        }
+        fm.put("recorded_at", String.valueOf(f.temporal().recordedAtMs()));
+        if (f.temporal().invalidatedAtMs() != null) {
+            fm.put("invalidated_at", String.valueOf(f.temporal().invalidatedAtMs()));
+        }
+        if (f.embeddingModelId() != null) {
+            fm.put("embedding_model_id", f.embeddingModelId());
+        }
+        if (f.embeddingDimensions() > 0) {
+            fm.put("embedding_dimensions", String.valueOf(f.embeddingDimensions()));
+        }
         fm.put("created_at", String.valueOf(f.createdAtMs()));
         fm.put("updated_at", String.valueOf(f.updatedAtMs()));
         return MarkdownFrontmatterCodec.encode(fm, f.content());
@@ -662,35 +768,59 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
     private MemoryFact decodeFactMarkdown(
             @NonNull String fileName,
             @NonNull String raw,
-            @NonNull Map<String, float[]> savedVectors) {
+            @NonNull Map<String, StoredVector> savedVectors) {
         MarkdownFrontmatterCodec.Document doc = MarkdownFrontmatterCodec.decode(raw);
         Map<String, String> fm = doc.frontmatter();
         String fallbackId = fileName.endsWith(".md") ? fileName.substring(0, fileName.length() - 3) : fileName;
         String id = fm.getOrDefault("id", fallbackId);
         MemoryScope scope = MemoryScope.parse(fm.getOrDefault("scope", MemoryScope.GLOBAL.wireValue()));
-        MemoryCategory category = MemoryCategory.valueOf(fm.getOrDefault("category", MemoryCategory.FACT.name()));
+        MemoryCategory category = parseCategoryOr(fm.get("category"), MemoryCategory.FACT);
         String title = fm.getOrDefault("title", fallbackId);
+        String subject = fm.getOrDefault("subject", "");
+        String predicate = fm.getOrDefault("predicate", "");
+        String objectValue = fm.getOrDefault("object_value", "");
         List<String> tags = MarkdownFrontmatterCodec.decodeList(fm.getOrDefault("tags", "[]"));
         List<String> links = MarkdownFrontmatterCodec.decodeList(fm.getOrDefault("links", "[]"));
         double confidence = parseDoubleOr(fm.get("confidence"), 0.8);
         double importance = parseDoubleOr(fm.get("importance"), 0.5);
+        int evidenceCount = parseIntOr(fm.get("evidence_count"), 1);
         int accessCount = parseIntOr(fm.get("access_count"), 0);
-        long lastAccessed = parseLongOr(fm.get("last_accessed_at"), clock.nowMs());
-        String sourceEp = fm.get("source_episode_id");
-        String supersededBy = fm.get("superseded_by");
-        MemoryStatus status = MemoryStatus.valueOf(fm.getOrDefault("status", MemoryStatus.ACTIVE.name()));
-        long createdAt = parseLongOr(fm.get("created_at"), clock.nowMs());
+        long now = clock.nowMs();
+        long createdAt = parseLongOr(fm.get("created_at"), now);
         long updatedAt = parseLongOr(fm.get("updated_at"), createdAt);
+        long lastAccessed = parseLongOr(fm.get("last_accessed_at"), updatedAt);
+        String sourceEp = fm.get("source_episode_id");
+        List<String> sourceEpIds = MarkdownFrontmatterCodec.decodeList(fm.getOrDefault("source_episode_ids", "[]"));
+        String supersededBy = fm.get("superseded_by");
+        MemoryStatus status = parseStatusOr(fm.get("status"), MemoryStatus.ACTIVE);
+        FactLifecycleState lifecycleState = parseLifecycleOr(
+                fm.get("lifecycle_state"), FactLifecycleState.fromMemoryStatus(status));
+        long validFrom = parseLongOr(fm.get("valid_from"), createdAt);
+        Long validUntil = parseNullableLong(fm.get("valid_until"));
+        long recordedAt = parseLongOr(fm.get("recorded_at"), createdAt);
+        Long invalidatedAt = parseNullableLong(fm.get("invalidated_at"));
+        BiTemporalSpan temporal = new BiTemporalSpan(validFrom, validUntil, recordedAt, invalidatedAt);
+
+        StoredVector storedVec = savedVectors.get(id);
+        float[] vec = storedVec != null ? storedVec.vector() : null;
+        String modelId = fm.get("embedding_model_id");
+        if ((modelId == null || modelId.isBlank()) && storedVec != null) {
+            modelId = storedVec.modelId();
+        }
+        int dims = vec != null ? vec.length : parseIntOr(fm.get("embedding_dimensions"), 0);
+
         return new MemoryFact(
                 id, scope, category, title, doc.body(), tags, links,
                 confidence, importance, accessCount, lastAccessed,
-                sourceEp, supersededBy, savedVectors.get(id), status, createdAt, updatedAt);
+                sourceEp, supersededBy, vec, status, createdAt, updatedAt,
+                subject, predicate, objectValue, evidenceCount,
+                temporal, lifecycleState, modelId, dims, sourceEpIds);
     }
 
     private void saveManifest() {
         try {
             JSONObject obj = new JSONObject();
-            obj.put("v", 1);
+            obj.put("v", 2);
             obj.put("updatedAtMs", clock.nowMs());
             JSONObject hashes = new JSONObject();
             for (Map.Entry<String, String> e : docHashes.entrySet()) {
@@ -738,8 +868,8 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
         }
     }
 
-    private Map<String, float[]> loadVectorMap() {
-        Map<String, float[]> out = new HashMap<>();
+    private Map<String, StoredVector> loadVectorMap() {
+        Map<String, StoredVector> out = new HashMap<>();
         try {
             String raw = AtomicFileCodec.readUtf8OrNull(vectorsFile);
             if (raw == null || raw.isBlank()) {
@@ -752,12 +882,23 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
             }
             for (int i = 0; i < names.length(); i++) {
                 String id = names.getString(i);
-                JSONArray vecArr = root.getJSONArray(id);
-                float[] vec = new float[vecArr.length()];
-                for (int j = 0; j < vecArr.length(); j++) {
-                    vec[j] = (float) vecArr.getDouble(j);
+                Object entry = root.get(id);
+                if (entry instanceof JSONArray vecArr) {
+                    float[] vec = decodeJsonVector(vecArr);
+                    out.put(id, new StoredVector(null, vec.length, vec));
+                } else if (entry instanceof JSONObject obj) {
+                    JSONArray vecArr = obj.optJSONArray("vec");
+                    if (vecArr != null && vecArr.length() > 0) {
+                        float[] vec = decodeJsonVector(vecArr);
+                        String modelId = obj.has("modelId") && !obj.isNull("modelId")
+                                ? obj.optString("modelId", "") : null;
+                        if (modelId != null && modelId.isBlank()) {
+                            modelId = null;
+                        }
+                        int dim = obj.optInt("dim", vec.length);
+                        out.put(id, new StoredVector(modelId, dim, vec));
+                    }
                 }
-                out.put(id, vec);
             }
         } catch (IOException | JSONException ex) {
             logger.e(TAG, "Failed to load vectors sidecar", ex);
@@ -777,12 +918,26 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
                 for (float v : vec) {
                     arr.put(v);
                 }
-                root.put(f.id(), arr);
+                JSONObject entry = new JSONObject();
+                if (f.embeddingModelId() != null) {
+                    entry.put("modelId", f.embeddingModelId());
+                }
+                entry.put("dim", vec.length);
+                entry.put("vec", arr);
+                root.put(f.id(), entry);
             }
             AtomicFileCodec.writeUtf8Atomic(vectorsFile, root.toString());
         } catch (IOException | JSONException ex) {
             logger.e(TAG, "Failed to save vectors sidecar", ex);
         }
+    }
+
+    private static float[] decodeJsonVector(@NonNull JSONArray vecArr) throws JSONException {
+        float[] vec = new float[vecArr.length()];
+        for (int j = 0; j < vecArr.length(); j++) {
+            vec[j] = (float) vecArr.getDouble(j);
+        }
+        return vec;
     }
 
     private void loadConsolidatedMarkers() {
@@ -849,18 +1004,81 @@ public final class DocumentVaultMemoryEngine implements MemoryStore {
     }
 
     private static int parseIntOr(@Nullable String s, int def) {
-        if (s == null) return def;
-        try { return Integer.parseInt(s.trim()); } catch (NumberFormatException e) { return def; }
+        if (s == null) {
+            return def;
+        }
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (NumberFormatException e) {
+            return def;
+        }
     }
 
     private static long parseLongOr(@Nullable String s, long def) {
-        if (s == null) return def;
-        try { return Long.parseLong(s.trim()); } catch (NumberFormatException e) { return def; }
+        if (s == null) {
+            return def;
+        }
+        try {
+            return Long.parseLong(s.trim());
+        } catch (NumberFormatException e) {
+            return def;
+        }
+    }
+
+    @Nullable
+    private static Long parseNullableLong(@Nullable String s) {
+        if (s == null || s.isBlank() || "null".equalsIgnoreCase(s.trim())) {
+            return null;
+        }
+        try {
+            return Long.parseLong(s.trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private static double parseDoubleOr(@Nullable String s, double def) {
-        if (s == null) return def;
-        try { return Double.parseDouble(s.trim()); } catch (NumberFormatException e) { return def; }
+        if (s == null) {
+            return def;
+        }
+        try {
+            return Double.parseDouble(s.trim());
+        } catch (NumberFormatException e) {
+            return def;
+        }
+    }
+
+    private static MemoryCategory parseCategoryOr(@Nullable String s, @NonNull MemoryCategory def) {
+        if (s == null || s.isBlank()) {
+            return def;
+        }
+        try {
+            return MemoryCategory.valueOf(s.trim());
+        } catch (IllegalArgumentException e) {
+            return def;
+        }
+    }
+
+    private static MemoryStatus parseStatusOr(@Nullable String s, @NonNull MemoryStatus def) {
+        if (s == null || s.isBlank()) {
+            return def;
+        }
+        try {
+            return MemoryStatus.valueOf(s.trim());
+        } catch (IllegalArgumentException e) {
+            return def;
+        }
+    }
+
+    private static FactLifecycleState parseLifecycleOr(@Nullable String s, @NonNull FactLifecycleState def) {
+        if (s == null || s.isBlank()) {
+            return def;
+        }
+        try {
+            return FactLifecycleState.valueOf(s.trim());
+        } catch (IllegalArgumentException e) {
+            return def;
+        }
     }
 
     private static void deleteRecursively(File f) {

@@ -259,6 +259,8 @@ public final class RealtimeOrthogonalStateMachineTest {
                     List.of());
             h.listener.get().onOpened(16_000, 24_000, false);
 
+            // 先通过核心意图触发一次合法的主动陪伴回复，激活 ProactivityEngine 冷却窗口
+            h.listener.get().onUserTranscriptDone("GGEC Bot 提醒我喝水");
             h.listener.get().onResponseCreated("pro_1");
             h.listener.get().onAudioDelta("pro_1", "i1", 0, new byte[640]);
             h.listener.get().onResponseDone(AgentUsage.EMPTY);
@@ -305,6 +307,8 @@ public final class RealtimeOrthogonalStateMachineTest {
                     List.of());
             h.listener.get().onOpened(16_000, 24_000, false);
 
+            // 先通过核心意图触发一次合法的主动陪伴回复，激活 ProactivityEngine 冷却窗口
+            h.listener.get().onUserTranscriptDone("GGEC Bot 查一下电量");
             h.listener.get().onResponseCreated("pro_cool");
             h.listener.get().onAudioDelta("pro_cool", "ic", 0, new byte[640]);
             h.listener.get().onResponseDone(AgentUsage.EMPTY);

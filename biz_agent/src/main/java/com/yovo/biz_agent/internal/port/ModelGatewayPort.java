@@ -1,6 +1,8 @@
 package com.yovo.biz_agent.internal.port;
 
 import com.yovo.biz_agent.api.AgentSubscription;
+import com.yovo.biz_agent.model.context.PromptBlock;
+import com.yovo.biz_agent.model.context.PromptZone;
 import com.yovo.biz_agent.spi.RealtimeBehaviorHook;
 
 import androidx.annotation.NonNull;
@@ -49,17 +51,111 @@ public interface ModelGatewayPort {
         onError.accept(AgentError.of(AgentError.Kind.MODEL_INCOMPATIBLE, "Embedding not supported"));
     }
 
+    default void countTokens(
+            @NonNull ResolvedModelEndpoint endpoint,
+            @NonNull ChatRequest request,
+            @NonNull Consumer<Integer> onTokenCount,
+            @NonNull Consumer<AgentError> onError) {
+        onError.accept(AgentError.of(AgentError.Kind.MODEL_INCOMPATIBLE, "Token counting not supported"));
+    }
+
+    enum ReasoningEffort {
+        MINIMAL,
+        LOW,
+        MEDIUM,
+        HIGH
+    }
+
+    record ReasoningConfig(
+            boolean enabled,
+            @NonNull ReasoningEffort effort,
+            @Nullable Integer budgetTokens) {
+
+        public static final ReasoningConfig DISABLED =
+                new ReasoningConfig(false, ReasoningEffort.LOW, null);
+
+        public ReasoningConfig {
+            Objects.requireNonNull(effort, "effort");
+            if (budgetTokens != null && budgetTokens <= 0) {
+                budgetTokens = null;
+            }
+        }
+
+        @NonNull
+        public static ReasoningConfig of(@NonNull ReasoningEffort effort) {
+            return new ReasoningConfig(true, effort, null);
+        }
+
+        @NonNull
+        public static ReasoningConfig ofBudget(@NonNull ReasoningEffort effort, int budgetTokens) {
+            return new ReasoningConfig(true, effort, budgetTokens);
+        }
+    }
+
+    record StructuredOutputSchema(
+            @NonNull String name,
+            @NonNull String jsonSchema,
+            boolean strict) {
+        public StructuredOutputSchema {
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(jsonSchema, "jsonSchema");
+        }
+    }
+
     record ChatRequest(
-            @NonNull String systemPrompt,
+            @NonNull List<PromptBlock> systemBlocks,
             @NonNull List<AgentMessage> messages,
             @NonNull List<ToolSpec> tools,
             @Nullable Double temperature,
             @Nullable Integer maxOutputTokens,
-            boolean enableReasoning) {
+            @NonNull ReasoningConfig reasoning,
+            @Nullable StructuredOutputSchema responseSchema,
+            @Nullable String promptCacheKey) {
+
+        public ChatRequest(
+                @NonNull String systemPrompt,
+                @NonNull List<AgentMessage> messages,
+                @NonNull List<ToolSpec> tools,
+                @Nullable Double temperature,
+                @Nullable Integer maxOutputTokens,
+                boolean enableReasoning) {
+            this(
+                    systemPrompt.isBlank()
+                            ? List.of()
+                            : List.of(new PromptBlock("system.default", PromptZone.ZONE_A_STATIC, true, systemPrompt)),
+                    messages,
+                    tools,
+                    temperature,
+                    maxOutputTokens,
+                    enableReasoning ? ReasoningConfig.of(ReasoningEffort.MEDIUM) : ReasoningConfig.DISABLED,
+                    null,
+                    null);
+        }
+
         public ChatRequest {
-            Objects.requireNonNull(systemPrompt, "systemPrompt");
+            systemBlocks = List.copyOf(Objects.requireNonNull(systemBlocks, "systemBlocks"));
             messages = List.copyOf(Objects.requireNonNull(messages, "messages"));
             tools = List.copyOf(Objects.requireNonNull(tools, "tools"));
+            Objects.requireNonNull(reasoning, "reasoning");
+        }
+
+        @NonNull
+        public String systemPrompt() {
+            StringBuilder sb = new StringBuilder();
+            for (PromptBlock block : systemBlocks) {
+                if (block.text().isBlank()) {
+                    continue;
+                }
+                if (sb.length() > 0) {
+                    sb.append("\n\n");
+                }
+                sb.append(block.text());
+            }
+            return sb.toString();
+        }
+
+        public boolean enableReasoning() {
+            return reasoning.enabled();
         }
     }
 
@@ -128,6 +224,10 @@ public interface ModelGatewayPort {
 
         void truncateItem(@NonNull String itemId, int contentIndex, int audioEndMs);
 
+        /** 从远端实时会话上下文中删除指定条目（例如静默陪伴被丢弃的环境人声，防止污染远端对话史）。 */
+        default void deleteConversationItem(@NonNull String itemId) {
+        }
+
         void sendToolOutput(@NonNull String callId, @NonNull String outputJson);
 
         void updateSession(
@@ -152,6 +252,10 @@ public interface ModelGatewayPort {
         void onSpeechStopped();
 
         default void onInputCommitted() {
+        }
+
+        default void onInputCommitted(@Nullable String itemId) {
+            onInputCommitted();
         }
 
         void onResponseCreated();
@@ -182,6 +286,10 @@ public interface ModelGatewayPort {
         }
 
         void onUserTranscriptDone(@NonNull String fullText);
+
+        default void onUserTranscriptDone(@NonNull String fullText, @Nullable String itemId) {
+            onUserTranscriptDone(fullText);
+        }
 
         void onToolCall(@NonNull String callId, @NonNull String name, @NonNull String argumentsJson);
 

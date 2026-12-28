@@ -27,6 +27,7 @@ import com.yovo.lib_ai.models.spec.YoModelCapability;
 import com.yovo.lib_ai.models.spec.YoModelCategory;
 import com.yovo.lib_ai.models.spec.YoModelSpec;
 import com.yovo.lib_ai.platform.YoPlatform;
+import com.yovo.lib_ai.platform.gemini.GeminiPlatform;
 import com.yovo.lib_ai.probe.YoProbeListener;
 import com.yovo.lib_ai.probe.YoProbePlan;
 import com.yovo.lib_ai.probe.YoProbeResult;
@@ -42,8 +43,8 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * {@link ProviderCatalogApi} 的 `:lib_ai` 适配器：统一收口平台模板、BaseURL 规范化、
- * 远端模型列表拉取（文本与实时语音）以及并发延迟测速探针。
+ * {@link ProviderCatalogApi} 的 `:lib_ai` 适配器：统一收口平台模板（含 Google Gemini）、
+ * BaseURL 规范化、远端模型列表拉取（文本与实时语音）以及并发延迟测速探针。
  */
 public final class LibAiProviderCatalogAdapter implements ProviderCatalogApi {
 
@@ -114,8 +115,11 @@ public final class LibAiProviderCatalogAdapter implements ProviderCatalogApi {
             throw new ProviderException(ProviderErrorKind.AUTHENTICATION, "API key is not configured", null);
         }
         String effectiveUrl = normalizeForRequest(baseUrl);
+        String templateId = effectiveUrl.toLowerCase(Locale.ROOT).contains("generativelanguage.googleapis.com")
+                ? GeminiPlatform.ID
+                : YoPlatformCatalog.OPENAI_COMPATIBLE;
         YoPlatform platform = YoPlatformCatalog.standard().create(
-                YoPlatformSettings.builder(YoPlatformCatalog.OPENAI_COMPATIBLE)
+                YoPlatformSettings.builder(templateId)
                         .instanceId(VOICE_MODELS_INSTANCE_ID)
                         .apiKey(apiKey)
                         .baseUrl(effectiveUrl)
@@ -160,7 +164,7 @@ public final class LibAiProviderCatalogAdapter implements ProviderCatalogApi {
         if (endpoint.apiKey().isBlank()) {
             throw new ProviderException(ProviderErrorKind.AUTHENTICATION, "API key is not configured", null);
         }
-        YoProtocol protocol = YoProtocol.fromId(endpoint.protocolId());
+        YoProtocol protocol = resolveProbeProtocol(endpoint);
         if (protocol == null) {
             throw new ProviderException(
                     ProviderErrorKind.PROTOCOL,
@@ -202,6 +206,22 @@ public final class LibAiProviderCatalogAdapter implements ProviderCatalogApi {
             }
             throw LibAiErrorMapper.toProviderException(error, endpoint.apiKey());
         }
+    }
+
+    @Nullable
+    static YoProtocol resolveProbeProtocol(@NonNull ProviderEndpointSpec endpoint) {
+        String raw = endpoint.protocolId().trim();
+        int sep = raw.indexOf('|');
+        String protocolToken = sep > 0 ? raw.substring(sep + 1).trim() : raw;
+        YoProtocol parsed = YoProtocol.fromId(protocolToken.toLowerCase(Locale.ROOT));
+        if (parsed != null) {
+            return parsed;
+        }
+        if (GeminiPlatform.ID.equalsIgnoreCase(endpoint.templateId().trim())
+                || endpoint.baseUrl().toLowerCase(Locale.ROOT).contains("generativelanguage.googleapis.com")) {
+            return YoProtocol.GEMINI_GENERATE_CONTENT;
+        }
+        return null;
     }
 
     @NonNull

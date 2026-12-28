@@ -8,17 +8,19 @@ import com.yovo.biz_agent.model.catalog.ProviderException;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.lib_ai.error.YoAiErrorKind;
 import com.yovo.lib_ai.error.YoAiErrors;
+import com.yovo.lib_ai.error.YoAiHttpException;
 
 import java.util.regex.Pattern;
 
 /**
- * `:lib_ai` 异常与错误分类的唯一映射中心（含密钥脱敏，防止凭据片段外泄至宿主层）。
+ * `:lib_ai` 异常与错误分类的唯一映射中心（含密钥脱敏与 HTTP 429 Retry-After 透传）。
  */
 public final class LibAiErrorMapper {
 
     private static final int MAX_MESSAGE = 300;
     private static final int MIN_REDACTED_KEY = 8;
-    private static final Pattern TOKEN_LIKE = Pattern.compile("sk-[A-Za-z0-9_\\-]{8,}");
+    private static final int MAX_CAUSE_DEPTH = 8;
+    private static final Pattern TOKEN_LIKE = Pattern.compile("(?:sk-|AIza)[A-Za-z0-9_\\-]{8,}");
 
     private LibAiErrorMapper() {
     }
@@ -61,14 +63,36 @@ public final class LibAiErrorMapper {
     }
 
     @NonNull
-    public static AgentError toAgentError(@Nullable YoAiErrorKind kind, @Nullable String rawMessage, @Nullable String apiKey) {
+    public static AgentError toAgentError(@NonNull Throwable error, @Nullable String apiKey) {
+        YoAiErrorKind kind = YoAiErrors.kindOf(error);
+        YoAiHttpException http = findHttpException(error);
+        long retryAfterMs = (http != null && (http.statusCode() == 429 || kind == YoAiErrorKind.RATE_LIMITED))
+                ? http.retryAfterMs()
+                : -1L;
+        return toAgentError(kind, error.getMessage(), apiKey, retryAfterMs);
+    }
+
+    @NonNull
+    public static AgentError toAgentError(
+            @Nullable YoAiErrorKind kind,
+            @Nullable String rawMessage,
+            @Nullable String apiKey) {
+        return toAgentError(kind, rawMessage, apiKey, -1L);
+    }
+
+    @NonNull
+    public static AgentError toAgentError(
+            @Nullable YoAiErrorKind kind,
+            @Nullable String rawMessage,
+            @Nullable String apiKey,
+            long retryAfterMs) {
         String safeMsg = redact(rawMessage, apiKey);
         if (kind == null) {
             return AgentError.of(AgentError.Kind.INTERNAL, safeMsg);
         }
         return switch (kind) {
             case AUTHENTICATION, PERMISSION, QUOTA -> AgentError.of(AgentError.Kind.AUTH_INVALID, safeMsg);
-            case RATE_LIMITED -> AgentError.of(AgentError.Kind.RATE_LIMITED, safeMsg);
+            case RATE_LIMITED -> AgentError.rateLimited(safeMsg, retryAfterMs);
             case NETWORK, TIMEOUT -> AgentError.of(AgentError.Kind.TRANSPORT_DROPPED, safeMsg);
             case SERVER, OVERLOADED -> AgentError.of(AgentError.Kind.UPSTREAM_UNAVAILABLE, safeMsg);
             case UNSUPPORTED_CAPABILITY, UNSUPPORTED_PARAM, NOT_FOUND ->
@@ -77,6 +101,18 @@ public final class LibAiErrorMapper {
             case BAD_REQUEST, CONTEXT_LENGTH, PROTOCOL -> AgentError.of(AgentError.Kind.TURN_REJECTED, safeMsg);
             case CANCELLED, UNKNOWN -> AgentError.of(AgentError.Kind.INTERNAL, safeMsg);
         };
+    }
+
+    @Nullable
+    private static YoAiHttpException findHttpException(@Nullable Throwable error) {
+        Throwable current = error;
+        for (int depth = 0; current != null && depth < MAX_CAUSE_DEPTH; depth++) {
+            if (current instanceof YoAiHttpException http) {
+                return http;
+            }
+            current = current.getCause();
+        }
+        return null;
     }
 
     @NonNull
@@ -88,7 +124,7 @@ public final class LibAiErrorMapper {
         if (apiKey != null && apiKey.length() >= MIN_REDACTED_KEY) {
             clean = clean.replace(apiKey, "***");
         }
-        clean = TOKEN_LIKE.matcher(clean).replaceAll("sk-***");
+        clean = TOKEN_LIKE.matcher(clean).replaceAll("***");
         return clean.length() > MAX_MESSAGE ? clean.substring(0, MAX_MESSAGE) : clean;
     }
 }

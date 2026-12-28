@@ -282,6 +282,36 @@ tasks.register('checkBizAgentExplicitImports') {
     }
 }
 
+tasks.register('checkBizAgentEngineIsolation') {
+    group = 'verification'
+    description = 'Core 7 engines under internal/kernel/<engine> must not directly import another engine implementation; cross-engine calls must go through internal/port/*.'
+    doLast {
+        def engines = ['core', 'context', 'memory', 'skill', 'tool', 'mcp', 'workflow']
+        def offenders = []
+        engines.each { own ->
+            def dir = project.file("src/main/java/com/yovo/biz_agent/internal/kernel/${own}")
+            if (dir.exists()) {
+                fileTree(dir) { include '**/*.java' }.each { file ->
+                    def rel = relPath(file)
+                    file.eachLine { line, idx ->
+                        def trimmed = line.trim()
+                        def m = trimmed =~ /^import\s+(?:static\s+)?com\.yovo\.biz_agent\.internal\.kernel\.([a-z0-9_]+)\./
+                        if (m.find()) {
+                            def target = m.group(1)
+                            if (target != own && engines.contains(target)) {
+                                offenders << "${rel}:${idx + 1}: engine '${own}' must not import engine '${target}' implementation -> ${trimmed}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!offenders.isEmpty()) {
+            throw new GradleException('checkBizAgentEngineIsolation failed:\n' + offenders.join('\n'))
+        }
+    }
+}
+
 tasks.named('check') {
     dependsOn 'checkBizAgentCorePureJava',
             'checkBizAgentPublicBoundary',
@@ -290,7 +320,8 @@ tasks.named('check') {
             'checkBizAgentNoDeviceTerms',
             'checkBizAgentPerceptionDecoupling',
             'checkBizAgentLogSeam',
-            'checkBizAgentExplicitImports'
+            'checkBizAgentExplicitImports',
+            'checkBizAgentEngineIsolation'
 }
 
 tasks.named('preBuild') {
@@ -301,5 +332,6 @@ tasks.named('preBuild') {
             'checkBizAgentNoDeviceTerms',
             'checkBizAgentPerceptionDecoupling',
             'checkBizAgentLogSeam',
-            'checkBizAgentExplicitImports'
+            'checkBizAgentExplicitImports',
+            'checkBizAgentEngineIsolation'
 }

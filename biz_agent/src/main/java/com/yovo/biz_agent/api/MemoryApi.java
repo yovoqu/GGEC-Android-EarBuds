@@ -24,6 +24,21 @@ public interface MemoryApi {
     @NonNull
     List<MemoryHit> search(@NonNull MemoryQuery query);
 
+    /** 双时态历史时间点回溯检索（查询在 {@code asOfTimestampMs} 彼时生效的记忆事实）。 */
+    @NonNull
+    default List<MemoryHit> searchAsOf(@NonNull MemoryQuery query, long asOfTimestampMs) {
+        return search(query.withAsOfTimestampMs(asOfTimestampMs));
+    }
+
+    /** 按主题或实体执行级联遗忘（覆盖活跃/历史事实与知识图谱边），返回清理总数。 */
+    default int forgetByTopic(@NonNull String topic) {
+        return 0;
+    }
+
+    /** 在宿主空闲/充电/切后台时主动触发一轮异步 Sleep-Time 记忆巩固。 */
+    default void triggerSleepConsolidation() {
+    }
+
     @NonNull
     default List<CoreMemoryBlock> listCoreBlocks() {
         return List.of();

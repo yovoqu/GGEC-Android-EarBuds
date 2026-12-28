@@ -3,6 +3,7 @@ package com.yovo.biz_agent.internal.kernel.realtime;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.api.AudioOutputSink;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
@@ -86,6 +87,7 @@ final class RealtimeSessionState {
     boolean awaitingPairedResponseAfterCommit;
     boolean turnHadResponse;
     boolean turnSilenced;
+    boolean ambientTurnPromoted;
     boolean proactiveUtteranceRecordedForTurn;
     float inputAudioLevel;
     @Nullable
@@ -95,7 +97,12 @@ final class RealtimeSessionState {
     @Nullable
     String lastTurnUserText;
     final StringBuilder userTextBuffer = new StringBuilder();
+    final StringBuilder ambientStagingBuffer = new StringBuilder();
     final StringBuilder assistantTextBuffer = new StringBuilder();
+    @Nullable
+    AgentSubscription activeAmbientArbitration;
+    /** 静默陪伴观察期间服务端已提交但尚未经核心语义仲裁放行的远端 itemId，丢弃或切换时统一发 conversation.item.delete 清理。 */
+    final Set<String> pendingAmbientItemIds = new LinkedHashSet<>();
     @Nullable
     String activeResponseId;
     @Nullable
@@ -134,6 +141,19 @@ final class RealtimeSessionState {
         return turnEngine.isExplicitOrigin();
     }
 
+    /** 当前是否处于静默陪伴观察态（非显式按住/文本提问，且未经核心语义仲裁放行）：严禁泄漏任何转写或音频至 UI/上下文。 */
+    boolean isSilentAmbientObservation() {
+        return ambientBackgroundStream && !isExplicitInstantTurn() && !ambientTurnPromoted;
+    }
+
+    void cancelAmbientArbitration() {
+        AgentSubscription sub = activeAmbientArbitration;
+        activeAmbientArbitration = null;
+        if (sub != null) {
+            sub.cancel();
+        }
+    }
+
     boolean supportsManualTurnControl() {
         return channel == null || channel.supportsManualTurnControl();
     }
@@ -170,17 +190,21 @@ final class RealtimeSessionState {
     }
 
     void resetTurnCountersAndLiveText() {
+        cancelAmbientArbitration();
         turnAudioBytesSent = 0L;
         turnHadServerCommit = false;
         awaitingPairedResponseAfterCommit = false;
         turnHadResponse = false;
         turnSilenced = false;
+        ambientTurnPromoted = false;
         proactiveUtteranceRecordedForTurn = false;
         liveUserText = null;
         liveAssistantText = null;
         lastTurnUserText = null;
         userTextBuffer.setLength(0);
+        ambientStagingBuffer.setLength(0);
         assistantTextBuffer.setLength(0);
+        pendingAmbientItemIds.clear();
     }
 
     void bufferAudioFrame(@NonNull byte[] frame, int sampleRateHz) {
@@ -191,6 +215,7 @@ final class RealtimeSessionState {
     }
 
     void resetAll() {
+        cancelAmbientArbitration();
         logicalSession.reset();
         transportFsm.reset();
         turnEngine.reset();
@@ -218,13 +243,16 @@ final class RealtimeSessionState {
         awaitingPairedResponseAfterCommit = false;
         turnHadResponse = false;
         turnSilenced = false;
+        ambientTurnPromoted = false;
         proactiveUtteranceRecordedForTurn = false;
         inputAudioLevel = 0f;
         liveUserText = null;
         liveAssistantText = null;
         lastTurnUserText = null;
         userTextBuffer.setLength(0);
+        ambientStagingBuffer.setLength(0);
         assistantTextBuffer.setLength(0);
+        pendingAmbientItemIds.clear();
         activeResponseId = null;
         activeResponseItemId = null;
         activeResponseContentIndex = 0;

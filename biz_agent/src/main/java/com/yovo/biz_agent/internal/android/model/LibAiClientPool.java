@@ -6,6 +6,7 @@ import com.yovo.lib_ai.api.YoAiClient;
 import com.yovo.lib_ai.catalog.YoPlatformCatalog;
 import com.yovo.lib_ai.catalog.YoPlatformSettings;
 import com.yovo.lib_ai.platform.YoPlatform;
+import com.yovo.lib_ai.platform.gemini.GeminiPlatform;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -14,13 +15,14 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 共享 {@link YoAiClient} 连接池（租约制）：供文本流式对话、远端模型拉取与延迟测速复用 OkHttp 连接池。
+ * 共享 {@link YoAiClient} 连接池（租约制）：供文本流式对话、向量嵌入、Token 计数、远端模型拉取与延迟测速复用 OkHttp 连接池。
  * 密钥仅参与 SHA-256 指纹计算，不以明文作为缓存键驻留内存。
  */
 public final class LibAiClientPool implements AutoCloseable {
@@ -52,13 +54,14 @@ public final class LibAiClientPool implements AutoCloseable {
             @NonNull String templateId,
             @NonNull String baseUrl,
             @NonNull String apiKey) {
-        String fingerprint = fingerprint(instanceId, templateId, baseUrl, apiKey);
+        String effectiveTemplate = normalizeTemplateId(templateId, baseUrl);
+        String fingerprint = fingerprint(instanceId, effectiveTemplate, baseUrl, apiKey);
         List<YoAiClient> closing = new ArrayList<>();
         Entry entry;
         synchronized (lock) {
             entry = entries.get(fingerprint);
             if (entry == null) {
-                entry = new Entry(instanceId, fingerprint, create(instanceId, templateId, baseUrl, apiKey));
+                entry = new Entry(instanceId, fingerprint, create(instanceId, effectiveTemplate, baseUrl, apiKey));
                 entries.put(fingerprint, entry);
                 retireOtherClientsOf(entry, closing);
             }
@@ -127,6 +130,18 @@ public final class LibAiClientPool implements AutoCloseable {
                 .writeTimeoutMillis(WRITE_TIMEOUT_MILLIS)
                 .callbackExecutor(callbackExecutor)
                 .build();
+    }
+
+    @NonNull
+    static String normalizeTemplateId(@NonNull String templateId, @NonNull String baseUrl) {
+        String trimmed = templateId.trim();
+        if (!trimmed.isEmpty() && YoPlatformCatalog.standard().find(trimmed) != null) {
+            return trimmed;
+        }
+        if (baseUrl.toLowerCase(Locale.ROOT).contains("generativelanguage.googleapis.com")) {
+            return GeminiPlatform.ID;
+        }
+        return YoPlatformCatalog.OPENAI_COMPATIBLE;
     }
 
     private void retireOtherClientsOf(@NonNull Entry fresh, @NonNull List<YoAiClient> closing) {

@@ -7,7 +7,10 @@ import java.util.regex.Pattern;
 /** 凭据与密钥脱敏器：确保 API Key / Bearer Token 绝不泄漏至日志、快照、会话与记忆库。 */
 public final class SecretRedactor {
 
-    private static final Pattern OPENAI_KEY = Pattern.compile("\\bsk-(?:proj-|ant-|live-)?[A-Za-z0-9_-]{16,}\\b");
+    private static final Pattern OPENAI_KEY =
+            Pattern.compile("(?<![A-Za-z0-9-])sk-(?:proj-|ant-|live-)?[A-Za-z0-9-]{16,}");
+    private static final Pattern GEMINI_KEY =
+            Pattern.compile("(?<![A-Za-z0-9-])AIza[0-9A-Za-z_-]{30,}");
     private static final Pattern BEARER_TOKEN = Pattern.compile("(?i)Bearer\\s+[A-Za-z0-9._-]{16,}");
     private static final Pattern GENERIC_API_KEY = Pattern.compile("(?i)(api[_-]?key\\s*[:=]\\s*['\"]?)[A-Za-z0-9._-]{12,}");
 
@@ -20,6 +23,7 @@ public final class SecretRedactor {
             return input;
         }
         String out = OPENAI_KEY.matcher(input).replaceAll("sk-***REDACTED***");
+        out = GEMINI_KEY.matcher(out).replaceAll("AIza***REDACTED***");
         out = BEARER_TOKEN.matcher(out).replaceAll("Bearer ***REDACTED***");
         out = GENERIC_API_KEY.matcher(out).replaceAll("$1***REDACTED***");
         return out;

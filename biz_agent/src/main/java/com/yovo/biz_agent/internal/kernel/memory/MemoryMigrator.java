@@ -8,6 +8,7 @@ import com.yovo.biz_agent.model.memory.KnowledgeRelation;
 import com.yovo.biz_agent.model.memory.MemoryEpisode;
 import com.yovo.biz_agent.model.memory.MemoryFact;
 
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -48,7 +49,10 @@ public final class MemoryMigrator {
         }
 
         int factCount = 0;
-        for (MemoryFact fact : source.listActiveFacts(null)) {
+        List<MemoryFact> factsToMigrate = source instanceof BiTemporalFactStore biStore
+                ? biStore.listAllFacts(null)
+                : source.listActiveFacts(null);
+        for (MemoryFact fact : factsToMigrate) {
             target.upsertFact(fact);
             factCount++;
         }

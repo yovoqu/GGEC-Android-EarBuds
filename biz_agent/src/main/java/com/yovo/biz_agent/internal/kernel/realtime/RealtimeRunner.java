@@ -33,7 +33,9 @@ import com.yovo.biz_agent.model.media.PerceivedMediaFrame;
 import com.yovo.biz_agent.model.memory.MemoryEpisode;
 import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.model.ModelRef;
+import com.yovo.biz_agent.model.model.ModelRequirement;
 import com.yovo.biz_agent.model.model.ModelResolution;
+import com.yovo.biz_agent.model.model.ModelRole;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
@@ -116,6 +118,7 @@ public final class RealtimeRunner {
     private final AudioUplinkPipeline audioPipeline;
     private final MediaPerceptionPort mediaPerception;
     private final ResourceRegistry resourceRegistry;
+    private final AmbientCoreArbiter ambientCoreArbiter;
     @Nullable
     private AgentSubscription perceptionResourceSub;
 
@@ -165,6 +168,8 @@ public final class RealtimeRunner {
         this.drainController = new RealtimeDrainController(actorExecutor, timerExecutor);
         this.audioPipeline = new AudioUplinkPipeline(clock);
         this.resourceRegistry = Objects.requireNonNull(resourceRegistry, "resourceRegistry");
+        this.ambientCoreArbiter = new AmbientCoreArbiter(
+                this.modelRouter, this.modelGateway, this.proactivityEngine, this.logger);
     }
 
     /** 仅限包内单测注入短 Watchdog 超时以做确定性验证。 */
@@ -359,6 +364,10 @@ public final class RealtimeRunner {
         } else if (signal instanceof SessionSignal.SetPaused setPaused) {
             handleSetPaused(setPaused.paused());
         } else if (signal instanceof SessionSignal.SwitchMode sw) {
+            state.cancelAmbientArbitration();
+            purgePendingAmbientServerItems(null);
+            state.ambientTurnPromoted = false;
+            state.ambientStagingBuffer.setLength(0);
             state.mode = sw.mode();
             if (sw.duplexOverride() != null) {
                 state.duplex = sw.duplexOverride();
@@ -415,7 +424,7 @@ public final class RealtimeRunner {
         }
     }
 
-    /** 运行期工具注册中心发生动态增删时，向活连接增量同步远端工具清单（零断连）。 */
+    /** 运行期工具/设备技能注册中心发生动态增删时，向活连接增量同步远端指令与工具清单（零断连）。 */
     public void onToolsChanged() {
         if (!state.isTransportOpened() || state.channel == null || state.activePlugin == null
                 || state.activeEndpoint == null) {
@@ -424,9 +433,17 @@ public final class RealtimeRunner {
         if (!state.channel.supportsDynamicSessionUpdate()) {
             return;
         }
+        AgentSpec spec = state.activePlugin.spec();
+        ContextAssembler.AssembledContext assembled = contextAssembler.assemble(
+                spec, state.activeEndpoint.descriptor().capabilities(),
+                state.activeEndpoint.descriptor().contextWindow(),
+                modelPool.userCustomInstructions(), null, state.sessionMessages, Map.of());
+        String effectivePrompt = appendModeDirective(
+                assembled.systemPrompt(), state.activePlugin, state.activeEndpoint.descriptor().capabilities());
         List<ToolSpec> nextTools = collectToolSpecs(state.activePlugin, state.activeEndpoint);
-        logger.i(TAG, "Dynamic tool registry changed -> syncing live session tools count=" + nextTools.size());
-        state.channel.updateSession(null, null, nextTools);
+        logger.i(TAG, "Dynamic tool/skill registry changed -> syncing live session instructions & tools count="
+                + nextTools.size());
+        state.channel.updateSession(null, effectivePrompt, nextTools);
     }
 
     public void close() {
@@ -580,6 +597,16 @@ public final class RealtimeRunner {
                                     false,
                                     clock.nowMs()));
                         }
+                    }
+
+                    @Override
+                    public void onSilentAmbientTranscriptCompleted(@NonNull String transcript, @Nullable String itemId) {
+                        handleSilentAmbientTranscript(gen, transcript, itemId);
+                    }
+
+                    @Override
+                    public void deleteAmbientServerItem(@Nullable String itemId) {
+                        deleteAmbientServerItemInternal(itemId);
                     }
 
                     @Override
@@ -747,10 +774,125 @@ public final class RealtimeRunner {
     private RealtimeBehaviorHook.TurnDetectionPreference resolveTurnDetectionPreference(
             @NonNull AgentPlugin plugin,
             @NonNull Set<ModelCapability> capabilities) {
-        if (state.autoCloseAfterSingleTurn || state.mode == RealtimeSessionMode.SINGLE_TURN_QA) {
+        if (state.autoCloseAfterSingleTurn
+                || state.mode == RealtimeSessionMode.SINGLE_TURN_QA
+                || state.mode == RealtimeSessionMode.TOUCH_TO_TALK) {
             return RealtimeBehaviorHook.TurnDetectionPreference.MANUAL_COMMIT;
         }
         return plugin.realtimeBehavior().turnDetectionPreference(state.mode, state.duplex, capabilities);
+    }
+
+    private void handleSilentAmbientTranscript(
+            long expectedGen,
+            @NonNull String transcript,
+            @Nullable String itemId) {
+        if (!reconnectPolicy.isCurrent(expectedGen)
+                || !state.logicalSession.isRunning()
+                || !state.isSilentAmbientObservation()
+                || state.activePlugin == null
+                || state.sessionId == null) {
+            deleteAmbientServerItemInternal(itemId);
+            return;
+        }
+        state.cancelAmbientArbitration();
+        // 先清理此前已落盘但未升格的旧环境人声，仅保留本次待仲裁条目
+        purgePendingAmbientServerItems(itemId);
+        if (itemId != null && !itemId.isBlank()) {
+            state.pendingAmbientItemIds.add(itemId);
+        }
+        String agentId = state.activePlugin.spec().descriptor().id();
+        String personaName = resolveDisplayName(state.activePlugin);
+        ModelRequirement utilityReq = state.activePlugin.spec().modelSlots().get(ModelRole.UTILITY_FAST);
+        AgentSubscription sub = ambientCoreArbiter.evaluate(
+                transcript,
+                agentId,
+                personaName,
+                utilityReq,
+                decision -> actorExecutor.execute(() -> {
+                    state.activeAmbientArbitration = null;
+                    if (!reconnectPolicy.isCurrent(expectedGen)
+                            || !state.logicalSession.isRunning()
+                            || !state.isTransportOpened()
+                            || state.channel == null
+                            || !state.isSilentAmbientObservation()
+                            || state.turnEngine.isResponseActive()
+                            || state.turnEngine.isExplicitHoldActive()) {
+                        deleteAmbientServerItemInternal(itemId);
+                        return;
+                    }
+                    if (decision instanceof AmbientCoreArbiter.Decision.Promote promote) {
+                        if (itemId != null && !itemId.isBlank()) {
+                            state.pendingAmbientItemIds.remove(itemId);
+                        }
+                        purgePendingAmbientServerItems(itemId);
+                        logger.i(TAG, "Ambient core promoted urgency=" + promote.urgency()
+                                + " reason=" + promote.reason());
+                        state.ambientTurnPromoted = true;
+                        state.turnSilenced = false;
+                        state.proactiveUtteranceRecordedForTurn = true;
+                        if (proactivityEngine != null) {
+                            proactivityEngine.recordProactiveUtterance();
+                        }
+                        state.lastTurnUserText = transcript;
+                        recordFinalizedTurn(AgentMessage.Role.USER, transcript);
+                        state.turnEngine.onGenerating("ambient_core_promoted",
+                                "reason=" + promote.reason() + ",urgency=" + promote.urgency());
+                        state.turnEngine.armGenerationWatchdog(this::onGenerationWatchdogTimeout);
+                        if (state.supportsManualTurnControl()) {
+                            sendCreateResponseWithCapabilityNegotiation(promote.responseDirective());
+                        } else {
+                            state.channel.sendText("user", transcript);
+                            state.channel.createResponse(null);
+                        }
+                        publishSnapshot();
+                    } else if (decision instanceof AmbientCoreArbiter.Decision.Drop drop) {
+                        deleteAmbientServerItemInternal(itemId);
+                        logger.i(TAG, "Ambient speech silently dropped (not core): reason=" + drop.reason()
+                                + (itemId != null ? " deletedItemId=" + itemId : ""));
+                        if (state.activePlugin != null
+                                && state.activePlugin.spec().memoryPolicy().recordEpisodes()
+                                && memoryService.isEnabled()) {
+                            memoryService.recordEpisode(new MemoryEpisode(
+                                    "ep_amb_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
+                                    state.sessionId,
+                                    state.activePlugin.spec().descriptor().id(),
+                                    Modality.AUDIO,
+                                    "ambient_silent",
+                                    transcript,
+                                    0.35,
+                                    false,
+                                    clock.nowMs()));
+                        }
+                    }
+                }));
+        if (sub != null) {
+            state.activeAmbientArbitration = sub;
+        }
+    }
+
+    private void deleteAmbientServerItemInternal(@Nullable String itemId) {
+        if (itemId == null || itemId.isBlank()) {
+            return;
+        }
+        state.pendingAmbientItemIds.remove(itemId);
+        if (state.isTransportOpened() && state.channel != null) {
+            state.channel.deleteConversationItem(itemId);
+        }
+    }
+
+    private void purgePendingAmbientServerItems(@Nullable String keepItemId) {
+        if (state.pendingAmbientItemIds.isEmpty()) {
+            return;
+        }
+        List<String> toDelete = new ArrayList<>();
+        for (String id : state.pendingAmbientItemIds) {
+            if (keepItemId == null || !keepItemId.equals(id)) {
+                toDelete.add(id);
+            }
+        }
+        for (String id : toDelete) {
+            deleteAmbientServerItemInternal(id);
+        }
     }
 
     private List<ToolSpec> collectToolSpecs(@NonNull AgentPlugin plugin, @NonNull ResolvedModelEndpoint endpoint) {
@@ -871,6 +1013,8 @@ public final class RealtimeRunner {
         if (start.interruptIfSpeaking()) {
             interruptPlaybackAndModel();
         }
+        // 进入显式按住提问前，先清理所有未升格的静默环境条目，彻底杜绝环境人声污染本轮提问上下文
+        purgePendingAmbientServerItems(null);
 
         state.resetTurnCountersAndLiveText();
         state.pendingCommitInstructions = null;
@@ -881,7 +1025,8 @@ public final class RealtimeRunner {
 
         if (state.isTransportOpened() && state.channel != null) {
             if (state.supportsManualTurnControl()) {
-                if (state.activeTurnDetection == RealtimeBehaviorHook.TurnDetectionPreference.MANUAL_COMMIT) {
+                if (state.activeTurnDetection == RealtimeBehaviorHook.TurnDetectionPreference.MANUAL_COMMIT
+                        || state.activeTurnDetection == RealtimeBehaviorHook.TurnDetectionPreference.AMBIENT_SILENT_OBSERVE) {
                     state.channel.clearAudio();
                     state.audioBytesSinceLastCommit = 0L;
                 }
@@ -981,6 +1126,7 @@ public final class RealtimeRunner {
             return;
         }
         interruptPlaybackAndModel();
+        purgePendingAmbientServerItems(null);
         state.resetTurnCountersAndLiveText();
         long now = clock.nowMs();
         state.sessionMessages.add(new AgentMessage(

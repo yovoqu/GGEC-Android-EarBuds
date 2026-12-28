@@ -6,6 +6,7 @@ import com.yovo.biz_agent.model.memory.KnowledgeRelation;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -110,6 +111,39 @@ public final class BacklinkGraph {
         outgoing.clear();
         incoming.clear();
         relations.clear();
+    }
+
+    /** 按主题/实体关键词级联移除相关知识图谱边与双链引用（支持 Right-to-be-Forgotten）。 */
+    public synchronized int removeMatchingTopic(@NonNull String normalizedTopic) {
+        if (normalizedTopic.isBlank()) {
+            return 0;
+        }
+        int removed = 0;
+        Iterator<Map.Entry<String, KnowledgeRelation>> it = relations.entrySet().iterator();
+        while (it.hasNext()) {
+            KnowledgeRelation r = it.next().getValue();
+            if (normalize(r.sourceEntity()).contains(normalizedTopic)
+                    || normalize(r.targetEntity()).contains(normalizedTopic)
+                    || normalize(r.relationType()).contains(normalizedTopic)) {
+                it.remove();
+                removed++;
+            }
+        }
+        outgoing.entrySet().removeIf(e -> {
+            if (e.getKey().contains(normalizedTopic)) {
+                return true;
+            }
+            e.getValue().removeIf(target -> target.contains(normalizedTopic));
+            return e.getValue().isEmpty();
+        });
+        incoming.entrySet().removeIf(e -> {
+            if (e.getKey().contains(normalizedTopic)) {
+                return true;
+            }
+            e.getValue().removeIf(src -> src.contains(normalizedTopic));
+            return e.getValue().isEmpty();
+        });
+        return removed;
     }
 
     @NonNull

@@ -1,6 +1,7 @@
 package com.yovo.biz_agent.internal.kernel.memory;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.internal.port.MemoryStore;
@@ -17,7 +18,7 @@ import java.util.Objects;
 
 /**
  * 双记忆引擎共用三路混合检索器：
- * 词法 BM25 + 语义向量 + 知识图谱 1 跳 -> RRF (k=60) 融合 -> 艾宾浩斯时间衰减 -> 重要性加权。
+ * 词法 BM25 + 语义向量 + 知识图谱 1 跳 -> RRF (k=60) 融合 -> 双时态过滤 -> 艾宾浩斯时间衰减 -> 重要性与置信度加权。
  */
 public final class HybridMemoryRetriever {
 
@@ -59,25 +60,30 @@ public final class HybridMemoryRetriever {
         List<MemoryHit> vector = store.searchVector(query, candidateLimit);
         List<MemoryHit> graph = store.searchGraph(query, Math.max(10, query.topK() * 2));
 
+        Long asOf = query.asOfTimestampMs();
         Map<String, Acc> fused = new LinkedHashMap<>();
-        accumulate(fused, lexical, WEIGHT_LEXICAL, "bm25");
-        accumulate(fused, vector, WEIGHT_VECTOR, "vec");
-        accumulate(fused, graph, WEIGHT_GRAPH, "kg");
+        accumulate(fused, lexical, WEIGHT_LEXICAL, "bm25", asOf);
+        accumulate(fused, vector, WEIGHT_VECTOR, "vec", asOf);
+        accumulate(fused, graph, WEIGHT_GRAPH, "kg", asOf);
 
         long now = clock.nowMs();
+        long refTime = asOf != null ? asOf : now;
         List<MemoryHit> ranked = new ArrayList<>(fused.size());
         for (Acc acc : fused.values()) {
-            double ageDays = Math.max(0.0, (now - acc.fact.lastAccessedAtMs()) / MILLIS_PER_DAY);
+            double ageDays = Math.max(0.0, (refTime - acc.fact.lastAccessedAtMs()) / MILLIS_PER_DAY);
             double recency = 0.65 + 0.35 * Math.exp(-DECAY_LAMBDA_PER_DAY * ageDays);
             double importanceBoost = 0.5 + 0.5 * acc.fact.importance();
-            double finalScore = acc.rrfScore * recency * importanceBoost;
+            double confidenceFactor = 0.7 + 0.3 * acc.fact.confidence();
+            double finalScore = acc.rrfScore * recency * importanceBoost * confidenceFactor;
             ranked.add(new MemoryHit(acc.fact, finalScore, acc.sources.toString()));
         }
         ranked.sort(Comparator.comparingDouble(MemoryHit::score).reversed());
         int limit = Math.min(query.topK(), ranked.size());
         List<MemoryHit> top = List.copyOf(ranked.subList(0, limit));
-        for (MemoryHit hit : top) {
-            store.recordFactAccess(hit.fact().id(), now);
+        if (asOf == null) {
+            for (MemoryHit hit : top) {
+                store.recordFactAccess(hit.fact().id(), now);
+            }
         }
         return top;
     }
@@ -86,13 +92,22 @@ public final class HybridMemoryRetriever {
             Map<String, Acc> fused,
             List<MemoryHit> hits,
             double weight,
-            String sourceLabel) {
-        for (int i = 0; i < hits.size(); i++) {
-            MemoryHit hit = hits.get(i);
-            int rank = i + 1;
+            String sourceLabel,
+            @Nullable Long asOfTimestampMs) {
+        int rank = 0;
+        for (MemoryHit hit : hits) {
+            MemoryFact fact = hit.fact();
+            if (!matchesTemporal(fact, asOfTimestampMs)) {
+                continue;
+            }
+            rank++;
             double contribution = weight / (RRF_K + rank);
-            fused.computeIfAbsent(hit.fact().id(), k -> new Acc(hit.fact()))
+            fused.computeIfAbsent(fact.id(), k -> new Acc(fact))
                     .add(contribution, sourceLabel);
         }
+    }
+
+    private static boolean matchesTemporal(@NonNull MemoryFact fact, @Nullable Long asOfTimestampMs) {
+        return asOfTimestampMs == null ? fact.isCurrentlyActive() : fact.isValidAt(asOfTimestampMs);
     }
 }

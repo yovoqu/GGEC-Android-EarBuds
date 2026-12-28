@@ -251,16 +251,25 @@ public final class AgentRuntimeAndHotHandoffTest {
     public void speechGateAndMediaPerceptionHubWorkCorrectly() {
         EnergySpeechGate gate = new EnergySpeechGate();
         byte[] silence = new byte[640];
-        byte[] loud = new byte[640];
-        for (int i = 0; i < loud.length; i += 2) {
-            short val = 4000;
-            loud[i] = (byte) (val & 0xFF);
-            loud[i + 1] = (byte) ((val >> 8) & 0xFF);
+        byte[] speechTone = new byte[640];
+        for (int i = 0; i < speechTone.length / 2; i++) {
+            short val = (short) Math.round(3500 * Math.sin(2.0 * Math.PI * 440.0 * i / 16_000.0));
+            speechTone[i * 2] = (byte) (val & 0xFF);
+            speechTone[i * 2 + 1] = (byte) ((val >> 8) & 0xFF);
         }
         assertTrue(gate.process(silence, 16_000, 100L).isEmpty());
         assertTrue(gate.process(silence, 16_000, 120L).isEmpty());
-        List<byte[]> flushed = gate.process(loud, 16_000, 140L);
-        assertEquals(3, flushed.size());
+        // 单帧短促声不会误开闸，需满足持续人声起振时长（>=220ms）后连同 pre-roll 一起放行
+        assertTrue(gate.process(speechTone, 16_000, 140L).isEmpty());
+        List<byte[]> flushed = List.of();
+        for (int i = 1; i <= 12; i++) {
+            List<byte[]> out = gate.process(speechTone, 16_000, 140L + i * 20L);
+            if (!out.isEmpty()) {
+                flushed = out;
+                break;
+            }
+        }
+        assertTrue("Sustained human-band speech must flush pre-roll + attack frames", flushed.size() >= 12);
         gate.setBypass(true);
         assertEquals(1, gate.process(silence, 16_000, 3_000L).size());
 

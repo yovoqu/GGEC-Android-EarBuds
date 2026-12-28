@@ -216,6 +216,7 @@ public final class RealtimeDualLoopAndProactivityTest {
             List<byte[]> sentAudio = new ArrayList<>();
             List<byte[]> sentImages = new ArrayList<>();
             List<String> toolOutputs = new ArrayList<>();
+            List<String> deletedItemIds = new ArrayList<>();
             AtomicInteger cancelCount = new AtomicInteger();
             AtomicInteger createResponseCount = new AtomicInteger();
             AtomicReference<ModelGatewayPort.RealtimeListener> capturedListener = new AtomicReference<>();
@@ -273,6 +274,11 @@ public final class RealtimeDualLoopAndProactivityTest {
 
                         @Override
                         public void truncateItem(@NonNull String itemId, int contentIndex, int audioEndMs) {
+                        }
+
+                        @Override
+                        public void deleteConversationItem(@NonNull String itemId) {
+                            deletedItemIds.add(itemId);
                         }
 
                         @Override
@@ -355,27 +361,35 @@ public final class RealtimeDualLoopAndProactivityTest {
             assertEquals(1, sentAudio.size());
             assertEquals(4_800, sentAudio.get(0).length);
 
-            // 2. 首次主动开口放行并在首帧音频记录冷却计时
+            // 2. 未经核心仲裁的静默环境声：绝不进入 UI/上下文，服务端自动触发的响应一律立即取消，且同步从服务端删除 itemId！
+            capturedListener.get().onInputCommitted("item_amb_drop_1");
+            capturedListener.get().onUserTranscriptDelta("ambient talk ");
+            capturedListener.get().onUserTranscriptDone("ambient talk in room", "item_amb_drop_1");
+            capturedListener.get().onResponseCreated("resp_unsolicited");
+            assertEquals(1, cancelCount.get());
+            assertTrue("Dropped ambient item must be deleted from server conversation",
+                    deletedItemIds.contains("item_amb_drop_1"));
+            List<MemoryEpisode> episodes = memory.recentEpisodes(10);
+            assertTrue(episodes.stream().anyMatch(e -> "ambient_silent".equals(e.role())
+                    && e.content().contains("ambient talk in room")));
+
+            // 3. 明确呼唤核心意图（"GGEC Bot 帮我查一下"）经核心仲裁升格放行 -> 保留该 itemId 并主动 createResponse
+            capturedListener.get().onInputCommitted("item_amb_promote_2");
+            capturedListener.get().onUserTranscriptDone("GGEC Bot 帮我查一下资料", "item_amb_promote_2");
+            assertFalse("Promoted core ambient item must remain in server conversation",
+                    deletedItemIds.contains("item_amb_promote_2"));
+            assertEquals(1, createResponseCount.get());
             capturedListener.get().onResponseCreated("resp_1");
-            assertEquals(0, cancelCount.get());
+            assertEquals(1, cancelCount.get());
             capturedListener.get().onAudioDelta("resp_1", "item_1", 0, new byte[640]);
 
-            // 3. 命中 asyncBackground 慢工具 -> 立刻返回 accepted 并后台异步跑完
+            // 4. 命中 asyncBackground 慢工具 -> 立刻返回 accepted 并后台异步跑完
             capturedListener.get().onToolCall("call_slow", "deep_search", "{}");
             assertEquals(1, asyncToolRuns.get());
             assertEquals(1, toolOutputs.size());
             assertTrue(toolOutputs.get(0).contains("running_in_background"));
-            assertEquals(1, createResponseCount.get());
+            assertEquals(2, createResponseCount.get());
             assertEquals(BackgroundTask.Status.COMPLETED, completedBgTask.get().status());
-
-            // 4. 冷却期内（10s 后）收到非显式主动回复 -> ProactivityEngine 抑制并发 cancelResponse，且环境转写静默入库
-            now.addAndGet(10_000L);
-            capturedListener.get().onUserTranscriptDone("ambient talk in room");
-            capturedListener.get().onResponseCreated("resp_2");
-            assertEquals(1, cancelCount.get());
-            List<MemoryEpisode> episodes = memory.recentEpisodes(10);
-            assertTrue(episodes.stream().anyMatch(e -> "ambient_silent".equals(e.role())
-                    && e.content().contains("ambient talk in room")));
 
             // 5. 验证视觉帧先于音频到达时自动注入静音 PCM16 primer（避免 Qwen Omni Error append image before append audio）
             ProviderTemplate customTemplate = new ProviderTemplate(
@@ -406,10 +420,11 @@ public final class RealtimeDualLoopAndProactivityTest {
             assertEquals(audioCountBeforeImg + 1, sentAudio.size());
             assertEquals(1, sentImages.size());
 
-            // 6. 关闭会话：仅回写新增对话，绝不重复回写 seed_1
+            // 6. 关闭会话：严禁将静默未升格的环境转写写入上下文，仅回写升格后的核心对话，且不重复回写 seed_1
             runner.close();
             assertFalse(finalizedOut.stream().anyMatch(m -> "seed_1".equals(m.id())));
-            assertTrue(finalizedOut.stream().anyMatch(m -> m.plainText().contains("ambient talk in room")));
+            assertFalse(finalizedOut.stream().anyMatch(m -> m.plainText().contains("ambient talk in room")));
+            assertTrue(finalizedOut.stream().anyMatch(m -> m.plainText().contains("GGEC Bot 帮我查一下资料")));
 
             bgLoop.shutdown();
         } finally {

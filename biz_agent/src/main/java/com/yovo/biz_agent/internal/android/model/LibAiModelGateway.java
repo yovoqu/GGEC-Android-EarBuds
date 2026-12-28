@@ -8,6 +8,7 @@ import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
+import com.yovo.biz_agent.model.context.PromptBlock;
 import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
 import com.yovo.biz_agent.model.session.AgentError;
@@ -18,25 +19,29 @@ import com.yovo.biz_agent.model.tool.ToolSpec;
 import com.yovo.biz_agent.spi.RealtimeBehaviorHook;
 import com.yovo.lib_ai.api.YoAiCall;
 import com.yovo.lib_ai.api.YoProtocol;
+import com.yovo.lib_ai.catalog.YoPlatformCatalog;
 import com.yovo.lib_ai.chat.YoChatChoice;
 import com.yovo.lib_ai.chat.YoChatChunk;
 import com.yovo.lib_ai.chat.YoChatCompletion;
 import com.yovo.lib_ai.chat.YoChatCompletionRequest;
 import com.yovo.lib_ai.chat.YoChatContentPart;
 import com.yovo.lib_ai.chat.YoChatMessage;
+import com.yovo.lib_ai.chat.YoChatOptions;
+import com.yovo.lib_ai.chat.YoChatResponseFormat;
 import com.yovo.lib_ai.chat.YoChatStreamListener;
 import com.yovo.lib_ai.chat.YoChatTool;
 import com.yovo.lib_ai.chat.YoChatToolCall;
 import com.yovo.lib_ai.chat.YoChatUsage;
-import com.yovo.lib_ai.completion.YoCompletionEvent;
-import com.yovo.lib_ai.completion.YoCompletionListener;
-import com.yovo.lib_ai.completion.YoCompletionRequest;
-import com.yovo.lib_ai.completion.YoCompletionResult;
-import com.yovo.lib_ai.completion.YoCompletionTurn;
-import com.yovo.lib_ai.completion.YoCompletionUsage;
-import com.yovo.lib_ai.completion.YoFinishReason;
-import com.yovo.lib_ai.error.YoAiErrors;
 import com.yovo.lib_ai.error.YoAiException;
+import com.yovo.lib_ai.gemini.YoGeminiPart;
+import com.yovo.lib_ai.gemini.YoGeminiRequest;
+import com.yovo.lib_ai.gemini.YoGeminiResponse;
+import com.yovo.lib_ai.gemini.YoGeminiResponseSchema;
+import com.yovo.lib_ai.gemini.YoGeminiStreamListener;
+import com.yovo.lib_ai.gemini.YoGeminiThinkingConfig;
+import com.yovo.lib_ai.gemini.YoGeminiTool;
+import com.yovo.lib_ai.gemini.YoGeminiTurn;
+import com.yovo.lib_ai.gemini.YoGeminiUsage;
 import com.yovo.lib_ai.messages.YoMessage;
 import com.yovo.lib_ai.messages.YoMessageContent;
 import com.yovo.lib_ai.messages.YoMessageRequest;
@@ -45,6 +50,12 @@ import com.yovo.lib_ai.messages.YoMessageStreamListener;
 import com.yovo.lib_ai.messages.YoMessageTool;
 import com.yovo.lib_ai.messages.YoMessageTurn;
 import com.yovo.lib_ai.messages.YoMessageUsage;
+import com.yovo.lib_ai.messages.YoSystemBlock;
+import com.yovo.lib_ai.messages.YoThinkingConfig;
+import com.yovo.lib_ai.platform.anthropic.AnthropicPlatform;
+import com.yovo.lib_ai.platform.deepseek.DeepSeekPlatform;
+import com.yovo.lib_ai.platform.gemini.GeminiPlatform;
+import com.yovo.lib_ai.platform.qwen.QwenPlatform;
 import com.yovo.lib_ai.realtime.YoChatGptRealtime;
 import com.yovo.lib_ai.realtime.YoRealtime;
 import com.yovo.lib_ai.realtime.YoRealtimeCapabilities;
@@ -55,7 +66,23 @@ import com.yovo.lib_ai.realtime.YoRealtimeOutput;
 import com.yovo.lib_ai.realtime.YoRealtimeTool;
 import com.yovo.lib_ai.realtime.YoRealtimeTurnDetection;
 import com.yovo.lib_ai.realtime.YoRealtimeUsage;
+import com.yovo.lib_ai.responses.YoResponseContentPart;
+import com.yovo.lib_ai.responses.YoResponseInput;
+import com.yovo.lib_ai.responses.YoResponseObject;
+import com.yovo.lib_ai.responses.YoResponseOutputItem;
+import com.yovo.lib_ai.responses.YoResponseRequest;
+import com.yovo.lib_ai.responses.YoResponseStreamEvent;
+import com.yovo.lib_ai.responses.YoResponseStreamListener;
+import com.yovo.lib_ai.responses.YoResponseTextFormat;
+import com.yovo.lib_ai.responses.YoResponseTool;
+import com.yovo.lib_ai.responses.YoResponseUsage;
+import com.yovo.lib_ai.retrieval.YoEmbedding;
+import com.yovo.lib_ai.retrieval.YoEmbeddingRequest;
+import com.yovo.lib_ai.retrieval.YoEmbeddingResult;
+import com.yovo.lib_ai.retrieval.YoTokenCountRequest;
+import com.yovo.lib_ai.retrieval.YoTokenCountResult;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -64,21 +91,30 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 
 /**
- * `:lib_ai` 到 {@link ModelGatewayPort} 的协议适配层：
+ * `:lib_ai` 到 {@link ModelGatewayPort} 的统一协议桥接层：
  * <ul>
- *   <li>复用共享 {@link LibAiClientPool}，杜绝每次对话新建/销毁 OkHttpClient；</li>
- *   <li>OpenAI Chat Completions 协议直连 {@code chatCompletions()}，完整支持多模态图片、工具调用、工具结果回传与思考流；</li>
- *   <li>Realtime 通道完整透传 {@code UserTranscriptDelta}、{@code responseId}、{@code itemId}、真实 {@code AgentUsage} 及模型回退校正。</li>
+ *   <li>四大一等协议直连：Google Gemini ({@code gemini()})、OpenAI Responses ({@code responses()})、
+ *       Anthropic Messages ({@code messages()}) 与 OpenAI Chat Completions ({@code chatCompletions()})；</li>
+ *   <li>完整透传多块 {@link PromptBlock} 缓存断点、Reasoning/Thinking 配置、结构化输出 Schema 与工具调用/多模态图片；</li>
+ *   <li>打通 {@link #embed} 与 {@link #countTokens} 检索辅助端口；</li>
+ *   <li>Realtime 通道支持 {@code GEMINI_LIVE / OPENAI_GA / OPENAI_LIVE / QWEN}，透传续传句柄与 {@code GoAway} 预告。</li>
  * </ul>
  */
 public final class LibAiModelGateway implements ModelGatewayPort {
 
+    private static final int DEFAULT_MAX_OUTPUT_TOKENS = 4096;
+    private static final int ANTHROPIC_THINKING_HEADROOM_TOKENS = 1024;
+    private static final double DEFAULT_CHAT_TEMPERATURE = 0.7;
+
     private final LibAiClientPool clientPool;
+    private final Executor ioExecutor;
 
     public LibAiModelGateway(@NonNull Executor callbackExecutor) {
         this(new LibAiClientPool(callbackExecutor), callbackExecutor);
@@ -86,7 +122,7 @@ public final class LibAiModelGateway implements ModelGatewayPort {
 
     public LibAiModelGateway(@NonNull LibAiClientPool clientPool, @NonNull Executor callbackExecutor) {
         this.clientPool = Objects.requireNonNull(clientPool, "clientPool");
-        Objects.requireNonNull(callbackExecutor, "callbackExecutor");
+        this.ioExecutor = Objects.requireNonNull(callbackExecutor, "callbackExecutor");
     }
 
     @NonNull
@@ -95,22 +131,352 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             @NonNull ResolvedModelEndpoint endpoint,
             @NonNull ChatRequest request,
             @NonNull ChatListener listener) {
-        String protocolId = endpoint.protocolId();
-        String templateId = extractTemplateId(protocolId);
-        YoProtocol yoProtocol = parseProtocol(protocolId);
+        Objects.requireNonNull(endpoint, "endpoint");
+        Objects.requireNonNull(request, "request");
+        Objects.requireNonNull(listener, "listener");
+
+        YoProtocol yoProtocol = resolveProtocol(endpoint);
+        String templateId = resolveTemplateId(endpoint, yoProtocol);
         String providerId = endpoint.descriptor().ref().providerId();
 
         LibAiClientPool.Lease lease = clientPool.acquire(
                 providerId, templateId, endpoint.baseUrl(), endpoint.apiKey());
 
-        if (yoProtocol == YoProtocol.CHAT_COMPLETIONS) {
-            return streamViaChatCompletions(lease, providerId, endpoint, request, listener);
+        if (yoProtocol == YoProtocol.GEMINI_GENERATE_CONTENT || GeminiPlatform.ID.equals(templateId)) {
+            return streamViaGemini(lease, providerId, endpoint, request, listener);
+        }
+        if (yoProtocol == YoProtocol.RESPONSES) {
+            return streamViaResponses(lease, providerId, endpoint, request, listener);
         }
         if (yoProtocol == YoProtocol.MESSAGES) {
             return streamViaAnthropicMessages(lease, providerId, endpoint, request, listener);
         }
-        return streamViaUnifiedCompletions(lease, providerId, yoProtocol, endpoint, request, listener);
+        return streamViaChatCompletions(lease, providerId, endpoint, request, listener);
     }
+
+    @Override
+    public void embed(
+            @NonNull ResolvedModelEndpoint endpoint,
+            @NonNull List<String> texts,
+            @NonNull Consumer<List<float[]>> onVectors,
+            @NonNull Consumer<AgentError> onError) {
+        Objects.requireNonNull(endpoint, "endpoint");
+        Objects.requireNonNull(texts, "texts");
+        Objects.requireNonNull(onVectors, "onVectors");
+        Objects.requireNonNull(onError, "onError");
+        if (texts.isEmpty()) {
+            onVectors.accept(List.of());
+            return;
+        }
+        ioExecutor.execute(() -> {
+            YoProtocol protocol = resolveProtocol(endpoint);
+            String templateId = resolveTemplateId(endpoint, protocol);
+            String providerId = endpoint.descriptor().ref().providerId();
+            try (LibAiClientPool.Lease lease = clientPool.acquire(
+                    providerId, templateId, endpoint.baseUrl(), endpoint.apiKey())) {
+                YoEmbeddingRequest embedReq = YoEmbeddingRequest.builder()
+                        .model(endpoint.descriptor().ref().modelId())
+                        .inputs(texts)
+                        .build();
+                YoEmbeddingResult result = lease.client().embeddings(providerId).embed(embedReq);
+                List<float[]> vectors = new ArrayList<>(result.embeddings().size());
+                for (YoEmbedding item : result.embeddings()) {
+                    List<Float> raw = item.vector();
+                    float[] vec = new float[raw.size()];
+                    for (int i = 0; i < raw.size(); i++) {
+                        Float value = raw.get(i);
+                        vec[i] = value != null ? value : 0f;
+                    }
+                    vectors.add(vec);
+                }
+                onVectors.accept(List.copyOf(vectors));
+            } catch (IllegalStateException unsupported) {
+                onError.accept(AgentError.of(
+                        AgentError.Kind.MODEL_INCOMPATIBLE,
+                        LibAiErrorMapper.redact(unsupported.getMessage(), endpoint.apiKey())));
+            } catch (RuntimeException error) {
+                onError.accept(LibAiErrorMapper.toAgentError(error, endpoint.apiKey()));
+            }
+        });
+    }
+
+    @Override
+    public void countTokens(
+            @NonNull ResolvedModelEndpoint endpoint,
+            @NonNull ChatRequest request,
+            @NonNull Consumer<Integer> onTokenCount,
+            @NonNull Consumer<AgentError> onError) {
+        Objects.requireNonNull(endpoint, "endpoint");
+        Objects.requireNonNull(request, "request");
+        Objects.requireNonNull(onTokenCount, "onTokenCount");
+        Objects.requireNonNull(onError, "onError");
+        ioExecutor.execute(() -> {
+            YoProtocol protocol = resolveProtocol(endpoint);
+            String templateId = resolveTemplateId(endpoint, protocol);
+            String providerId = endpoint.descriptor().ref().providerId();
+            try (LibAiClientPool.Lease lease = clientPool.acquire(
+                    providerId, templateId, endpoint.baseUrl(), endpoint.apiKey())) {
+                YoTokenCountRequest tokenReq = buildTokenCountRequest(
+                        endpoint.descriptor().ref().modelId(), protocol, request);
+                YoTokenCountResult result = lease.client().tokenCounter(providerId).count(tokenReq);
+                onTokenCount.accept(result.inputTokens());
+            } catch (IllegalStateException unsupported) {
+                onError.accept(AgentError.of(
+                        AgentError.Kind.MODEL_INCOMPATIBLE,
+                        LibAiErrorMapper.redact(unsupported.getMessage(), endpoint.apiKey())));
+            } catch (RuntimeException error) {
+                onError.accept(LibAiErrorMapper.toAgentError(error, endpoint.apiKey()));
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------- Google Gemini
+
+    @NonNull
+    private AgentSubscription streamViaGemini(
+            @NonNull LibAiClientPool.Lease lease,
+            @NonNull String providerId,
+            @NonNull ResolvedModelEndpoint endpoint,
+            @NonNull ChatRequest request,
+            @NonNull ChatListener listener) {
+        YoGeminiRequest geminiRequest;
+        try {
+            geminiRequest = buildGeminiRequest(endpoint.descriptor().ref().modelId(), request);
+        } catch (RuntimeException error) {
+            lease.close();
+            listener.onError(LibAiErrorMapper.toAgentError(error, endpoint.apiKey()));
+            return () -> {
+            };
+        }
+
+        YoAiCall call = lease.client().gemini(providerId)
+                .stream(geminiRequest, new YoGeminiStreamListener() {
+                    @Override
+                    public void onTextDelta(@NonNull String delta) {
+                        if (!delta.isEmpty()) {
+                            listener.onTextDelta(delta);
+                        }
+                    }
+
+                    @Override
+                    public void onThoughtDelta(@NonNull String delta) {
+                        if (!delta.isEmpty()) {
+                            listener.onReasoningDelta(delta);
+                        }
+                    }
+
+                    @Override
+                    public void onComplete(@NonNull YoGeminiResponse response) {
+                        lease.close();
+                        List<YoGeminiPart> calls = response.functionCalls();
+                        for (int i = 0; i < calls.size(); i++) {
+                            YoGeminiPart part = calls.get(i);
+                            String name = part.functionName();
+                            if (name == null || name.isBlank()) {
+                                continue;
+                            }
+                            String callId = part.functionCallId();
+                            if (callId == null || callId.isBlank()) {
+                                callId = "gemini_call_" + i;
+                            }
+                            JSONObject args = part.functionArgs();
+                            String argsJson = args != null ? args.toString() : "{}";
+                            listener.onToolCall(callId, name, argsJson);
+                        }
+                        listener.onComplete(
+                                mapGeminiFinish(response.finishReason(), !calls.isEmpty()),
+                                mapGeminiUsage(response.usage()));
+                    }
+
+                    @Override
+                    public void onFailure(@NonNull YoAiException error) {
+                        lease.close();
+                        listener.onError(LibAiErrorMapper.toAgentError(error, endpoint.apiKey()));
+                    }
+                });
+
+        return () -> {
+            call.cancel();
+            lease.close();
+        };
+    }
+
+    @NonNull
+    static YoGeminiRequest buildGeminiRequest(@NonNull String modelId, @NonNull ChatRequest request) {
+        YoGeminiRequest.Builder builder = YoGeminiRequest.builder()
+                .model(modelId)
+                .maxOutputTokens(request.maxOutputTokens() != null
+                        ? request.maxOutputTokens()
+                        : DEFAULT_MAX_OUTPUT_TOKENS);
+
+        if (request.temperature() != null) {
+            builder.temperature(request.temperature());
+        }
+        String systemPrompt = request.systemPrompt();
+        if (!systemPrompt.isBlank()) {
+            builder.systemInstruction(systemPrompt);
+        }
+        if (request.promptCacheKey() != null && request.promptCacheKey().trim().startsWith("cachedContents/")) {
+            builder.cachedContent(request.promptCacheKey().trim());
+        }
+
+        for (YoGeminiTurn turn : toGeminiTurns(request.messages())) {
+            builder.addContent(turn);
+        }
+
+        for (ToolSpec tool : request.tools()) {
+            builder.addTool(YoGeminiTool.function(
+                    tool.name(),
+                    tool.description(),
+                    parseJsonObjectOrEmpty(tool.parametersJsonSchema())));
+        }
+
+        ReasoningConfig reasoning = request.reasoning();
+        if (reasoning.enabled()) {
+            YoGeminiThinkingConfig.Builder thinkingBuilder = YoGeminiThinkingConfig.builder()
+                    .thinkingLevel(mapGeminiThinkingLevel(reasoning.effort()))
+                    .includeThoughts(true);
+            if (reasoning.budgetTokens() != null) {
+                thinkingBuilder.thinkingBudget(reasoning.budgetTokens());
+            }
+            builder.thinkingConfig(thinkingBuilder.build());
+        }
+
+        StructuredOutputSchema responseSchema = request.responseSchema();
+        if (responseSchema != null) {
+            JSONObject parsed = parseJsonObjectOrNull(responseSchema.jsonSchema());
+            if (parsed != null && parsed.length() > 0) {
+                builder.responseSchema(YoGeminiResponseSchema.jsonSchema(parsed));
+            } else {
+                builder.responseSchema(YoGeminiResponseSchema.jsonObject());
+            }
+        }
+
+        return builder.build();
+    }
+
+    // ---------------------------------------------------------------- OpenAI Responses
+
+    @NonNull
+    private AgentSubscription streamViaResponses(
+            @NonNull LibAiClientPool.Lease lease,
+            @NonNull String providerId,
+            @NonNull ResolvedModelEndpoint endpoint,
+            @NonNull ChatRequest request,
+            @NonNull ChatListener listener) {
+        YoResponseRequest responseRequest;
+        try {
+            responseRequest = buildResponsesRequest(endpoint.descriptor().ref().modelId(), request);
+        } catch (RuntimeException error) {
+            lease.close();
+            listener.onError(LibAiErrorMapper.toAgentError(error, endpoint.apiKey()));
+            return () -> {
+            };
+        }
+
+        YoAiCall call = lease.client().responses(providerId)
+                .stream(responseRequest, new YoResponseStreamListener() {
+                    @Override
+                    public void onEvent(@NonNull YoResponseStreamEvent event) {
+                        String delta = event.delta();
+                        if (delta == null || delta.isEmpty()) {
+                            return;
+                        }
+                        if ("response.output_text.delta".equals(event.type())) {
+                            listener.onTextDelta(delta);
+                        } else if ("response.reasoning_summary_text.delta".equals(event.type())) {
+                            listener.onReasoningDelta(delta);
+                        }
+                    }
+
+                    @Override
+                    public void onComplete(@NonNull YoResponseObject response) {
+                        lease.close();
+                        boolean hasToolCalls = false;
+                        int callIndex = 0;
+                        for (YoResponseOutputItem item : response.output()) {
+                            if (item.kind() == YoResponseOutputItem.Kind.FUNCTION_CALL
+                                    && item.name() != null && !item.name().isBlank()) {
+                                String callId = item.callId();
+                                if (callId == null || callId.isBlank()) {
+                                    callId = item.id() != null && !item.id().isBlank()
+                                            ? item.id()
+                                            : "response_call_" + callIndex;
+                                }
+                                String argsJson = item.arguments() != null ? item.arguments() : "{}";
+                                listener.onToolCall(callId, item.name(), argsJson);
+                                hasToolCalls = true;
+                                callIndex++;
+                            }
+                        }
+                        listener.onComplete(
+                                mapResponsesFinish(response.status(), response.incompleteReason(), hasToolCalls),
+                                mapResponsesUsage(response.usage()));
+                    }
+
+                    @Override
+                    public void onFailure(@NonNull YoAiException error) {
+                        lease.close();
+                        listener.onError(LibAiErrorMapper.toAgentError(error, endpoint.apiKey()));
+                    }
+                });
+
+        return () -> {
+            call.cancel();
+            lease.close();
+        };
+    }
+
+    @NonNull
+    static YoResponseRequest buildResponsesRequest(@NonNull String modelId, @NonNull ChatRequest request) {
+        YoResponseRequest.Builder builder = YoResponseRequest.builder()
+                .model(modelId)
+                .maxOutputTokens(request.maxOutputTokens() != null
+                        ? request.maxOutputTokens()
+                        : DEFAULT_MAX_OUTPUT_TOKENS);
+
+        ReasoningConfig reasoning = request.reasoning();
+        if (request.temperature() != null && !reasoning.enabled()) {
+            builder.temperature(request.temperature());
+        }
+        String systemPrompt = request.systemPrompt();
+        if (!systemPrompt.isBlank()) {
+            builder.instructions(systemPrompt);
+        }
+
+        List<YoResponseInput> inputs = toResponsesInputs(request.messages());
+        builder.inputItems(inputs);
+
+        for (ToolSpec tool : request.tools()) {
+            builder.addTool(YoResponseTool.function(
+                    tool.name(),
+                    tool.description(),
+                    parseJsonObjectOrEmpty(tool.parametersJsonSchema())));
+        }
+
+        if (reasoning.enabled()) {
+            builder.reasoning(buildResponsesReasoningJson(reasoning.effort()));
+        }
+
+        StructuredOutputSchema responseSchema = request.responseSchema();
+        if (responseSchema != null) {
+            JSONObject parsed = parseJsonObjectOrNull(responseSchema.jsonSchema());
+            if (parsed != null && parsed.length() > 0 && !responseSchema.name().isBlank()) {
+                builder.textFormat(YoResponseTextFormat.jsonSchema(
+                        responseSchema.name(), parsed, responseSchema.strict()));
+            } else {
+                builder.textFormat(YoResponseTextFormat.jsonObject());
+            }
+        }
+
+        if (request.promptCacheKey() != null && !request.promptCacheKey().isBlank()) {
+            builder.promptCacheOptions(buildPromptCacheKeyJson(request.promptCacheKey().trim()));
+        }
+
+        return builder.build();
+    }
+
+    // ---------------------------------------------------------------- Anthropic Messages
 
     @NonNull
     private AgentSubscription streamViaAnthropicMessages(
@@ -119,39 +485,28 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             @NonNull ResolvedModelEndpoint endpoint,
             @NonNull ChatRequest request,
             @NonNull ChatListener listener) {
-        YoMessageRequest.Builder builder = YoMessageRequest.builder()
-                .model(endpoint.descriptor().ref().modelId())
-                .maxTokens(request.maxOutputTokens() != null ? request.maxOutputTokens() : 4096);
-        if (request.temperature() != null) {
-            builder.temperature(request.temperature());
-        }
-        if (!request.systemPrompt().isBlank()) {
-            builder.system(request.systemPrompt());
-        }
-        for (AgentMessage msg : request.messages()) {
-            YoMessageTurn turn = toAnthropicTurn(msg);
-            if (turn != null) {
-                builder.addMessage(turn);
-            }
-        }
-        for (ToolSpec tool : request.tools()) {
-            builder.addTool(YoMessageTool.function(
-                    tool.name(),
-                    tool.description(),
-                    parseJsonObjectOrEmpty(tool.parametersJsonSchema())));
+        YoMessageRequest messageRequest;
+        try {
+            messageRequest = buildAnthropicRequest(endpoint.descriptor().ref().modelId(), request);
+        } catch (RuntimeException error) {
+            lease.close();
+            listener.onError(LibAiErrorMapper.toAgentError(error, endpoint.apiKey()));
+            return () -> {
+            };
         }
 
         YoAiCall call = lease.client().messages(providerId)
-                .stream(builder.build(), new YoMessageStreamListener() {
+                .stream(messageRequest, new YoMessageStreamListener() {
                     @Override
                     public void onEvent(@NonNull YoMessageStreamEvent event) {
                         String delta = event.delta();
                         if (delta == null || delta.isEmpty()) {
                             return;
                         }
-                        if ("thinking_delta".equals(event.type())) {
+                        String deltaType = resolveAnthropicDeltaType(event);
+                        if ("thinking_delta".equals(deltaType)) {
                             listener.onReasoningDelta(delta);
-                        } else if ("text_delta".equals(event.type())) {
+                        } else if ("text_delta".equals(deltaType)) {
                             listener.onTextDelta(delta);
                         }
                     }
@@ -174,8 +529,7 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                     @Override
                     public void onFailure(@NonNull YoAiException error) {
                         lease.close();
-                        listener.onError(LibAiErrorMapper.toAgentError(
-                                YoAiErrors.kindOf(error), error.getMessage(), endpoint.apiKey()));
+                        listener.onError(LibAiErrorMapper.toAgentError(error, endpoint.apiKey()));
                     }
                 });
 
@@ -186,34 +540,91 @@ public final class LibAiModelGateway implements ModelGatewayPort {
     }
 
     @NonNull
+    static YoMessageRequest buildAnthropicRequest(@NonNull String modelId, @NonNull ChatRequest request) {
+        ReasoningConfig reasoning = request.reasoning();
+        int maxTokens = request.maxOutputTokens() != null
+                ? request.maxOutputTokens()
+                : DEFAULT_MAX_OUTPUT_TOKENS;
+        if (reasoning.enabled() && reasoning.budgetTokens() != null && maxTokens <= reasoning.budgetTokens()) {
+            maxTokens = reasoning.budgetTokens() + ANTHROPIC_THINKING_HEADROOM_TOKENS;
+        }
+
+        YoMessageRequest.Builder builder = YoMessageRequest.builder()
+                .model(modelId)
+                .maxTokens(maxTokens);
+
+        if (request.temperature() != null && !reasoning.enabled()) {
+            builder.temperature(request.temperature());
+        }
+
+        for (PromptBlock block : request.systemBlocks()) {
+            if (block.text().isBlank()) {
+                continue;
+            }
+            if (block.cacheBreakpoint()) {
+                builder.addSystemBlock(YoSystemBlock.ephemeral(block.text()));
+            } else {
+                builder.addSystemBlock(YoSystemBlock.of(block.text()));
+            }
+        }
+
+        for (AgentMessage msg : request.messages()) {
+            YoMessageTurn turn = toAnthropicTurn(msg);
+            if (turn != null) {
+                builder.addMessage(turn);
+            }
+        }
+
+        List<ToolSpec> tools = request.tools();
+        for (int i = 0; i < tools.size(); i++) {
+            ToolSpec spec = tools.get(i);
+            YoMessageTool tool = YoMessageTool.function(
+                    spec.name(),
+                    spec.description(),
+                    parseJsonObjectOrEmpty(spec.parametersJsonSchema()));
+            if (i == tools.size() - 1) {
+                tool = tool.withCacheControl(ephemeralCacheControl());
+            }
+            builder.addTool(tool);
+        }
+
+        if (reasoning.enabled()) {
+            if (reasoning.budgetTokens() != null) {
+                builder.thinking(YoThinkingConfig.enabled(reasoning.budgetTokens()));
+            } else {
+                builder.thinking(YoThinkingConfig.adaptive(YoThinkingConfig.Display.SUMMARIZED));
+            }
+        }
+
+        StructuredOutputSchema responseSchema = request.responseSchema();
+        if (responseSchema != null) {
+            builder.outputConfig(buildAnthropicOutputConfig(responseSchema));
+        }
+
+        return builder.build();
+    }
+
+    // ---------------------------------------------------------------- OpenAI Chat Completions
+
+    @NonNull
     private AgentSubscription streamViaChatCompletions(
             @NonNull LibAiClientPool.Lease lease,
             @NonNull String providerId,
             @NonNull ResolvedModelEndpoint endpoint,
             @NonNull ChatRequest request,
             @NonNull ChatListener listener) {
-        YoChatCompletionRequest.Builder builder = YoChatCompletionRequest.builder()
-                .model(endpoint.descriptor().ref().modelId())
-                .temperature(request.temperature() != null ? request.temperature() : 0.7)
-                .maxCompletionTokens(request.maxOutputTokens() != null ? request.maxOutputTokens() : 4096);
-
-        if (!request.systemPrompt().isBlank()) {
-            builder.addMessage(YoChatMessage.system(request.systemPrompt()));
-        }
-        for (AgentMessage msg : request.messages()) {
-            for (YoChatMessage mapped : toChatMessages(msg)) {
-                builder.addMessage(mapped);
-            }
-        }
-        for (ToolSpec tool : request.tools()) {
-            builder.addTool(YoChatTool.function(
-                    tool.name(),
-                    tool.description(),
-                    parseJsonObjectOrEmpty(tool.parametersJsonSchema())));
+        YoChatCompletionRequest chatRequest;
+        try {
+            chatRequest = buildChatRequest(endpoint.descriptor().ref().modelId(), request);
+        } catch (RuntimeException error) {
+            lease.close();
+            listener.onError(LibAiErrorMapper.toAgentError(error, endpoint.apiKey()));
+            return () -> {
+            };
         }
 
         YoAiCall call = lease.client().chatCompletions(providerId)
-                .stream(builder.build(), new YoChatStreamListener() {
+                .stream(chatRequest, new YoChatStreamListener() {
                     @Override
                     public void onChunk(@NonNull YoChatChunk chunk) {
                         if (chunk.choices().isEmpty()) {
@@ -251,8 +662,7 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                     @Override
                     public void onFailure(@NonNull YoAiException error) {
                         lease.close();
-                        listener.onError(LibAiErrorMapper.toAgentError(
-                                YoAiErrors.kindOf(error), error.getMessage(), endpoint.apiKey()));
+                        listener.onError(LibAiErrorMapper.toAgentError(error, endpoint.apiKey()));
                     }
                 });
 
@@ -263,62 +673,61 @@ public final class LibAiModelGateway implements ModelGatewayPort {
     }
 
     @NonNull
-    private AgentSubscription streamViaUnifiedCompletions(
-            @NonNull LibAiClientPool.Lease lease,
-            @NonNull String providerId,
-            @NonNull YoProtocol yoProtocol,
-            @NonNull ResolvedModelEndpoint endpoint,
-            @NonNull ChatRequest request,
-            @NonNull ChatListener listener) {
-        YoCompletionRequest.Builder builder = YoCompletionRequest.builder()
-                .model(endpoint.descriptor().ref().modelId())
-                .protocol(yoProtocol)
-                .system(request.systemPrompt())
-                .temperature(request.temperature() != null ? request.temperature() : 0.7)
-                .maxOutputTokens(request.maxOutputTokens() != null ? request.maxOutputTokens() : 4096);
+    static YoChatCompletionRequest buildChatRequest(@NonNull String modelId, @NonNull ChatRequest request) {
+        ReasoningConfig reasoning = request.reasoning();
+        YoChatCompletionRequest.Builder builder = YoChatCompletionRequest.builder()
+                .model(modelId)
+                .maxCompletionTokens(request.maxOutputTokens() != null
+                        ? request.maxOutputTokens()
+                        : DEFAULT_MAX_OUTPUT_TOKENS);
 
+        if (request.temperature() != null) {
+            builder.temperature(request.temperature());
+        } else if (!reasoning.enabled()) {
+            builder.temperature(DEFAULT_CHAT_TEMPERATURE);
+        }
+
+        String systemPrompt = request.systemPrompt();
+        if (!systemPrompt.isBlank()) {
+            builder.addMessage(YoChatMessage.system(systemPrompt));
+        }
         for (AgentMessage msg : request.messages()) {
-            String text = msg.plainText().trim();
-            if (text.isEmpty()) {
-                continue;
+            for (YoChatMessage mapped : toChatMessages(msg)) {
+                builder.addMessage(mapped);
             }
-            if (msg.role() == AgentMessage.Role.USER) {
-                builder.addTurn(YoCompletionTurn.of(YoCompletionTurn.Role.USER, text));
-            } else if (msg.role() == AgentMessage.Role.ASSISTANT) {
-                builder.addTurn(YoCompletionTurn.of(YoCompletionTurn.Role.ASSISTANT, text));
+        }
+        for (ToolSpec tool : request.tools()) {
+            builder.addTool(YoChatTool.function(
+                    tool.name(),
+                    tool.description(),
+                    parseJsonObjectOrEmpty(tool.parametersJsonSchema())));
+        }
+
+        if (reasoning.enabled()) {
+            builder.reasoningEffort(mapOpenAiReasoningEffort(reasoning.effort()));
+        }
+
+        StructuredOutputSchema responseSchema = request.responseSchema();
+        if (responseSchema != null) {
+            JSONObject parsed = parseJsonObjectOrNull(responseSchema.jsonSchema());
+            if (parsed != null && parsed.length() > 0 && !responseSchema.name().isBlank()) {
+                builder.responseFormat(YoChatResponseFormat.jsonSchema(
+                        responseSchema.name(), parsed, responseSchema.strict()));
+            } else {
+                builder.responseFormat(YoChatResponseFormat.jsonObject());
             }
         }
 
-        YoAiCall call = lease.client().completions(providerId)
-                .stream(builder.build(), new YoCompletionListener() {
-                    @Override
-                    public void onEvent(YoCompletionEvent event) {
-                        if (event.type() == YoCompletionEvent.Type.TEXT) {
-                            listener.onTextDelta(event.delta());
-                        } else {
-                            listener.onReasoningDelta(event.delta());
-                        }
-                    }
+        if (request.promptCacheKey() != null && !request.promptCacheKey().isBlank()) {
+            builder.options(YoChatOptions.builder()
+                    .promptCacheKey(request.promptCacheKey().trim())
+                    .build());
+        }
 
-                    @Override
-                    public void onComplete(YoCompletionResult result) {
-                        lease.close();
-                        listener.onComplete(mapCompletionFinish(result.finishReason()), mapCompletionUsage(result.usage()));
-                    }
-
-                    @Override
-                    public void onFailure(YoAiException error) {
-                        lease.close();
-                        listener.onError(LibAiErrorMapper.toAgentError(
-                                YoAiErrors.kindOf(error), error.getMessage(), endpoint.apiKey()));
-                    }
-                });
-
-        return () -> {
-            call.cancel();
-            lease.close();
-        };
+        return builder.build();
     }
+
+    // ---------------------------------------------------------------- Realtime
 
     @NonNull
     @Override
@@ -351,91 +760,16 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             @NonNull ResolvedModelEndpoint endpoint,
             @NonNull RealtimeOpenRequest request,
             @NonNull RealtimeListener listener) {
-        boolean requiresTools = !request.tools().isEmpty();
         String requestedModel = endpoint.descriptor().ref().modelId();
-        String effectiveModel = YoChatGptRealtime.resolveModelForCapabilities(
-                endpoint.baseUrl(), requestedModel, requiresTools);
-        YoRealtimeCapabilities effectiveCaps = YoRealtimeCapabilities.resolve(endpoint.baseUrl(), effectiveModel);
-        YoRealtimeDialect dialect = effectiveCaps.dialect();
-        YoRealtimeTurnDetection td = mapTurnDetection(dialect, effectiveModel, request.turnDetection());
-
-        YoRealtimeConfig.Builder builder = YoRealtimeConfig.builder()
-                .baseUrl(endpoint.baseUrl())
-                .apiKey(endpoint.apiKey())
-                .model(effectiveModel)
-                .dialect(dialect)
-                .turnDetection(td)
-                .instructions(request.instructions());
-        if (request.voice() != null && !request.voice().isBlank()) {
-            builder.voice(request.voice().trim());
-        }
-        if (!request.tools().isEmpty()) {
-            builder.tools(toSdkTools(request.tools()));
-        }
-        YoRealtimeConfig config = builder.applyDialectDefaults().build();
+        YoRealtimeConfig config = buildRealtimeConfig(endpoint, request);
+        String effectiveModel = config.model();
+        YoRealtimeCapabilities effectiveCaps = YoRealtimeCapabilities.forDialectAndModel(
+                config.dialect(), effectiveModel);
+        YoRealtimeDialect dialect = config.dialect();
 
         StringBuilder assistantBuf = new StringBuilder();
-        YoRealtime.Connection conn = YoRealtime.open(config, output -> {
-            switch (output) {
-                case YoRealtimeOutput.Opened opened -> {
-                    if (!effectiveModel.equals(requestedModel)) {
-                        listener.onEffectiveModelResolved(effectiveModel);
-                    }
-                    listener.onOpened(
-                            opened.inputSampleRateHz(), opened.outputSampleRateHz(), opened.nativeFullDuplex());
-                }
-                case YoRealtimeOutput.SpeechStarted ignored -> listener.onSpeechStarted();
-                case YoRealtimeOutput.SpeechStopped ignored -> listener.onSpeechStopped();
-                case YoRealtimeOutput.ResponseCreated created -> {
-                    assistantBuf.setLength(0);
-                    listener.onResponseCreated(created.responseId());
-                }
-                case YoRealtimeOutput.AssistantAudio audio -> {
-                    if (audio.pcm16().length > 0) {
-                        String safeItemId = audio.itemId() != null ? audio.itemId() : "live";
-                        listener.onAudioDelta(audio.responseId(), safeItemId, audio.contentIndex(), audio.pcm16());
-                    }
-                }
-                case YoRealtimeOutput.AssistantText text -> {
-                    if (!text.delta().isEmpty()) {
-                        assistantBuf.append(text.delta());
-                        listener.onAssistantTranscriptDelta(text.responseId(), text.delta());
-                    }
-                }
-                case YoRealtimeOutput.UserTranscriptDelta userDelta -> {
-                    if (!userDelta.delta().isEmpty()) {
-                        listener.onUserTranscriptDelta(userDelta.delta());
-                    }
-                }
-                case YoRealtimeOutput.UserTranscript user -> {
-                    if (!user.transcript().isBlank()) {
-                        listener.onUserTranscriptDone(user.transcript());
-                    }
-                }
-                case YoRealtimeOutput.ToolCall toolCall ->
-                        listener.onToolCall(toolCall.callId(), toolCall.name(), toolCall.arguments());
-                case YoRealtimeOutput.ResponseDone done -> {
-                    if (assistantBuf.length() > 0) {
-                        listener.onAssistantTranscriptDone(assistantBuf.toString());
-                        assistantBuf.setLength(0);
-                    }
-                    listener.onResponseDone(mapRealtimeUsage(done.usage()));
-                }
-                case YoRealtimeOutput.Failed failed ->
-                        listener.onError(LibAiErrorMapper.toAgentError(
-                                failed.kind(), failed.message(), endpoint.apiKey()));
-                case YoRealtimeOutput.Closed ignored ->
-                        listener.onClosed(false, "transport_closed");
-                case YoRealtimeOutput.InputCommitted ignored ->
-                        listener.onInputCommitted();
-                case YoRealtimeOutput.TranslationDelta translation -> {
-                    if (!translation.delta().isEmpty()) {
-                        assistantBuf.append(translation.delta());
-                        listener.onAssistantTranscriptDelta(null, translation.delta());
-                    }
-                }
-            }
-        });
+        YoRealtime.Connection conn = YoRealtime.open(config, output -> dispatchRealtimeOutput(
+                output, requestedModel, effectiveModel, endpoint.apiKey(), assistantBuf, listener));
 
         return new RealtimeChannel() {
             @Override
@@ -504,6 +838,13 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             }
 
             @Override
+            public void deleteConversationItem(@NonNull String itemId) {
+                if (!itemId.isBlank()) {
+                    conn.send(new YoRealtimeInput.DeleteItem(itemId));
+                }
+            }
+
+            @Override
             public void sendToolOutput(@NonNull String callId, @NonNull String outputJson) {
                 conn.send(new YoRealtimeInput.ToolOutput(callId, outputJson));
             }
@@ -513,7 +854,7 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                     @Nullable RealtimeBehaviorHook.TurnDetectionPreference turnDetection,
                     @Nullable String instructions,
                     @Nullable List<ToolSpec> tools) {
-                if (dialect == YoRealtimeDialect.OPENAI_LIVE) {
+                if (!dialect.supportsDynamicSessionUpdate()) {
                     return;
                 }
                 YoRealtimeTurnDetection tdNext = turnDetection != null
@@ -532,6 +873,371 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                 conn.close();
             }
         };
+    }
+
+    @NonNull
+    static YoRealtimeConfig buildRealtimeConfig(
+            @NonNull ResolvedModelEndpoint endpoint,
+            @NonNull RealtimeOpenRequest request) {
+        boolean requiresTools = !request.tools().isEmpty();
+        String requestedModel = endpoint.descriptor().ref().modelId();
+        String effectiveModel = YoChatGptRealtime.resolveModelForCapabilities(
+                endpoint.baseUrl(), requestedModel, requiresTools);
+        YoRealtimeCapabilities effectiveCaps = YoRealtimeCapabilities.resolve(endpoint.baseUrl(), effectiveModel);
+        YoRealtimeDialect dialect = effectiveCaps.dialect();
+        YoRealtimeTurnDetection td = mapTurnDetection(dialect, effectiveModel, request.turnDetection());
+
+        YoRealtimeConfig.Builder builder = YoRealtimeConfig.builder()
+                .baseUrl(endpoint.baseUrl())
+                .apiKey(endpoint.apiKey())
+                .model(effectiveModel)
+                .dialect(dialect)
+                .turnDetection(td)
+                .instructions(request.instructions());
+        if (request.voice() != null && !request.voice().isBlank()) {
+            builder.voice(request.voice().trim());
+        }
+        if (request.resumptionHandle() != null && !request.resumptionHandle().isBlank()) {
+            builder.resumptionHandle(request.resumptionHandle().trim());
+        }
+        if (!request.tools().isEmpty()) {
+            builder.tools(toSdkTools(request.tools()));
+        }
+        return builder.applyDialectDefaults().build();
+    }
+
+    static void dispatchRealtimeOutput(
+            @NonNull YoRealtimeOutput output,
+            @NonNull String requestedModel,
+            @NonNull String effectiveModel,
+            @NonNull String apiKey,
+            @NonNull StringBuilder assistantBuf,
+            @NonNull RealtimeListener listener) {
+        switch (output) {
+            case YoRealtimeOutput.Opened opened -> {
+                if (!effectiveModel.equals(requestedModel)) {
+                    listener.onEffectiveModelResolved(effectiveModel);
+                }
+                listener.onOpened(
+                        opened.inputSampleRateHz(), opened.outputSampleRateHz(), opened.nativeFullDuplex());
+            }
+            case YoRealtimeOutput.SpeechStarted ignored -> listener.onSpeechStarted();
+            case YoRealtimeOutput.SpeechStopped ignored -> listener.onSpeechStopped();
+            case YoRealtimeOutput.ResponseCreated created -> {
+                assistantBuf.setLength(0);
+                listener.onResponseCreated(created.responseId());
+            }
+            case YoRealtimeOutput.AssistantAudio audio -> {
+                if (audio.pcm16().length > 0) {
+                    String safeItemId = audio.itemId() != null ? audio.itemId() : "live";
+                    listener.onAudioDelta(audio.responseId(), safeItemId, audio.contentIndex(), audio.pcm16());
+                }
+            }
+            case YoRealtimeOutput.AssistantText text -> {
+                if (!text.delta().isEmpty()) {
+                    assistantBuf.append(text.delta());
+                    listener.onAssistantTranscriptDelta(text.responseId(), text.delta());
+                }
+            }
+            case YoRealtimeOutput.UserTranscriptDelta userDelta -> {
+                if (!userDelta.delta().isEmpty()) {
+                    listener.onUserTranscriptDelta(userDelta.delta());
+                }
+            }
+            case YoRealtimeOutput.UserTranscript user -> {
+                if (!user.transcript().isBlank()) {
+                    listener.onUserTranscriptDone(user.transcript(), user.itemId());
+                } else if (user.itemId() != null && !user.itemId().isBlank()) {
+                    listener.onUserTranscriptDone("", user.itemId());
+                }
+            }
+            case YoRealtimeOutput.ToolCall toolCall ->
+                    listener.onToolCall(toolCall.callId(), toolCall.name(), toolCall.arguments());
+            case YoRealtimeOutput.ResponseDone done -> {
+                if (assistantBuf.length() > 0) {
+                    listener.onAssistantTranscriptDone(assistantBuf.toString());
+                    assistantBuf.setLength(0);
+                }
+                listener.onResponseDone(mapRealtimeUsage(done.usage()));
+            }
+            case YoRealtimeOutput.ResumptionHandleUpdated updated -> {
+                if (updated.resumable() && !updated.handle().isBlank()) {
+                    listener.onResumptionHandleUpdated(updated.handle());
+                }
+            }
+            case YoRealtimeOutput.GoAway goAway ->
+                    listener.onGoAway(goAway.timeLeftMs());
+            case YoRealtimeOutput.Failed failed ->
+                    listener.onError(LibAiErrorMapper.toAgentError(
+                            failed.kind(), failed.message(), apiKey));
+            case YoRealtimeOutput.Closed ignored ->
+                    listener.onClosed(false, "transport_closed");
+            case YoRealtimeOutput.InputCommitted committed ->
+                    listener.onInputCommitted(committed.itemId());
+            case YoRealtimeOutput.TranslationDelta translation -> {
+                if (!translation.delta().isEmpty()) {
+                    assistantBuf.append(translation.delta());
+                    listener.onAssistantTranscriptDelta(null, translation.delta());
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Token Counter Builder
+
+    @NonNull
+    static YoTokenCountRequest buildTokenCountRequest(
+            @NonNull String modelId,
+            @NonNull YoProtocol protocol,
+            @NonNull ChatRequest request) {
+        YoTokenCountRequest.Builder builder = YoTokenCountRequest.builder().model(modelId);
+        String systemPrompt = request.systemPrompt();
+        if (!systemPrompt.isBlank()) {
+            builder.system(systemPrompt);
+        }
+
+        if (protocol == YoProtocol.MESSAGES) {
+            int added = 0;
+            for (AgentMessage msg : request.messages()) {
+                YoMessageTurn turn = toAnthropicTurn(msg);
+                if (turn != null) {
+                    builder.addMessage(encodeAnthropicTurnForTokenCount(turn));
+                    added++;
+                }
+            }
+            for (ToolSpec tool : request.tools()) {
+                builder.addTool(encodeAnthropicToolForTokenCount(tool));
+            }
+            if (added == 0) {
+                builder.addMessage(simpleMessageJson("user", ""));
+            }
+            return builder.build();
+        }
+
+        if (protocol == YoProtocol.GEMINI_GENERATE_CONTENT) {
+            int added = 0;
+            for (YoGeminiTurn turn : toGeminiTurns(request.messages())) {
+                builder.addMessage(encodeGeminiTurnForTokenCount(turn));
+                added++;
+            }
+            for (ToolSpec tool : request.tools()) {
+                builder.addTool(encodeGeminiToolForTokenCount(tool));
+            }
+            if (added == 0) {
+                builder.addMessage(simpleGeminiTurnJson("user", ""));
+            }
+            return builder.build();
+        }
+
+        int added = 0;
+        if (!systemPrompt.isBlank()) {
+            builder.addInputItem(encodeResponseInputForTokenCount(YoResponseInput.message("developer", systemPrompt)));
+            added++;
+        }
+        for (YoResponseInput item : toResponsesInputs(request.messages())) {
+            builder.addInputItem(encodeResponseInputForTokenCount(item));
+            added++;
+        }
+        if (added == 0) {
+            builder.inputText("");
+        }
+        return builder.build();
+    }
+
+    // ---------------------------------------------------------------- Protocol & Template Resolution
+
+    @NonNull
+    static YoProtocol resolveProtocol(@NonNull ResolvedModelEndpoint endpoint) {
+        String protocolId = endpoint.protocolId();
+        int sep = protocolId.indexOf('|');
+        String raw = sep > 0 ? protocolId.substring(sep + 1) : protocolId;
+        YoProtocol parsed = YoProtocol.fromId(raw.trim().toLowerCase(Locale.ROOT));
+        if (parsed != null) {
+            return parsed;
+        }
+        if (isGeminiEndpoint(endpoint)) {
+            return YoProtocol.GEMINI_GENERATE_CONTENT;
+        }
+        return YoProtocol.CHAT_COMPLETIONS;
+    }
+
+    @NonNull
+    static String resolveTemplateId(@NonNull ResolvedModelEndpoint endpoint, @NonNull YoProtocol protocol) {
+        String protocolId = endpoint.protocolId();
+        int sep = protocolId.indexOf('|');
+        if (sep > 0) {
+            String explicit = protocolId.substring(0, sep).trim();
+            if (!explicit.isEmpty() && YoPlatformCatalog.standard().find(explicit) != null) {
+                return explicit;
+            }
+        }
+        if (protocol == YoProtocol.GEMINI_GENERATE_CONTENT || isGeminiEndpoint(endpoint)) {
+            return GeminiPlatform.ID;
+        }
+        if (protocol == YoProtocol.MESSAGES) {
+            String lowerBase = endpoint.baseUrl().toLowerCase(Locale.ROOT);
+            return lowerBase.contains("anthropic.com")
+                    ? AnthropicPlatform.ID
+                    : YoPlatformCatalog.ANTHROPIC_COMPATIBLE;
+        }
+        String lowerBase = endpoint.baseUrl().toLowerCase(Locale.ROOT);
+        if (lowerBase.contains("dashscope") || lowerBase.contains("aliyuncs")) {
+            return QwenPlatform.ID;
+        }
+        if (lowerBase.contains("deepseek")) {
+            return DeepSeekPlatform.ID;
+        }
+        return YoPlatformCatalog.OPENAI_COMPATIBLE;
+    }
+
+    static boolean isGeminiEndpoint(@NonNull ResolvedModelEndpoint endpoint) {
+        String protocolId = endpoint.protocolId().trim();
+        int sep = protocolId.indexOf('|');
+        if (sep > 0 && GeminiPlatform.ID.equalsIgnoreCase(protocolId.substring(0, sep).trim())) {
+            return true;
+        }
+        if (GeminiPlatform.ID.equalsIgnoreCase(protocolId)) {
+            return true;
+        }
+        if (endpoint.baseUrl().toLowerCase(Locale.ROOT).contains("generativelanguage.googleapis.com")) {
+            return true;
+        }
+        return GeminiPlatform.ID.equalsIgnoreCase(endpoint.descriptor().ref().providerId());
+    }
+
+    // ---------------------------------------------------------------- Message Encoders
+
+    @NonNull
+    private static List<YoGeminiTurn> toGeminiTurns(@NonNull List<AgentMessage> messages) {
+        List<YoGeminiTurn> turns = new ArrayList<>();
+        for (AgentMessage msg : messages) {
+            YoGeminiTurn turn = toGeminiTurn(msg);
+            if (turn == null) {
+                continue;
+            }
+            if (!turns.isEmpty() && turns.get(turns.size() - 1).role().equals(turn.role())) {
+                YoGeminiTurn prev = turns.remove(turns.size() - 1);
+                List<YoGeminiPart> merged = new ArrayList<>(prev.parts().size() + turn.parts().size());
+                merged.addAll(prev.parts());
+                merged.addAll(turn.parts());
+                turns.add(YoGeminiTurn.of(turn.role(), merged));
+            } else {
+                turns.add(turn);
+            }
+        }
+        return turns;
+    }
+
+    @Nullable
+    private static YoGeminiTurn toGeminiTurn(@NonNull AgentMessage msg) {
+        if (msg.role() == AgentMessage.Role.TOOL) {
+            List<YoGeminiPart> parts = new ArrayList<>();
+            for (ContentPart part : msg.parts()) {
+                if (part instanceof ContentPart.ToolOutput out) {
+                    parts.add(YoGeminiPart.functionResponse(
+                            out.callId(),
+                            out.toolName(),
+                            wrapGeminiToolResponse(out.resultJson(), out.error())));
+                } else if (part instanceof ContentPart.Image img && img.data().length > 0) {
+                    parts.add(YoGeminiPart.inlineData(normalizeImageMime(img.mimeType()), img.data()));
+                }
+            }
+            return parts.isEmpty() ? null : YoGeminiTurn.user(parts);
+        }
+        if (msg.role() == AgentMessage.Role.ASSISTANT) {
+            List<YoGeminiPart> parts = new ArrayList<>();
+            for (ContentPart part : msg.parts()) {
+                if (part instanceof ContentPart.Text t && !t.text().isBlank()) {
+                    parts.add(YoGeminiPart.text(t.text()));
+                } else if (part instanceof ContentPart.AudioTranscript tr && !tr.transcript().isBlank()) {
+                    parts.add(YoGeminiPart.text(tr.transcript()));
+                } else if (part instanceof ContentPart.ToolInvocation inv) {
+                    parts.add(YoGeminiPart.functionCall(
+                            inv.callId(),
+                            inv.toolName(),
+                            parseJsonObjectOrEmpty(inv.argumentsJson())));
+                }
+            }
+            return parts.isEmpty() ? null : YoGeminiTurn.model(parts);
+        }
+        if (msg.role() == AgentMessage.Role.USER) {
+            List<YoGeminiPart> parts = new ArrayList<>();
+            for (ContentPart part : msg.parts()) {
+                if (part instanceof ContentPart.Text t && !t.text().isBlank()) {
+                    parts.add(YoGeminiPart.text(t.text()));
+                } else if (part instanceof ContentPart.AudioTranscript tr && !tr.transcript().isBlank()) {
+                    parts.add(YoGeminiPart.text(tr.transcript()));
+                } else if (part instanceof ContentPart.Image img && img.data().length > 0) {
+                    parts.add(YoGeminiPart.inlineData(normalizeImageMime(img.mimeType()), img.data()));
+                }
+            }
+            return parts.isEmpty() ? null : YoGeminiTurn.user(parts);
+        }
+        return null;
+    }
+
+    @NonNull
+    private static List<YoResponseInput> toResponsesInputs(@NonNull List<AgentMessage> messages) {
+        List<YoResponseInput> items = new ArrayList<>();
+        for (AgentMessage msg : messages) {
+            if (msg.role() == AgentMessage.Role.TOOL) {
+                List<YoResponseContentPart> imageParts = new ArrayList<>();
+                String toolName = null;
+                for (ContentPart part : msg.parts()) {
+                    if (part instanceof ContentPart.ToolOutput out) {
+                        if (toolName == null) {
+                            toolName = out.toolName();
+                        }
+                        items.add(YoResponseInput.functionCallOutput(out.callId(), out.resultJson()));
+                    } else if (part instanceof ContentPart.Image img && img.data().length > 0) {
+                        String mime = normalizeImageMime(img.mimeType());
+                        String b64 = Base64.getEncoder().encodeToString(img.data());
+                        imageParts.add(YoResponseContentPart.imageUrl("data:" + mime + ";base64," + b64));
+                    }
+                }
+                if (!imageParts.isEmpty()) {
+                    List<YoResponseContentPart> attachment = new ArrayList<>(imageParts.size() + 1);
+                    attachment.add(YoResponseContentPart.text(
+                            "Visual attachment returned by tool " + (toolName != null ? toolName : "external") + ":"));
+                    attachment.addAll(imageParts);
+                    items.add(YoResponseInput.message("user", attachment.toArray(new YoResponseContentPart[0])));
+                }
+            } else if (msg.role() == AgentMessage.Role.ASSISTANT) {
+                String text = msg.plainText();
+                if (!text.isBlank()) {
+                    items.add(YoResponseInput.message("assistant", text));
+                }
+                for (ContentPart part : msg.parts()) {
+                    if (part instanceof ContentPart.ToolInvocation inv) {
+                        items.add(YoResponseInput.functionCall(
+                                inv.callId(), inv.toolName(), inv.argumentsJson()));
+                    }
+                }
+            } else if (msg.role() == AgentMessage.Role.USER) {
+                List<YoResponseContentPart> parts = new ArrayList<>();
+                boolean hasMedia = false;
+                for (ContentPart part : msg.parts()) {
+                    if (part instanceof ContentPart.Text t && !t.text().isBlank()) {
+                        parts.add(YoResponseContentPart.text(t.text()));
+                    } else if (part instanceof ContentPart.AudioTranscript tr && !tr.transcript().isBlank()) {
+                        parts.add(YoResponseContentPart.text(tr.transcript()));
+                    } else if (part instanceof ContentPart.Image img && img.data().length > 0) {
+                        hasMedia = true;
+                        String mime = normalizeImageMime(img.mimeType());
+                        String b64 = Base64.getEncoder().encodeToString(img.data());
+                        parts.add(YoResponseContentPart.imageUrl("data:" + mime + ";base64," + b64));
+                    }
+                }
+                if (!parts.isEmpty()) {
+                    if (!hasMedia) {
+                        items.add(YoResponseInput.userText(msg.plainText()));
+                    } else {
+                        items.add(YoResponseInput.message("user", parts.toArray(new YoResponseContentPart[0])));
+                    }
+                }
+            }
+        }
+        return items;
     }
 
     @NonNull
@@ -569,58 +1275,6 @@ public final class LibAiModelGateway implements ModelGatewayPort {
         }
         YoChatMessage single = toChatMessage(msg);
         return single == null ? List.of() : List.of(single);
-    }
-
-    @NonNull
-    private static byte[] compressImageToBudget(@NonNull byte[] raw, int maxBytes) {
-        try {
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            Bitmap bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.length, opts);
-            if (bitmap == null) {
-                return raw;
-            }
-            try {
-                Bitmap working = bitmap;
-                int quality = 76;
-                for (int attempt = 0; attempt < 10; attempt++) {
-                    ByteArrayOutputStream out = new ByteArrayOutputStream();
-                    working.compress(Bitmap.CompressFormat.JPEG, quality, out);
-                    byte[] candidate = out.toByteArray();
-                    if (candidate.length <= maxBytes) {
-                        if (working != bitmap) {
-                            working.recycle();
-                        }
-                        return candidate;
-                    }
-                    if (quality > 46) {
-                        quality -= 15;
-                    } else {
-                        int nextW = Math.max(240, (working.getWidth() * 3) / 4);
-                        int nextH = Math.max(180, (working.getHeight() * 3) / 4);
-                        if (nextW == working.getWidth() && nextH == working.getHeight()) {
-                            quality = Math.max(25, quality - 10);
-                        } else {
-                            Bitmap scaled = Bitmap.createScaledBitmap(working, nextW, nextH, true);
-                            if (working != bitmap) {
-                                working.recycle();
-                            }
-                            working = scaled;
-                            quality = 68;
-                        }
-                    }
-                }
-                ByteArrayOutputStream fallback = new ByteArrayOutputStream();
-                working.compress(Bitmap.CompressFormat.JPEG, 35, fallback);
-                if (working != bitmap) {
-                    working.recycle();
-                }
-                return fallback.toByteArray();
-            } finally {
-                bitmap.recycle();
-            }
-        } catch (RuntimeException ignored) {
-            return raw;
-        }
     }
 
     @Nullable
@@ -682,58 +1336,6 @@ public final class LibAiModelGateway implements ModelGatewayPort {
         return null;
     }
 
-    @NonNull
-    private static String normalizeImageMime(@NonNull String raw) {
-        String lower = raw.trim().toLowerCase(java.util.Locale.ROOT);
-        return switch (lower) {
-            case "image/png", "image/webp", "image/gif", "image/jpeg", "image/jpg" -> lower;
-            default -> "image/jpeg";
-        };
-    }
-
-    @NonNull
-    private static YoRealtimeTurnDetection mapTurnDetection(
-            @NonNull YoRealtimeDialect dialect,
-            @NonNull String model,
-            @NonNull RealtimeBehaviorHook.TurnDetectionPreference pref) {
-        return switch (pref) {
-            case MANUAL_COMMIT -> new YoRealtimeTurnDetection.Disabled();
-            case SEMANTIC_VAD_LOW_EAGERNESS ->
-                    YoRealtimeTurnDetection.semanticVadForModel(dialect, model, false, "low");
-            case SEMANTIC_VAD_BARGE_IN ->
-                    YoRealtimeTurnDetection.semanticVadForModel(dialect, model, true, "auto");
-            case SERVER_VAD_NO_BARGE_IN ->
-                    YoRealtimeTurnDetection.serverVadFor(dialect, false);
-            case SERVER_VAD_BARGE_IN ->
-                    YoRealtimeTurnDetection.serverVadFor(dialect, true);
-        };
-    }
-
-    @NonNull
-    private static List<YoRealtimeTool> toSdkTools(@NonNull List<ToolSpec> tools) {
-        List<YoRealtimeTool> out = new ArrayList<>(tools.size());
-        for (ToolSpec spec : tools) {
-            out.add(YoRealtimeTool.function(
-                    spec.name(), spec.description(), parseJsonObjectOrEmpty(spec.parametersJsonSchema())));
-        }
-        return out;
-    }
-
-    @NonNull
-    private static JSONObject parseJsonObjectOrEmpty(@NonNull String json) {
-        try {
-            return new JSONObject(json);
-        } catch (JSONException ignored) {
-            return new JSONObject();
-        }
-    }
-
-    @NonNull
-    private static String extractTemplateId(@NonNull String protocolId) {
-        int sep = protocolId.indexOf('|');
-        return sep > 0 ? protocolId.substring(0, sep) : "openai-compatible";
-    }
-
     @Nullable
     private static YoMessageTurn toAnthropicTurn(@NonNull AgentMessage msg) {
         if (msg.role() == AgentMessage.Role.TOOL) {
@@ -793,12 +1395,240 @@ public final class LibAiModelGateway implements ModelGatewayPort {
         return null;
     }
 
+    // ---------------------------------------------------------------- Mapping Helpers
+
+    @NonNull
+    private static YoGeminiThinkingConfig.ThinkingLevel mapGeminiThinkingLevel(@NonNull ReasoningEffort effort) {
+        return switch (effort) {
+            case MINIMAL -> YoGeminiThinkingConfig.ThinkingLevel.MINIMAL;
+            case LOW -> YoGeminiThinkingConfig.ThinkingLevel.LOW;
+            case MEDIUM -> YoGeminiThinkingConfig.ThinkingLevel.MEDIUM;
+            case HIGH -> YoGeminiThinkingConfig.ThinkingLevel.HIGH;
+        };
+    }
+
+    @NonNull
+    private static String mapOpenAiReasoningEffort(@NonNull ReasoningEffort effort) {
+        return switch (effort) {
+            case MINIMAL -> "minimal";
+            case LOW -> "low";
+            case MEDIUM -> "medium";
+            case HIGH -> "high";
+        };
+    }
+
+    @NonNull
+    private static JSONObject buildResponsesReasoningJson(@NonNull ReasoningEffort effort) {
+        try {
+            return new JSONObject()
+                    .put("effort", mapOpenAiReasoningEffort(effort))
+                    .put("summary", "auto");
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    @NonNull
+    private static JSONObject buildPromptCacheKeyJson(@NonNull String cacheKey) {
+        try {
+            return new JSONObject().put("key", cacheKey);
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    @NonNull
+    private static JSONObject ephemeralCacheControl() {
+        try {
+            return new JSONObject().put("type", "ephemeral");
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    @NonNull
+    private static JSONObject buildAnthropicOutputConfig(@NonNull StructuredOutputSchema schema) {
+        try {
+            JSONObject format = new JSONObject();
+            format.put("type", "json_schema");
+            format.put("schema", parseJsonObjectOrEmpty(schema.jsonSchema()));
+            return new JSONObject().put("format", format);
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    @NonNull
+    private static String resolveAnthropicDeltaType(@NonNull YoMessageStreamEvent event) {
+        String type = event.type();
+        if ("content_block_delta".equals(type)) {
+            try {
+                JSONObject raw = new JSONObject(event.rawJson());
+                JSONObject deltaObj = raw.optJSONObject("delta");
+                if (deltaObj != null) {
+                    return deltaObj.optString("type", "");
+                }
+            } catch (JSONException ignored) {
+                return "";
+            }
+        }
+        return type;
+    }
+
+    @NonNull
+    private static JSONObject wrapGeminiToolResponse(@NonNull String rawResult, boolean isError) {
+        JSONObject parsed = parseJsonObjectOrNull(rawResult);
+        if (parsed != null) {
+            return parsed;
+        }
+        try {
+            return new JSONObject().put(isError ? "error" : "result", rawResult);
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    @NonNull
+    private static String normalizeImageMime(@NonNull String raw) {
+        String lower = raw.trim().toLowerCase(Locale.ROOT);
+        return switch (lower) {
+            case "image/png", "image/webp", "image/gif", "image/jpeg" -> lower;
+            case "image/jpg" -> "image/jpeg";
+            default -> "image/jpeg";
+        };
+    }
+
+    @NonNull
+    private static YoRealtimeTurnDetection mapTurnDetection(
+            @NonNull YoRealtimeDialect dialect,
+            @NonNull String model,
+            @NonNull RealtimeBehaviorHook.TurnDetectionPreference pref) {
+        return switch (pref) {
+            case MANUAL_COMMIT -> new YoRealtimeTurnDetection.Disabled();
+            case AMBIENT_SILENT_OBSERVE -> switch (dialect) {
+                case OPENAI_GA, OPENAI_BETA -> new YoRealtimeTurnDetection.OpenAi(
+                        YoRealtimeTurnDetection.Kind.SEMANTIC_VAD,
+                        null, null, null, "low", Boolean.FALSE, Boolean.FALSE);
+                case QWEN -> YoRealtimeTurnDetection.semanticVadForModel(dialect, model, false, "low");
+                case OPENAI_LIVE, GEMINI_LIVE -> new YoRealtimeTurnDetection.Native();
+            };
+            case SEMANTIC_VAD_LOW_EAGERNESS ->
+                    YoRealtimeTurnDetection.semanticVadForModel(dialect, model, false, "low");
+            case SEMANTIC_VAD_BARGE_IN ->
+                    YoRealtimeTurnDetection.semanticVadForModel(dialect, model, true, "auto");
+            case SERVER_VAD_NO_BARGE_IN ->
+                    YoRealtimeTurnDetection.serverVadFor(dialect, false);
+            case SERVER_VAD_BARGE_IN ->
+                    YoRealtimeTurnDetection.serverVadFor(dialect, true);
+        };
+    }
+
+    @NonNull
+    private static List<YoRealtimeTool> toSdkTools(@NonNull List<ToolSpec> tools) {
+        List<YoRealtimeTool> out = new ArrayList<>(tools.size());
+        for (ToolSpec spec : tools) {
+            out.add(YoRealtimeTool.function(
+                    spec.name(), spec.description(), parseJsonObjectOrEmpty(spec.parametersJsonSchema())));
+        }
+        return out;
+    }
+
+    @NonNull
+    private static JSONObject parseJsonObjectOrEmpty(@NonNull String json) {
+        JSONObject parsed = parseJsonObjectOrNull(json);
+        return parsed != null ? parsed : new JSONObject();
+    }
+
+    @Nullable
+    private static JSONObject parseJsonObjectOrNull(@Nullable String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            return new JSONObject(json);
+        } catch (JSONException ignored) {
+            return null;
+        }
+    }
+
+    @NonNull
+    private static AgentMessage.FinishReason mapGeminiFinish(@Nullable String reason, boolean hasToolCalls) {
+        if (hasToolCalls) {
+            return AgentMessage.FinishReason.TOOL_CALLS;
+        }
+        if (reason == null) {
+            return AgentMessage.FinishReason.STOP;
+        }
+        return switch (reason.trim().toUpperCase(Locale.ROOT)) {
+            case "MAX_TOKENS" -> AgentMessage.FinishReason.LENGTH;
+            case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII" ->
+                    AgentMessage.FinishReason.CONTENT_FILTER;
+            default -> AgentMessage.FinishReason.STOP;
+        };
+    }
+
+    @NonNull
+    private static AgentUsage mapGeminiUsage(@Nullable YoGeminiUsage usage) {
+        if (usage == null) {
+            return AgentUsage.EMPTY;
+        }
+        int reasoning = usage.thoughtsTokenCount() != null ? usage.thoughtsTokenCount() : 0;
+        int cacheRead = usage.cachedContentTokenCount() != null ? usage.cachedContentTokenCount() : 0;
+        return new AgentUsage(
+                usage.promptTokenCount(),
+                usage.candidatesTokenCount(),
+                usage.totalTokenCount(),
+                reasoning,
+                cacheRead,
+                0);
+    }
+
+    @NonNull
+    private static AgentMessage.FinishReason mapResponsesFinish(
+            @Nullable String status,
+            @Nullable String incompleteReason,
+            boolean hasToolCalls) {
+        if (hasToolCalls) {
+            return AgentMessage.FinishReason.TOOL_CALLS;
+        }
+        if (status == null) {
+            return AgentMessage.FinishReason.STOP;
+        }
+        String normalized = status.trim().toLowerCase(Locale.ROOT);
+        if ("incomplete".equals(normalized)) {
+            if (incompleteReason != null && "content_filter".equalsIgnoreCase(incompleteReason.trim())) {
+                return AgentMessage.FinishReason.CONTENT_FILTER;
+            }
+            return AgentMessage.FinishReason.LENGTH;
+        }
+        if ("cancelled".equals(normalized)) {
+            return AgentMessage.FinishReason.CANCELLED;
+        }
+        return AgentMessage.FinishReason.STOP;
+    }
+
+    @NonNull
+    private static AgentUsage mapResponsesUsage(@Nullable YoResponseUsage usage) {
+        if (usage == null) {
+            return AgentUsage.EMPTY;
+        }
+        int cacheRead = usage.cacheReadInputTokens() != null ? usage.cacheReadInputTokens() : 0;
+        int cacheCreate = usage.cacheCreationInputTokens() != null ? usage.cacheCreationInputTokens() : 0;
+        return new AgentUsage(
+                usage.inputTokens(),
+                usage.outputTokens(),
+                usage.totalTokens(),
+                0,
+                cacheRead,
+                cacheCreate);
+    }
+
     @NonNull
     private static AgentMessage.FinishReason mapAnthropicFinish(@Nullable String reason) {
         if (reason == null) {
             return AgentMessage.FinishReason.STOP;
         }
-        return switch (reason.trim().toLowerCase(java.util.Locale.ROOT)) {
+        return switch (reason.trim().toLowerCase(Locale.ROOT)) {
             case "max_tokens" -> AgentMessage.FinishReason.LENGTH;
             case "tool_use" -> AgentMessage.FinishReason.TOOL_CALLS;
             case "refusal" -> AgentMessage.FinishReason.CONTENT_FILTER;
@@ -812,16 +1642,9 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             return AgentUsage.EMPTY;
         }
         int total = usage.inputTokens() + usage.outputTokens();
-        return new AgentUsage(usage.inputTokens(), usage.outputTokens(), total, 0);
-    }
-
-    @NonNull
-    private static YoProtocol parseProtocol(@NonNull String protocolId) {
-        int sep = protocolId.indexOf('|');
-        String raw = sep > 0 ? protocolId.substring(sep + 1) : protocolId;
-        String normalized = raw.trim().toLowerCase(java.util.Locale.ROOT);
-        YoProtocol parsed = YoProtocol.fromId(normalized);
-        return parsed != null ? parsed : YoProtocol.CHAT_COMPLETIONS;
+        int cacheRead = usage.cacheReadInputTokens() != null ? usage.cacheReadInputTokens() : 0;
+        int cacheCreate = usage.cacheCreationInputTokens() != null ? usage.cacheCreationInputTokens() : 0;
+        return new AgentUsage(usage.inputTokens(), usage.outputTokens(), total, 0, cacheRead, cacheCreate);
     }
 
     @NonNull
@@ -829,7 +1652,7 @@ public final class LibAiModelGateway implements ModelGatewayPort {
         if (reason == null) {
             return AgentMessage.FinishReason.STOP;
         }
-        return switch (reason.trim().toLowerCase(java.util.Locale.ROOT)) {
+        return switch (reason.trim().toLowerCase(Locale.ROOT)) {
             case "length" -> AgentMessage.FinishReason.LENGTH;
             case "tool_calls", "function_call" -> AgentMessage.FinishReason.TOOL_CALLS;
             case "content_filter" -> AgentMessage.FinishReason.CONTENT_FILTER;
@@ -838,39 +1661,22 @@ public final class LibAiModelGateway implements ModelGatewayPort {
     }
 
     @NonNull
-    private static AgentMessage.FinishReason mapCompletionFinish(@Nullable YoFinishReason reason) {
-        if (reason == null) {
-            return AgentMessage.FinishReason.STOP;
-        }
-        return switch (reason) {
-            case LENGTH -> AgentMessage.FinishReason.LENGTH;
-            case FILTERED -> AgentMessage.FinishReason.CONTENT_FILTER;
-            case STOP, OTHER -> AgentMessage.FinishReason.STOP;
-        };
-    }
-
-    @NonNull
     private static AgentUsage mapChatUsage(@Nullable YoChatUsage usage) {
         if (usage == null) {
             return AgentUsage.EMPTY;
         }
+        int reasoning = usage.reasoningTokens() != null ? usage.reasoningTokens() : 0;
+        int cacheRead = usage.cacheReadInputTokens() != null ? usage.cacheReadInputTokens() : 0;
+        int cacheCreate = usage.cacheCreationInputTokens() != null
+                ? usage.cacheCreationInputTokens()
+                : (usage.cacheWriteTokens() != null ? usage.cacheWriteTokens() : 0);
         return new AgentUsage(
                 usage.promptTokens(),
                 usage.completionTokens(),
                 usage.totalTokens(),
-                0);
-    }
-
-    @NonNull
-    private static AgentUsage mapCompletionUsage(@Nullable YoCompletionUsage usage) {
-        if (usage == null) {
-            return AgentUsage.EMPTY;
-        }
-        return new AgentUsage(
-                usage.inputTokens(),
-                usage.outputTokens(),
-                usage.totalTokens(),
-                0);
+                reasoning,
+                cacheRead,
+                cacheCreate);
     }
 
     @NonNull
@@ -878,10 +1684,280 @@ public final class LibAiModelGateway implements ModelGatewayPort {
         if (usage == null) {
             return AgentUsage.EMPTY;
         }
+        int cacheRead = usage.cachedInputTokens() != null ? usage.cachedInputTokens() : 0;
         return new AgentUsage(
                 usage.inputTokens(),
                 usage.outputTokens(),
                 usage.totalTokens(),
+                0,
+                cacheRead,
                 0);
+    }
+
+    // ---------------------------------------------------------------- TokenCount JSON Encoders
+
+    @NonNull
+    private static JSONObject encodeAnthropicTurnForTokenCount(@NonNull YoMessageTurn turn) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("role", turn.role());
+            if (turn.text() != null) {
+                obj.put("content", turn.text());
+                return obj;
+            }
+            JSONArray content = new JSONArray();
+            for (YoMessageContent block : turn.blocks()) {
+                content.put(encodeAnthropicBlockForTokenCount(block));
+            }
+            obj.put("content", content);
+            return obj;
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    @NonNull
+    private static JSONObject encodeAnthropicBlockForTokenCount(@NonNull YoMessageContent block) throws JSONException {
+        JSONObject json = new JSONObject();
+        switch (block.type()) {
+            case TEXT -> {
+                json.put("type", "text");
+                json.put("text", block.text());
+            }
+            case IMAGE -> {
+                json.put("type", "image");
+                JSONObject source = new JSONObject();
+                source.put("type", block.sourceType());
+                if ("base64".equals(block.sourceType())) {
+                    source.put("media_type", block.mediaType());
+                    source.put("data", block.payload());
+                } else {
+                    source.put("url", block.payload());
+                }
+                json.put("source", source);
+            }
+            case TOOL_USE -> {
+                json.put("type", "tool_use");
+                json.put("id", block.id());
+                json.put("name", block.name());
+                json.put("input", block.input() != null ? block.input() : new JSONObject());
+            }
+            case TOOL_RESULT -> {
+                json.put("type", "tool_result");
+                json.put("tool_use_id", block.id());
+                List<YoMessageContent> nested = block.contentBlocks();
+                if (nested != null && !nested.isEmpty()) {
+                    JSONArray arr = new JSONArray();
+                    for (YoMessageContent child : nested) {
+                        arr.put(encodeAnthropicBlockForTokenCount(child));
+                    }
+                    json.put("content", arr);
+                } else {
+                    json.put("content", block.text() != null ? block.text() : "");
+                }
+            }
+            default -> {
+                json.put("type", "text");
+                json.put("text", block.text() != null ? block.text() : "");
+            }
+        }
+        return json;
+    }
+
+    @NonNull
+    private static JSONObject encodeAnthropicToolForTokenCount(@NonNull ToolSpec tool) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("name", tool.name());
+            if (!tool.description().isBlank()) {
+                obj.put("description", tool.description());
+            }
+            obj.put("input_schema", parseJsonObjectOrEmpty(tool.parametersJsonSchema()));
+            return obj;
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    @NonNull
+    private static JSONObject encodeGeminiTurnForTokenCount(@NonNull YoGeminiTurn turn) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("role", turn.role());
+            JSONArray parts = new JSONArray();
+            for (YoGeminiPart part : turn.parts()) {
+                JSONObject p = new JSONObject();
+                switch (part.type()) {
+                    case TEXT -> p.put("text", part.text());
+                    case THOUGHT -> {
+                        p.put("text", part.text());
+                        p.put("thought", true);
+                    }
+                    case INLINE_DATA -> p.put("inlineData", new JSONObject()
+                            .put("mimeType", part.mimeType())
+                            .put("data", part.data()));
+                    case FUNCTION_CALL -> p.put("functionCall", new JSONObject()
+                            .put("name", part.functionName())
+                            .put("args", part.functionArgs() != null ? part.functionArgs() : new JSONObject()));
+                    case FUNCTION_RESPONSE -> p.put("functionResponse", new JSONObject()
+                            .put("name", part.functionName())
+                            .put("response", part.functionResponse() != null
+                                    ? part.functionResponse()
+                                    : new JSONObject()));
+                }
+                parts.put(p);
+            }
+            obj.put("parts", parts);
+            return obj;
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    @NonNull
+    private static JSONObject encodeGeminiToolForTokenCount(@NonNull ToolSpec tool) {
+        try {
+            JSONObject decl = new JSONObject();
+            decl.put("name", tool.name());
+            if (!tool.description().isBlank()) {
+                decl.put("description", tool.description());
+            }
+            JSONObject params = parseJsonObjectOrEmpty(tool.parametersJsonSchema());
+            if (params.length() > 0) {
+                decl.put("parameters", params);
+            }
+            return decl;
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    @NonNull
+    private static JSONObject encodeResponseInputForTokenCount(@NonNull YoResponseInput item) {
+        try {
+            JSONObject json = new JSONObject();
+            switch (item.type()) {
+                case MESSAGE -> {
+                    json.put("type", "message");
+                    json.put("role", item.role());
+                    JSONArray content = new JSONArray();
+                    if (!item.parts().isEmpty()) {
+                        for (YoResponseContentPart part : item.parts()) {
+                            JSONObject p = new JSONObject();
+                            switch (part.kind()) {
+                                case INPUT_TEXT -> {
+                                    p.put("type", "input_text");
+                                    p.put("text", part.text());
+                                }
+                                case INPUT_IMAGE -> {
+                                    p.put("type", "input_image");
+                                    p.put("image_url", part.imageUrl());
+                                }
+                                case INPUT_FILE -> {
+                                    p.put("type", "input_file");
+                                    if (part.fileId() != null) {
+                                        p.put("file_id", part.fileId());
+                                    }
+                                }
+                            }
+                            content.put(p);
+                        }
+                    } else {
+                        content.put(new JSONObject()
+                                .put("type", "assistant".equals(item.role()) ? "output_text" : "input_text")
+                                .put("text", item.text()));
+                    }
+                    json.put("content", content);
+                }
+                case FUNCTION_CALL -> {
+                    json.put("type", "function_call");
+                    json.put("call_id", item.callId());
+                    json.put("name", item.name());
+                    json.put("arguments", item.arguments());
+                }
+                case FUNCTION_CALL_OUTPUT -> {
+                    json.put("type", "function_call_output");
+                    json.put("call_id", item.callId());
+                    json.put("output", item.output());
+                }
+            }
+            return json;
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    @NonNull
+    private static JSONObject simpleMessageJson(@NonNull String role, @NonNull String content) {
+        try {
+            return new JSONObject().put("role", role).put("content", content);
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    @NonNull
+    private static JSONObject simpleGeminiTurnJson(@NonNull String role, @NonNull String text) {
+        try {
+            return new JSONObject()
+                    .put("role", role)
+                    .put("parts", new JSONArray().put(new JSONObject().put("text", text)));
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    // ---------------------------------------------------------------- Image Compression
+
+    @NonNull
+    private static byte[] compressImageToBudget(@NonNull byte[] raw, int maxBytes) {
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            Bitmap bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.length, opts);
+            if (bitmap == null) {
+                return raw;
+            }
+            try {
+                Bitmap working = bitmap;
+                int quality = 76;
+                for (int attempt = 0; attempt < 10; attempt++) {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    working.compress(Bitmap.CompressFormat.JPEG, quality, out);
+                    byte[] candidate = out.toByteArray();
+                    if (candidate.length <= maxBytes) {
+                        if (working != bitmap) {
+                            working.recycle();
+                        }
+                        return candidate;
+                    }
+                    if (quality > 46) {
+                        quality -= 15;
+                    } else {
+                        int nextW = Math.max(240, (working.getWidth() * 3) / 4);
+                        int nextH = Math.max(180, (working.getHeight() * 3) / 4);
+                        if (nextW == working.getWidth() && nextH == working.getHeight()) {
+                            quality = Math.max(25, quality - 10);
+                        } else {
+                            Bitmap scaled = Bitmap.createScaledBitmap(working, nextW, nextH, true);
+                            if (working != bitmap) {
+                                working.recycle();
+                            }
+                            working = scaled;
+                            quality = 68;
+                        }
+                    }
+                }
+                ByteArrayOutputStream fallback = new ByteArrayOutputStream();
+                working.compress(Bitmap.CompressFormat.JPEG, 35, fallback);
+                if (working != bitmap) {
+                    working.recycle();
+                }
+                return fallback.toByteArray();
+            } finally {
+                bitmap.recycle();
+            }
+        } catch (RuntimeException ignored) {
+            return raw;
+        }
     }
 }

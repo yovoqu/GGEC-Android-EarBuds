@@ -3,30 +3,95 @@ package com.yovo.biz_agent.internal.kernel.context;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.biz_agent.api.AgentSubscription;
+import com.yovo.biz_agent.internal.port.AgentClock;
+import com.yovo.biz_agent.internal.port.ModelGatewayPort;
+import com.yovo.biz_agent.model.context.CompactionCheckpoint;
+import com.yovo.biz_agent.model.context.PromptBlock;
+import com.yovo.biz_agent.model.context.PromptZone;
+import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
+import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
+import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.ContentPart;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
- * 生产级多轮上下文压缩与配对完整性引擎（Anthropic Context Engineering 最佳实践）：
+ * 双轨持久化增量上下文压缩引擎（Incremental Compaction + Monotonic Checkpoint + Atomic Emergency Trim）：
  * <ol>
- *   <li><b>原子回合组（Atomic Turn-Group）</b>：将 {@code USER + [ASSISTANT(tool_calls) + TOOL*]* + ASSISTANT(final)}
- *       视为不可分割单元，窗口裁剪永远按整组保留或淘汰，彻底杜绝拆散 {@code tool_call}/{@code tool_result} 触发 400 错；</li>
- *   <li><b>陈旧工具结果裁剪（Tool Result Pruning）</b>：最近 {@code K=3} 组全量保留原文与图片附件；更早组内超长或含图的
- *       {@code TOOL} 输出折叠为紧凑存根，保护模型注意力预算；</li>
- *   <li><b>滚动摘要压缩（Rolling Compaction Summary）</b>：被淘汰的早期回合组提炼为有界 {@code <= 1,200 chars} 摘要，
- *       确保长对话不失忆。</li>
+ *   <li><b>单调检查点保护</b>：正常绿区（≤65%）与黄区（≤80%）通过 {@link #applyCheckpoint} 直接复用已有
+ *       {@link CompactionCheckpoint} 并跳过 {@code upToMessageId} 之前的历史，零重算、零击穿 KV Cache；</li>
+ *   <li><b>橙区双轨增量压缩</b>：超限（&gt;80%）时按完整 {@link AtomicTurnGroup} 切出最老若干回合，优先调用可选的
+ *       {@link LlmSummaryInvoker}（轻量 COMPACTOR 模型）生成结构化摘要（{@code Goal / Decisions / OpenTasks / KeyFacts / Artifacts}），
+ *       离线/异常/未配置时自动降级为高质量结构化启发式摘要，并将新检查点原子落盘；</li>
+ *   <li><b>红区原子组安全裁剪</b>：极端超限（&gt;85%）时严格按 {@link AtomicTurnGroup} 整组（或组内成对工具单元）
+ *       丢弃最老消息，绝对保证 {@code assistant(tool_calls)} 与对应 {@code tool_results} 永不被拆散。</li>
  * </ol>
  */
 public final class ConversationCompactor {
 
     static final int VERBATIM_RECENT_GROUPS = 3;
     static final int STALE_TOOL_OUTPUT_CHAR_LIMIT = 600;
-    static final int MAX_COMPACTION_SUMMARY_CHARS = 1_200;
+    public static final int MAX_COMPACTION_SUMMARY_CHARS = 2_400;
+    private static final int LEGACY_MAX_SUMMARY_CHARS = 1_200;
 
+    /** 可选轻量 COMPACTOR 模型调用钩子。 */
+    @FunctionalInterface
+    public interface LlmSummaryInvoker {
+        @Nullable
+        String summarize(
+                @NonNull String sessionId,
+                @Nullable String previousSummary,
+                @NonNull List<AgentMessage> turnsToCompact,
+                int maxSummaryChars) throws Exception;
+    }
+
+    /** 基于已有检查点对完整历史切片后的结果（零重算）。 */
+    public record CheckpointSlice(
+            @NonNull List<AgentMessage> activeMessages,
+            @Nullable CompactionCheckpoint checkpoint,
+            int skippedMessageCount) {
+        public CheckpointSlice {
+            activeMessages = List.copyOf(Objects.requireNonNull(activeMessages, "activeMessages"));
+            skippedMessageCount = Math.max(0, skippedMessageCount);
+        }
+    }
+
+    /** 橙区增量压缩结果。 */
+    public record IncrementalCompactionResult(
+            @NonNull List<AgentMessage> remainingMessages,
+            @Nullable CompactionCheckpoint checkpoint,
+            int compactedGroupCount,
+            boolean compacted,
+            boolean usedLlm) {
+        public IncrementalCompactionResult {
+            remainingMessages = List.copyOf(Objects.requireNonNull(remainingMessages, "remainingMessages"));
+            compactedGroupCount = Math.max(0, compactedGroupCount);
+        }
+    }
+
+    /** 红区紧急裁剪结果。 */
+    public record EmergencyTrimResult(
+            @NonNull List<AgentMessage> messages,
+            int droppedGroupCount,
+            boolean trimmed) {
+        public EmergencyTrimResult {
+            messages = List.copyOf(Objects.requireNonNull(messages, "messages"));
+            droppedGroupCount = Math.max(0, droppedGroupCount);
+        }
+    }
+
+    /** 向后兼容旧静态压缩返回类型。 */
     public record CompactedHistory(
             @NonNull List<AgentMessage> keptMessages,
             @Nullable String rollingSummary,
@@ -34,9 +99,555 @@ public final class ConversationCompactor {
             int prunedToolOutputs) {
     }
 
-    private ConversationCompactor() {
+    private final CompactionCheckpointStore checkpointStore;
+    private final CalibratedTokenMeter tokenMeter;
+    @Nullable
+    private final LlmSummaryInvoker llmSummaryInvoker;
+    private final AgentClock clock;
+    private final int maxSummaryChars;
+
+    public ConversationCompactor(
+            @NonNull CompactionCheckpointStore checkpointStore,
+            @NonNull CalibratedTokenMeter tokenMeter,
+            @Nullable LlmSummaryInvoker llmSummaryInvoker,
+            @NonNull AgentClock clock) {
+        this(checkpointStore, tokenMeter, llmSummaryInvoker, clock, MAX_COMPACTION_SUMMARY_CHARS);
     }
 
+    public ConversationCompactor(
+            @NonNull CompactionCheckpointStore checkpointStore,
+            @NonNull CalibratedTokenMeter tokenMeter,
+            @Nullable LlmSummaryInvoker llmSummaryInvoker,
+            @NonNull AgentClock clock,
+            int maxSummaryChars) {
+        this.checkpointStore = Objects.requireNonNull(checkpointStore, "checkpointStore");
+        this.tokenMeter = Objects.requireNonNull(tokenMeter, "tokenMeter");
+        this.llmSummaryInvoker = llmSummaryInvoker;
+        this.clock = Objects.requireNonNull(clock, "clock");
+        this.maxSummaryChars = Math.max(400, maxSummaryChars);
+    }
+
+    @Nullable
+    public CompactionCheckpoint getCheckpoint(@NonNull String sessionId) {
+        return checkpointStore.load(sessionId);
+    }
+
+    public void clearSession(@NonNull String sessionId) {
+        checkpointStore.delete(sessionId);
+    }
+
+    /**
+     * 复用会话已持久化的 {@link CompactionCheckpoint}，跳过 {@code upToMessageId} 及其所属原子回合组之前的所有消息。
+     * 全程零重算、零改写检查点文本，彻底保护 Prompt KV Cache。
+     */
+    @NonNull
+    public CheckpointSlice applyCheckpoint(
+            @NonNull String sessionId,
+            @NonNull List<AgentMessage> fullHistory) {
+        Objects.requireNonNull(sessionId, "sessionId");
+        Objects.requireNonNull(fullHistory, "fullHistory");
+        CompactionCheckpoint existing = checkpointStore.load(sessionId);
+        if (existing == null || fullHistory.isEmpty()) {
+            return new CheckpointSlice(fullHistory, existing, 0);
+        }
+
+        List<AtomicTurnGroup> groups = AtomicTurnGroup.split(fullHistory);
+        int matchedGroupIndex = -1;
+        for (int i = 0; i < groups.size(); i++) {
+            if (groups.get(i).containsMessageId(existing.upToMessageId())) {
+                matchedGroupIndex = i;
+                break;
+            }
+        }
+        if (matchedGroupIndex < 0) {
+            // 历史已被外部截断至检查点之后：保留已有检查点与当前全部活跃消息
+            return new CheckpointSlice(fullHistory, existing, 0);
+        }
+
+        int skipped = 0;
+        for (int i = 0; i <= matchedGroupIndex; i++) {
+            skipped += groups.get(i).messages().size();
+        }
+        List<AgentMessage> active = matchedGroupIndex + 1 < groups.size()
+                ? AtomicTurnGroup.flatten(groups.subList(matchedGroupIndex + 1, groups.size()))
+                : List.of();
+        return new CheckpointSlice(active, existing, skipped);
+    }
+
+    /**
+     * 橙区增量压缩：按完整 {@link AtomicTurnGroup} 切出最老若干回合，双轨生成结构化增量摘要并原子落盘。
+     */
+    @NonNull
+    public IncrementalCompactionResult compactIncremental(
+            @NonNull String sessionId,
+            @NonNull List<AgentMessage> activeMessages,
+            @Nullable CompactionCheckpoint existingCheckpoint,
+            int targetHistoryBudgetTokens) {
+        Objects.requireNonNull(sessionId, "sessionId");
+        Objects.requireNonNull(activeMessages, "activeMessages");
+        if (activeMessages.isEmpty()) {
+            return new IncrementalCompactionResult(List.of(), existingCheckpoint, 0, false, false);
+        }
+
+        List<AtomicTurnGroup> groups = AtomicTurnGroup.split(activeMessages);
+        int totalGroups = groups.size();
+        if (totalGroups <= 1) {
+            return new IncrementalCompactionResult(activeMessages, existingCheckpoint, 0, false, false);
+        }
+
+        // 从最新回合倒推尽量装入目标预算（最新 1 组必定保留在活跃历史中）
+        int budget = Math.max(64, targetHistoryBudgetTokens);
+        int usedTokens = 0;
+        int firstKeptIndex = totalGroups;
+        for (int i = totalGroups - 1; i >= 0; i--) {
+            int cost = tokenMeter.estimateTurnGroup(groups.get(i));
+            if (firstKeptIndex < totalGroups && usedTokens + cost > budget) {
+                break;
+            }
+            usedTokens += cost;
+            firstKeptIndex = i;
+        }
+
+        // 若已经触发橙区压缩但全部都挤进了 budget，仍至少压缩最老一半回合以切实释放窗口压力
+        if (firstKeptIndex == 0) {
+            firstKeptIndex = Math.max(1, totalGroups / 2);
+            if (firstKeptIndex >= totalGroups) {
+                firstKeptIndex = totalGroups - 1;
+            }
+        }
+
+        List<AtomicTurnGroup> groupsToCompact = groups.subList(0, firstKeptIndex);
+        List<AtomicTurnGroup> remainingGroups = groups.subList(firstKeptIndex, totalGroups);
+        List<AgentMessage> messagesToCompact = AtomicTurnGroup.flatten(groupsToCompact);
+        List<AgentMessage> remainingMessages = AtomicTurnGroup.flatten(remainingGroups);
+
+        String previousSummary = existingCheckpoint != null ? existingCheckpoint.structuredSummary() : null;
+        String summary = null;
+        boolean usedLlm = false;
+
+        if (llmSummaryInvoker != null) {
+            try {
+                String candidate = llmSummaryInvoker.summarize(
+                        sessionId, previousSummary, messagesToCompact, maxSummaryChars);
+                if (candidate != null && !candidate.isBlank()) {
+                    summary = clip(candidate.trim(), maxSummaryChars);
+                    usedLlm = true;
+                }
+            } catch (Exception ignored) {
+                // 离线 / 超时 / 模型故障自动降级至高质量结构化启发式压缩
+            }
+        }
+
+        if (summary == null || summary.isBlank()) {
+            summary = buildStructuredHeuristicSummary(previousSummary, groupsToCompact, maxSummaryChars);
+            usedLlm = false;
+        }
+
+        String upToMessageId = messagesToCompact.get(messagesToCompact.size() - 1).id();
+        int totalCompactedCount = (existingCheckpoint != null ? existingCheckpoint.compactedMessageCount() : 0)
+                + messagesToCompact.size();
+        CompactionCheckpoint nextCheckpoint = new CompactionCheckpoint(
+                sessionId,
+                upToMessageId,
+                totalCompactedCount,
+                summary,
+                clock.nowMs());
+        checkpointStore.save(nextCheckpoint);
+
+        return new IncrementalCompactionResult(
+                remainingMessages,
+                nextCheckpoint,
+                groupsToCompact.size(),
+                true,
+                usedLlm);
+    }
+
+    /**
+     * 红区（&gt;85%）硬窗口安全裁剪：严格按 {@link AtomicTurnGroup} 整组丢弃最老消息；
+     * 若仅剩单组仍超限，则按组内成对 {@code [ASSISTANT(tool_calls), TOOL*]} 子单元安全淘汰，
+     * 绝不拆散任何工具调用与其结果配对。
+     */
+    @NonNull
+    public EmergencyTrimResult emergencyTrim(
+            @NonNull List<AgentMessage> messages,
+            int maxHistoryTokens) {
+        Objects.requireNonNull(messages, "messages");
+        if (messages.isEmpty()) {
+            return new EmergencyTrimResult(List.of(), 0, false);
+        }
+        int budget = Math.max(64, maxHistoryTokens);
+        if (tokenMeter.estimateMessages(messages) <= budget) {
+            return new EmergencyTrimResult(messages, 0, false);
+        }
+
+        List<AtomicTurnGroup> groups = new ArrayList<>(AtomicTurnGroup.split(messages));
+        int droppedGroups = 0;
+        while (groups.size() > 1 && tokenMeter.estimateMessages(AtomicTurnGroup.flatten(groups)) > budget) {
+            groups.remove(0);
+            droppedGroups++;
+        }
+
+        List<AgentMessage> current = AtomicTurnGroup.flatten(groups);
+        if (groups.size() == 1 && tokenMeter.estimateMessages(current) > budget) {
+            List<AgentMessage> subTrimmed = trimSingleOversizedGroupSafely(groups.get(0), budget);
+            boolean changed = subTrimmed.size() < current.size();
+            return new EmergencyTrimResult(subTrimmed, droppedGroups, droppedGroups > 0 || changed);
+        }
+        return new EmergencyTrimResult(current, droppedGroups, droppedGroups > 0);
+    }
+
+    /** 单组极端超长时的兜底保配对裁剪：保留首条 USER 与最新成对单元，淘汰中间最早的完整工具配对单元。 */
+    @NonNull
+    private List<AgentMessage> trimSingleOversizedGroupSafely(
+            @NonNull AtomicTurnGroup group,
+            int budget) {
+        List<List<AgentMessage>> units = new ArrayList<>(group.splitIntoPairedUnits());
+        if (units.size() <= 2) {
+            return group.messages();
+        }
+        boolean startsWithUser = units.get(0).get(0).role() == AgentMessage.Role.USER;
+        int removableStartIndex = startsWithUser ? 1 : 0;
+        while (units.size() > (startsWithUser ? 2 : 1)) {
+            int currentTokens = estimateUnitsTokens(units);
+            if (currentTokens <= budget) {
+                break;
+            }
+            units.remove(removableStartIndex);
+        }
+        List<AgentMessage> out = new ArrayList<>();
+        for (List<AgentMessage> unit : units) {
+            out.addAll(unit);
+        }
+        return List.copyOf(out);
+    }
+
+    private int estimateUnitsTokens(@NonNull List<List<AgentMessage>> units) {
+        int sum = 0;
+        for (List<AgentMessage> unit : units) {
+            sum += tokenMeter.estimateMessages(unit);
+        }
+        return sum;
+    }
+
+    /** 构造供轻量 COMPACTOR 模型使用的结构化增量摘要 Prompt。 */
+    @NonNull
+    public static String buildCompactorPrompt(
+            @Nullable String previousSummary,
+            @NonNull List<AgentMessage> turnsToCompact,
+            int maxSummaryChars) {
+        StringBuilder sb = new StringBuilder(512);
+        sb.append("Compact the following conversation history into a concise structured checkpoint (max ")
+                .append(maxSummaryChars)
+                .append(" chars) using EXACTLY these five sections:\n")
+                .append("Goal:\nDecisions:\nOpenTasks:\nKeyFacts:\nArtifacts:\n")
+                .append("Preserve every artifact:// URI, error condition, user constraint, and unfinished task.\n");
+        if (previousSummary != null && !previousSummary.isBlank()) {
+            sb.append("\n[Previous Checkpoint]\n").append(previousSummary.trim()).append('\n');
+        }
+        sb.append("\n[New Turns To Merge]");
+        for (AgentMessage msg : turnsToCompact) {
+            sb.append("\n[").append(msg.role().name()).append("] ");
+            String plain = msg.plainText().trim();
+            if (!plain.isEmpty()) {
+                sb.append(clip(plain.replace('\n', ' '), 300));
+            }
+            for (ContentPart part : msg.parts()) {
+                if (part instanceof ContentPart.ToolInvocation inv) {
+                    sb.append(" call:").append(inv.toolName());
+                } else if (part instanceof ContentPart.ToolOutput out) {
+                    sb.append(" tool(").append(out.toolName()).append(")=")
+                            .append(clip(out.resultJson().replace('\n', ' '), 180));
+                } else if (part instanceof ContentPart.DataRef ref) {
+                    sb.append(" ref:").append(ref.uri());
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 将 {@link ModelGatewayPort} 与轻量 COMPACTOR 端点适配为 {@link LlmSummaryInvoker}。 */
+    @NonNull
+    public static LlmSummaryInvoker gatewayInvoker(
+            @NonNull ModelGatewayPort modelGateway,
+            @NonNull Supplier<ResolvedModelEndpoint> endpointSupplier,
+            long timeoutMs) {
+        Objects.requireNonNull(modelGateway, "modelGateway");
+        Objects.requireNonNull(endpointSupplier, "endpointSupplier");
+        long safeTimeout = Math.max(200L, timeoutMs);
+        return (sessionId, previousSummary, turnsToCompact, maxChars) -> {
+            ResolvedModelEndpoint endpoint = endpointSupplier.get();
+            if (endpoint == null) {
+                return null;
+            }
+            String userPrompt = buildCompactorPrompt(previousSummary, turnsToCompact, maxChars);
+            AgentMessage reqMsg = new AgentMessage(
+                    "compact_req_" + sessionId,
+                    AgentMessage.Role.USER,
+                    List.of(new ContentPart.Text(userPrompt)),
+                    AgentMessage.Status.COMPLETE,
+                    null,
+                    null,
+                    AgentUsage.EMPTY,
+                    null,
+                    null,
+                    0L,
+                    0L);
+            ModelGatewayPort.ChatRequest chatReq = new ModelGatewayPort.ChatRequest(
+                    List.of(new PromptBlock(
+                            "compactor.system",
+                            PromptZone.ZONE_A_STATIC,
+                            false,
+                            "You are a deterministic context compaction assistant. Output only the structured summary.")),
+                    List.of(reqMsg),
+                    List.of(),
+                    0.0,
+                    Math.max(256, maxChars / 2),
+                    ModelGatewayPort.ReasoningConfig.DISABLED,
+                    null,
+                    null);
+
+            CountDownLatch latch = new CountDownLatch(1);
+            StringBuilder buffer = new StringBuilder();
+            AtomicReference<AgentError> errorRef = new AtomicReference<>();
+            AgentSubscription sub = modelGateway.streamChat(endpoint, chatReq, new ModelGatewayPort.ChatListener() {
+                @Override
+                public void onTextDelta(@NonNull String delta) {
+                    buffer.append(delta);
+                }
+
+                @Override
+                public void onReasoningDelta(@NonNull String delta) {
+                }
+
+                @Override
+                public void onToolCall(@NonNull String callId, @NonNull String name, @NonNull String argumentsJson) {
+                }
+
+                @Override
+                public void onComplete(@NonNull AgentMessage.FinishReason finishReason, @NonNull AgentUsage usage) {
+                    latch.countDown();
+                }
+
+                @Override
+                public void onError(@NonNull AgentError error) {
+                    errorRef.set(error);
+                    latch.countDown();
+                }
+            });
+            try {
+                if (!latch.await(safeTimeout, TimeUnit.MILLISECONDS)) {
+                    sub.cancel();
+                    return null;
+                }
+            } catch (InterruptedException ex) {
+                sub.cancel();
+                Thread.currentThread().interrupt();
+                return null;
+            }
+            if (errorRef.get() != null) {
+                return null;
+            }
+            String result = buffer.toString().trim();
+            return result.isEmpty() ? null : result;
+        };
+    }
+
+    /**
+     * 高质量离线/降级结构化启发式压缩：提炼 {@code Goal / Decisions / OpenTasks / KeyFacts / Artifacts}，
+     * 并与旧检查点增量融合，严控总长度上限。
+     */
+    @NonNull
+    public static String buildStructuredHeuristicSummary(
+            @Nullable String previousSummary,
+            @NonNull List<AtomicTurnGroup> compactedGroups,
+            int maxChars) {
+        Set<String> goals = new LinkedHashSet<>();
+        Set<String> decisions = new LinkedHashSet<>();
+        Set<String> openTasks = new LinkedHashSet<>();
+        Set<String> keyFacts = new LinkedHashSet<>();
+        Set<String> artifacts = new LinkedHashSet<>();
+
+        // 若存在前序检查点，先提取已有结构化条目以实现单调累积
+        if (previousSummary != null && !previousSummary.isBlank()) {
+            mergePreviousSections(previousSummary, goals, decisions, openTasks, keyFacts, artifacts);
+        }
+
+        for (AtomicTurnGroup group : compactedGroups) {
+            String firstUser = "";
+            String lastAssistant = "";
+            for (AgentMessage msg : group.messages()) {
+                String text = normalizeInline(msg.plainText());
+                if (msg.role() == AgentMessage.Role.USER && !text.isEmpty()) {
+                    if (firstUser.isEmpty()) {
+                        firstUser = text;
+                    }
+                    if (goals.size() < 4) {
+                        goals.add(clip(text, 120));
+                    }
+                    if (looksLikeOpenTask(text) && openTasks.size() < 5) {
+                        openTasks.add(clip(text, 120));
+                    }
+                } else if (msg.role() == AgentMessage.Role.ASSISTANT && !text.isEmpty()) {
+                    lastAssistant = text;
+                    if (looksLikeDecision(text) && decisions.size() < 5) {
+                        decisions.add(clip(text, 130));
+                    }
+                    if (looksLikeOpenTask(text) && openTasks.size() < 5) {
+                        openTasks.add(clip(text, 120));
+                    }
+                }
+
+                for (ContentPart part : msg.parts()) {
+                    if (part instanceof ContentPart.DataRef ref && !ref.uri().isBlank()) {
+                        artifacts.add(ref.uri());
+                    } else if (part instanceof ContentPart.ToolOutput out) {
+                        String uri = ToolResultCleaner.extractArtifactUri(out.resultJson());
+                        if (uri != null) {
+                            artifacts.add(uri);
+                        }
+                        if (out.error() && openTasks.size() < 5) {
+                            openTasks.add("Tool error (" + out.toolName() + "): "
+                                    + clip(normalizeInline(out.resultJson()), 90));
+                        }
+                    }
+                }
+            }
+            if (!firstUser.isEmpty() || !lastAssistant.isEmpty()) {
+                String fact = !lastAssistant.isEmpty()
+                        ? "U: " + clip(firstUser, 75) + " -> A: " + clip(lastAssistant, 100)
+                        : "U: " + clip(firstUser, 110);
+                if (keyFacts.size() < 8) {
+                    keyFacts.add(fact);
+                }
+            }
+        }
+
+        StringBuilder sb = new StringBuilder(Math.min(maxChars, 1024));
+        appendSection(sb, "Goal", goals, maxChars);
+        appendSection(sb, "Decisions", decisions, maxChars);
+        appendSection(sb, "OpenTasks", openTasks, maxChars);
+        appendSection(sb, "KeyFacts", keyFacts, maxChars);
+        appendSection(sb, "Artifacts", artifacts, maxChars);
+        String result = sb.toString().trim();
+        return result.length() <= maxChars ? result : clip(result, maxChars);
+    }
+
+    private static void mergePreviousSections(
+            @NonNull String previousSummary,
+            @NonNull Set<String> goals,
+            @NonNull Set<String> decisions,
+            @NonNull Set<String> openTasks,
+            @NonNull Set<String> keyFacts,
+            @NonNull Set<String> artifacts) {
+        String currentSection = "";
+        for (String rawLine : previousSummary.split("\\r?\\n")) {
+            String line = rawLine.trim();
+            if (line.isEmpty()) {
+                continue;
+            }
+            if (line.startsWith("Goal:")) {
+                currentSection = "Goal";
+                addInlineRemainder(line, "Goal:", goals, 3);
+            } else if (line.startsWith("Decisions:")) {
+                currentSection = "Decisions";
+                addInlineRemainder(line, "Decisions:", decisions, 4);
+            } else if (line.startsWith("OpenTasks:")) {
+                currentSection = "OpenTasks";
+                addInlineRemainder(line, "OpenTasks:", openTasks, 4);
+            } else if (line.startsWith("KeyFacts:")) {
+                currentSection = "KeyFacts";
+                addInlineRemainder(line, "KeyFacts:", keyFacts, 5);
+            } else if (line.startsWith("Artifacts:")) {
+                currentSection = "Artifacts";
+                addInlineRemainder(line, "Artifacts:", artifacts, 6);
+            } else if (line.startsWith("- ")) {
+                String item = line.substring(2).trim();
+                if (item.isEmpty() || "none".equalsIgnoreCase(item)) {
+                    continue;
+                }
+                switch (currentSection) {
+                    case "Goal" -> addBounded(goals, item, 3);
+                    case "Decisions" -> addBounded(decisions, item, 4);
+                    case "OpenTasks" -> addBounded(openTasks, item, 4);
+                    case "KeyFacts" -> addBounded(keyFacts, item, 5);
+                    case "Artifacts" -> addBounded(artifacts, item, 6);
+                    default -> addBounded(keyFacts, item, 5);
+                }
+            } else {
+                addBounded(keyFacts, clip(line, 120), 5);
+            }
+        }
+    }
+
+    private static void addInlineRemainder(
+            @NonNull String line,
+            @NonNull String prefix,
+            @NonNull Set<String> target,
+            int limit) {
+        String rem = line.substring(prefix.length()).trim();
+        if (!rem.isEmpty() && !"none".equalsIgnoreCase(rem)) {
+            addBounded(target, rem, limit);
+        }
+    }
+
+    private static void addBounded(@NonNull Set<String> target, @NonNull String item, int limit) {
+        if (target.size() < limit) {
+            target.add(item);
+        }
+    }
+
+    private static void appendSection(
+            @NonNull StringBuilder sb,
+            @NonNull String header,
+            @NonNull Set<String> items,
+            int maxChars) {
+        if (sb.length() >= maxChars - 32) {
+            return;
+        }
+        if (sb.length() > 0) {
+            sb.append('\n');
+        }
+        sb.append(header).append(':');
+        if (items.isEmpty()) {
+            sb.append(" none");
+            return;
+        }
+        for (String item : items) {
+            String line = "\n- " + item;
+            if (sb.length() + line.length() > maxChars - 24) {
+                break;
+            }
+            sb.append(line);
+        }
+    }
+
+    private static boolean looksLikeDecision(@NonNull String text) {
+        String lower = text.toLowerCase();
+        return lower.contains("decided")
+                || lower.contains("confirmed")
+                || lower.contains("will use")
+                || lower.contains("chosen")
+                || lower.contains("agreed")
+                || text.contains("决定")
+                || text.contains("确认")
+                || text.contains("采用");
+    }
+
+    private static boolean looksLikeOpenTask(@NonNull String text) {
+        String lower = text.toLowerCase();
+        return lower.contains("todo")
+                || lower.contains("next step")
+                || lower.contains("pending")
+                || lower.contains("need to")
+                || lower.contains("follow up")
+                || text.contains("待办")
+                || text.contains("下一步")
+                || text.contains("稍后");
+    }
+
+    /**
+     * 向后兼容的静态无状态压缩入口（供历史单测与未迁移调用方保持完全兼容）。
+     */
     @NonNull
     public static CompactedHistory compact(
             @NonNull List<AgentMessage> fullHistory,
@@ -44,23 +655,23 @@ public final class ConversationCompactor {
         if (fullHistory.isEmpty()) {
             return new CompactedHistory(List.of(), null, 0, 0);
         }
-        List<List<AgentMessage>> groups = splitIntoAtomicTurnGroups(fullHistory);
+        CalibratedTokenMeter meter = new CalibratedTokenMeter();
+        List<AtomicTurnGroup> groups = AtomicTurnGroup.split(fullHistory);
         int totalGroups = groups.size();
 
-        // Step 1: 对超出最近 K 组的早期回合执行陈旧工具结果裁剪（Tool Result Pruning）
         int prunedCount = 0;
-        List<List<AgentMessage>> prunedGroups = new ArrayList<>(totalGroups);
+        List<AtomicTurnGroup> prunedGroups = new ArrayList<>(totalGroups);
         for (int gIdx = 0; gIdx < totalGroups; gIdx++) {
             boolean keepVerbatim = (totalGroups - gIdx) <= VERBATIM_RECENT_GROUPS;
-            List<AgentMessage> group = groups.get(gIdx);
+            AtomicTurnGroup group = groups.get(gIdx);
             if (keepVerbatim) {
                 prunedGroups.add(group);
                 continue;
             }
-            List<AgentMessage> nextGroup = new ArrayList<>(group.size());
-            for (AgentMessage msg : group) {
+            List<AgentMessage> nextGroup = new ArrayList<>(group.messages().size());
+            for (AgentMessage msg : group.messages()) {
                 if (msg.role() == AgentMessage.Role.TOOL) {
-                    AgentMessage pruned = pruneStaleToolMessage(msg);
+                    AgentMessage pruned = pruneLegacyStaleToolMessage(msg);
                     if (pruned != msg) {
                         prunedCount++;
                     }
@@ -69,16 +680,15 @@ public final class ConversationCompactor {
                     nextGroup.add(msg);
                 }
             }
-            prunedGroups.add(nextGroup);
+            prunedGroups.add(new AtomicTurnGroup(nextGroup));
         }
 
-        // Step 2: 按原子回合组整组倒序装入 Token 预算（最新 1 组必定保留）
-        List<List<AgentMessage>> keptReversed = new ArrayList<>();
+        List<AtomicTurnGroup> keptReversed = new ArrayList<>();
         int usedTokens = 0;
         int firstKeptGroupIndex = totalGroups;
         for (int i = totalGroups - 1; i >= 0; i--) {
-            List<AgentMessage> group = prunedGroups.get(i);
-            int groupCost = estimateGroupTokens(group);
+            AtomicTurnGroup group = prunedGroups.get(i);
+            int groupCost = meter.estimateTurnGroup(group);
             if (!keptReversed.isEmpty() && usedTokens + groupCost > historyBudgetTokens) {
                 break;
             }
@@ -88,50 +698,29 @@ public final class ConversationCompactor {
         }
         Collections.reverse(keptReversed);
 
-        List<AgentMessage> flattenedKept = new ArrayList<>();
-        for (List<AgentMessage> group : keptReversed) {
-            flattenedKept.addAll(group);
-        }
-
-        // Step 3: 对被淘汰的早期回合组生成结构化有界滚动摘要
+        List<AgentMessage> flattenedKept = AtomicTurnGroup.flatten(keptReversed);
         String summary = null;
         if (firstKeptGroupIndex > 0) {
-            summary = buildRollingSummary(prunedGroups.subList(0, firstKeptGroupIndex));
+            summary = buildStructuredHeuristicSummary(
+                    null,
+                    prunedGroups.subList(0, firstKeptGroupIndex),
+                    LEGACY_MAX_SUMMARY_CHARS);
         }
-
-        return new CompactedHistory(
-                List.copyOf(flattenedKept),
-                summary,
-                firstKeptGroupIndex,
-                prunedCount);
+        return new CompactedHistory(flattenedKept, summary, firstKeptGroupIndex, prunedCount);
     }
 
-    /**
-     * 按原子回合边界分组：每次遇到 USER 消息即开启新回合组；
-     * 紧随其后的 ASSISTANT(tool_calls) -> TOOL* -> ASSISTANT(final) 全部绑定在同一原子组内。
-     */
     @NonNull
     static List<List<AgentMessage>> splitIntoAtomicTurnGroups(@NonNull List<AgentMessage> history) {
-        List<List<AgentMessage>> groups = new ArrayList<>();
-        List<AgentMessage> current = null;
-        for (AgentMessage msg : history) {
-            if (msg.role() == AgentMessage.Role.USER) {
-                current = new ArrayList<>();
-                groups.add(current);
-                current.add(msg);
-            } else {
-                if (current == null) {
-                    current = new ArrayList<>();
-                    groups.add(current);
-                }
-                current.add(msg);
-            }
+        List<AtomicTurnGroup> groups = AtomicTurnGroup.split(history);
+        List<List<AgentMessage>> result = new ArrayList<>(groups.size());
+        for (AtomicTurnGroup group : groups) {
+            result.add(group.messages());
         }
-        return groups;
+        return result;
     }
 
     @NonNull
-    private static AgentMessage pruneStaleToolMessage(@NonNull AgentMessage toolMsg) {
+    private static AgentMessage pruneLegacyStaleToolMessage(@NonNull AgentMessage toolMsg) {
         boolean hasMedia = false;
         boolean oversized = false;
         for (ContentPart part : toolMsg.parts()) {
@@ -146,15 +735,16 @@ public final class ConversationCompactor {
             return toolMsg;
         }
         List<ContentPart> compactParts = new ArrayList<>();
+        String artifactUri = ToolResultCleaner.findArtifactUriInMessage(toolMsg);
         for (ContentPart part : toolMsg.parts()) {
             if (part instanceof ContentPart.ToolOutput out) {
-                String head = out.resultJson().length() > 140
-                        ? out.resultJson().substring(0, 140).replace("\"", "'")
-                        : out.resultJson().replace("\"", "'");
-                String stub = "{\"pruned\":true,\"tool\":\"" + out.toolName()
-                        + "\",\"had_media\":" + hasMedia
-                        + ",\"preview\":\"" + head + "\"}";
-                compactParts.add(new ContentPart.ToolOutput(out.callId(), out.toolName(), stub, out.error()));
+                String placeholder = ToolResultCleaner.buildPlaceholder(
+                        out.toolName(),
+                        artifactUri != null ? artifactUri : ToolResultCleaner.extractArtifactUri(out.resultJson()),
+                        out.resultJson(),
+                        hasMedia,
+                        120);
+                compactParts.add(new ContentPart.ToolOutput(out.callId(), out.toolName(), placeholder, out.error()));
             }
         }
         if (compactParts.isEmpty()) {
@@ -169,59 +759,19 @@ public final class ConversationCompactor {
                 toolMsg.updatedAtMs());
     }
 
-    private static int estimateGroupTokens(@NonNull List<AgentMessage> group) {
-        int sum = 0;
-        for (AgentMessage msg : group) {
-            int msgChars = msg.plainText().length();
-            for (ContentPart part : msg.parts()) {
-                if (part instanceof ContentPart.ToolInvocation inv) {
-                    msgChars += inv.toolName().length() + inv.argumentsJson().length();
-                } else if (part instanceof ContentPart.ToolOutput out) {
-                    msgChars += out.toolName().length() + out.resultJson().length();
-                } else if (part instanceof ContentPart.Image) {
-                    // 图像附件按保守 256 tokens 计入注意力预算
-                    sum += 256;
-                }
-            }
-            sum += Math.max(8, ContextAssembler.estimateTokens("x".repeat(Math.min(msgChars, 64_000))));
+    @NonNull
+    private static String normalizeInline(@Nullable String text) {
+        if (text == null) {
+            return "";
         }
-        return sum;
-    }
-
-    @Nullable
-    private static String buildRollingSummary(@NonNull List<List<AgentMessage>> evictedGroups) {
-        StringBuilder sb = new StringBuilder(256);
-        sb.append("Earlier compacted turns (").append(evictedGroups.size()).append(" turns):");
-        for (int i = 0; i < evictedGroups.size(); i++) {
-            String userSnippet = "";
-            String assistantSnippet = "";
-            for (AgentMessage msg : evictedGroups.get(i)) {
-                String txt = msg.plainText().trim().replace('\n', ' ');
-                if (txt.isEmpty()) {
-                    continue;
-                }
-                if (msg.role() == AgentMessage.Role.USER && userSnippet.isEmpty()) {
-                    userSnippet = clip(txt, 90);
-                } else if (msg.role() == AgentMessage.Role.ASSISTANT) {
-                    assistantSnippet = clip(txt, 110);
-                }
-            }
-            if (userSnippet.isEmpty() && assistantSnippet.isEmpty()) {
-                continue;
-            }
-            String line = "\n- U: " + userSnippet + (assistantSnippet.isEmpty() ? "" : " | A: " + assistantSnippet);
-            if (sb.length() + line.length() > MAX_COMPACTION_SUMMARY_CHARS) {
-                sb.append("\n- ...(older turns omitted)");
-                break;
-            }
-            sb.append(line);
-        }
-        String built = sb.toString().trim();
-        return built.isEmpty() ? null : built;
+        return text.replace('\r', ' ').replace('\n', ' ').replaceAll("\\s+", " ").trim();
     }
 
     @NonNull
     private static String clip(@NonNull String s, int max) {
-        return s.length() <= max ? s : s.substring(0, max - 3) + "...";
+        if (s.length() <= max) {
+            return s;
+        }
+        return s.substring(0, Math.max(1, max - 3)) + "...";
     }
 }

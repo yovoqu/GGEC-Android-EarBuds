@@ -60,6 +60,18 @@ public interface MemoryService {
     List<MemoryHit> retrieve(@NonNull MemoryQuery query);
 
     @NonNull
+    default List<MemoryHit> retrieveAsOf(@NonNull MemoryQuery query, long asOfTimestampMs) {
+        return retrieve(query.withAsOfTimestampMs(asOfTimestampMs));
+    }
+
+    default int forgetFactsByTopic(@NonNull String topic) {
+        return 0;
+    }
+
+    default void attachEmbeddingPort(@Nullable EmbeddingPort embeddingPort) {
+    }
+
+    @NonNull
     List<MemoryEpisode> recentEpisodes(int limit);
 
     void upsertFact(@NonNull MemoryFact fact);

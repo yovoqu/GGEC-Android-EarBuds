@@ -13,18 +13,25 @@ import com.yovo.biz_agent.spi.RealtimeBehaviorHook;
 import java.util.Set;
 
 /**
- * YoBot Personal Agent 实时行为策略钩子（纯运行策略，零 UI 状态耦合）。
+ * YoBot Personal Agent 实时行为策略钩子（四态正交调度，零 UI 状态耦合）：
+ * <ul>
+ *   <li>{@link RealtimeSessionMode#TOUCH_TO_TALK}：默认闭合上行闸门 + {@code MANUAL_COMMIT}，仅在显式触摸/按住期间采音并必答；</li>
+ *   <li>{@link RealtimeSessionMode#AMBIENT_COMPANION}：本地人声门控 + {@code AMBIENT_SILENT_OBSERVE}（禁止服务端自动开口，经核心语义仲裁放行后才回复）；</li>
+ *   <li>{@link RealtimeSessionMode#INTERACTIVE_CALL}：自由实时多轮对话，高响应必答；</li>
+ *   <li>{@link RealtimeSessionMode#SINGLE_TURN_QA}：单轮短问答，播报排空后自动回收。</li>
+ * </ul>
  */
 final class YoBotRealtimeBehaviorHook implements RealtimeBehaviorHook {
 
     private static final String DIRECT_REPLY_OVERRIDE =
-            "The user explicitly addressed you. Answer directly, concisely, and helpfully right now. Do NOT call stay_silent.";
+            "The user explicitly engaged you by touch or direct trigger. Answer immediately, warmly, and concisely. Do NOT call stay_silent.";
 
     @Override
     public boolean requiresManualHoldUplinkGate(
             @NonNull RealtimeSessionMode mode,
             @NonNull AgentDuplex duplex) {
-        return mode == RealtimeSessionMode.SINGLE_TURN_QA;
+        return mode == RealtimeSessionMode.SINGLE_TURN_QA
+                || mode == RealtimeSessionMode.TOUCH_TO_TALK;
     }
 
     @Override
@@ -43,16 +50,14 @@ final class YoBotRealtimeBehaviorHook implements RealtimeBehaviorHook {
             @NonNull RealtimeSessionMode mode,
             @NonNull AgentDuplex duplex,
             @NonNull Set<ModelCapability> modelCapabilities) {
-        if (mode == RealtimeSessionMode.SINGLE_TURN_QA) {
+        if (mode == RealtimeSessionMode.SINGLE_TURN_QA || mode == RealtimeSessionMode.TOUCH_TO_TALK) {
             return TurnDetectionPreference.MANUAL_COMMIT;
+        }
+        if (mode == RealtimeSessionMode.AMBIENT_COMPANION) {
+            return TurnDetectionPreference.AMBIENT_SILENT_OBSERVE;
         }
         if (duplex == AgentDuplex.HALF_DUPLEX) {
             return TurnDetectionPreference.SERVER_VAD_NO_BARGE_IN;
-        }
-        if (mode == RealtimeSessionMode.AMBIENT_COMPANION) {
-            return modelCapabilities.contains(ModelCapability.SEMANTIC_VAD)
-                    ? TurnDetectionPreference.SEMANTIC_VAD_LOW_EAGERNESS
-                    : TurnDetectionPreference.SERVER_VAD_BARGE_IN;
         }
         return modelCapabilities.contains(ModelCapability.SEMANTIC_VAD)
                 ? TurnDetectionPreference.SEMANTIC_VAD_BARGE_IN
@@ -76,13 +81,15 @@ final class YoBotRealtimeBehaviorHook implements RealtimeBehaviorHook {
             @NonNull RealtimeSessionMode mode,
             @NonNull Set<ModelCapability> modelCapabilities) {
         return switch (mode) {
+            case TOUCH_TO_TALK ->
+                    "Operating Mode: Touch-Triggered Companion. Every incoming user turn was explicitly initiated by touch. Respond promptly, naturally, and concisely in a warm companion tone. Never call stay_silent.";
             case AMBIENT_COMPANION -> modelCapabilities.contains(ModelCapability.TOOL_CALLING)
-                    ? "Operating Mode: Silent Ambient Companion. Stay quietly observant; call stay_silent whenever ambient audio or background noise does not address you or require assistance."
-                    : "Operating Mode: Silent Ambient Companion. Only speak when directly addressed or when truly helpful.";
+                    ? "Operating Mode: Proactive Companion (Core-Only). You are quietly accompanying the user in the background. Only respond when explicitly invited or promoted for a core request; if any non-core background remark slips through, call stay_silent immediately without speaking."
+                    : "Operating Mode: Proactive Companion (Core-Only). Remain quietly observant and only speak for core requests directed at you.";
             case INTERACTIVE_CALL ->
-                    "Operating Mode: Interactive Multi-Turn Voice Call. Answer every user utterance directly, naturally, and concisely in a conversational tone. Never stay silent.";
+                    "Operating Mode: Real-Time Voice Conversation. Answer every user utterance directly, naturally, and concisely as a warm personal companion. Never stay silent.";
             case SINGLE_TURN_QA ->
-                    "Operating Mode: Direct Voice Q&A. Answer the user's question directly and concisely right away.";
+                    "Operating Mode: Quick Touch Q&A. Answer the user's request directly and concisely right away.";
         };
     }
 
