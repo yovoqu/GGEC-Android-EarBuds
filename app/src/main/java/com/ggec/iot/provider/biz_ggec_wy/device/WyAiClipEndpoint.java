@@ -82,6 +82,10 @@ public final class WyAiClipEndpoint implements AgentEndpointPort {
         dispatch(new EndpointEvent.SessionStopRequested());
     }
 
+    public void notifyConnected() {
+        dispatch(new EndpointEvent.Connected());
+    }
+
     public void notifyDisconnected() {
         dispatch(new EndpointEvent.Disconnected());
     }

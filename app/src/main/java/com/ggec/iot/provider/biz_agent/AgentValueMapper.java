@@ -10,7 +10,6 @@ import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
 import com.ggec.iot.domain.ai.agent.AgentTextChatSnapshot;
 import com.ggec.iot.domain.ai.agent.AgentTextView;
 import com.ggec.iot.domain.ai.agent.AgentTurnView;
-import com.ggec.iot.domain.ai.agent.AgentUiActivity;
 import com.ggec.iot.domain.ai.model.AiActiveModel;
 import com.ggec.iot.domain.ai.model.AiConversation;
 import com.ggec.iot.domain.ai.model.AiConversationSummary;
@@ -24,24 +23,23 @@ import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiUsage;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.yovo.biz_agent.model.media.MediaModality;
 import com.yovo.biz_agent.model.model.ModelCandidate;
 import com.yovo.biz_agent.model.model.ModelCapability;
-import com.yovo.biz_agent.model.session.AgentActivityState;
 import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentRuntimeSnapshot;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
 import com.yovo.biz_agent.model.session.AgentSessionSummary;
-import com.yovo.biz_agent.model.session.CloudStreamState;
+import com.yovo.biz_agent.model.session.AgentTurnState;
 import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
-import com.yovo.biz_agent.model.wakeup.WakeupState;
 
 import java.util.ArrayList;
 import java.util.List;
 
-/** 包私有纯类型翻译器（:biz_agent model <-> :app domain/ai/agent）。 */
+/** 包私有纯类型翻译器（:biz_agent 内核事实 -> :app GGEC Bot 领域视图）。 */
 final class AgentValueMapper {
 
     private AgentValueMapper() {
@@ -54,7 +52,7 @@ final class AgentValueMapper {
         return new AgentRealtimeSnapshot(
                 raw.globalEnabled(),
                 raw.networkAvailable(),
-                mapWakeupActivity(raw.wakeupState()),
+                BotPresentationMapper.projectStandbyActivity(raw.wakeupStandbyStatus()),
                 realtime,
                 raw.revision());
     }
@@ -119,20 +117,21 @@ final class AgentValueMapper {
                 : null;
         AgentRealtimeMode mode = mapMode(s.mode());
         boolean ambientCompanion = mode == AgentRealtimeMode.AMBIENT_COMPANION;
-        boolean cloudConnected = s.cloudStreamState() == CloudStreamState.CONNECTED;
         return new AgentRealtimeView(
                 s.sessionId(),
                 s.activeAgentId(),
                 mode,
-                mapActivity(s.activity()),
+                BotPresentationMapper.projectUiActivity(s),
+                BotPresentationMapper.projectBotVisualState(s),
                 s.isRunning(),
-                cloudConnected,
+                s.isConnected(),
+                s.isPaused(),
                 s.activeModelLabel(),
                 activeVoiceModel,
                 s.duplex() == AgentDuplex.HALF_DUPLEX ? VoiceDuplex.HALF_DUPLEX : VoiceDuplex.FULL_DUPLEX,
                 s.muted(),
-                s.visualStreamActive(),
-                s.explicitTurnActive(),
+                s.hasActiveModality(MediaModality.IMAGE),
+                s.isExplicitTurnActive(),
                 ambientCompanion,
                 s.inputAudioLevel(),
                 s.liveUserText(),
@@ -140,7 +139,8 @@ final class AgentValueMapper {
                 turns,
                 s.error() != null ? mapFailureKind(s.error().kind()) : null,
                 s.error() != null ? s.error().detail() : null,
-                s.startedAtMs());
+                s.startedAtMs(),
+                s.activeToolName());
     }
 
     @NonNull
@@ -210,7 +210,7 @@ final class AgentValueMapper {
                 raw.startedAtMs(),
                 raw.updatedAtMs(),
                 messages);
-        boolean generating = raw.activity() == AgentActivityState.THINKING
+        boolean generating = raw.turnState() == AgentTurnState.THINKING
                 || raw.messages().stream().anyMatch(m -> m.status() == AgentMessage.Status.STREAMING);
         return new AgentTextView(
                 true, conv, activeModel, readiness, generating, false,
@@ -239,41 +239,11 @@ final class AgentValueMapper {
     }
 
     @NonNull
-    static AgentUiActivity mapActivity(@NonNull AgentActivityState state) {
-        return switch (state) {
-            case IDLE -> AgentUiActivity.IDLE;
-            case STANDBY -> AgentUiActivity.STANDBY;
-            case WAKING -> AgentUiActivity.WAKING;
-            case CONNECTING -> AgentUiActivity.CONNECTING;
-            case CONNECTED_READY -> AgentUiActivity.CONNECTED_READY;
-            case SILENT_LISTENING -> AgentUiActivity.SILENT_LISTENING;
-            case LISTENING -> AgentUiActivity.LISTENING;
-            case THINKING -> AgentUiActivity.THINKING;
-            case SPEAKING -> AgentUiActivity.SPEAKING;
-            case MUTED -> AgentUiActivity.MUTED;
-            case SUSPENDED -> AgentUiActivity.SUSPENDED;
-            case ENDED -> AgentUiActivity.ENDED;
-            case ERROR -> AgentUiActivity.ERROR;
-        };
-    }
-
-    @NonNull
     private static AgentRealtimeMode mapMode(@NonNull RealtimeSessionMode mode) {
         return switch (mode) {
             case INTERACTIVE_CALL -> AgentRealtimeMode.INTERACTIVE_CALL;
             case SINGLE_TURN_QA -> AgentRealtimeMode.SINGLE_TURN_QA;
             case AMBIENT_COMPANION -> AgentRealtimeMode.AMBIENT_COMPANION;
-        };
-    }
-
-    @NonNull
-    private static AgentUiActivity mapWakeupActivity(@NonNull WakeupState state) {
-        return switch (state) {
-            case DORMANT -> AgentUiActivity.IDLE;
-            case ARMED_STANDBY -> AgentUiActivity.STANDBY;
-            case VERIFYING_WAKEUP -> AgentUiActivity.WAKING;
-            case OBSERVING -> AgentUiActivity.SILENT_LISTENING;
-            case ACTIVE_DIALOG -> AgentUiActivity.LISTENING;
         };
     }
 

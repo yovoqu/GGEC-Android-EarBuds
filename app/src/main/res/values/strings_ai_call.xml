@@ -24,6 +24,11 @@
     <string name="ai_call_phase_thinking">正在思考</string>
     <string name="ai_call_phase_speaking">正在说话</string>
     <string name="ai_call_phase_muted">已静音</string>
+    <string name="ai_call_phase_paused">已暂停</string>
+    <string name="ai_call_phase_tool_photo">正在拍照识别</string>
+    <string name="ai_call_phase_tool_reasoner">正在深度思考</string>
+    <string name="ai_call_phase_tool_running">正在调用工具</string>
+    <string name="ai_call_paused_hint">陪伴已暂停 · 轻触继续或按住直接提问</string>
     <string name="ai_call_phase_failed">通话已断开</string>
     <string name="ai_call_phase_ended">通话已结束</string>
     <string name="ai_call_ended_hint">轻触下方绿色按钮可随时重新通话</string>
@@ -57,8 +62,8 @@
     <string name="ai_call_release_to_send_hint">松手发送 · 上滑取消</string>
     <string name="ai_call_slide_cancel_hint">松手取消发送</string>
     <string name="ai_call_free_talk_hint">直接说话 · 按住可发即时消息</string>
-    <string name="ai_call_ambient_hint">静默陪伴中 · 按住随时提问</string>
-    <string name="ai_call_visual_ambient_hint">视觉陪伴中 · 按住随时提问</string>
+    <string name="ai_call_ambient_hint">静默陪伴中 · 可直接呼唤或按住提问</string>
+    <string name="ai_call_visual_ambient_hint">视觉陪伴中 · 可直接呼唤或按住提问</string>
     <string name="ai_call_speaker_label">扬声器</string>
     <string name="ai_call_earpiece_label">听筒</string>
     <string name="ai_call_output_bluetooth">蓝牙设备</string>
@@ -72,8 +77,8 @@
     <string name="ai_call_subtitle_image_desc">图片消息</string>
     <string name="ai_call_duplex_full">全双工</string>
     <string name="ai_call_duplex_half">半双工</string>
-    <string name="ai_call_duplex_full_hint">已开启全双工 · 支持随时插话</string>
-    <string name="ai_call_duplex_half_hint">已开启半双工 · 按住 AI 形象发送即时消息</string>
+    <string name="ai_call_duplex_full_hint">已开启全双工 · 实时对话随时插话</string>
+    <string name="ai_call_duplex_half_hint">已开启半双工 · 一问一答不被打断</string>
     <string name="ai_call_duplex_toggle_desc">切换双工模式，当前：%1$s</string>
     <string name="ai_call_tag_user">你</string>
     <string name="ai_call_tag_ai">GGEC Bot</string>
@@ -81,12 +86,19 @@
     <string name="ai_call_failure_title">连接遇到问题</string>
     <string name="ai_call_back">返回</string>
 
-    <!-- 语音对话模型选择页 -->
+    <!-- AI 对话页 -->
     <string name="ai_model_select_title">AI 对话</string>
+    <string name="ai_chat_hero_title">GGEC Bot</string>
+    <string name="ai_chat_section_device_control">设备控制</string>
+    <string name="ai_chat_section_experience">通话体验</string>
+    <string name="ai_chat_section_service">模型与服务</string>
     <string name="ai_model_select_switch_title">AI 开关</string>
-    <string name="ai_model_select_switch_subtitle">控制设备 AI 唤醒与下方对话模型入口</string>
-    <string name="ai_model_select_section">选择对话模型</string>
-    <string name="ai_model_select_settings">AI 设置</string>
+    <string name="ai_model_select_switch_subtitle">开启设备 AI 唤醒与对话</string>
+    <string name="ai_model_select_model_config_title">AI 模型配置</string>
+    <string name="ai_model_select_enter_chat">进入 AI 对话</string>
+    <string name="ai_model_select_enter_chat_subtitle">开始实时语音对话</string>
+    <string name="ai_call_model_settings">AI 模型设置</string>
+    <string name="ai_model_select_settings">AI 模型配置</string>
     <string name="ai_model_select_status_configured">已配置 Key</string>
     <string name="ai_model_select_status_unconfigured">未配置 Key</string>
 
@@ -110,6 +122,8 @@
     <string name="ai_orb_state_muted">GGEC Bot · 已静音</string>
     <string name="ai_orb_state_ended">GGEC Bot · 通话已结束</string>
     <string name="ai_orb_state_error">GGEC Bot · 连接异常</string>
+    <string name="ai_orb_action_pause">暂停</string>
+    <string name="ai_orb_action_resume">继续</string>
     <string name="ai_orb_action_mute">静音</string>
     <string name="ai_orb_action_unmute">取消静音</string>
     <string name="ai_orb_action_interrupt">打断</string>

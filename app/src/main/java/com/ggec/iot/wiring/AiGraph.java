@@ -67,6 +67,7 @@ import java.util.concurrent.Executor;
 public final class AiGraph {
 
     private static final String BUILTIN_CHATGPT_VOICE_API_KEY = BuildConfig.OPENAI_API_KEY;
+    private static final String BUILTIN_QWEN_VOICE_API_KEY = BuildConfig.QWEN_API_KEY;
 
     private final AiSettingsRepository settings;
     private final AiCredentialStore credentials;
@@ -88,8 +89,11 @@ public final class AiGraph {
                 new FileDocumentStore(new File(context.getNoBackupFilesDir(), "ai"));
         SecretStore secrets = new SeededSecretStore(
                 new EncryptedSecretStore(secretDocuments, new KeystoreSecretCipher()),
-                Map.of(EncryptedCredentialStore.voiceAlias(AiVoiceModel.CHATGPT),
-                        BUILTIN_CHATGPT_VOICE_API_KEY));
+                Map.of(
+                        EncryptedCredentialStore.voiceAlias(AiVoiceModel.CHATGPT),
+                        BUILTIN_CHATGPT_VOICE_API_KEY,
+                        EncryptedCredentialStore.voiceAlias(AiVoiceModel.QWEN),
+                        BUILTIN_QWEN_VOICE_API_KEY));
         this.credentials = new EncryptedCredentialStore(secrets);
         this.settings = new AiSettingsRepositoryImpl(
                 documents, secrets, new AiSettingsJson(), executors.settingsPersistence());

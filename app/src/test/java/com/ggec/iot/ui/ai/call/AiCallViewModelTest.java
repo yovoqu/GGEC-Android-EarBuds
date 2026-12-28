@@ -63,7 +63,7 @@ public final class AiCallViewModelTest {
         assertTrue(vm.isStarted());
 
         AgentRealtimeView listening = new AgentRealtimeView(
-                "rt-1", "agent.lingmou", AgentUiActivity.LISTENING, true, "qwen3.8-omni-flash-realtime",
+                "rt-1", "agent.yobot", AgentUiActivity.LISTENING, true, "qwen3.8-omni-flash-realtime",
                 VoiceDuplex.FULL_DUPLEX, false, false, false, false,
                 0.65f, null, null, List.of(), null, null, System.currentTimeMillis());
         ports.setRealtimeSnapshot(new AgentRealtimeSnapshot(true, true, listening, 1L));

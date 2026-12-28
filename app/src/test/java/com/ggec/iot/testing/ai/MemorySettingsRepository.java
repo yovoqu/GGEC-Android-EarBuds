@@ -86,7 +86,7 @@ public final class MemorySettingsRepository implements AiSettingsRepository {
     public AiSettings saveVoiceKey(AiVoiceModel model, String apiKey) {
         putSecret(EncryptedCredentialStore.voiceAlias(model), apiKey);
         return update(settings -> settings.withVoice(
-                settings.voice().withConfigured(!apiKey.isBlank())));
+                settings.voice().withConfiguredFor(model, !apiKey.isBlank())));
     }
 
     private void putSecret(String alias, String value) {

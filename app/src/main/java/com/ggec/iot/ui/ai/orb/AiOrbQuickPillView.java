@@ -15,11 +15,13 @@ import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.design.AppTokens;
 
 /**
- * 悬浮球长按（420ms）呼出的轻量快捷操作胶囊：[静音/取消静音 | 打断 | 结束]。
+ * 悬浮球长按（420ms）呼出的轻量快捷操作胶囊：[暂停/继续 | 静音/取消静音 | 打断 | 结束]。
  */
 final class AiOrbQuickPillView extends LinearLayout {
 
     interface ActionListener {
+        void onTogglePause();
+
         void onToggleMute();
 
         void onInterrupt();
@@ -28,6 +30,7 @@ final class AiOrbQuickPillView extends LinearLayout {
     }
 
     private final AiTheme theme;
+    private final TextView pauseBtn;
     private final TextView muteBtn;
 
     AiOrbQuickPillView(
@@ -46,6 +49,13 @@ final class AiOrbQuickPillView extends LinearLayout {
         bg.setCornerRadius(theme.dpf(20f));
         bg.setStroke(Math.max(1, theme.dp(1f)), theme.brandBorder);
         setBackground(bg);
+
+        pauseBtn = makeActionChip(context.getString(R.string.ai_orb_action_pause), theme.text1);
+        pauseBtn.setOnClickListener(v -> {
+            hide();
+            listener.onTogglePause();
+        });
+        addView(pauseBtn);
 
         muteBtn = makeActionChip(context.getString(R.string.ai_orb_action_mute), theme.text1);
         muteBtn.setOnClickListener(v -> {
@@ -71,7 +81,9 @@ final class AiOrbQuickPillView extends LinearLayout {
         setVisibility(GONE);
     }
 
-    void show(boolean currentlyMuted) {
+    void show(boolean currentlyMuted, boolean currentlyPaused) {
+        pauseBtn.setText(getContext().getString(
+                currentlyPaused ? R.string.ai_orb_action_resume : R.string.ai_orb_action_pause));
         muteBtn.setText(getContext().getString(
                 currentlyMuted ? R.string.ai_orb_action_unmute : R.string.ai_orb_action_mute));
         animate().cancel();
@@ -103,7 +115,7 @@ final class AiOrbQuickPillView extends LinearLayout {
         TextView tv = theme.text(12f, textColor, AiTheme.Weight.MEDIUM);
         tv.setText(label);
         tv.setSingleLine(true);
-        tv.setPadding(theme.dp(10f), theme.dp(6f), theme.dp(10f), theme.dp(6f));
+        tv.setPadding(theme.dp(9f), theme.dp(6f), theme.dp(9f), theme.dp(6f));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMarginEnd(theme.dp(2f));

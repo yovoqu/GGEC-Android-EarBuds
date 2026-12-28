@@ -39,6 +39,8 @@ public final class AiOrbOverlayHost {
     public interface Actions {
         void onTapOrb();
 
+        void onTogglePause();
+
         void onToggleMute();
 
         void onInterrupt();
@@ -66,6 +68,7 @@ public final class AiOrbOverlayHost {
     private boolean attached;
     private boolean layoutRightOrder = true;
     private boolean currentMuted;
+    private boolean currentPaused;
 
     public AiOrbOverlayHost(
             @NonNull Activity activity,
@@ -85,6 +88,11 @@ public final class AiOrbOverlayHost {
 
         bubbleView = new AiOrbBubbleView(activity, theme, actions::onTapOrb, actions::onSwipeDismissBubble);
         quickPillView = new AiOrbQuickPillView(activity, theme, new AiOrbQuickPillView.ActionListener() {
+            @Override
+            public void onTogglePause() {
+                actions.onTogglePause();
+            }
+
             @Override
             public void onToggleMute() {
                 actions.onToggleMute();
@@ -115,6 +123,7 @@ public final class AiOrbOverlayHost {
             return;
         }
         currentMuted = state.muted();
+        currentPaused = state.paused();
         ensureAttached();
         orbView.setOrbState(state.visualState(), state.hasVideo(), state.audioLevel());
         if (quickPillView.isShowing()) {
@@ -222,7 +231,7 @@ public final class AiOrbOverlayHost {
                         quickPillView.hide();
                     } else {
                         bubbleView.render(OrbVisualState.HIDDEN, null, false, null, false);
-                        quickPillView.show(currentMuted);
+                        quickPillView.show(currentMuted, currentPaused);
                     }
                 }
             };

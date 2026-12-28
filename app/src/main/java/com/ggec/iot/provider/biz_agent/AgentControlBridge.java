@@ -6,7 +6,7 @@ import com.ggec.iot.domain.ai.agent.AgentControlPort;
 import com.ggec.iot.domain.ai.agent.AgentModelOption;
 import com.ggec.iot.domain.ai.port.Subscription;
 import com.ggec.iot.domain.device.port.AgentEndpointPort;
-import com.yovo.biz_agent.agents.lingmou.LingmouAgentPlugin;
+import com.yovo.biz_agent.agents.yobot.YoBotAgentPlugin;
 import com.yovo.biz_agent.api.GovernanceApi;
 import com.yovo.biz_agent.api.ModelRoutingApi;
 import com.yovo.biz_agent.model.model.ModelCandidate;
@@ -26,6 +26,8 @@ final class AgentControlBridge implements AgentControlPort {
     private final GovernanceApi governance;
     private final List<AgentEndpointPort> endpoints;
     private final CopyOnWriteArrayList<Consumer<Boolean>> globalEnableObservers = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<Consumer<Boolean>> deviceSwitchObservers = new CopyOnWriteArrayList<>();
+    private volatile boolean lastDeviceSwitchAvailable;
 
     AgentControlBridge(
             @NonNull ModelRoutingApi models,
@@ -38,12 +40,13 @@ final class AgentControlBridge implements AgentControlPort {
 
     void clear() {
         globalEnableObservers.clear();
+        deviceSwitchObservers.clear();
     }
 
     @NonNull
     @Override
     public List<AgentModelOption> compatibleVoiceModels() {
-        List<ModelCandidate> candidates = models.compatibleModelsFor(LingmouAgentPlugin.AGENT_ID);
+        List<ModelCandidate> candidates = models.compatibleModelsFor(YoBotAgentPlugin.AGENT_ID);
         List<AgentModelOption> out = new ArrayList<>(candidates.size());
         for (ModelCandidate c : candidates) {
             out.add(AgentValueMapper.mapModelOption(c));
@@ -72,10 +75,43 @@ final class AgentControlBridge implements AgentControlPort {
 
     @Override
     public void refreshGlobalEnable() {
+        notifyDeviceSwitchAvailabilityChanged();
         for (AgentEndpointPort endpoint : endpoints) {
             if (endpoint.isConnected()) {
                 endpoint.refreshEndpointAiEnable();
             }
+        }
+    }
+
+    @Override
+    public boolean supportsDeviceAiSwitch() {
+        for (AgentEndpointPort endpoint : endpoints) {
+            if (endpoint.isConnected() && endpoint.supportsDeviceAiSwitch()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @NonNull
+    @Override
+    public Subscription observeDeviceAiSwitchAvailable(@NonNull Consumer<Boolean> listener) {
+        Objects.requireNonNull(listener, "listener");
+        deviceSwitchObservers.addIfAbsent(listener);
+        boolean available = supportsDeviceAiSwitch();
+        lastDeviceSwitchAvailable = available;
+        listener.accept(available);
+        return () -> deviceSwitchObservers.remove(listener);
+    }
+
+    void notifyDeviceSwitchAvailabilityChanged() {
+        boolean available = supportsDeviceAiSwitch();
+        if (available == lastDeviceSwitchAvailable) {
+            return;
+        }
+        lastDeviceSwitchAvailable = available;
+        for (Consumer<Boolean> listener : deviceSwitchObservers) {
+            listener.accept(available);
         }
     }
 

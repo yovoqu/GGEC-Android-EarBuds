@@ -18,11 +18,11 @@ import java.util.Optional;
  */
 public enum AiVoiceModel {
 
-    /** OpenAI Live Sessions 默认模型（走 /v1/live/sessions；gpt-realtime* 走 /v1/realtime）。 */
+    /** OpenAI Realtime GA 默认模型（支持实时音视频多模态与工具调用；gpt-live* 为纯音频全双工特化模型）。 */
     CHATGPT("chatgpt", "ChatGPT", "https://api.openai.com",
-            "gpt-live-1.1"),
+            "gpt-realtime"),
 
-    /** 阿里云百炼的 Qwen Omni 实时模型，走通义 Realtime 方言（/api-ws/v1/realtime）。 */
+    /** 阿里云百炼的 Qwen Omni 实时模型，走通义 Realtime 方言（/api-ws/v1/realtime），支持音视频多模态与工具调用。 */
     QWEN("qwen", "Qwen", "https://dashscope.aliyuncs.com",
             "qwen3.8-omni-flash-realtime");
 

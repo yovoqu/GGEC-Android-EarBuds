@@ -2,13 +2,13 @@ package com.ggec.iot.ui.ai.call;
 
 import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
+import androidx.annotation.StringRes;
 import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModel;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.agent.AgentControlPort;
-import com.ggec.iot.domain.ai.agent.AgentModelOption;
 import com.ggec.iot.domain.ai.model.AiFailure;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
 import com.ggec.iot.domain.ai.model.AiSettings;
@@ -19,6 +19,7 @@ import com.ggec.iot.domain.ai.port.Subscription;
 import com.ggec.iot.domain.ai.usecase.LoadAiSettings;
 import com.ggec.iot.domain.ai.usecase.ObserveAiSettings;
 import com.ggec.iot.domain.ai.usecase.SaveAiSettings;
+import com.ggec.iot.domain.ai.voice.VoiceDuplex;
 import com.ggec.iot.ui.ai.common.AiMessages;
 import com.yovo.lib_common.event.OneShotLiveData;
 
@@ -28,7 +29,12 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * 语音对话模型选择页 ViewModel：仅依赖窄端口 {@link AgentControlPort}，动态查询兼容模型与同步全局 AI 开关。
+ * AI 对话页 ViewModel（单一数据源 + 响应声明式设备能力投影）：
+ * <ul>
+ *   <li>模型选择、默认双工模式、气泡显示偏好全部直接读写 {@code AiSettingsRepository}；</li>
+ *   <li>「设备控制 / AI 开关」完全按 {@link AgentControlPort#supportsDeviceAiSwitch()} 动态声明，
+ *       仅在已连接支持该能力的终端（如 AI 吊坠）时投射出 {@link AiVoiceModelSelectUiState.DeviceControl}。</li>
+ * </ul>
  */
 public final class AiVoiceModelSelectViewModel extends ViewModel {
 
@@ -46,8 +52,10 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
     private volatile boolean settingsLoaded;
     private Subscription subscription;
     private Subscription aiEnableSubscription;
+    private Subscription deviceSwitchAvailableSubscription;
     private volatile AiSettings latestSettings = AiSettings.EMPTY;
     private volatile boolean latestAiEnabled;
+    private volatile boolean deviceAiSwitchAvailable;
 
     public AiVoiceModelSelectViewModel(@NonNull LoadAiSettings loadSettings,
                                        @NonNull ObserveAiSettings observeSettings,
@@ -58,6 +66,7 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
         this.saveSettings = Objects.requireNonNull(saveSettings, "saveSettings");
         this.controlPort = Objects.requireNonNull(controlPort, "controlPort");
         this.latestAiEnabled = this.controlPort.isGlobalEnabled();
+        this.deviceAiSwitchAvailable = this.controlPort.supportsDeviceAiSwitch();
     }
 
     @NonNull
@@ -81,17 +90,24 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
         }
         started = true;
         latestAiEnabled = controlPort.isGlobalEnabled();
+        deviceAiSwitchAvailable = controlPort.supportsDeviceAiSwitch();
         aiEnableSubscription = controlPort.observeGlobalEnable(enabled -> {
             latestAiEnabled = Boolean.TRUE.equals(enabled);
             if (settingsLoaded) {
-                publish(latestSettings, latestAiEnabled, false);
+                publish(latestSettings, false);
+            }
+        });
+        deviceSwitchAvailableSubscription = controlPort.observeDeviceAiSwitchAvailable(available -> {
+            deviceAiSwitchAvailable = Boolean.TRUE.equals(available);
+            if (settingsLoaded) {
+                publish(latestSettings, false);
             }
         });
         controlPort.refreshGlobalEnable();
         subscription = observeSettings.execute(settings -> {
             latestSettings = settings;
             settingsLoaded = true;
-            publish(settings, latestAiEnabled, false);
+            publish(settings, false);
         });
         CompletableFuture<AiSettings> initial = loadSettings.executeAsync();
         if (initial.isDone() && !initial.isCompletedExceptionally()) {
@@ -99,7 +115,7 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
             if (cached != null) {
                 latestSettings = cached;
                 settingsLoaded = true;
-                publish(cached, latestAiEnabled, true);
+                publish(cached, true);
                 return;
             }
         }
@@ -108,20 +124,38 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
                 toasts.postValue(AiMessages.failure(AiFailureKind.STORAGE));
                 latestSettings = AiSettings.EMPTY;
                 settingsLoaded = true;
-                publish(AiSettings.EMPTY, latestAiEnabled, false);
+                publish(AiSettings.EMPTY, false);
                 return;
             }
             latestSettings = settings;
             settingsLoaded = true;
-            publish(settings, latestAiEnabled, false);
+            publish(settings, false);
         });
     }
 
+    /** 页面回到前台时刷新已连接终端的设备控制能力与开关状态。 */
+    public void refreshDeviceCapabilities() {
+        if (!started) {
+            return;
+        }
+        controlPort.refreshGlobalEnable();
+        boolean available = controlPort.supportsDeviceAiSwitch();
+        if (available != deviceAiSwitchAvailable) {
+            deviceAiSwitchAvailable = available;
+            if (settingsLoaded) {
+                publish(latestSettings, true);
+            }
+        }
+    }
+
     public void setAiEnabled(boolean enabled) {
+        if (!deviceAiSwitchAvailable) {
+            return;
+        }
         latestAiEnabled = enabled;
         controlPort.setGlobalEnabled(enabled);
         if (settingsLoaded) {
-            publish(latestSettings, latestAiEnabled, true);
+            publish(latestSettings, true);
         }
     }
 
@@ -136,8 +170,25 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
         }
     }
 
-    public void selectModel(@NonNull String modelId) {
-        if (!latestAiEnabled) {
+    public void selectDefaultDuplex(@NonNull String duplexId) {
+        if (!settingsLoaded) {
+            return;
+        }
+        VoiceDuplex duplex = VoiceDuplex.fromId(duplexId).orElse(null);
+        if (duplex == null) {
+            toasts.postValue(R.string.ai_settings_value_invalid);
+            return;
+        }
+        try {
+            saveSettings.execute(AiSettingsChanges.voiceDefaultDuplex(duplex));
+        } catch (AiFailure failure) {
+            toasts.postValue(AiMessages.failure(failure.kind()));
+        }
+    }
+
+    /** 在 GGEC Bot 卡片内切换当前活跃语音模型，直接写入单一设置数据源。 */
+    public void selectVoiceModel(@NonNull String modelId) {
+        if (!settingsLoaded) {
             return;
         }
         AiVoiceModel model = AiVoiceModel.fromId(modelId).orElse(null);
@@ -149,42 +200,38 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
             saveSettings.execute(AiSettingsChanges.voiceModel(model));
         } catch (AiFailure failure) {
             toasts.postValue(AiMessages.failure(failure.kind()));
-            return;
         }
+    }
+
+    /** 统一入口：直接进入 AI 实时语音对话。 */
+    public void enterAiChat() {
         openCall.setValue(Boolean.TRUE);
     }
 
-    private void publish(@NonNull AiSettings settings, boolean aiEnabled, boolean sync) {
-        List<AgentModelOption> routed = controlPort.compatibleVoiceModels();
-        List<AiVoiceModelSelectUiState.Option> options;
-        if (!routed.isEmpty()) {
-            options = new ArrayList<>(routed.size());
-            for (AgentModelOption candidate : routed) {
-                options.add(new AiVoiceModelSelectUiState.Option(
-                        candidate.providerId(),
-                        candidate.displayName(),
-                        candidate.subtitle() != null ? candidate.subtitle() : candidate.modelId(),
-                        candidate.configured(),
-                        candidate.selected(),
-                        iconFor(candidate.providerId())));
-            }
-        } else {
-            AiVoiceConfig voice = settings.voice();
-            options = new ArrayList<>(AiVoiceModel.values().length);
-            for (AiVoiceModel model : AiVoiceModel.values()) {
-                AiVoiceConfig scoped = voice.withModel(model);
-                options.add(new AiVoiceModelSelectUiState.Option(
-                        model.id(),
-                        model.displayName(),
-                        scoped.resolvedRealtimeModel(),
-                        voice.configuredProviders().contains(model),
-                        voice.model() == model,
-                        iconFor(model.id())));
-            }
-        }
+    private void publish(@NonNull AiSettings settings, boolean sync) {
+        AiVoiceConfig voice = settings.voice();
+        AiVoiceModel active = voice.model();
+        VoiceDuplex defaultDuplex = voice.defaultDuplex();
         boolean showUserBubble = settings.preferences().showUserBubbleWithReply();
+        List<AiVoiceModelSelectUiState.VoiceOption> voiceOptions =
+                new ArrayList<>(AiVoiceModel.values().length);
+        for (AiVoiceModel model : AiVoiceModel.values()) {
+            voiceOptions.add(new AiVoiceModelSelectUiState.VoiceOption(
+                    model.id(), model.displayName(), model == active, iconFor(model)));
+        }
+        AiVoiceModelSelectUiState.DeviceControl deviceControl = deviceAiSwitchAvailable
+                ? new AiVoiceModelSelectUiState.DeviceControl(latestAiEnabled)
+                : null;
         AiVoiceModelSelectUiState next = new AiVoiceModelSelectUiState(
-                true, aiEnabled, showUserBubble, options);
+                true,
+                deviceControl,
+                showUserBubble,
+                active.id(),
+                active.displayName(),
+                iconFor(active),
+                voiceOptions,
+                defaultDuplex.id(),
+                duplexOptions(defaultDuplex));
         if (!Objects.equals(uiState.getValue(), next)) {
             if (sync) {
                 uiState.setValue(next);
@@ -194,10 +241,28 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
         }
     }
 
+    @NonNull
+    private static List<AiVoiceModelSelectUiState.DuplexOption> duplexOptions(@NonNull VoiceDuplex selected) {
+        VoiceDuplex[] ordered = {VoiceDuplex.FULL_DUPLEX, VoiceDuplex.HALF_DUPLEX};
+        List<AiVoiceModelSelectUiState.DuplexOption> items = new ArrayList<>(ordered.length);
+        for (VoiceDuplex mode : ordered) {
+            items.add(new AiVoiceModelSelectUiState.DuplexOption(
+                    mode.id(), duplexLabel(mode), mode == selected));
+        }
+        return items;
+    }
+
+    @StringRes
+    private static int duplexLabel(@NonNull VoiceDuplex mode) {
+        return switch (mode) {
+            case FULL_DUPLEX -> R.string.ai_settings_voice_duplex_full;
+            case HALF_DUPLEX -> R.string.ai_settings_voice_duplex_half;
+        };
+    }
+
     @DrawableRes
-    private static int iconFor(@NonNull String providerId) {
-        AiVoiceModel preset = AiVoiceModel.fromId(providerId).orElse(AiVoiceModel.CHATGPT);
-        return switch (preset) {
+    private static int iconFor(@NonNull AiVoiceModel model) {
+        return switch (model) {
             case CHATGPT -> R.drawable.ic_ai_provider_chatgpt;
             case QWEN -> R.drawable.ic_ai_provider_qwen;
         };
@@ -212,6 +277,10 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
         if (aiEnableSubscription != null) {
             aiEnableSubscription.cancel();
             aiEnableSubscription = null;
+        }
+        if (deviceSwitchAvailableSubscription != null) {
+            deviceSwitchAvailableSubscription.cancel();
+            deviceSwitchAvailableSubscription = null;
         }
     }
 }

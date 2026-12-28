@@ -2,20 +2,17 @@ package com.ggec.iot.ui.ai.settings;
 
 import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
-import androidx.annotation.StringRes;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.model.AiActiveModel;
 import com.ggec.iot.domain.ai.model.AiChatPreferences;
 import com.ggec.iot.domain.ai.model.AiInteractionMode;
-import com.ggec.iot.domain.ai.model.AiModel;
 import com.ggec.iot.domain.ai.model.AiPlatformConfig;
 import com.ggec.iot.domain.ai.model.AiSelection;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiSettingsPersistenceStatus;
 import com.ggec.iot.domain.ai.model.AiVoiceConfig;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
 import com.ggec.iot.ui.ai.common.AiFormat;
 
 import java.util.ArrayList;
@@ -52,10 +49,19 @@ public final class AiSettingsUiMapper {
     @NonNull
     public AiSettingsUiState map(@NonNull AiSettings settings, @NonNull AiInteractionMode mode,
                                  boolean loaded) {
+        return map(settings, mode, loaded, settings.voice().model());
+    }
+
+    /**
+     * @param editingProvider 配置页当前正在查看/编辑的服务商（仅作页面内展示，不影响全局活跃模型）
+     */
+    @NonNull
+    public AiSettingsUiState map(@NonNull AiSettings settings, @NonNull AiInteractionMode mode,
+                                 boolean loaded, @NonNull AiVoiceModel editingProvider) {
         // 持久化状态与平台模板是页面级数据，由 ViewModel 用 withPersistence/withTemplates 叠加；
         // mapper 只把领域设置翻成界面状态，保持纯函数。
         return new AiSettingsUiState(loaded, false, mode, hint(mode), platforms(settings),
-                identity(settings), voice(settings.voice()),
+                identity(settings), voice(settings.voice().withModel(editingProvider)),
                 style(settings), AiSettingsPersistenceStatus.SAVED, List.of());
     }
 
@@ -110,8 +116,7 @@ public final class AiSettingsUiMapper {
 
     /**
      * 服务商下拉来自 {@link AiVoiceModel} 的预设顺序。地址、模型原样交给界面，
-     * 映射层不决定选哪一个；拉到的模型都是实时类别，类别保持 SDK 的原值；
-     * 默认双工模式同样在此映射完毕，视图层不直接接触领域枚举。
+     * 拉到的模型按同系列分组并优先展示最新模型，同系列旧版本默认折叠。
      */
     @NonNull
     private static AiSettingsUiState.Voice voice(@NonNull AiVoiceConfig config) {
@@ -122,17 +127,18 @@ public final class AiSettingsUiMapper {
                     config.configuredProviders().contains(model),
                     icon(model)));
         }
-        List<AiSettingsUiState.VoiceModelOption> models =
-                new ArrayList<>(config.realtimeModels().size());
-        for (AiModel listed : config.realtimeModels()) {
-            models.add(new AiSettingsUiState.VoiceModelOption(listed.id()));
+        List<AiSettingsUiState.VoiceModelGroup> groups =
+                VoiceModelGrouper.group(config.realtimeModels());
+        List<AiSettingsUiState.VoiceModelOption> models = new ArrayList<>();
+        for (AiSettingsUiState.VoiceModelGroup group : groups) {
+            models.add(group.latest());
+            models.addAll(group.older());
         }
-        VoiceDuplex defaultDuplex = config.defaultDuplex();
         return new AiSettingsUiState.Voice(config.model().id(), config.model().displayName(),
                 config.configured(), options,
                 config.effectiveBaseUrl(), !config.baseUrl().isEmpty(),
-                config.realtimeModelId(), models, false,
-                defaultDuplex.id(), duplexOptions(defaultDuplex), icon(config.model()));
+                config.realtimeModelId(), models, groups, false,
+                icon(config.model()));
     }
 
     /** 服务商图标：归属映射层，视图不再按厂商 id 自己 switch。 */
@@ -141,25 +147,6 @@ public final class AiSettingsUiMapper {
         return switch (model) {
             case CHATGPT -> R.drawable.ic_ai_provider_chatgpt;
             case QWEN -> R.drawable.ic_ai_provider_qwen;
-        };
-    }
-
-    @NonNull
-    private static List<AiSettingsUiState.DuplexOption> duplexOptions(@NonNull VoiceDuplex selected) {
-        VoiceDuplex[] ordered = {VoiceDuplex.FULL_DUPLEX, VoiceDuplex.HALF_DUPLEX};
-        List<AiSettingsUiState.DuplexOption> items = new ArrayList<>(ordered.length);
-        for (VoiceDuplex mode : ordered) {
-            items.add(new AiSettingsUiState.DuplexOption(
-                    mode.id(), duplexLabel(mode), mode == selected));
-        }
-        return items;
-    }
-
-    @StringRes
-    private static int duplexLabel(@NonNull VoiceDuplex mode) {
-        return switch (mode) {
-            case FULL_DUPLEX -> R.string.ai_settings_voice_duplex_full;
-            case HALF_DUPLEX -> R.string.ai_settings_voice_duplex_half;
         };
     }
 

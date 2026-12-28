@@ -254,6 +254,12 @@ public final class AiSurfaceCoordinator {
                 }
 
                 @Override
+                public void onTogglePause() {
+                    AgentRealtimeView rt = latestSnapshot.activeRealtime();
+                    realtimePort.setVoicePaused(rt == null || !rt.paused());
+                }
+
+                @Override
                 public void onToggleMute() {
                     AgentRealtimeView rt = latestSnapshot.activeRealtime();
                     realtimePort.setVoiceMuted(rt == null || !rt.muted());

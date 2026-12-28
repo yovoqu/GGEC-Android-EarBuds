@@ -21,6 +21,13 @@ public interface AgentControlPort {
 
     void refreshGlobalEnable();
 
+    /** 当前是否有已连接终端支持设备端 AI 开关控制（纯能力声明，零设备硬编码）。 */
+    boolean supportsDeviceAiSwitch();
+
+    /** 订阅设备端 AI 开关能力可用性变化（终端连接/断连时实时推送）。 */
+    @NonNull
+    Subscription observeDeviceAiSwitchAvailable(@NonNull Consumer<Boolean> listener);
+
     void setNetworkAvailable(boolean online);
 
     @NonNull

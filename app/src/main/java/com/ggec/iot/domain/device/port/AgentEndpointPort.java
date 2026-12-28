@@ -2,21 +2,51 @@ package com.ggec.iot.domain.device.port;
 
 import androidx.annotation.NonNull;
 
+import com.ggec.iot.domain.ai.agent.AgentRealtimeMode;
 import com.ggec.iot.domain.ai.model.AiAudioTransportMode;
 import com.ggec.iot.domain.ai.model.AiToolResult;
 import com.ggec.iot.domain.ai.model.AiToolSpec;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
  * 设备无关的通用 Personal Agent 终端能力契约（Meta Muse Gadget 范式）：
  * <ul>
- *   <li>不同硬件形态（多模态穿戴终端、AIClip AI 耳机 HS02/WY01 等）各自在对应 provider 内部自治消化私有 BLE/SPP 协议；</li>
- *   <li>通用 AI 层仅消费本契约的标准化能力声明、媒体流与 {@link EndpointEvent}，零硬件私有协议耦合。</li>
+ *   <li>不同硬件形态（多模态穿戴终端、AIClip AI 耳机 HS02/WY01 等）各自在对应 provider 内部自治消化私有 BLE/SPP 协议，
+ *       并通过 {@link DispatchProfile} 声明自身调度策略；</li>
+ *   <li>通用 AI 层仅消费本契约的标准化能力声明、调度画像、媒体流与 {@link EndpointEvent}，零硬件私有协议耦合。</li>
  * </ul>
  */
 public interface AgentEndpointPort {
+
+    /**
+     * 终端调度策略画像（各硬件终端在对应 Biz 适配器自声明，通用 Agent 桥接层严格按画像调度）：
+     *
+     * @param defaultSessionMode       打开或接管实时会话时的默认模式（主动陪伴 vs 直接对话）
+     * @param retainAmbientOnUiRelease 点击返回退出全屏通话页时是否保留悬浮球继续陪伴，仅显式挂断才彻底结束
+     * @param proactiveAmbientWakeup   是否支持设备端持续音视频流直接拉起主动陪伴会话
+     * @param physicalVadInstantTurn   是否支持设备端物理 VAD 按键/触摸触发即时消息与空闲单轮 Q&A
+     */
+    record DispatchProfile(
+            @NonNull AgentRealtimeMode defaultSessionMode,
+            boolean retainAmbientOnUiRelease,
+            boolean proactiveAmbientWakeup,
+            boolean physicalVadInstantTurn) {
+
+        /** 直接实时对话终端（如 AI 耳机 HS02/WY01、本地手机）：启动即直接对话不静默，退出即结束。 */
+        public static final DispatchProfile DIRECT_CALL = new DispatchProfile(
+                AgentRealtimeMode.INTERACTIVE_CALL, false, false, false);
+
+        /** 持续多模态陪伴终端（如 AI 吊坠）：默认进入主动陪伴静默观察，退出通话页退回悬浮球继续陪伴，仅挂断彻底结束。 */
+        public static final DispatchProfile AMBIENT_WEARABLE = new DispatchProfile(
+                AgentRealtimeMode.AMBIENT_COMPANION, true, true, true);
+
+        public DispatchProfile {
+            Objects.requireNonNull(defaultSessionMode, "defaultSessionMode");
+        }
+    }
 
     enum EndpointKind {
         /** 支持持续音视频感知流与设备工具的多模态穿戴终端。 */
@@ -33,6 +63,12 @@ public interface AgentEndpointPort {
 
     @NonNull
     EndpointKind kind();
+
+    /** 终端声明的 Agent 调度策略画像，默认直接对话。 */
+    @NonNull
+    default DispatchProfile dispatchProfile() {
+        return DispatchProfile.DIRECT_CALL;
+    }
 
     /** 该终端的音频上行模式（系统蓝牙通信通道 vs 私有协议音频流）。 */
     @NonNull
@@ -54,6 +90,11 @@ public interface AgentEndpointPort {
     }
 
     default boolean supportsVision() {
+        return false;
+    }
+
+    /** 终端是否支持设备端 AI 开关控制（如 AI 吊坠）。默认 false，由具体设备适配器按硬件能力声明。 */
+    default boolean supportsDeviceAiSwitch() {
         return false;
     }
 
@@ -136,10 +177,19 @@ public interface AgentEndpointPort {
          * @param speaking        true 表示用户触发即时消息开始，false 表示结束
          * @param confidence      置信度 [0, 1]
          * @param standaloneAudio 本次物理触发是否携带独立音频流（如终端未开持续媒体流时）
+         * @param turnToken       可选的回合关联标识（如设备端会话序号），用于防乱序与防串台
          */
-        record PhysicalVadChanged(boolean speaking, float confidence, boolean standaloneAudio) implements EndpointEvent {
+        record PhysicalVadChanged(
+                boolean speaking,
+                float confidence,
+                boolean standaloneAudio,
+                @androidx.annotation.Nullable String turnToken) implements EndpointEvent {
             public PhysicalVadChanged(boolean speaking, float confidence) {
-                this(speaking, confidence, false);
+                this(speaking, confidence, false, null);
+            }
+
+            public PhysicalVadChanged(boolean speaking, float confidence, boolean standaloneAudio) {
+                this(speaking, confidence, standaloneAudio, null);
             }
         }
 
@@ -149,6 +199,14 @@ public interface AgentEndpointPort {
 
         /** 终端侧同步来的全局 AI 开关状态。 */
         record GlobalAiEnableSynced(boolean enabled) implements EndpointEvent {
+        }
+
+        /** 终端连接就绪，宿主可同步挂载该终端提供的工具集合。 */
+        record Connected() implements EndpointEvent {
+        }
+
+        /** 终端提供的工具列表发生动态变化，宿主应重新同步该终端命名空间下的工具。 */
+        record ToolsChanged() implements EndpointEvent {
         }
 
         /** 终端断连。 */

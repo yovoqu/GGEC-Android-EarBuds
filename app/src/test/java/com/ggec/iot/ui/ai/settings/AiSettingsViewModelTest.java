@@ -19,7 +19,6 @@ import com.ggec.iot.domain.ai.usecase.ObserveAiSettings;
 import com.ggec.iot.domain.ai.usecase.ObserveAiSettingsPersistence;
 import com.ggec.iot.domain.ai.usecase.SaveAiSettings;
 import com.ggec.iot.domain.ai.usecase.SaveVoiceApiKey;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
 import com.ggec.iot.data.ai.store.EncryptedCredentialStore;
 import com.ggec.iot.testing.ai.AiFixtures;
 import com.ggec.iot.testing.ai.FakeCredentialStore;
@@ -138,42 +137,16 @@ public class AiSettingsViewModelTest {
     }
 
     @Test
-    public void switchingTheVoiceModelAndSavingItsKeyGoThroughTheSingleSource() {
+    public void switchingTheVoiceModelOnlyChangesEditingTargetWithoutMutatingActiveModel() {
         viewModel.selectVoiceModel(AiVoiceModel.QWEN.id());
         viewModel.saveVoiceApiKey("sk-qwen");
 
-        assertEquals(AiVoiceModel.QWEN, settings.load().voice().model());
-        assertTrue(settings.load().voice().configured());
+        assertEquals("配置页切换服务商不应修改全局活跃模型", AiVoiceModel.CHATGPT,
+                settings.load().voice().model());
+        assertTrue(settings.load().voice().configuredProviders().contains(AiVoiceModel.QWEN));
         AiSettingsUiState.Voice voice = viewModel.uiState().getValue().voice();
         assertEquals("Qwen", voice.modelName());
         assertTrue(voice.configured());
-    }
-
-    @Test
-    public void selectingDefaultDuplexPersistsThroughSingleSourceWithoutDroppingKeys() {
-        viewModel.saveVoiceApiKey("sk-gpt");
-        assertEquals(VoiceDuplex.FULL_DUPLEX.id(), viewModel.uiState().getValue().voice().defaultDuplexId());
-
-        viewModel.selectDefaultDuplex(VoiceDuplex.HALF_DUPLEX.id());
-
-        assertEquals(VoiceDuplex.HALF_DUPLEX.id(), viewModel.uiState().getValue().voice().defaultDuplexId());
-        assertEquals(VoiceDuplex.HALF_DUPLEX, settings.load().voice().defaultDuplex());
-        assertTrue(settings.load().voice().configured());
-
-        viewModel.selectDefaultDuplex(VoiceDuplex.FULL_DUPLEX.id());
-
-        assertEquals(VoiceDuplex.FULL_DUPLEX.id(), viewModel.uiState().getValue().voice().defaultDuplexId());
-        assertEquals(VoiceDuplex.FULL_DUPLEX, settings.load().voice().defaultDuplex());
-        assertTrue(settings.load().voice().configured());
-    }
-
-    @Test
-    public void anUnknownDefaultDuplexIsIgnoredInsteadOfGuessed() {
-        viewModel.selectDefaultDuplex("alien_mode");
-
-        assertEquals(VoiceDuplex.FULL_DUPLEX, settings.load().voice().defaultDuplex());
-        assertEquals(Integer.valueOf(R.string.ai_settings_value_invalid),
-                Integer.valueOf(viewModel.events().getValue().message()));
     }
 
     @Test

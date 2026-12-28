@@ -22,6 +22,10 @@ public interface AgentRealtimePort {
 
     void setVoiceMuted(boolean muted);
 
+    /** 暂停或恢复陪伴逻辑会话（与仅静音麦克风正交，保留上下文与续传句柄）。 */
+    default void setVoicePaused(boolean paused) {
+    }
+
     void setVoiceDuplex(@NonNull VoiceDuplex duplex);
 
     void interruptVoice();

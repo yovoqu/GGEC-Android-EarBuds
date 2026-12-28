@@ -2,42 +2,59 @@ package com.ggec.iot.ui.ai.call;
 
 import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.annotation.StringRes;
 
 import java.util.List;
 import java.util.Objects;
 
 /**
- * 语音对话模型选择页的界面状态快照。
+ * AI 对话页的响应声明式界面状态快照：纯数据记录，不包含领域枚举或视图引用。
  *
- * <p>纯数据记录，不包含领域枚举或视图引用：每行展示服务商名称、当前生效的实时模型与密钥配置状态。</p>
+ * <p>各分区严格按声明式切片投影：例如 {@link #deviceControl} 仅在当前已连接终端具备设备端 AI 开关
+ * 能力（如 AI 吊坠）时非空，为 {@code null} 时视图不渲染「设备控制」分区。</p>
  */
 public record AiVoiceModelSelectUiState(
         boolean loaded,
-        boolean aiEnabled,
+        @Nullable DeviceControl deviceControl,
         boolean showUserBubbleWithReply,
-        @NonNull List<Option> options) {
+        @NonNull String activeModelId,
+        @NonNull String activeModelName,
+        @DrawableRes int activeProviderIconRes,
+        @NonNull List<VoiceOption> voiceOptions,
+        @NonNull String defaultDuplexId,
+        @NonNull List<DuplexOption> duplexOptions) {
 
     public AiVoiceModelSelectUiState {
-        options = List.copyOf(Objects.requireNonNull(options, "options"));
+        Objects.requireNonNull(activeModelId, "activeModelId");
+        Objects.requireNonNull(activeModelName, "activeModelName");
+        voiceOptions = List.copyOf(Objects.requireNonNull(voiceOptions, "voiceOptions"));
+        Objects.requireNonNull(defaultDuplexId, "defaultDuplexId");
+        duplexOptions = List.copyOf(Objects.requireNonNull(duplexOptions, "duplexOptions"));
     }
 
-    public record Option(
-            @NonNull String id,
-            @NonNull String name,
-            @NonNull String realtimeModel,
-            boolean configured,
-            boolean selected,
-            @DrawableRes int iconRes) {
+    /** 设备控制分区声明式切片：仅当已连接设备声明支持设备端 AI 开关时存在。 */
+    public record DeviceControl(boolean aiEnabled) {
+    }
 
-        public Option {
+    /** GGEC Bot 卡片内模型切换下拉项。 */
+    public record VoiceOption(@NonNull String id, @NonNull String name, boolean current,
+                              @DrawableRes int iconRes) {
+        public VoiceOption {
             Objects.requireNonNull(id, "id");
             Objects.requireNonNull(name, "name");
-            Objects.requireNonNull(realtimeModel, "realtimeModel");
+        }
+    }
+
+    /** 通话交流模式分段项：纯展示数据，View 不接触领域枚举。 */
+    public record DuplexOption(@NonNull String id, @StringRes int labelRes, boolean current) {
+        public DuplexOption {
+            Objects.requireNonNull(id, "id");
         }
     }
 
     @NonNull
     public static AiVoiceModelSelectUiState empty() {
-        return new AiVoiceModelSelectUiState(false, true, true, List.of());
+        return new AiVoiceModelSelectUiState(false, null, true, "", "", 0, List.of(), "", List.of());
     }
 }

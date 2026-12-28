@@ -12,6 +12,7 @@ public enum AgentUiActivity {
     THINKING,
     SPEAKING,
     MUTED,
+    PAUSED,
     SUSPENDED,
     ENDED,
     ERROR

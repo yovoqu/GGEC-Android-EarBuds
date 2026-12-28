@@ -13,13 +13,12 @@ import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.design.AppLayouts;
 
 /**
- * 语音交流模式的设置视图（整页右侧面板）。
+ * 语音交流模式的设置视图（AI 模型配置页主内容）。
  *
  * <p>信息结构自上而下：</p>
  * <ol>
- *   <li>{@link VoiceHeroCard} —— 概览：服务商下拉、状态，以及用横/竖线组织的地址、Key、实时模型；</li>
- *   <li>{@link VoiceModelCard} —— 拉取实时模型并挑一个；</li>
- *   <li>{@link VoiceDuplexCard} —— 通话设置：交流模式（全双工 / 半双工）切换。</li>
+ *   <li>{@link VoiceHeroCard} —— 概览：服务商下拉、状态，以及地址、Key、当前实时模型；</li>
+ *   <li>{@link VoiceModelCard} —— 拉取实时模型并按系列分组选择（最新优先、旧版本折叠）。</li>
  * </ol>
  *
  * <p>视图只做"状态 → 图纸"，不包含任何业务判断；状态来自 MVVM 的 {@code Voice} 不可变快照。</p>
@@ -32,14 +31,12 @@ public final class VoiceSettingsView {
         void onEditVoiceKey();
         void onEditVoiceUrl();
         void onFetchVoiceModels();
-        void onSelectDefaultDuplex(@NonNull String duplexId);
     }
 
     private final AiTheme theme;
     private final LinearLayout view;
     private final VoiceHeroCard heroCard;
     private final VoiceModelCard modelCard;
-    private final VoiceDuplexCard duplexCard;
 
     public VoiceSettingsView(@NonNull Context context, @NonNull AiTheme theme,
                              @NonNull YoComponents components,
@@ -79,9 +76,6 @@ public final class VoiceSettingsView {
         });
         view.addView(modelCard.view(), AppLayouts.matchWrap());
 
-        duplexCard = new VoiceDuplexCard(context, theme, components, listener::onSelectDefaultDuplex);
-        view.addView(duplexCard.view(), AppLayouts.matchWrap());
-
         View tail = new View(context);
         tail.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, theme.dp(AiTheme.SPACE_L)));
@@ -101,7 +95,6 @@ public final class VoiceSettingsView {
         heroCard.bind(voice);
         modelCard.bind(voice);
         modelCard.setVisible(true);
-        duplexCard.bind(voice);
     }
 
     private void addInset(@NonNull View child, float topMarginDp) {

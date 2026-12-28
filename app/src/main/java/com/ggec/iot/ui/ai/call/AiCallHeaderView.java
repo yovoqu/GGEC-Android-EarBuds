@@ -239,7 +239,7 @@ public final class AiCallHeaderView extends RelativeLayout {
             case RECONNECTING -> theme.warning;
             case ERROR, PERMISSION_DENIED -> theme.alert;
             case STANDBY -> 0xFF3E7B96;
-            case IDLE, MUTED, ENDED -> theme.text3;
+            case IDLE, MUTED, PAUSED, ENDED -> theme.text3;
         };
         if (dotColor != lastDotColor) {
             lastDotColor = dotColor;
@@ -247,6 +247,7 @@ public final class AiCallHeaderView extends RelativeLayout {
         }
         boolean pulseActive = state.live()
                 && state.phase() != AiCallUiState.Phase.MUTED
+                && state.phase() != AiCallUiState.Phase.PAUSED
                 && state.phase() != AiCallUiState.Phase.CONNECTED_READY;
         if (pulseActive != lastPulseActive) {
             lastPulseActive = pulseActive;

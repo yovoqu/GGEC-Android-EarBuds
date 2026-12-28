@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.model.AiChatPreferences;
 import com.ggec.iot.domain.ai.model.AiModel;
+import com.ggec.iot.domain.ai.model.AiModelFeature;
 import com.ggec.iot.domain.ai.model.AiPlatformConfig;
 import com.ggec.iot.domain.ai.model.AiProtocol;
 import com.ggec.iot.domain.ai.model.AiSelection;
@@ -79,6 +80,22 @@ public final class AiPlatformUiMapperTest {
                 AiText.of(R.string.ai_settings_speed_first, "645 ms"),
                 AiText.of(R.string.ai_model_context, "128K")), row.facts());
         assertEquals(AiPlatformUiState.RowState.OK, row.state());
+    }
+
+    @Test
+    public void factsIncludeConciseCapabilityTagsForTextModels() {
+        AiModel multimodal = new AiModel("gpt-4o", "GPT-4o", 128_000, null,
+                Set.of(AiModelFeature.VISION, AiModelFeature.REASONING, AiModelFeature.TOOLS), false, null);
+        AiPlatformConfig config = config("sk-abc", List.of(multimodal));
+
+        AiPlatformUiState.Row row = mapper.map(settings(config, "gpt-4o"), config, null,
+                Set.of(), false, false, "").models().rows().get(0);
+
+        assertEquals(List.of(
+                AiText.of(R.string.ai_model_context, "128K"),
+                AiText.of(R.string.ai_model_feature_vision),
+                AiText.of(R.string.ai_model_feature_reasoning),
+                AiText.of(R.string.ai_model_feature_tools)), row.facts());
     }
 
     @Test

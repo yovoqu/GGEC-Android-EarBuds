@@ -15,7 +15,6 @@ import com.ggec.iot.domain.ai.model.AiSelection;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiVoiceConfig;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
 import com.ggec.iot.testing.ai.AiFixtures;
 
 import org.junit.Test;
@@ -158,21 +157,32 @@ public class AiSettingsUiMapperTest {
     }
 
     @Test
-    public void fetchedVoiceModelsBecomeIdOnlyOptions() {
+    public void fetchedVoiceModelsAreGroupedWithLatestFirst() {
         AiVoiceConfig voice = AiFixtures.voice(AiVoiceModel.CHATGPT, "sk-gpt")
                 .withRealtimeModels(List.of(
+                        new AiModel("gpt-4o-realtime-preview-2024-12-17", "gpt-4o-realtime-preview-2024-12-17",
+                                null, null, Set.of(), false, AiModelCategory.REALTIME),
                         new AiModel("gpt-4o-realtime-preview", "gpt-4o-realtime-preview",
                                 null, null, Set.of(), false, AiModelCategory.REALTIME),
-                        new AiModel("qwen-audio-3.1-realtime-flash", "qwen-audio-3.1-realtime-flash",
+                        new AiModel("gpt-live-1.0", "gpt-live-1.0",
+                                null, null, Set.of(), false, AiModelCategory.REALTIME),
+                        new AiModel("gpt-live-1.1", "gpt-live-1.1",
                                 null, null, Set.of(), false, AiModelCategory.REALTIME)))
                 .withRealtimeModel("gpt-4o-realtime-preview");
 
         AiSettingsUiState.Voice state = mapper.map(voiceSettings(null, voice),
                 AiInteractionMode.VOICE).voice();
 
-        assertEquals(2, state.models().size());
-        assertEquals("gpt-4o-realtime-preview", state.models().get(0).id());
-        assertEquals("qwen-audio-3.1-realtime-flash", state.models().get(1).id());
+        assertEquals(4, state.models().size());
+        assertEquals(2, state.modelGroups().size());
+        // 支持视觉 + 工具的 gpt-4o-realtime-preview 排在纯音频全双工 gpt-live 之前
+        assertEquals("gpt-4o-realtime-preview", state.modelGroups().get(0).latest().id());
+        assertEquals(1, state.modelGroups().get(0).older().size());
+        assertEquals("gpt-4o-realtime-preview-2024-12-17",
+                state.modelGroups().get(0).older().get(0).id());
+        assertEquals("gpt-live-1.1", state.modelGroups().get(1).latest().id());
+        assertEquals("gpt-live-1.0",
+                state.modelGroups().get(1).older().get(0).id());
         assertEquals("gpt-4o-realtime-preview", state.realtimeModelId());
     }
 
@@ -186,25 +196,6 @@ public class AiSettingsUiMapperTest {
 
         assertTrue(state.baseUrlCustom());
         assertEquals("https://gw.example.com", state.baseUrl());
-        assertEquals(VoiceDuplex.FULL_DUPLEX.id(), state.defaultDuplexId());
-    }
-
-    @Test
-    public void mapsConfiguredVoiceDefaultDuplex() {
-        AiVoiceConfig voice = AiFixtures.voice(AiVoiceModel.QWEN, "sk-qwen")
-                .withDefaultDuplex(VoiceDuplex.FULL_DUPLEX);
-
-        AiSettingsUiState.Voice state = mapper.map(voiceSettings(null, voice),
-                AiInteractionMode.VOICE).voice();
-
-        assertEquals(VoiceDuplex.FULL_DUPLEX.id(), state.defaultDuplexId());
-        assertEquals(2, state.duplexOptions().size());
-        assertEquals(VoiceDuplex.FULL_DUPLEX.id(), state.duplexOptions().get(0).id());
-        assertEquals(R.string.ai_settings_voice_duplex_full, state.duplexOptions().get(0).labelRes());
-        assertTrue(state.duplexOptions().get(0).current());
-        assertEquals(VoiceDuplex.HALF_DUPLEX.id(), state.duplexOptions().get(1).id());
-        assertEquals(R.string.ai_settings_voice_duplex_half, state.duplexOptions().get(1).labelRes());
-        assertFalse(state.duplexOptions().get(1).current());
     }
 
     // ---- 回答风格 ----

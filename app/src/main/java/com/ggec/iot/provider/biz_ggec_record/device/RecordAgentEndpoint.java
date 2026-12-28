@@ -10,9 +10,11 @@ import com.ggec.iot.domain.device.port.Subscription;
 import com.yovo.biz_ggec_record.api.RecordControl;
 import com.yovo.biz_ggec_record.api.RecordRuntime;
 import com.yovo.biz_ggec_record.api.YoRecordClient;
+import com.yovo.biz_ggec_record.model.RecordPhotoFailure;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
@@ -33,7 +35,15 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
     private static final AiToolSpec TAKE_PHOTO_SPEC = new AiToolSpec(
             TOOL_TAKE_PHOTO,
             "Capture or retrieve the latest photo from the connected wearable camera so you can see what is in front of the user.",
-            AiToolSpec.EMPTY_OBJECT_SCHEMA);
+            AiToolSpec.EMPTY_OBJECT_SCHEMA,
+            AiToolSpec.Category.MEDIA_PERCEPTION,
+            AiToolSpec.ExecutionClass.INTERACTIVE_TURN,
+            AiToolSpec.RiskTier.READ_ONLY,
+            true,
+            false,
+            false,
+            12_000L,
+            true);
 
     private static final List<AiToolSpec> TOOLS = List.of(TAKE_PHOTO_SPEC);
 
@@ -43,11 +53,15 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
     private final CopyOnWriteArrayList<ImageConsumer> imageConsumers = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<Consumer<EndpointEvent>> eventListeners = new CopyOnWriteArrayList<>();
 
+    private final Object vadStateLock = new Object();
     private volatile boolean hostOnline = true;
     private volatile boolean hostAiEnabled = true;
+    private volatile boolean lastReadyNotified;
     private volatile Boolean lastAmbientAudioActive;
     private volatile Boolean lastAmbientVisualActive;
-    private volatile boolean lastPhysicalVadStandalone;
+    @androidx.annotation.Nullable
+    private Integer activePhysicalVadSessionId;
+    private boolean lastPhysicalVadStandalone;
 
     private final YoRecordClient.AiAudioStreamListener pcmBridge = (pcm16Mono, sampleRateHz) -> {
         for (PcmConsumer consumer : audioConsumers) {
@@ -60,11 +74,32 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
         }
     };
     private final RecordControl.EventListener eventBridge = this::onRecordEvent;
+    private final RecordControl.Listener connectionBridge = new RecordControl.Listener() {
+        @Override
+        public void onConnectionChanged(
+                @NonNull RecordControl.State state,
+                @androidx.annotation.Nullable RecordControl.Failure failure) {
+            if (state == RecordControl.State.READY) {
+                if (!lastReadyNotified) {
+                    lastReadyNotified = true;
+                    dispatchEvent(new EndpointEvent.Connected());
+                }
+            } else if (state == RecordControl.State.DISCONNECTED) {
+                if (lastReadyNotified) {
+                    lastReadyNotified = false;
+                    resetEndpointState();
+                    dispatchEvent(new EndpointEvent.Disconnected());
+                }
+            }
+        }
+    };
 
     public RecordAgentEndpoint(@NonNull RecordRuntime runtime) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.client = runtime.client();
         this.client.setManualAiSessionOpenReply(true);
+        this.lastReadyNotified = this.client.isReady();
+        this.runtime.watch(connectionBridge);
         this.runtime.watchEvents(eventBridge);
     }
 
@@ -78,6 +113,12 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
     @Override
     public EndpointKind kind() {
         return EndpointKind.MULTIMODAL_WEARABLE;
+    }
+
+    @NonNull
+    @Override
+    public DispatchProfile dispatchProfile() {
+        return DispatchProfile.AMBIENT_WEARABLE;
     }
 
     @NonNull
@@ -112,6 +153,11 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
     }
 
     @Override
+    public boolean supportsDeviceAiSwitch() {
+        return true;
+    }
+
+    @Override
     public boolean isAmbientStreamActive() {
         int status = client.avStatus().status();
         return status == 1 || status == 2;
@@ -136,21 +182,22 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
         Objects.requireNonNull(name, "name");
         Objects.requireNonNull(callback, "callback");
         if (!TOOL_TAKE_PHOTO.equals(name)) {
-            callback.accept(AiToolResult.error("Unsupported device tool: " + name));
+            callback.accept(AiToolResult.error("UNSUPPORTED_TOOL", "Unsupported device tool: " + name));
             return;
         }
-        client.captureLatestAiPhoto(new YoRecordClient.AiPhotoCallback() {
+        client.captureLatestPhoto(new YoRecordClient.RecordPhotoCallback() {
             @Override
-            public void onPhoto(@NonNull byte[] jpegBytes) {
+            public void onPhoto(@NonNull byte[] jpegBytes, long capturedAtMs) {
                 callback.accept(AiToolResult.okWithImage(
-                        "{\"ok\":true,\"note\":\"Latest photo from the wearable camera has been attached.\"}",
+                        "{\"ok\":true,\"capturedAtMs\":" + capturedAtMs
+                                + ",\"note\":\"Latest photo from the wearable camera has been attached.\"}",
                         jpegBytes,
                         "image/jpeg"));
             }
 
             @Override
-            public void onFailure(@NonNull String reason) {
-                callback.accept(AiToolResult.error(reason));
+            public void onFailure(@NonNull RecordPhotoFailure failure, @NonNull String detail) {
+                callback.accept(AiToolResult.error(failure.name(), detail));
             }
         });
     }
@@ -204,6 +251,10 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
 
     @Override
     public void stopMediaStream() {
+        synchronized (vadStateLock) {
+            activePhysicalVadSessionId = null;
+            lastPhysicalVadStandalone = false;
+        }
         // 对齐固件 pendant_proto_ai.c §3.8：若当前存在设备端发起的 AI 会话，必须下发 CmdAiSessionEnd(5)
         // 通知固件停掉独立音频采集并切回 IDLE；否则仅停止宿主拉起的 AV 流。
         if (client.aiSessionState().isInSession()) {
@@ -235,14 +286,30 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
     }
 
     public void close() {
-        lastAmbientAudioActive = null;
-        lastAmbientVisualActive = null;
+        lastReadyNotified = false;
+        resetEndpointState();
         audioConsumers.clear();
         imageConsumers.clear();
         eventListeners.clear();
         client.setAiAudioStreamListener(null);
         client.setAiImageStreamListener(null);
+        runtime.unwatch(connectionBridge);
         runtime.unwatchEvents(eventBridge);
+    }
+
+    private void resetEndpointState() {
+        synchronized (vadStateLock) {
+            activePhysicalVadSessionId = null;
+            lastPhysicalVadStandalone = false;
+        }
+        lastAmbientAudioActive = null;
+        lastAmbientVisualActive = null;
+    }
+
+    private void dispatchEvent(@NonNull EndpointEvent event) {
+        for (Consumer<EndpointEvent> listener : eventListeners) {
+            listener.accept(event);
+        }
     }
 
     private void onRecordEvent(@NonNull RecordControl.Event event) {
@@ -256,11 +323,25 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
             }
             client.acceptAiSessionOpen();
             boolean standaloneAudio = open.avType() == 0;
-            lastPhysicalVadStandalone = standaloneAudio;
-            mapped = new EndpointEvent.PhysicalVadChanged(true, 1.0f, standaloneAudio);
-        } else if (event instanceof RecordControl.Event.AiSessionStopRequested) {
-            mapped = new EndpointEvent.PhysicalVadChanged(false, 0.0f, lastPhysicalVadStandalone);
-            lastPhysicalVadStandalone = false;
+            String token = "pendant:" + open.sessionId();
+            synchronized (vadStateLock) {
+                activePhysicalVadSessionId = open.sessionId();
+                lastPhysicalVadStandalone = standaloneAudio;
+            }
+            mapped = new EndpointEvent.PhysicalVadChanged(true, 1.0f, standaloneAudio, token);
+        } else if (event instanceof RecordControl.Event.AiSessionStopRequested stop) {
+            boolean standalone;
+            String token = "pendant:" + stop.sessionId();
+            synchronized (vadStateLock) {
+                if (activePhysicalVadSessionId != null && activePhysicalVadSessionId != stop.sessionId()) {
+                    // 忽略旧回合乱序或滞后的 Stop 信号，防止误提交当前活跃物理 VAD 回合
+                    return;
+                }
+                standalone = lastPhysicalVadStandalone;
+                activePhysicalVadSessionId = null;
+                lastPhysicalVadStandalone = false;
+            }
+            mapped = new EndpointEvent.PhysicalVadChanged(false, 0.0f, standalone, token);
         } else if (event instanceof RecordControl.Event.AiEnableChanged enable) {
             hostAiEnabled = enable.enabled();
             mapped = new EndpointEvent.GlobalAiEnableSynced(enable.enabled());
@@ -275,15 +356,16 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
             lastAmbientVisualActive = hasVideo;
             mapped = new EndpointEvent.AmbientStreamChanged(active, hasVideo);
         } else if (event instanceof RecordControl.Event.AiSessionDisconnected) {
-            lastAmbientAudioActive = null;
-            lastAmbientVisualActive = null;
-            mapped = new EndpointEvent.Disconnected();
+            boolean shouldEmit = lastReadyNotified;
+            lastReadyNotified = false;
+            resetEndpointState();
+            if (shouldEmit) {
+                mapped = new EndpointEvent.Disconnected();
+            }
         }
         if (mapped == null) {
             return;
         }
-        for (Consumer<EndpointEvent> listener : eventListeners) {
-            listener.accept(mapped);
-        }
+        dispatchEvent(mapped);
     }
 }

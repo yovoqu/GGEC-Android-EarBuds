@@ -163,6 +163,13 @@ public final class AiSettingsJson {
             JSONObject item = new JSONObject();
             JsonValues.put(item, "id", stored.id());
             JsonValues.put(item, "category", stored.categoryId());
+            if (!stored.features().isEmpty()) {
+                JSONArray features = new JSONArray();
+                for (AiModelFeature f : stored.features()) {
+                    features.put(f.name());
+                }
+                JsonValues.put(item, "features", features);
+            }
             models.put(item);
         }
         JsonValues.put(json, "models", models);
@@ -196,8 +203,25 @@ public final class AiSettingsJson {
         JSONArray listed = requiredArray(json, "models");
         for (int i = 0; i < listed.length(); i++) {
             JSONObject item = requiredEntry(listed, i, "voice.providers.models");
+            Set<AiModelFeature> features = EnumSet.noneOf(AiModelFeature.class);
+            JSONArray featArray = item.optJSONArray("features");
+            if (featArray != null) {
+                for (int j = 0; j < featArray.length(); j++) {
+                    String name = featArray.optString(j, null);
+                    if (name == null) {
+                        continue;
+                    }
+                    for (AiModelFeature candidate : AiModelFeature.values()) {
+                        if (candidate.name().equals(name)) {
+                            features.add(candidate);
+                            break;
+                        }
+                    }
+                }
+            }
             models.add(new StoredModel(JsonValues.requiredString(item, "id"),
-                    JsonValues.optionalString(item, "category").orElse(null)).toDomain());
+                    JsonValues.optionalString(item, "category").orElse(null),
+                    features).toDomain());
         }
         return new AiVoiceProvider(JsonValues.requiredString(json, "baseUrl"),
                 JsonValues.requiredString(json, "realtimeModel"), models);

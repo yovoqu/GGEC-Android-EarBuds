@@ -83,6 +83,7 @@ public final class AgentWiring {
             endpoint.syncHostNetworkState(online);
             endpoint.syncHostAiEnable(controlPort.isGlobalEnabled());
             if (endpoint.isConnected()) {
+                deviceBridge.onEndpointEvent(endpoint, new AgentEndpointPort.EndpointEvent.Connected());
                 endpoint.refreshEndpointAiEnable();
                 if (endpoint.supportsContinuousAmbientStream() && endpoint.isAmbientStreamActive()) {
                     deviceBridge.onEndpointEvent(endpoint,

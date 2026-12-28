@@ -169,6 +169,12 @@ final class AgentCatalogBridge implements
             if (info.features().contains(RemoteModelFeature.REASONING)) {
                 features.add(AiModelFeature.REASONING);
             }
+            if (info.features().contains(RemoteModelFeature.TOOL_CALLING)) {
+                features.add(AiModelFeature.TOOLS);
+            }
+            if (info.features().contains(RemoteModelFeature.NATIVE_FULL_DUPLEX)) {
+                features.add(AiModelFeature.NATIVE_FULL_DUPLEX);
+            }
             out.add(new AiModel(
                     info.id(),
                     info.displayName(),

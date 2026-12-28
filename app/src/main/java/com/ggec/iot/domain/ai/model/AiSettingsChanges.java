@@ -54,10 +54,26 @@ public final class AiSettingsChanges {
         return settings -> settings.withVoice(settings.voice().withBaseUrl(baseUrl));
     }
 
+    /** 仅修改指定服务商的接口地址，不改变当前活跃服务商。 */
+    @NonNull
+    public static UnaryOperator<AiSettings> voiceBaseUrl(@NonNull AiVoiceModel owner,
+                                                         @NonNull String baseUrl) {
+        Objects.requireNonNull(owner, "owner");
+        return settings -> settings.withVoice(settings.voice().withBaseUrlFor(owner, baseUrl));
+    }
+
     /** 只在已拉取的模型列表里选；不在列表里抛 {@link IllegalArgumentException}。 */
     @NonNull
     public static UnaryOperator<AiSettings> voiceRealtimeModel(@NonNull String modelId) {
         return settings -> settings.withVoice(settings.voice().withRealtimeModel(modelId));
+    }
+
+    /** 仅修改指定服务商的实时模型，不改变当前活跃服务商。 */
+    @NonNull
+    public static UnaryOperator<AiSettings> voiceRealtimeModel(@NonNull AiVoiceModel owner,
+                                                               @NonNull String modelId) {
+        Objects.requireNonNull(owner, "owner");
+        return settings -> settings.withVoice(settings.voice().withRealtimeModelFor(owner, modelId));
     }
 
     @NonNull

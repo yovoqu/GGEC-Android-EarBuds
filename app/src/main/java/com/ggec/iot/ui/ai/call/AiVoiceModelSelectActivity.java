@@ -61,8 +61,18 @@ public final class AiVoiceModelSelectActivity extends AppCompatActivity {
                     }
 
                     @Override
-                    public void onSelectModel(@NonNull String modelId) {
-                        viewModel.selectModel(modelId);
+                    public void onSelectVoiceModel(@NonNull String modelId) {
+                        viewModel.selectVoiceModel(modelId);
+                    }
+
+                    @Override
+                    public void onSelectDefaultDuplex(@NonNull String duplexId) {
+                        viewModel.selectDefaultDuplex(duplexId);
+                    }
+
+                    @Override
+                    public void onEnterAiChat() {
+                        viewModel.enterAiChat();
                     }
                 });
         setContentView(screen.view());
@@ -83,6 +93,14 @@ public final class AiVoiceModelSelectActivity extends AppCompatActivity {
             }
         });
         viewModel.start();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (viewModel != null) {
+            viewModel.refreshDeviceCapabilities();
+        }
     }
 
     @Override

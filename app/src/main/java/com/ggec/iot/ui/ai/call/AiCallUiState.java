@@ -143,6 +143,8 @@ public record AiCallUiState(
         SPEAKING,
         /** 麦克风已静音。 */
         MUTED,
+        /** 陪伴会话已暂停（零音视频发送/零打扰，保留上下文与续传句柄）。 */
+        PAUSED,
         /** 通话正常结束（挂断或单轮结束）：呈现静谧休眠态，绝不弹错误卡片或红球。 */
         ENDED,
         /** 通话发生真实错误（鉴权/网络/模型不可用）：展示恢复面板。 */
@@ -254,8 +256,9 @@ public record AiCallUiState(
         boolean interruptible = act == AgentUiActivity.SPEAKING || act == AgentUiActivity.THINKING;
         AiAudioInputSource effectiveInput = realtime.muted() ? AiAudioInputSource.MUTED : inputSource;
         return new AiCallUiState(
-                phase(act, realtime.running(), realtime.muted()),
-                title(act, realtime.running(), realtime.muted(), realtime.visualStreamActive()),
+                phase(act, realtime.running(), realtime.muted(), realtime.paused()),
+                title(act, realtime.running(), realtime.muted(), realtime.paused(),
+                        realtime.visualStreamActive(), realtime.activeToolName()),
                 failed && kind != null ? AiMessages.failure(kind) : null,
                 failed && kind != null
                         ? (kind.retryable() ? Action.RETRY : Action.SETTINGS)
@@ -280,7 +283,7 @@ public record AiCallUiState(
 
     public boolean live() {
         return switch (phase) {
-            case WAKING, CONNECTING, CONNECTED_READY, RECONNECTING, SILENT_LISTENING, LISTENING, THINKING, SPEAKING, MUTED -> true;
+            case WAKING, CONNECTING, CONNECTED_READY, RECONNECTING, SILENT_LISTENING, LISTENING, THINKING, SPEAKING, MUTED, PAUSED -> true;
             case IDLE, STANDBY, ENDED, ERROR, PERMISSION_DENIED -> false;
         };
     }
@@ -288,7 +291,7 @@ public record AiCallUiState(
     public boolean ended() {
         return switch (phase) {
             case ENDED, ERROR -> true;
-            case IDLE, STANDBY, WAKING, CONNECTING, CONNECTED_READY, RECONNECTING, SILENT_LISTENING, LISTENING, THINKING, SPEAKING, MUTED, PERMISSION_DENIED -> false;
+            case IDLE, STANDBY, WAKING, CONNECTING, CONNECTED_READY, RECONNECTING, SILENT_LISTENING, LISTENING, THINKING, SPEAKING, MUTED, PAUSED, PERMISSION_DENIED -> false;
         };
     }
 
@@ -417,7 +420,10 @@ public record AiCallUiState(
     }
 
     @NonNull
-    private static Phase phase(@NonNull AgentUiActivity act, boolean running, boolean muted) {
+    private static Phase phase(@NonNull AgentUiActivity act, boolean running, boolean muted, boolean paused) {
+        if (paused || act == AgentUiActivity.PAUSED) {
+            return Phase.PAUSED;
+        }
         if (muted && running && act != AgentUiActivity.SPEAKING && act != AgentUiActivity.THINKING
                 && act != AgentUiActivity.CONNECTING && act != AgentUiActivity.SUSPENDED) {
             return Phase.MUTED;
@@ -432,6 +438,7 @@ public record AiCallUiState(
             case SILENT_LISTENING -> Phase.SILENT_LISTENING;
             case LISTENING -> Phase.LISTENING;
             case MUTED -> Phase.MUTED;
+            case PAUSED -> Phase.PAUSED;
             case THINKING -> Phase.THINKING;
             case SPEAKING -> Phase.SPEAKING;
             case ENDED -> Phase.ENDED;
@@ -444,7 +451,12 @@ public record AiCallUiState(
             @NonNull AgentUiActivity act,
             boolean running,
             boolean muted,
-            boolean visualStreamActive) {
+            boolean paused,
+            boolean visualStreamActive,
+            @Nullable String activeToolName) {
+        if (paused || act == AgentUiActivity.PAUSED) {
+            return R.string.ai_call_phase_paused;
+        }
         if (muted && running && act != AgentUiActivity.SPEAKING && act != AgentUiActivity.THINKING
                 && act != AgentUiActivity.CONNECTING && act != AgentUiActivity.SUSPENDED) {
             return R.string.ai_call_phase_muted;
@@ -461,10 +473,25 @@ public record AiCallUiState(
                     : R.string.ai_call_phase_silent_listening;
             case LISTENING -> R.string.ai_call_phase_listening;
             case MUTED -> R.string.ai_call_phase_muted;
-            case THINKING -> R.string.ai_call_phase_thinking;
+            case PAUSED -> R.string.ai_call_phase_paused;
+            case THINKING -> titleForTool(activeToolName);
             case SPEAKING -> R.string.ai_call_phase_speaking;
             case ENDED -> R.string.ai_call_phase_ended;
             case ERROR -> R.string.ai_call_phase_failed;
         };
+    }
+
+    @StringRes
+    private static int titleForTool(@Nullable String activeToolName) {
+        if (activeToolName == null || activeToolName.isBlank()) {
+            return R.string.ai_call_phase_thinking;
+        }
+        if ("take_photo".equals(activeToolName) || activeToolName.contains("photo") || activeToolName.contains("capture")) {
+            return R.string.ai_call_phase_tool_photo;
+        }
+        if ("escalate_to_reasoner".equals(activeToolName)) {
+            return R.string.ai_call_phase_tool_reasoner;
+        }
+        return R.string.ai_call_phase_tool_running;
     }
 }

@@ -66,47 +66,84 @@ public record AiSettingsUiState(
     }
 
     /**
-     * 语音模式的设置状态：服务商、地址、拉到的实时模型、Key 状态与通话交流模式。
+     * 语音模式的设置状态：服务商、地址、拉到的实时模型与 Key 状态。
      *
      * @param configured      当前服务商的 Key 是否已填；没填时通话入口不可用
      * @param options         服务商下拉/列表，顺序即预设顺序
      * @param baseUrl         真正会去连的主机，没改过时是官方地址
      * @param baseUrlCustom   true 表示用户改过地址，界面据此说"自定义/官方"
      * @param realtimeModelId 真正会去连的模型；没拉列表时是厂商预设
-     * @param models          已拉取的实时模型，空表示还没拉过
+     * @param models          已拉取的实时模型（按最新优先扁平展开），空表示还没拉过
+     * @param modelGroups     按同系列分组的实时模型（最新模型置顶、同系列旧模型可折叠）
      * @param fetching        正在拉模型列表
-     * @param defaultDuplexId 当前默认双工模式标识
-     * @param duplexOptions   通话交流模式分段的展示项（有序）
      */
     public record Voice(@NonNull String modelId, @NonNull String modelName, boolean configured,
                         @NonNull List<VoiceOption> options,
                         @NonNull String baseUrl, boolean baseUrlCustom,
                         @NonNull String realtimeModelId, @NonNull List<VoiceModelOption> models,
-                        boolean fetching, @NonNull String defaultDuplexId,
-                        @NonNull List<DuplexOption> duplexOptions,
+                        @NonNull List<VoiceModelGroup> modelGroups,
+                        boolean fetching,
                         @DrawableRes int providerIconRes) {
 
         public Voice {
             options = List.copyOf(options);
             models = List.copyOf(models);
-            defaultDuplexId = Objects.requireNonNull(defaultDuplexId, "defaultDuplexId");
-            duplexOptions = List.copyOf(duplexOptions);
+            modelGroups = List.copyOf(modelGroups);
         }
 
         @NonNull
         public Voice fetching(boolean value) {
             return new Voice(modelId, modelName, configured, options, baseUrl, baseUrlCustom,
-                    realtimeModelId, models, value, defaultDuplexId, duplexOptions,
-                    providerIconRes);
+                    realtimeModelId, models, modelGroups, value, providerIconRes);
         }
     }
 
-    /** 已拉取模型列表里的一项。语音页只列实时模型，所以只需要 id。 */
-    public record VoiceModelOption(@NonNull String id) {
+    /**
+     * 已拉取模型列表里的一项，携带简洁能力标签资源 id（如 视觉 / 工具 / 推理 / 全双工）。
+     */
+    public record VoiceModelOption(@NonNull String id, @NonNull List<Integer> featureTagRes) {
+
+        public VoiceModelOption(@NonNull String id) {
+            this(id, List.of());
+        }
+
+        public VoiceModelOption {
+            Objects.requireNonNull(id, "id");
+            featureTagRes = featureTagRes == null ? List.of() : List.copyOf(featureTagRes);
+        }
     }
 
-    /** 通话交流模式分段项：纯展示数据，View 不接触领域枚举。 */
-    public record DuplexOption(@NonNull String id, @StringRes int labelRes, boolean current) {
+    /** 同系列语音模型分组：优先展示 {@link #latest}，同系列旧版本 {@link #older} 默认折叠。 */
+    public record VoiceModelGroup(@NonNull String familyKey,
+                                  @NonNull VoiceModelOption latest,
+                                  @NonNull List<VoiceModelOption> older) {
+
+        public VoiceModelGroup {
+            Objects.requireNonNull(familyKey, "familyKey");
+            Objects.requireNonNull(latest, "latest");
+            older = List.copyOf(Objects.requireNonNull(older, "older"));
+        }
+
+        public boolean containsModel(@NonNull String id) {
+            if (latest.id().equals(id)) {
+                return true;
+            }
+            for (VoiceModelOption item : older) {
+                if (item.id().equals(id)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public boolean isOlderModel(@NonNull String id) {
+            for (VoiceModelOption item : older) {
+                if (item.id().equals(id)) {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
     /**
@@ -133,8 +170,7 @@ public record AiSettingsUiState(
     public static AiSettingsUiState empty() {
         return new AiSettingsUiState(false, false, AiInteractionMode.defaultMode(), AiText.of(0),
                 List.of(), new Identity(null, null, 0, 0),
-                new Voice("", "", false, List.of(), "", false, "", List.of(), false,
-                        "", List.of(), 0),
+                new Voice("", "", false, List.of(), "", false, "", List.of(), List.of(), false, 0),
                 new Style("", AiText.of(0)),
                 AiSettingsPersistenceStatus.SAVED, List.of());
     }

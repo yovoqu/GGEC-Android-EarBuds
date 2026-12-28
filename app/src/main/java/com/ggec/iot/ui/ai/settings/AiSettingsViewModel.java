@@ -15,7 +15,6 @@ import com.ggec.iot.domain.ai.model.AiSettingsChanges;
 import com.ggec.iot.domain.ai.model.AiSettingsPersistenceStatus;
 import com.ggec.iot.domain.ai.model.AiValidationException;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
 import com.ggec.iot.domain.ai.port.Subscription;
 import com.ggec.iot.domain.ai.usecase.FetchVoiceModels;
 import com.ggec.iot.domain.ai.usecase.LoadAiSettings;
@@ -64,6 +63,8 @@ public final class AiSettingsViewModel extends ViewModel {
     private volatile List<AiPlatformTemplate> templates = List.of();
 
     private volatile AiSettings latest = AiSettings.EMPTY;
+    /** 当前配置页正在编辑的服务商（仅作页面内配置视图切换，不改变全局活跃语音模型）。 */
+    private volatile AiVoiceModel editingProvider;
     private boolean started;
     private boolean loaded;
     private boolean loadFailed;
@@ -157,46 +158,49 @@ public final class AiSettingsViewModel extends ViewModel {
         apply(AiSettingsChanges.systemPrompt(systemPrompt));
     }
 
+    /** 切换当前正在配置的服务商：只更新页面编辑目标，不改变全局活跃模型状态位。 */
     public void selectVoiceModel(@NonNull String modelId) {
         AiVoiceModel model = AiVoiceModel.fromId(modelId).orElse(null);
         if (model == null) {
             events.postValue(AiSettingsEvent.toast(R.string.ai_settings_value_invalid));
             return;
         }
-        apply(AiSettingsChanges.voiceModel(model));
+        if (editingProvider() == model) {
+            return;
+        }
+        editingProvider = model;
+        publish();
+    }
+
+    @NonNull
+    private AiVoiceModel editingProvider() {
+        AiVoiceModel current = editingProvider;
+        return current != null ? current : latest.voice().model();
     }
 
     public void saveVoiceApiKey(@NonNull String apiKey) {
-        saveVoiceKey.execute(latest.voice().model(), apiKey);
+        saveVoiceKey.execute(editingProvider(), apiKey);
     }
 
     public void saveVoiceBaseUrl(@NonNull String baseUrl) {
-        apply(AiSettingsChanges.voiceBaseUrl(baseUrl));
+        apply(AiSettingsChanges.voiceBaseUrl(editingProvider(), baseUrl));
     }
 
     public void selectRealtimeModel(@NonNull String modelId) {
-        apply(AiSettingsChanges.voiceRealtimeModel(modelId));
-    }
-
-    public void selectDefaultDuplex(@NonNull String duplexId) {
-        VoiceDuplex duplex = VoiceDuplex.fromId(duplexId).orElse(null);
-        if (duplex == null) {
-            events.postValue(AiSettingsEvent.toast(R.string.ai_settings_value_invalid));
-            return;
-        }
-        apply(AiSettingsChanges.voiceDefaultDuplex(duplex));
+        apply(AiSettingsChanges.voiceRealtimeModel(editingProvider(), modelId));
     }
 
     public void fetchVoiceModels() {
         if (fetchingVoice) {
             return;
         }
+        AiVoiceModel target = editingProvider();
         fetchingVoice = true;
         publish();
         events.postValue(AiSettingsEvent.toast(R.string.ai_settings_fetching));
         io.execute(() -> {
             try {
-                fetchVoiceModels.execute();
+                fetchVoiceModels.execute(target);
             } catch (AiFailure failure) {
                 events.postValue(AiSettingsEvent.toast(AiMessages.failure(failure.kind())));
             } catch (IllegalArgumentException invalid) {
@@ -229,6 +233,9 @@ public final class AiSettingsViewModel extends ViewModel {
         if (!loaded) {
             loaded = true;
             loadFailed = false;
+            if (editingProvider == null) {
+                editingProvider = settings.voice().model();
+            }
         }
         if (fetchingVoice) {
             return;
@@ -237,7 +244,7 @@ public final class AiSettingsViewModel extends ViewModel {
     }
 
     private void publish() {
-        AiSettingsUiState mapped = mapper.map(latest, displayMode(), loaded)
+        AiSettingsUiState mapped = mapper.map(latest, displayMode(), loaded, editingProvider())
                 .withPersistence(persistence)
                 .withTemplates(templates);
         if (fetchingVoice) {

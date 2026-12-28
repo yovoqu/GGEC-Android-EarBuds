@@ -52,7 +52,6 @@ public final class AiCallViewModel extends ViewModel {
             new MutableLiveData<>(AiCallUiState.idle(VoiceDuplex.defaultMode()));
     private final OneShotLiveData<Integer> toasts = new OneShotLiveData<>();
 
-    private boolean duplexOverridden;
     private boolean attached;
     private boolean sessionObservedLive;
     private boolean detachedByUser;
@@ -138,7 +137,7 @@ public final class AiCallViewModel extends ViewModel {
         start();
     }
 
-    /** 启动或无缝接管当前活着的实时会话（同一灵眸 Agent 原地切换模式，零断连）。 */
+    /** 启动或无缝接管当前活着的实时会话（统一 YoBot Personal Agent 原地切换模式，零断连）。 */
     public void start() {
         if (attached) {
             return;
@@ -196,6 +195,15 @@ public final class AiCallViewModel extends ViewModel {
         setMicMuted(!requireState(uiState.getValue()).micMuted());
     }
 
+    public void setPaused(boolean paused) {
+        realtimePort.setVoicePaused(paused);
+    }
+
+    public void togglePause() {
+        AgentRealtimeView rt = realtimePort.realtimeSnapshot().activeRealtime();
+        setPaused(rt == null || !rt.paused());
+    }
+
     public void setInputSource(@NonNull AiAudioInputSource source) {
         Objects.requireNonNull(source, "source");
         if (source != AiAudioInputSource.MUTED) {
@@ -216,11 +224,8 @@ public final class AiCallViewModel extends ViewModel {
 
     public void setDuplex(@NonNull VoiceDuplex mode) {
         Objects.requireNonNull(mode, "mode");
-        duplexOverridden = true;
         uiState.setValue(requireState(uiState.getValue()).withDuplex(mode));
-        if (attached) {
-            realtimePort.setVoiceDuplex(mode);
-        }
+        realtimePort.setVoiceDuplex(mode);
     }
 
     public void toggleDuplex() {
@@ -346,7 +351,7 @@ public final class AiCallViewModel extends ViewModel {
                 .withActiveVoiceModel(settings.voice().model())
                 .withConfiguredVoiceModels(settings.voice().configuredProviders());
         VoiceDuplex configured = settings.voice().defaultDuplex();
-        if (!duplexOverridden && !attached && !current.live() && current.duplex() != configured) {
+        if (!attached && !current.live() && current.duplex() != configured) {
             next = next.withDuplex(configured);
         }
         if (!Objects.equals(current, next)) {

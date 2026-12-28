@@ -168,7 +168,7 @@ public final class AiSettingsRepositoryImpl implements AiSettingsRepository {
         SecretUndo undo = writeSecret(EncryptedCredentialStore.voiceAlias(model), key, model.id());
         try {
             return commit(settings -> settings.withVoice(
-                    settings.voice().withConfigured(!key.isEmpty())), List.of(undo));
+                    settings.voice().withConfiguredFor(model, !key.isEmpty())), List.of(undo));
         } catch (RuntimeException rejected) {
             undo.restore();
             throw rejected;

@@ -70,17 +70,20 @@ final class VoiceHeroCard {
 
         card = new LinearLayout(context);
         card.setOrientation(LinearLayout.VERTICAL);
+        card.setClipChildren(false);
+        card.setClipToPadding(false);
         card.setPadding(theme.dp(18f), theme.dp(18f), theme.dp(18f), theme.dp(18f));
         int topTint = ColorUtils.blendARGB(theme.cardElevated, theme.aiGlowMid, theme.dark ? 0.14f : 0.06f);
         card.setBackground(theme.gradientStroke(topTint, theme.cardElevated,
                 AppTokens.RADIUS_LG, theme.cardStroke, 1f));
         card.setElevation(theme.dp(2f));
-        card.setClipToOutline(true);
 
         // 1. 顶部：极光服务商徽标 + 服务商下拉 + 状态胶囊
         LinearLayout top = new LinearLayout(context);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setClipChildren(false);
+        top.setClipToPadding(false);
         card.addView(top, AppLayouts.matchWrap());
 
         FrameLayout orb = new FrameLayout(context);

@@ -386,6 +386,11 @@ public final class WyDeviceDriver implements DeviceDriverPort {
                 }
             }
             publish();
+            if (state == WyControl.State.READY) {
+                agentEndpoint.notifyConnected();
+            } else if (state == WyControl.State.DISCONNECTED) {
+                agentEndpoint.notifyDisconnected();
+            }
             if (callback != null) {
                 callback.accept(outcome);
             }

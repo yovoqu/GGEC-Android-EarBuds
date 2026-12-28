@@ -145,39 +145,64 @@ public record AiVoiceConfig(
         return updated.configuredProviders.equals(configuredProviders) ? this : updated;
     }
 
-    /** 记录当前这一家是否已填 Key；真正的密钥写入由用例调用凭证端口完成。 */
+    /** 记录指定服务商是否已填 Key；真正的密钥写入由用例调用凭证端口完成。 */
     @NonNull
-    public AiVoiceConfig withConfigured(boolean configured) {
+    public AiVoiceConfig withConfiguredFor(@NonNull AiVoiceModel owner, boolean configured) {
+        Objects.requireNonNull(owner, "owner");
         EnumSet<AiVoiceModel> next = EnumSet.noneOf(AiVoiceModel.class);
         next.addAll(configuredProviders);
         if (configured) {
-            next.add(model);
+            next.add(owner);
         } else {
-            next.remove(model);
+            next.remove(owner);
         }
         return new AiVoiceConfig(model, next, providers, defaultDuplex);
     }
 
-    /** 改当前这一家的接口地址。空串恢复成厂商预设。必须是 http 或 https。 */
+    /** 记录当前这一家是否已填 Key；真正的密钥写入由用例调用凭证端口完成。 */
     @NonNull
-    public AiVoiceConfig withBaseUrl(@NonNull String url) {
+    public AiVoiceConfig withConfigured(boolean configured) {
+        return withConfiguredFor(model, configured);
+    }
+
+    /** 改指定服务商的接口地址，不改变当前活跃服务商指针。空串恢复成厂商预设。必须是 http 或 https。 */
+    @NonNull
+    public AiVoiceConfig withBaseUrlFor(@NonNull AiVoiceModel owner, @NonNull String url) {
+        Objects.requireNonNull(owner, "owner");
         String normalized = AiVoiceProvider.normalizeBaseUrl(url);
         if (!normalized.isEmpty()
                 && !normalized.startsWith("https://")
                 && !normalized.startsWith("http://")) {
             throw new IllegalArgumentException("baseUrl must start with http:// or https://");
         }
-        return withProvider(new AiVoiceProvider(normalized, realtimeModelId(), realtimeModels()));
+        AiVoiceProvider current = providers.getOrDefault(owner, AiVoiceProvider.EMPTY);
+        List<AiModel> models = VoiceModelPolicy.conversationalRealtime(current.realtimeModels());
+        return withProviderFor(owner, new AiVoiceProvider(normalized, current.realtimeModelId(), models));
+    }
+
+    /** 改当前这一家的接口地址。空串恢复成厂商预设。必须是 http 或 https。 */
+    @NonNull
+    public AiVoiceConfig withBaseUrl(@NonNull String url) {
+        return withBaseUrlFor(model, url);
+    }
+
+    /** 在指定服务商已拉取的模型列表里选择实时模型，不改变当前活跃服务商指针。 */
+    @NonNull
+    public AiVoiceConfig withRealtimeModelFor(@NonNull AiVoiceModel owner, @NonNull String modelId) {
+        Objects.requireNonNull(owner, "owner");
+        String id = modelId.strip();
+        AiVoiceProvider current = providers.getOrDefault(owner, AiVoiceProvider.EMPTY);
+        List<AiModel> models = VoiceModelPolicy.conversationalRealtime(current.realtimeModels());
+        if (id.isEmpty() || !AiVoiceProvider.contains(models, id)) {
+            throw new IllegalArgumentException("realtime model is not in the fetched list");
+        }
+        return withProviderFor(owner, new AiVoiceProvider(current.baseUrl(), id, models));
     }
 
     /** 只在当前这一家已拉取的模型列表里选；不在列表里抛 {@link IllegalArgumentException}。 */
     @NonNull
     public AiVoiceConfig withRealtimeModel(@NonNull String modelId) {
-        String id = modelId.strip();
-        if (id.isEmpty() || !AiVoiceProvider.contains(realtimeModels(), id)) {
-            throw new IllegalArgumentException("realtime model is not in the fetched list");
-        }
-        return withProvider(new AiVoiceProvider(baseUrl(), id, realtimeModels()));
+        return withRealtimeModelFor(model, modelId);
     }
 
     /** 用刚拉到的实时模型替换当前这一家的候选；当前选择还在新列表里就留着，否则改选第一项。 */
@@ -196,13 +221,15 @@ public record AiVoiceConfig(
     public AiVoiceConfig withRealtimeModelsFor(@NonNull AiVoiceModel owner, @NonNull List<AiModel> models) {
         Objects.requireNonNull(owner, "owner");
         AiVoiceProvider current = providers.getOrDefault(owner, AiVoiceProvider.EMPTY);
-        List<AiModel> cleaned = VoiceModelPolicy.conversationalRealtime(
+        // 统一按 VoiceModelPolicy.rankRealtimeModels 排序：第 0 项即功能最全的最新旗舰模型，
+        // 与 UI 分组列表第一组首项严格一致。
+        List<AiModel> ranked = VoiceModelPolicy.rankRealtimeModels(
                 AiVoiceProvider.cleanModels(models));
         String selected = current.realtimeModelId();
-        if (!AiVoiceProvider.contains(cleaned, selected)) {
-            selected = cleaned.isEmpty() ? "" : cleaned.get(0).id();
+        if (!AiVoiceProvider.contains(ranked, selected)) {
+            selected = ranked.isEmpty() ? "" : ranked.get(0).id();
         }
-        AiVoiceProvider updated = new AiVoiceProvider(current.baseUrl(), selected, cleaned);
+        AiVoiceProvider updated = new AiVoiceProvider(current.baseUrl(), selected, ranked);
         EnumMap<AiVoiceModel, AiVoiceProvider> map = new EnumMap<>(AiVoiceModel.class);
         map.putAll(providers);
         if (updated.isEmpty()) {
@@ -214,13 +241,13 @@ public record AiVoiceConfig(
     }
 
     @NonNull
-    private AiVoiceConfig withProvider(@NonNull AiVoiceProvider next) {
+    private AiVoiceConfig withProviderFor(@NonNull AiVoiceModel owner, @NonNull AiVoiceProvider next) {
         EnumMap<AiVoiceModel, AiVoiceProvider> map = new EnumMap<>(AiVoiceModel.class);
         map.putAll(providers);
         if (next.isEmpty()) {
-            map.remove(model);
+            map.remove(owner);
         } else {
-            map.put(model, next);
+            map.put(owner, next);
         }
         return new AiVoiceConfig(model, configuredProviders, map, defaultDuplex);
     }

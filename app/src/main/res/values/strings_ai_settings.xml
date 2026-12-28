@@ -6,7 +6,7 @@
 <resources>
 
     <!-- 页头 -->
-    <string name="ai_settings_title">AI 设置</string>
+    <string name="ai_settings_title">AI 模型配置</string>
     <string name="ai_settings_back">返回</string>
 
     <!-- 分区标题：12sp，只在分组上方出现一次 -->
@@ -137,6 +137,13 @@
     <string name="ai_settings_voice_provider_needs_key">未填写 Key</string>
     <string name="ai_settings_voice_model_section">语音模型</string>
     <string name="ai_settings_voice_model_section_count">语音模型 · %1$d</string>
+    <string name="ai_settings_voice_model_latest">最新</string>
+    <string name="ai_model_feature_vision">视觉</string>
+    <string name="ai_model_feature_tools">工具</string>
+    <string name="ai_model_feature_reasoning">推理</string>
+    <string name="ai_model_feature_full_duplex">全双工</string>
+    <string name="ai_settings_voice_models_expand">展开 %1$d 个旧版本</string>
+    <string name="ai_settings_voice_models_collapse">收起旧版本</string>
     <string name="ai_settings_voice_fetch_retry">重新拉取</string>
     <string name="ai_settings_voice_models_loading">正在拉取…</string>
     <string name="ai_settings_voice_models_empty_hint">点右上角「拉取」，取回该服务商的全部模型</string>
@@ -145,7 +152,7 @@
     <string name="ai_settings_voice_duplex_full">全双工</string>
     <string name="ai_settings_voice_duplex_half">半双工</string>
     <string name="ai_settings_voice_bubble_show_user">气泡显示用户消息</string>
-    <string name="ai_settings_voice_bubble_show_user_desc">开启时同时上下显示用户与助手气泡，关闭仅显示助手回复</string>
+    <string name="ai_settings_voice_bubble_show_user_desc">回复时同步显示你的提问</string>
     <string name="ai_model_category_text">文本</string>
     <string name="ai_model_category_vision">视觉</string>
     <string name="ai_model_category_omni">全模态</string>

@@ -115,7 +115,28 @@ public class AiSettingsModelTest {
 
         assertEquals(List.of("gpt-live-1.1"),
                 config.realtimeModels().stream().map(AiModel::id).toList());
-        assertEquals("gpt-live-1.1", config.resolvedRealtimeModel());
+        assertEquals("gpt-realtime", config.resolvedRealtimeModel());
+    }
+
+    @Test
+    public void fetchingVoiceModelsSelectsLatestFullFeaturedModelAsFirstChoice() {
+        AiVoiceConfig config = AiFixtures.voice(AiVoiceModel.CHATGPT, "sk-gpt")
+                .withRealtimeModels(List.of(
+                        new AiModel("gpt-live-1.1", "gpt-live-1.1",
+                                null, null, Set.of(AiModelFeature.NATIVE_FULL_DUPLEX), false, AiModelCategory.REALTIME),
+                        new AiModel("gpt-4o-realtime-preview", "gpt-4o-realtime-preview",
+                                null, null, Set.of(AiModelFeature.VISION, AiModelFeature.TOOLS), false, AiModelCategory.REALTIME),
+                        new AiModel("gpt-realtime-mini", "gpt-realtime-mini",
+                                null, null, Set.of(AiModelFeature.VISION, AiModelFeature.TOOLS), false, AiModelCategory.REALTIME),
+                        new AiModel("gpt-realtime-2025-08-28", "gpt-realtime-2025-08-28",
+                                null, null, Set.of(AiModelFeature.VISION, AiModelFeature.TOOLS), false, AiModelCategory.REALTIME),
+                        new AiModel("gpt-realtime", "gpt-realtime",
+                                null, null, Set.of(AiModelFeature.VISION, AiModelFeature.TOOLS), false, AiModelCategory.REALTIME)));
+
+        assertEquals("拉取后默认选中项必须与排序第一项一致，优先功能全面的最新旗舰模型",
+                "gpt-realtime", config.realtimeModelId());
+        assertEquals("gpt-realtime", config.realtimeModels().get(0).id());
+        assertEquals("gpt-realtime", config.resolvedRealtimeModel());
     }
 
     @Test

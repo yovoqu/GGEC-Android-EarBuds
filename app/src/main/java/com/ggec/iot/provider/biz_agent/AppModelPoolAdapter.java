@@ -13,6 +13,8 @@ import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.port.AiCredentialStore;
 import com.ggec.iot.domain.ai.port.AiSettingsRepository;
 import com.yovo.biz_agent.api.ModelPoolPort;
+import com.yovo.biz_agent.api.ProviderCatalogApi;
+import com.yovo.biz_agent.model.catalog.RealtimeModelProfile;
 import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.model.ModelCapabilitySlot;
 import com.yovo.biz_agent.model.model.ModelDescriptor;
@@ -41,12 +43,18 @@ final class AppModelPoolAdapter implements ModelPoolPort {
     private final AiSettingsRepository settingsRepository;
     private final AiCredentialStore credentialStore;
     private final Map<String, ModelRef> agentBindings = new ConcurrentHashMap<>();
+    @Nullable
+    private volatile ProviderCatalogApi catalogApi;
 
     AppModelPoolAdapter(
             @NonNull AiSettingsRepository settingsRepository,
             @NonNull AiCredentialStore credentialStore) {
         this.settingsRepository = Objects.requireNonNull(settingsRepository, "settingsRepository");
         this.credentialStore = Objects.requireNonNull(credentialStore, "credentialStore");
+    }
+
+    void attachCatalog(@NonNull ProviderCatalogApi catalogApi) {
+        this.catalogApi = Objects.requireNonNull(catalogApi, "catalogApi");
     }
 
     @NonNull
@@ -59,37 +67,21 @@ final class AppModelPoolAdapter implements ModelPoolPort {
         for (AiVoiceModel preset : AiVoiceModel.values()) {
             AiVoiceConfig scoped = voice.withModel(preset);
             String modelId = scoped.resolvedRealtimeModel();
+            String baseUrl = scoped.effectiveBaseUrl();
             boolean configured = voice.configuredProviders().contains(preset)
                     || credentialStore.hasVoiceKey(preset);
-            boolean isOpenAiLive = preset == AiVoiceModel.CHATGPT
-                    && modelId.toLowerCase(java.util.Locale.ROOT).startsWith("gpt-live");
+            // 实时模型协议能力统一经由 ProviderCatalogApi 权威查询（源自 L0 YoRealtimeCapabilities），
+            // 严禁在宿主侧硬编码前缀猜测。
+            ProviderCatalogApi catalog = this.catalogApi;
             Set<ModelCapability> caps;
-            if (isOpenAiLive) {
-                // OpenAI Live Sessions 原生全双工不支持工具下发与 session.update，避免误报能力导致静默降级。
-                caps = EnumSet.of(ModelCapability.AUDIO_BIDI);
-            } else if (preset == AiVoiceModel.CHATGPT) {
+            if (catalog != null) {
+                RealtimeModelProfile profile = catalog.describeRealtimeModel(baseUrl, modelId);
+                caps = profile.toModelCapabilities();
+            } else {
                 caps = EnumSet.of(
                         ModelCapability.AUDIO_BIDI,
                         ModelCapability.VISION_IMAGE,
-                        ModelCapability.TOOL_CALLING,
-                        ModelCapability.SEMANTIC_VAD,
-                        ModelCapability.PER_TURN_INSTRUCTION_OVERRIDE);
-            } else {
-                String lowerModel = modelId.toLowerCase(java.util.Locale.ROOT);
-                if (lowerModel.startsWith("qwen3.8-omni") || lowerModel.startsWith("qwen3.5-omni")) {
-                    caps = EnumSet.of(
-                            ModelCapability.AUDIO_BIDI,
-                            ModelCapability.VISION_IMAGE,
-                            ModelCapability.TOOL_CALLING,
-                            ModelCapability.SEMANTIC_VAD);
-                } else if (lowerModel.contains("omni")) {
-                    caps = EnumSet.of(
-                            ModelCapability.AUDIO_BIDI,
-                            ModelCapability.VISION_IMAGE,
-                            ModelCapability.TOOL_CALLING);
-                } else {
-                    caps = EnumSet.of(ModelCapability.AUDIO_BIDI);
-                }
+                        ModelCapability.TOOL_CALLING);
             }
             out.add(new ModelDescriptor(
                     realtimeRef(preset, modelId),

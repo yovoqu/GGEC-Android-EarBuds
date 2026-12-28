@@ -5,6 +5,7 @@ import androidx.annotation.Nullable;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.model.AiModel;
+import com.ggec.iot.domain.ai.model.AiModelFeature;
 import com.ggec.iot.domain.ai.model.AiPlatformConfig;
 import com.ggec.iot.domain.ai.model.AiPlatformTemplate;
 import com.ggec.iot.domain.ai.model.AiSelection;
@@ -145,16 +146,25 @@ public final class AiPlatformUiMapper {
         return matched;
     }
 
-    /** 事实片段：首字 → 上下文 → （手动添加且没有别的可说时）手动。 */
+    /** 事实片段：首字 → 上下文 → 简洁能力标签（视觉/推理/工具） → （无其他信息且手动添加时）手动。 */
     @NonNull
     static List<AiText> facts(@NonNull AiModel model, @Nullable AiSpeedResult speed) {
-        List<AiText> facts = new ArrayList<>(2);
+        List<AiText> facts = new ArrayList<>(5);
         if (speed != null && speed.ok()) {
             facts.add(AiText.of(R.string.ai_settings_speed_first,
                     AiFormat.duration(speed.firstTokenMillis())));
         }
         if (model.contextWindow() != null) {
             facts.add(AiText.of(R.string.ai_model_context, AiFormat.tokens(model.contextWindow())));
+        }
+        if (model.features().contains(AiModelFeature.VISION)) {
+            facts.add(AiText.of(R.string.ai_model_feature_vision));
+        }
+        if (model.features().contains(AiModelFeature.REASONING)) {
+            facts.add(AiText.of(R.string.ai_model_feature_reasoning));
+        }
+        if (model.features().contains(AiModelFeature.TOOLS)) {
+            facts.add(AiText.of(R.string.ai_model_feature_tools));
         }
         if (facts.isEmpty() && model.manual()) {
             facts.add(AiText.of(R.string.ai_settings_model_manual));

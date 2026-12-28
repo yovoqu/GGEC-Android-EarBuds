@@ -24,6 +24,8 @@ public final class FakeAgentPorts implements AgentRealtimePort, AgentTextChatPor
     private final CopyOnWriteArrayList<Consumer<AgentRealtimeSnapshot>> rtObservers = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<Consumer<AgentTextChatSnapshot>> textObservers = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<Consumer<Boolean>> globalEnableObservers = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<Consumer<Boolean>> deviceSwitchObservers = new CopyOnWriteArrayList<>();
+    private boolean deviceAiSwitchAvailable;
 
     private AgentRealtimeSnapshot realtimeSnapshot = AgentRealtimeSnapshot.INITIAL;
     private AgentTextChatSnapshot textSnapshot = AgentTextChatSnapshot.INITIAL;
@@ -234,6 +236,26 @@ public final class FakeAgentPorts implements AgentRealtimePort, AgentTextChatPor
     @Override
     public void refreshGlobalEnable() {
         log.add("refreshGlobalEnable");
+    }
+
+    @Override
+    public boolean supportsDeviceAiSwitch() {
+        return deviceAiSwitchAvailable;
+    }
+
+    public void setDeviceAiSwitchAvailable(boolean available) {
+        this.deviceAiSwitchAvailable = available;
+        for (Consumer<Boolean> obs : deviceSwitchObservers) {
+            obs.accept(available);
+        }
+    }
+
+    @NonNull
+    @Override
+    public Subscription observeDeviceAiSwitchAvailable(@NonNull Consumer<Boolean> listener) {
+        deviceSwitchObservers.add(listener);
+        listener.accept(deviceAiSwitchAvailable);
+        return () -> deviceSwitchObservers.remove(listener);
     }
 
     @Override

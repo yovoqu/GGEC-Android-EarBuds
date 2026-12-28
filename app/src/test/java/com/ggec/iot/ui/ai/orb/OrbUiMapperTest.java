@@ -89,7 +89,7 @@ public final class OrbUiMapperTest {
     private static AgentRealtimeSnapshot snapshot(
             AgentUiActivity activity, boolean hasVideo, String userText, String assistantText) {
         AgentRealtimeView view = new AgentRealtimeView(
-                "rt_1", "agent.lingmou", activity, true, "qwen3.8-omni-flash-realtime",
+                "rt_1", "agent.yobot", activity, true, "qwen3.8-omni-flash-realtime",
                 VoiceDuplex.FULL_DUPLEX, false, hasVideo, false, true, 0.2f,
                 userText, assistantText, List.of(), null, null, 1_000L);
         return new AgentRealtimeSnapshot(true, true, view, 1L);

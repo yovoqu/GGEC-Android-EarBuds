@@ -437,6 +437,11 @@ public final class HsDeviceDriver implements DeviceDriverPort {
                 }
             }
             publish();
+            if (state == HsControl.State.READY) {
+                agentEndpoint.notifyConnected();
+            } else if (state == HsControl.State.DISCONNECTED) {
+                agentEndpoint.notifyDisconnected();
+            }
             if (callback != null) {
                 callback.accept(outcome);
             }

@@ -404,6 +404,9 @@ public final class AiCallScreen {
         if (state.phase() == AiCallUiState.Phase.ENDED) {
             hintView.setText(R.string.ai_call_ended_hint);
             updateInterruptHint(true, animate);
+        } else if (state.phase() == AiCallUiState.Phase.PAUSED) {
+            hintView.setText(R.string.ai_call_paused_hint);
+            updateInterruptHint(true, animate);
         } else if (state.phase() == AiCallUiState.Phase.CONNECTED_READY) {
             hintView.setText(R.string.ai_call_press_to_send_hint);
             updateInterruptHint(true, animate);
@@ -445,7 +448,7 @@ public final class AiCallScreen {
             case LISTENING -> OrbVisualState.LISTENING_ACTIVE;
             case THINKING -> OrbVisualState.THINKING;
             case SPEAKING -> OrbVisualState.SPEAKING;
-            case MUTED -> OrbVisualState.MUTED;
+            case MUTED, PAUSED -> OrbVisualState.MUTED;
             case ENDED -> OrbVisualState.ENDED;
             case ERROR, PERMISSION_DENIED -> OrbVisualState.ERROR;
         };
@@ -476,10 +479,10 @@ public final class AiCallScreen {
             case CONNECTING, WAKING -> theme.callPalette(AiTheme.CallPhase.CONNECTING).auraGlow();
             case RECONNECTING -> theme.warning;
             case ERROR, PERMISSION_DENIED -> theme.alert;
-            case IDLE, STANDBY, MUTED, ENDED -> theme.base.idleAura;
+            case IDLE, STANDBY, MUTED, PAUSED, ENDED -> theme.base.idleAura;
         };
         int targetAlpha = switch (phase) {
-            case IDLE, STANDBY, MUTED, ENDED -> 0x20;
+            case IDLE, STANDBY, MUTED, PAUSED, ENDED -> 0x20;
             case CONNECTED_READY -> 0x34;
             case SILENT_LISTENING -> 0x2E;
             default -> 0x3D;
@@ -657,13 +660,9 @@ public final class AiCallScreen {
         AiVoiceModel[] models = AiVoiceModel.values();
         for (int i = 0; i < models.length; i++) {
             AiVoiceModel m = models[i];
-            boolean isConfigured = configured.contains(m);
             boolean isSelected = m == active;
             YoMenu.Item item = YoMenu.Item.of(MENU_MODEL_BASE + i, m.displayName())
                     .startIcon(AiCallHeaderView.iconForModel(m))
-                    .subtitle(context.getString(isConfigured
-                            ? R.string.ai_model_select_status_configured
-                            : R.string.ai_model_select_status_unconfigured))
                     .selected(isSelected)
                     .selectIcon(isSelected);
             builder.addItem(item);
@@ -671,7 +670,7 @@ public final class AiCallScreen {
 
         YoMenu.Item settingsItem = YoMenu.Item.of(
                         MENU_MODEL_SETTINGS,
-                        context.getString(R.string.ai_model_select_settings))
+                        context.getString(R.string.ai_call_model_settings))
                 .startIcon(R.drawable.ic_ai_settings);
         builder.addItem(settingsItem);
 

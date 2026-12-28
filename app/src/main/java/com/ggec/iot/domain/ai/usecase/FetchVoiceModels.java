@@ -40,13 +40,18 @@ public final class FetchVoiceModels {
     }
 
     public void execute() {
-        AiVoiceConfig voice = repository.load().voice();
-        AiVoiceModel target = voice.model();
+        execute(repository.load().voice().model());
+    }
+
+    /** 拉取指定服务商的实时对话模型并写回该服务商名下，不改变当前活跃服务商。 */
+    public void execute(AiVoiceModel target) {
+        Objects.requireNonNull(target, "target");
+        AiVoiceConfig scoped = repository.load().voice().withModel(target);
         String apiKey = credentials.voiceKey(target);
         if (apiKey == null || apiKey.isBlank()) {
             throw new AiFailure(AiFailureKind.VOICE_NOT_CONFIGURED, null);
         }
-        List<AiModel> fetched = gateway.fetch(voice.effectiveBaseUrl(), apiKey);
+        List<AiModel> fetched = gateway.fetch(scoped.effectiveBaseUrl(), apiKey);
         List<AiModel> usable = policy.realtimeOnly(fetched);
         // 写回发起请求的那一家：返回时用户可能已经切到别家。
         repository.update(settings -> settings.withVoice(

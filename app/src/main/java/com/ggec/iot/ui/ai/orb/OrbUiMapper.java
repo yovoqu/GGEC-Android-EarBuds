@@ -60,7 +60,9 @@ public final class OrbUiMapper {
         String heldUser = clean(holdUserText);
         String heldAssistant = clean(holdAssistantText);
 
-        if (rt.muted() || rt.activity() == AgentUiActivity.MUTED) {
+        if (rt.paused() || rt.activity() == AgentUiActivity.PAUSED) {
+            visual = OrbVisualState.MUTED;
+        } else if (rt.muted() || rt.activity() == AgentUiActivity.MUTED) {
             visual = OrbVisualState.MUTED;
         } else {
             switch (rt.activity()) {
@@ -130,7 +132,7 @@ public final class OrbUiMapper {
                     assistantText = detail != null ? detail : clean(errorHint);
                     showAssistant = !bubbleDismissed && assistantText != null;
                 }
-                case IDLE, ENDED, MUTED -> visual = OrbVisualState.HIDDEN;
+                case IDLE, ENDED, MUTED, PAUSED -> visual = OrbVisualState.HIDDEN;
             }
         }
 
@@ -138,6 +140,7 @@ public final class OrbUiMapper {
                 visual,
                 rt.visualStreamActive(),
                 rt.muted(),
+                rt.paused(),
                 rt.audioLevel(),
                 userText,
                 showUser,

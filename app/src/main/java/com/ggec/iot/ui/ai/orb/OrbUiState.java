@@ -10,6 +10,7 @@ public record OrbUiState(
         @NonNull OrbVisualState visualState,
         boolean hasVideo,
         boolean muted,
+        boolean paused,
         float audioLevel,
         @Nullable String userBubbleText,
         boolean userBubbleVisible,
@@ -17,7 +18,20 @@ public record OrbUiState(
         boolean assistantBubbleVisible) {
 
     public static final OrbUiState HIDDEN = new OrbUiState(
-            OrbVisualState.HIDDEN, false, false, 0f, null, false, null, false);
+            OrbVisualState.HIDDEN, false, false, false, 0f, null, false, null, false);
+
+    public OrbUiState(
+            @NonNull OrbVisualState visualState,
+            boolean hasVideo,
+            boolean muted,
+            float audioLevel,
+            @Nullable String userBubbleText,
+            boolean userBubbleVisible,
+            @Nullable String assistantBubbleText,
+            boolean assistantBubbleVisible) {
+        this(visualState, hasVideo, muted, false, audioLevel,
+                userBubbleText, userBubbleVisible, assistantBubbleText, assistantBubbleVisible);
+    }
 
     public OrbUiState {
         Objects.requireNonNull(visualState, "visualState");

@@ -22,16 +22,19 @@ import com.ggec.iot.domain.ai.port.Subscription;
 import com.ggec.iot.domain.device.port.AgentEndpointPort;
 import com.yovo.biz_agent.YoAgentPlatform;
 import com.yovo.biz_agent.agents.chat.GeneralChatPlugin;
-import com.yovo.biz_agent.agents.lingmou.LingmouAgentPlugin;
 import com.yovo.biz_agent.agents.memory_curator.MemoryCuratorPlugin;
+import com.yovo.biz_agent.agents.yobot.YoBotAgentPlugin;
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.model.agent.HostPersonaOverride;
+import com.yovo.biz_agent.model.media.MediaModality;
 import com.yovo.biz_agent.model.memory.MemoryBackendMode;
 import com.yovo.biz_agent.model.wakeup.EndpointCapabilities;
 import com.yovo.biz_agent.model.wakeup.WakeupPolicy;
 
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 
 /**
@@ -46,7 +49,9 @@ public final class AgentPlatformProviders {
     public static final String HOST_DISPLAY_NAME = "GGEC Bot";
 
     private final YoAgentPlatform platform;
+    private final DeviceToolRegistrar toolRegistrar;
     private final RealtimeSessionBridge realtimeBridge;
+    private final DeviceSignalBridgePort deviceSignalBridge;
     private final TextChatBridge textChatBridge;
     private final AgentControlBridge controlBridge;
     private final AgentCatalogBridge catalogBridge;
@@ -67,35 +72,40 @@ public final class AgentPlatformProviders {
         AppModelPoolAdapter modelPool = new AppModelPoolAdapter(settingsRepository, credentialStore);
 
         // 本项目显式使用本地文档记忆架构（DOCUMENT_VAULT），严禁启用 SQLite；
-        // SDK 内部仅注册唯一多模态实时 Agent「灵眸」（彻底清理双轨 VoiceDialogPlugin），
-        // 对外品牌通过 HostPersonaOverride 统一呈现为 GGEC Bot。
+        // 按需向 YoAgent 基座注册 YoBot Personal Agent 与辅助插件，对外品牌通过 HostPersonaOverride 覆写为 GGEC Bot。
         this.platform = YoAgentPlatform.builder(context, modelPool)
                 .memoryMode(MemoryBackendMode.DOCUMENT_VAULT)
                 .memoryEnabled(false)
                 .hostPersona(HostPersonaOverride.named(HOST_DISPLAY_NAME))
-                .registerPlugin(new LingmouAgentPlugin())
+                .registerPlugin(new YoBotAgentPlugin())
                 .registerPlugin(new GeneralChatPlugin())
                 .registerPlugin(new MemoryCuratorPlugin())
                 .build();
+        modelPool.attachCatalog(this.platform.catalog());
 
-        // 按各终端能力向平台注册解耦后的唤醒与流绑定策略（单一/正交皆由能力与策略决定，零具体设备硬编码）
+        // 按各终端能力向平台注册解耦后的唤醒与感知模态策略（零具体设备硬编码）
         this.platform.wakeup().registerEndpoint(
                 "endpoint.local_phone",
                 EndpointCapabilities.LOCAL_PHONE_ENDPOINT,
                 WakeupPolicy.MODEL_VAD_ONLY);
         for (AgentEndpointPort ep : endpoints) {
+            AgentEndpointPort.DispatchProfile profile = ep.dispatchProfile();
+            Set<MediaModality> modalities = EnumSet.of(MediaModality.AUDIO);
+            if (ep.supportsVision()) {
+                modalities.add(MediaModality.IMAGE);
+            }
             EndpointCapabilities caps = new EndpointCapabilities(
                     ep.supportsExplicitCommand(),
-                    ep.supportsContinuousAmbientStream(),
-                    ep.supportsHardwareVad(),
-                    ep.supportsVision(),
+                    profile.proactiveAmbientWakeup(),
+                    profile.physicalVadInstantTurn(),
+                    modalities,
                     !ep.tools().isEmpty());
             WakeupPolicy policy;
-            if (ep.supportsContinuousAmbientStream() && ep.supportsHardwareVad()) {
+            if (profile.proactiveAmbientWakeup() && profile.physicalVadInstantTurn()) {
                 policy = WakeupPolicy.PROACTIVE_WITH_PHYSICAL_VAD;
-            } else if (ep.supportsContinuousAmbientStream()) {
+            } else if (profile.proactiveAmbientWakeup()) {
                 policy = WakeupPolicy.PROACTIVE_AMBIENT_ONLY;
-            } else if (ep.supportsHardwareVad()) {
+            } else if (profile.physicalVadInstantTurn()) {
                 policy = WakeupPolicy.PHYSICAL_VAD_ONLY;
             } else {
                 policy = WakeupPolicy.EXPLICIT_ONLY;
@@ -104,12 +114,26 @@ public final class AgentPlatformProviders {
         }
 
         AgentMediaBridge mediaBridge = new AgentMediaBridge(phoneMicCapture, playbackFactory, audioRoutePort);
-        DeviceToolRegistrar toolRegistrar = new DeviceToolRegistrar(platform.extensions());
+        this.toolRegistrar = new DeviceToolRegistrar(platform.extensions());
         this.controlBridge = new AgentControlBridge(platform.models(), platform.governance(), endpoints);
         this.catalogBridge = new AgentCatalogBridge(platform.catalog(), credentialStore);
         this.realtimeBridge = new RealtimeSessionBridge(
                 platform.realtime(), platform.governance(), platform.wakeup(), settingsRepository,
-                mediaBridge, toolRegistrar, controlBridge, endpoints);
+                mediaBridge, controlBridge, endpoints);
+        // 设备事件入口独立协调两件正交事务：
+        // 1) 外设工具命名空间生命周期（Connected / ToolsChanged / Disconnected，同时服务实时语音与文本对话）；
+        // 2) 实时会话与物理唤醒信号路由（RealtimeSessionBridge）。
+        this.deviceSignalBridge = (endpoint, event) -> {
+            if (event instanceof AgentEndpointPort.EndpointEvent.Disconnected) {
+                toolRegistrar.clearEndpoint(endpoint.endpointId());
+            } else if (event instanceof AgentEndpointPort.EndpointEvent.Connected
+                    || event instanceof AgentEndpointPort.EndpointEvent.ToolsChanged) {
+                toolRegistrar.syncEndpointTools(endpoint);
+            } else if (endpoint.isConnected() && !endpoint.tools().isEmpty()) {
+                toolRegistrar.syncEndpointTools(endpoint);
+            }
+            realtimeBridge.onEndpointEvent(endpoint, event);
+        };
         this.textChatBridge = new TextChatBridge(platform.conversations(), platform.governance());
 
         try {
@@ -147,7 +171,7 @@ public final class AgentPlatformProviders {
 
     @NonNull
     public DeviceSignalBridgePort deviceBridge() {
-        return realtimeBridge;
+        return deviceSignalBridge;
     }
 
     @NonNull
@@ -173,6 +197,7 @@ public final class AgentPlatformProviders {
     public void close() {
         runtimeSub.cancel();
         settingsSub.cancel();
+        toolRegistrar.clearAll();
         realtimeBridge.clear();
         textChatBridge.clear();
         controlBridge.clear();
