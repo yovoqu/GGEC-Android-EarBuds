@@ -11,6 +11,8 @@ import com.yovo.biz_ggec_hs.api.HsDualConnectionApi;
 import com.yovo.biz_ggec_hs.api.HsRecordApi;
 import com.yovo.biz_ggec_hs.api.HsScan;
 import com.yovo.biz_ggec_hs.internal.center.HsGraph;
+import com.yovo.biz_ggec_hs.internal.skill.HsDeviceSkill;
+import com.yovo.lib_device_skill.DeviceSkill;
 
 import java.util.List;
 
@@ -20,9 +22,54 @@ import java.util.List;
 public final class YoHsSdk {
 
     private final HsGraph graph;
+    private final HsDeviceSkill deviceSkill;
 
     private YoHsSdk(@NonNull HsGraph graph) {
         this.graph = graph;
+        this.deviceSkill = new HsDeviceSkill(new HsDeviceSkill.Backend() {
+            @NonNull
+            @Override
+            public HsControl.State connectionState() {
+                return graph.link().connectionState();
+            }
+
+            @NonNull
+            @Override
+            public HsControl.Peer peer() {
+                return graph.link().peer();
+            }
+
+            @NonNull
+            @Override
+            public HsDevice.Snapshot snapshot() {
+                return graph.link().snapshot();
+            }
+
+            @NonNull
+            @Override
+            public List<HsDevice.Product> products() {
+                return graph.catalog().models();
+            }
+
+            @NonNull
+            @Override
+            public HsControl.Outcome<HsControl.Value> read(@NonNull HsDevice.Capability capability) {
+                return graph.link().read(capability);
+            }
+
+            @Override
+            public void write(
+                    @NonNull HsDevice.Capability capability,
+                    @NonNull HsControl.Value value,
+                    @NonNull HsControl.Callback callback) {
+                graph.link().write(capability, value, callback);
+            }
+        });
+    }
+
+    @NonNull
+    public DeviceSkill deviceSkill() {
+        return deviceSkill;
     }
 
     @NonNull
