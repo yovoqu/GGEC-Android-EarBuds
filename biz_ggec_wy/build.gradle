@@ -37,9 +37,11 @@ dependencies {
     implementation project(':lib_bluetooth')
     implementation project(':lib_common')
     api project(':lib_ggec_audio')
+    api project(':lib_device_skill')
     implementation project(':lib_ggec_audiocodec')
     implementation 'androidx.annotation:annotation:1.9.1'
     testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
 }
 
 def bizGgecWyRoot = project.projectDir
@@ -118,6 +120,7 @@ tasks.register('checkBizGgecWyBoundary') {
                             || target.startsWith('androidx.annotation.')
                             || target.startsWith('com.yovo.biz_ggec_wy.api.')
                             || target.startsWith('com.yovo.lib_ggec_audio.record.')
+                            || target.startsWith('com.yovo.lib_device_skill.')
                     if (!allowed) {
                         offenders << "${location}: api 鍙兘渚濊禆 java/androidx.annotation/api 鑷韩/鍏变韩褰曢煶濂戠害 -> ${target}"
                     }

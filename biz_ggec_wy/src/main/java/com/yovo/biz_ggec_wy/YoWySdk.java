@@ -9,6 +9,8 @@ import com.yovo.biz_ggec_wy.api.WyDevice;
 import com.yovo.biz_ggec_wy.api.WyRecordApi;
 import com.yovo.biz_ggec_wy.api.WyScan;
 import com.yovo.biz_ggec_wy.internal.center.WyGraph;
+import com.yovo.biz_ggec_wy.internal.skill.WyDeviceSkill;
+import com.yovo.lib_device_skill.DeviceSkill;
 
 import java.util.List;
 
@@ -18,9 +20,34 @@ import java.util.List;
 public final class YoWySdk {
 
     private final WyGraph graph;
+    private final WyDeviceSkill deviceSkill;
 
     private YoWySdk(@NonNull WyGraph graph) {
         this.graph = graph;
+        this.deviceSkill = new WyDeviceSkill(new WyDeviceSkill.Backend() {
+            @NonNull
+            @Override
+            public WyControl.State connectionState() {
+                return graph.link().connectionState();
+            }
+
+            @NonNull
+            @Override
+            public WyControl.Peer peer() {
+                return graph.link().peer();
+            }
+
+            @NonNull
+            @Override
+            public WyDevice.Snapshot snapshot() {
+                return graph.link().snapshot();
+            }
+        });
+    }
+
+    @NonNull
+    public DeviceSkill deviceSkill() {
+        return deviceSkill;
     }
 
     @NonNull
