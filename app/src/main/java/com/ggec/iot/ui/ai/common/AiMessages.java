@@ -87,6 +87,7 @@ public final class AiMessages {
             case CHAT_COMPLETIONS -> R.string.ai_protocol_chat;
             case RESPONSES -> R.string.ai_protocol_responses;
             case MESSAGES -> R.string.ai_protocol_messages;
+            case GEMINI_GENERATE_CONTENT -> R.string.ai_protocol_gemini;
         };
     }
 }

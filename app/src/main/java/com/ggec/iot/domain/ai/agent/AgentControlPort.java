@@ -28,6 +28,17 @@ public interface AgentControlPort {
     @NonNull
     Subscription observeDeviceAiSwitchAvailable(@NonNull Consumer<Boolean> listener);
 
+    /** 当前活跃连接终端是否属于穿戴陪伴类终端（决定 AI 消息时机默认值：触摸时 vs 实时对话）。 */
+    default boolean isWearableCompanionConnected() {
+        return supportsDeviceAiSwitch();
+    }
+
+    /** 订阅已连接终端形态画像变化（连接/断连穿戴或耳机终端时实时推送）。 */
+    @NonNull
+    default Subscription observeWearableProfileConnected(@NonNull Consumer<Boolean> listener) {
+        return observeDeviceAiSwitchAvailable(listener);
+    }
+
     void setNetworkAvailable(boolean online);
 
     @NonNull

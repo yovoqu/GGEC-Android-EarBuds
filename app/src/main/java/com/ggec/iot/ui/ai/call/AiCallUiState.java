@@ -486,8 +486,16 @@ public record AiCallUiState(
         if (activeToolName == null || activeToolName.isBlank()) {
             return R.string.ai_call_phase_thinking;
         }
-        if ("take_photo".equals(activeToolName) || activeToolName.contains("photo") || activeToolName.contains("capture")) {
+        if ("take_photo".equals(activeToolName)
+                || activeToolName.contains("photo")
+                || activeToolName.contains("capture")) {
             return R.string.ai_call_phase_tool_photo;
+        }
+        if (activeToolName.contains("_get_")) {
+            return R.string.ai_call_phase_tool_device_read;
+        }
+        if (activeToolName.contains("_set_")) {
+            return R.string.ai_call_phase_tool_device_write;
         }
         if ("escalate_to_reasoner".equals(activeToolName)) {
             return R.string.ai_call_phase_tool_reasoner;

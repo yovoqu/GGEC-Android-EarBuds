@@ -32,10 +32,26 @@ public record AiVoiceConfig(
         @NonNull AiVoiceModel model,
         @NonNull Set<AiVoiceModel> configuredProviders,
         @NonNull Map<AiVoiceModel, AiVoiceProvider> providers,
-        @NonNull VoiceDuplex defaultDuplex) {
+        @NonNull VoiceDuplex defaultDuplex,
+        @NonNull AiMessageTiming wearableMessageTiming,
+        @NonNull AiMessageTiming audioDeviceMessageTiming) {
 
     public static final AiVoiceConfig DEFAULT = new AiVoiceConfig(
-            AiVoiceModel.defaultModel(), Set.of(), Map.of(), VoiceDuplex.defaultMode());
+            AiVoiceModel.defaultModel(),
+            Set.of(),
+            Map.of(),
+            VoiceDuplex.defaultMode(),
+            AiMessageTiming.defaultForWearable(),
+            AiMessageTiming.defaultForAudioDevice());
+
+    public AiVoiceConfig(
+            @NonNull AiVoiceModel model,
+            @NonNull Set<AiVoiceModel> configuredProviders,
+            @NonNull Map<AiVoiceModel, AiVoiceProvider> providers,
+            @NonNull VoiceDuplex defaultDuplex) {
+        this(model, configuredProviders, providers, defaultDuplex,
+                AiMessageTiming.defaultForWearable(), AiMessageTiming.defaultForAudioDevice());
+    }
 
     public AiVoiceConfig(
             @NonNull AiVoiceModel model,
@@ -47,6 +63,8 @@ public record AiVoiceConfig(
     public AiVoiceConfig {
         Objects.requireNonNull(model, "model");
         Objects.requireNonNull(defaultDuplex, "defaultDuplex");
+        Objects.requireNonNull(wearableMessageTiming, "wearableMessageTiming");
+        Objects.requireNonNull(audioDeviceMessageTiming, "audioDeviceMessageTiming");
         EnumSet<AiVoiceModel> configured = EnumSet.noneOf(AiVoiceModel.class);
         for (AiVoiceModel provider : configuredProviders) {
             if (provider != null) {
@@ -120,6 +138,25 @@ public record AiVoiceConfig(
         return false;
     }
 
+    /** 按设备形态画像返回生效的 AI 消息时机（穿戴陪伴终端默认触摸时，耳机/手机默认实时对话）。 */
+    @NonNull
+    public AiMessageTiming messageTimingForWearable(boolean wearableProfile) {
+        return wearableProfile ? wearableMessageTiming : audioDeviceMessageTiming;
+    }
+
+    @NonNull
+    public AiVoiceConfig withMessageTimingForWearable(boolean wearableProfile, @NonNull AiMessageTiming next) {
+        Objects.requireNonNull(next, "next");
+        if (wearableProfile) {
+            return next == wearableMessageTiming ? this
+                    : new AiVoiceConfig(model, configuredProviders, providers, defaultDuplex,
+                    next, audioDeviceMessageTiming);
+        }
+        return next == audioDeviceMessageTiming ? this
+                : new AiVoiceConfig(model, configuredProviders, providers, defaultDuplex,
+                wearableMessageTiming, next);
+    }
+
     /**
      * 换服务商：只移动指针，保留每一家自己的地址、选中模型、方言与已拉列表。
      * 这正是修复"切走再切回，模型不见了"的地方。
@@ -127,21 +164,27 @@ public record AiVoiceConfig(
     @NonNull
     public AiVoiceConfig withModel(@NonNull AiVoiceModel next) {
         Objects.requireNonNull(next, "model");
-        return next == model ? this : new AiVoiceConfig(next, configuredProviders, providers, defaultDuplex);
+        return next == model ? this : new AiVoiceConfig(
+                next, configuredProviders, providers, defaultDuplex,
+                wearableMessageTiming, audioDeviceMessageTiming);
     }
 
     /** 更换新通话的默认双工模式（全双工 / 半双工），不影响各服务商自身状态。 */
     @NonNull
     public AiVoiceConfig withDefaultDuplex(@NonNull VoiceDuplex next) {
         Objects.requireNonNull(next, "defaultDuplex");
-        return next == defaultDuplex ? this : new AiVoiceConfig(model, configuredProviders, providers, next);
+        return next == defaultDuplex ? this : new AiVoiceConfig(
+                model, configuredProviders, providers, next,
+                wearableMessageTiming, audioDeviceMessageTiming);
     }
 
     /** 用密钥库扫描结果整体刷新"已填 Key"集合，保留服务商状态与默认双工模式。 */
     @NonNull
     public AiVoiceConfig withConfiguredProviders(@NonNull Set<AiVoiceModel> configured) {
         Objects.requireNonNull(configured, "configured");
-        AiVoiceConfig updated = new AiVoiceConfig(model, configured, providers, defaultDuplex);
+        AiVoiceConfig updated = new AiVoiceConfig(
+                model, configured, providers, defaultDuplex,
+                wearableMessageTiming, audioDeviceMessageTiming);
         return updated.configuredProviders.equals(configuredProviders) ? this : updated;
     }
 
@@ -156,7 +199,8 @@ public record AiVoiceConfig(
         } else {
             next.remove(owner);
         }
-        return new AiVoiceConfig(model, next, providers, defaultDuplex);
+        return new AiVoiceConfig(model, next, providers, defaultDuplex,
+                wearableMessageTiming, audioDeviceMessageTiming);
     }
 
     /** 记录当前这一家是否已填 Key；真正的密钥写入由用例调用凭证端口完成。 */
@@ -237,7 +281,8 @@ public record AiVoiceConfig(
         } else {
             map.put(owner, updated);
         }
-        return new AiVoiceConfig(model, configuredProviders, map, defaultDuplex);
+        return new AiVoiceConfig(model, configuredProviders, map, defaultDuplex,
+                wearableMessageTiming, audioDeviceMessageTiming);
     }
 
     @NonNull
@@ -249,6 +294,7 @@ public record AiVoiceConfig(
         } else {
             map.put(owner, next);
         }
-        return new AiVoiceConfig(model, configuredProviders, map, defaultDuplex);
+        return new AiVoiceConfig(model, configuredProviders, map, defaultDuplex,
+                wearableMessageTiming, audioDeviceMessageTiming);
     }
 }

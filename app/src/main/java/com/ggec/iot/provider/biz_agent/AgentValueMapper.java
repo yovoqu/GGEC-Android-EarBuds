@@ -241,6 +241,7 @@ final class AgentValueMapper {
     @NonNull
     private static AgentRealtimeMode mapMode(@NonNull RealtimeSessionMode mode) {
         return switch (mode) {
+            case TOUCH_TO_TALK -> AgentRealtimeMode.TOUCH_TO_TALK;
             case INTERACTIVE_CALL -> AgentRealtimeMode.INTERACTIVE_CALL;
             case SINGLE_TURN_QA -> AgentRealtimeMode.SINGLE_TURN_QA;
             case AMBIENT_COMPANION -> AgentRealtimeMode.AMBIENT_COMPANION;
@@ -270,7 +271,8 @@ final class AgentValueMapper {
             case MODEL_NOT_CONFIGURED -> AiFailureKind.VOICE_NOT_CONFIGURED;
             case MODEL_INCOMPATIBLE -> AiFailureKind.UNSUPPORTED_CAPABILITY;
             case STORAGE_CORRUPT -> AiFailureKind.STORAGE;
-            case AUDIO_FOCUS_LOST, TURN_REJECTED, TOOL_FAILED, TOOL_TIMEOUT, GUARDRAIL_BLOCKED, INTERNAL ->
+            case AUDIO_FOCUS_LOST, TURN_REJECTED, TOOL_FAILED, TOOL_TIMEOUT, GUARDRAIL_BLOCKED,
+                 BUDGET_EXCEEDED, LOOP_DETECTED, INTERNAL ->
                     AiFailureKind.UNKNOWN;
         };
     }

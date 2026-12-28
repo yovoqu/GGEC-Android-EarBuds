@@ -148,6 +148,13 @@
     <string name="ai_settings_voice_models_loading">正在拉取…</string>
     <string name="ai_settings_voice_models_empty_hint">点右上角「拉取」，取回该服务商的全部模型</string>
     <string name="ai_settings_voice_call_section">通话设置</string>
+    <string name="ai_settings_voice_message_timing">AI 消息时机</string>
+    <string name="ai_settings_voice_timing_on_touch">触摸时</string>
+    <string name="ai_settings_voice_timing_proactive">主动陪伴</string>
+    <string name="ai_settings_voice_timing_realtime">实时对话</string>
+    <string name="ai_settings_voice_timing_on_touch_desc">按住设备按键或光球说话，平时完全静默不打扰</string>
+    <string name="ai_settings_voice_timing_proactive_desc">后台静默感知，仅在核心场景主动开口回复</string>
+    <string name="ai_settings_voice_timing_realtime_desc">持续自由语音交流，随时开口即答</string>
     <string name="ai_settings_voice_communication_mode">交流模式</string>
     <string name="ai_settings_voice_duplex_full">全双工</string>
     <string name="ai_settings_voice_duplex_half">半双工</string>

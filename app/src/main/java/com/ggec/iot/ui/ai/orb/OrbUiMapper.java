@@ -73,7 +73,18 @@ public final class OrbUiMapper {
                     assistantText = clean(connectingHint);
                     showAssistant = !bubbleDismissed && assistantText != null;
                 }
-                case CONNECTED_READY -> visual = OrbVisualState.CONNECTED_READY;
+                case CONNECTED_READY -> {
+                    visual = OrbVisualState.CONNECTED_READY;
+                    // 触摸触发待命态默认不弹气泡；仅在播报完成后的停留窗口内保留刚刚播放完的回复气泡。
+                    if (!bubbleDismissed && heldAssistant != null) {
+                        assistantText = heldAssistant;
+                        showAssistant = true;
+                        if (showUserBubbleWithReply && heldUser != null) {
+                            userText = heldUser;
+                            showUser = true;
+                        }
+                    }
+                }
                 case SILENT_LISTENING -> {
                     visual = rt.visualStreamActive()
                             ? OrbVisualState.VISUAL_OBSERVING

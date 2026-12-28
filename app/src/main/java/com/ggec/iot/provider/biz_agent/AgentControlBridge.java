@@ -27,7 +27,9 @@ final class AgentControlBridge implements AgentControlPort {
     private final List<AgentEndpointPort> endpoints;
     private final CopyOnWriteArrayList<Consumer<Boolean>> globalEnableObservers = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<Consumer<Boolean>> deviceSwitchObservers = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<Consumer<Boolean>> wearableProfileObservers = new CopyOnWriteArrayList<>();
     private volatile boolean lastDeviceSwitchAvailable;
+    private volatile boolean lastWearableProfileConnected;
 
     AgentControlBridge(
             @NonNull ModelRoutingApi models,
@@ -41,6 +43,7 @@ final class AgentControlBridge implements AgentControlPort {
     void clear() {
         globalEnableObservers.clear();
         deviceSwitchObservers.clear();
+        wearableProfileObservers.clear();
     }
 
     @NonNull
@@ -104,14 +107,41 @@ final class AgentControlBridge implements AgentControlPort {
         return () -> deviceSwitchObservers.remove(listener);
     }
 
+    @Override
+    public boolean isWearableCompanionConnected() {
+        for (AgentEndpointPort endpoint : endpoints) {
+            if (endpoint.isConnected() && endpoint.dispatchProfile().retainAmbientOnUiRelease()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @NonNull
+    @Override
+    public Subscription observeWearableProfileConnected(@NonNull Consumer<Boolean> listener) {
+        Objects.requireNonNull(listener, "listener");
+        wearableProfileObservers.addIfAbsent(listener);
+        boolean connected = isWearableCompanionConnected();
+        lastWearableProfileConnected = connected;
+        listener.accept(connected);
+        return () -> wearableProfileObservers.remove(listener);
+    }
+
     void notifyDeviceSwitchAvailabilityChanged() {
         boolean available = supportsDeviceAiSwitch();
-        if (available == lastDeviceSwitchAvailable) {
-            return;
+        if (available != lastDeviceSwitchAvailable) {
+            lastDeviceSwitchAvailable = available;
+            for (Consumer<Boolean> listener : deviceSwitchObservers) {
+                listener.accept(available);
+            }
         }
-        lastDeviceSwitchAvailable = available;
-        for (Consumer<Boolean> listener : deviceSwitchObservers) {
-            listener.accept(available);
+        boolean wearableConnected = isWearableCompanionConnected();
+        if (wearableConnected != lastWearableProfileConnected) {
+            lastWearableProfileConnected = wearableConnected;
+            for (Consumer<Boolean> listener : wearableProfileObservers) {
+                listener.accept(wearableConnected);
+            }
         }
     }
 

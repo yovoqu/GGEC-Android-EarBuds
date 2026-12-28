@@ -83,6 +83,15 @@ public final class AiSettingsChanges {
     }
 
     @NonNull
+    public static UnaryOperator<AiSettings> voiceMessageTiming(
+            boolean wearableProfile,
+            @NonNull AiMessageTiming timing) {
+        Objects.requireNonNull(timing, "timing");
+        return settings -> settings.withVoice(
+                settings.voice().withMessageTimingForWearable(wearableProfile, timing));
+    }
+
+    @NonNull
     public static UnaryOperator<AiSettings> showUserBubbleWithReply(boolean enabled) {
         return settings -> settings.withPreferences(
                 settings.preferences().withShowUserBubbleWithReply(enabled));

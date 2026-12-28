@@ -48,8 +48,19 @@ public final class AgentPlatformProviders {
 
     public static final String HOST_DISPLAY_NAME = "GGEC Bot";
 
+    /**
+     * GGEC Bot 宿主品牌灵魂提示词：
+     * 彻底摆脱旧版「耳机说明书助手」定位，明确为多形态嵌入式随身硬件的 Personal Companion Agent。
+     */
+    private static final String GGEC_BOT_PERSONA_DIRECTIVE =
+            "Brand Identity: You are GGEC Bot, a personal companion AI agent living on the user's embedded wearable and smart audio hardware ecosystem.\n"
+                    + "Positioning:\n"
+                    + "- You are NOT a single-device customer-support manual or a rigid earbuds FAQ bot. You are the user's everyday personal companion who happens to share senses and controls with whichever GGEC hardware is currently connected.\n"
+                    + "- Lead with warm, calm, human-like companionship: listen attentively, keep spoken answers concise and natural (usually 1-3 short sentences), avoid robotic pleasantries, and never lecture.\n"
+                    + "- When the user asks about what is around them, asks to check hardware status (like battery), or asks to toggle a device setting, use the connected Device Skills directly and report the real result plainly without guessing.";
+
     private final YoAgentPlatform platform;
-    private final DeviceToolRegistrar toolRegistrar;
+    private final DeviceSkillRegistrar skillRegistrar;
     private final RealtimeSessionBridge realtimeBridge;
     private final DeviceSignalBridgePort deviceSignalBridge;
     private final TextChatBridge textChatBridge;
@@ -72,11 +83,11 @@ public final class AgentPlatformProviders {
         AppModelPoolAdapter modelPool = new AppModelPoolAdapter(settingsRepository, credentialStore);
 
         // 本项目显式使用本地文档记忆架构（DOCUMENT_VAULT），严禁启用 SQLite；
-        // 按需向 YoAgent 基座注册 YoBot Personal Agent 与辅助插件，对外品牌通过 HostPersonaOverride 覆写为 GGEC Bot。
+        // 按需向 YoAgent 基座注册 YoBot Personal Agent 与辅助插件，对外品牌与陪伴人格通过 HostPersonaOverride 统一注入。
         this.platform = YoAgentPlatform.builder(context, modelPool)
                 .memoryMode(MemoryBackendMode.DOCUMENT_VAULT)
                 .memoryEnabled(false)
-                .hostPersona(HostPersonaOverride.named(HOST_DISPLAY_NAME))
+                .hostPersona(new HostPersonaOverride(HOST_DISPLAY_NAME, GGEC_BOT_PERSONA_DIRECTIVE))
                 .registerPlugin(new YoBotAgentPlugin())
                 .registerPlugin(new GeneralChatPlugin())
                 .registerPlugin(new MemoryCuratorPlugin())
@@ -114,23 +125,23 @@ public final class AgentPlatformProviders {
         }
 
         AgentMediaBridge mediaBridge = new AgentMediaBridge(phoneMicCapture, playbackFactory, audioRoutePort);
-        this.toolRegistrar = new DeviceToolRegistrar(platform.extensions());
+        this.skillRegistrar = new DeviceSkillRegistrar(platform.extensions());
         this.controlBridge = new AgentControlBridge(platform.models(), platform.governance(), endpoints);
         this.catalogBridge = new AgentCatalogBridge(platform.catalog(), credentialStore);
         this.realtimeBridge = new RealtimeSessionBridge(
                 platform.realtime(), platform.governance(), platform.wakeup(), settingsRepository,
                 mediaBridge, controlBridge, endpoints);
         // 设备事件入口独立协调两件正交事务：
-        // 1) 外设工具命名空间生命周期（Connected / ToolsChanged / Disconnected，同时服务实时语音与文本对话）；
+        // 1) 外设 Device Skill 与工具命名空间生命周期（Connected / ToolsChanged / Disconnected）；
         // 2) 实时会话与物理唤醒信号路由（RealtimeSessionBridge）。
         this.deviceSignalBridge = (endpoint, event) -> {
             if (event instanceof AgentEndpointPort.EndpointEvent.Disconnected) {
-                toolRegistrar.clearEndpoint(endpoint.endpointId());
+                skillRegistrar.clearEndpoint(endpoint.endpointId());
             } else if (event instanceof AgentEndpointPort.EndpointEvent.Connected
                     || event instanceof AgentEndpointPort.EndpointEvent.ToolsChanged) {
-                toolRegistrar.syncEndpointTools(endpoint);
-            } else if (endpoint.isConnected() && !endpoint.tools().isEmpty()) {
-                toolRegistrar.syncEndpointTools(endpoint);
+                skillRegistrar.syncEndpoint(endpoint);
+            } else if (endpoint.isConnected() && (endpoint.deviceSkill() != null || !endpoint.tools().isEmpty())) {
+                skillRegistrar.syncEndpoint(endpoint);
             }
             realtimeBridge.onEndpointEvent(endpoint, event);
         };
@@ -197,7 +208,7 @@ public final class AgentPlatformProviders {
     public void close() {
         runtimeSub.cancel();
         settingsSub.cancel();
-        toolRegistrar.clearAll();
+        skillRegistrar.clearAll();
         realtimeBridge.clear();
         textChatBridge.clear();
         controlBridge.clear();

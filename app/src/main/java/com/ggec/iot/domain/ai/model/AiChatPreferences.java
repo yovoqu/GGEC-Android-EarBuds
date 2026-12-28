@@ -15,8 +15,10 @@ public record AiChatPreferences(
         AiInteractionMode lastSettingsMode) {
 
     public static final String DEFAULT_SYSTEM_PROMPT =
-            "你是 GGEC Bot，熟悉蓝牙耳机的连接、配对、音效、降噪、续航和日常使用，也可以回答其他问题。"
-                    + "请使用简体中文，回答简洁清晰；需要步骤时使用有序列表。";
+            "你是 GGEC Bot，运行在用户随身嵌入式智能硬件生态上的个人陪伴式智能体（Personal Companion Agent）。"
+                    + "你的核心定位是温暖、克制、有分寸的贴身伙伴，而非单一设备说明书或客服助手。"
+                    + "平时用自然简洁的中文陪伴交流，不啰嗦、不主动说教；"
+                    + "当用户有感知环境、查询设备状态或操作硬件开关的需求时，优先直接调用已挂载的设备技能（Device Skill）并简短确认结果。";
     public static final int MAX_SYSTEM_PROMPT_LENGTH = 4000;
 
     public static final AiChatPreferences DEFAULT = new AiChatPreferences(

@@ -7,6 +7,7 @@ import com.ggec.iot.data.store.DocumentFormatException;
 import com.ggec.iot.domain.ai.model.AiChatPreferences;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
 import com.ggec.iot.domain.ai.model.AiInteractionMode;
+import com.ggec.iot.domain.ai.model.AiMessageTiming;
 import com.ggec.iot.domain.ai.model.AiModel;
 import com.ggec.iot.domain.ai.model.AiModelCategory;
 import com.ggec.iot.domain.ai.model.AiModelFeature;
@@ -145,6 +146,8 @@ public final class AiSettingsJson {
         JSONObject json = new JSONObject();
         JsonValues.put(json, "model", voice.model().id());
         JsonValues.put(json, "defaultDuplex", voice.defaultDuplex().id());
+        JsonValues.put(json, "wearableMessageTiming", voice.wearableMessageTiming().id());
+        JsonValues.put(json, "audioDeviceMessageTiming", voice.audioDeviceMessageTiming().id());
         JSONObject providers = new JSONObject();
         for (Map.Entry<AiVoiceModel, AiVoiceProvider> entry : voice.providers().entrySet()) {
             JsonValues.put(providers, entry.getKey().id(), encodeProvider(entry.getValue()));
@@ -183,6 +186,10 @@ public final class AiSettingsJson {
         VoiceDuplex defaultDuplex = VoiceDuplex.fromId(JsonValues.requiredString(json, "defaultDuplex"))
                 .orElseThrow(() -> new DocumentFormatException("voice.defaultDuplex",
                         "unknown duplex mode in the settings document"));
+        AiMessageTiming wearableTiming = decodeOptionalTiming(
+                json, "wearableMessageTiming", AiMessageTiming.defaultForWearable());
+        AiMessageTiming audioTiming = decodeOptionalTiming(
+                json, "audioDeviceMessageTiming", AiMessageTiming.defaultForAudioDevice());
         Map<AiVoiceModel, AiVoiceProvider> providers = new EnumMap<>(AiVoiceModel.class);
         JSONObject grouped = requiredObject(json, "providers");
         for (Iterator<String> keys = grouped.keys(); keys.hasNext(); ) {
@@ -195,7 +202,20 @@ public final class AiSettingsJson {
                 providers.put(owner, decoded);
             }
         }
-        return new AiVoiceConfig(model, Set.of(), providers, defaultDuplex);
+        return new AiVoiceConfig(model, Set.of(), providers, defaultDuplex, wearableTiming, audioTiming);
+    }
+
+    private static AiMessageTiming decodeOptionalTiming(
+            JSONObject json,
+            String key,
+            AiMessageTiming fallback) {
+        Optional<String> raw = JsonValues.optionalString(json, key);
+        if (raw.isEmpty()) {
+            return fallback;
+        }
+        return AiMessageTiming.fromId(raw.get())
+                .orElseThrow(() -> new DocumentFormatException("voice." + key,
+                        "unknown message timing in the settings document: " + raw.get()));
     }
 
     private static AiVoiceProvider decodeProvider(JSONObject json) {

@@ -22,6 +22,9 @@ public record AiVoiceModelSelectUiState(
         @NonNull String activeModelName,
         @DrawableRes int activeProviderIconRes,
         @NonNull List<VoiceOption> voiceOptions,
+        @NonNull String messageTimingId,
+        @StringRes int messageTimingDescRes,
+        @NonNull List<TimingOption> messageTimingOptions,
         @NonNull String defaultDuplexId,
         @NonNull List<DuplexOption> duplexOptions) {
 
@@ -29,6 +32,8 @@ public record AiVoiceModelSelectUiState(
         Objects.requireNonNull(activeModelId, "activeModelId");
         Objects.requireNonNull(activeModelName, "activeModelName");
         voiceOptions = List.copyOf(Objects.requireNonNull(voiceOptions, "voiceOptions"));
+        Objects.requireNonNull(messageTimingId, "messageTimingId");
+        messageTimingOptions = List.copyOf(Objects.requireNonNull(messageTimingOptions, "messageTimingOptions"));
         Objects.requireNonNull(defaultDuplexId, "defaultDuplexId");
         duplexOptions = List.copyOf(Objects.requireNonNull(duplexOptions, "duplexOptions"));
     }
@@ -46,6 +51,13 @@ public record AiVoiceModelSelectUiState(
         }
     }
 
+    /** AI 消息时机分段项（触摸时 / 主动陪伴 / 实时对话）。 */
+    public record TimingOption(@NonNull String id, @StringRes int labelRes, boolean current) {
+        public TimingOption {
+            Objects.requireNonNull(id, "id");
+        }
+    }
+
     /** 通话交流模式分段项：纯展示数据，View 不接触领域枚举。 */
     public record DuplexOption(@NonNull String id, @StringRes int labelRes, boolean current) {
         public DuplexOption {
@@ -55,6 +67,7 @@ public record AiVoiceModelSelectUiState(
 
     @NonNull
     public static AiVoiceModelSelectUiState empty() {
-        return new AiVoiceModelSelectUiState(false, null, true, "", "", 0, List.of(), "", List.of());
+        return new AiVoiceModelSelectUiState(
+                false, null, true, "", "", 0, List.of(), "", 0, List.of(), "", List.of());
     }
 }

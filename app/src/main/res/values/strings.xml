@@ -91,6 +91,7 @@
     <string name="ai_protocol_chat">Chat Completions</string>
     <string name="ai_protocol_responses">Responses</string>
     <string name="ai_protocol_messages">Messages</string>
+    <string name="ai_protocol_gemini">Gemini</string>
 
     <!-- 拉取模型 -->
 

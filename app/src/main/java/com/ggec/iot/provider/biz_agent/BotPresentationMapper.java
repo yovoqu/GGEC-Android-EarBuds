@@ -56,7 +56,8 @@ final class BotPresentationMapper {
                 if (s.userSpeaking()) {
                     yield BotVisualState.LISTENING;
                 }
-                if (s.mode() == RealtimeSessionMode.AMBIENT_COMPANION) {
+                if (s.mode() == RealtimeSessionMode.AMBIENT_COMPANION
+                        || s.mode() == RealtimeSessionMode.TOUCH_TO_TALK) {
                     yield BotVisualState.OBSERVING;
                 }
                 yield BotVisualState.LISTENING;
@@ -98,7 +99,8 @@ final class BotPresentationMapper {
                 if (s.userSpeaking()) {
                     yield AgentUiActivity.LISTENING;
                 }
-                if (s.mode() == RealtimeSessionMode.SINGLE_TURN_QA
+                if ((s.mode() == RealtimeSessionMode.SINGLE_TURN_QA
+                        || s.mode() == RealtimeSessionMode.TOUCH_TO_TALK)
                         && s.audioGate() == AudioGateState.GATED) {
                     yield AgentUiActivity.CONNECTED_READY;
                 }

@@ -3,6 +3,7 @@ package com.ggec.iot.domain.ai.agent;
 import androidx.annotation.NonNull;
 
 import com.ggec.iot.domain.ai.model.AiAudioInputSource;
+import com.ggec.iot.domain.ai.model.AiMessageTiming;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.port.Subscription;
 import com.ggec.iot.domain.ai.voice.VoiceDuplex;
@@ -27,6 +28,10 @@ public interface AgentRealtimePort {
     }
 
     void setVoiceDuplex(@NonNull VoiceDuplex duplex);
+
+    /** 热切换当前活跃实时会话的 AI 消息触发时机（触摸时 / 主动陪伴 / 实时对话），零断连生效。 */
+    default void setMessageTiming(@NonNull AiMessageTiming timing) {
+    }
 
     void interruptVoice();
 

@@ -9,6 +9,7 @@ import com.ggec.iot.domain.ai.agent.AgentRealtimeSnapshot;
 import com.ggec.iot.domain.ai.agent.DeviceSignalBridgePort;
 import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.model.AiAudioTransportMode;
+import com.ggec.iot.domain.ai.model.AiMessageTiming;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.port.AiSettingsRepository;
@@ -201,25 +202,22 @@ final class RealtimeSessionBridge implements AgentRealtimePort, DeviceSignalBrid
             AgentEndpointPort.DispatchProfile profile = primary != null
                     ? primary.dispatchProfile()
                     : AgentEndpointPort.DispatchProfile.DIRECT_CALL;
-            RealtimeSessionMode defaultMode = toSdkMode(profile.defaultSessionMode());
+            boolean wearableProfile = profile.retainAmbientOnUiRelease();
+            RealtimeSessionMode configuredMode = configuredSessionMode(wearableProfile);
 
             String existingSid = resolveRunningSessionIdLocked();
             if (existingSid != null) {
-                if (profile.retainAmbientOnUiRelease() && primary != null) {
+                if (wearableProfile && primary != null) {
                     activeAmbientEndpoint = primary;
                 }
-                // 若当前是从单轮短问答点进通话页，平滑升级为终端默认模式（不断流）；
-                // 否则保持现有模式（如主动陪伴不被强撕成自由对话），仅同步双工制式。
                 if (ownership == SessionOwnership.DEVICE_SINGLE_TURN) {
-                    ownership = profile.retainAmbientOnUiRelease()
+                    ownership = wearableProfile
                             ? SessionOwnership.DEVICE_AMBIENT
                             : SessionOwnership.HOST_CALL;
-                    realtimeApi.sendSignal(existingSid, new SessionSignal.SwitchMode(
-                            defaultMode, AgentValueMapper.toSdkDuplex(duplex)));
-                } else {
-                    realtimeApi.sendSignal(existingSid, new SessionSignal.SetDuplex(
-                            AgentValueMapper.toSdkDuplex(duplex)));
                 }
+                // 严格以用户当前配置的「AI 消息时机」与双工制式对齐活会话（零断连原地切换）
+                realtimeApi.sendSignal(existingSid, new SessionSignal.SwitchMode(
+                        configuredMode, AgentValueMapper.toSdkDuplex(duplex)));
                 wakeupApi.dispatchTrigger(new EndpointTrigger.SessionStart(LOCAL_UI_ENDPOINT_ID, false, true));
                 return;
             }
@@ -233,7 +231,7 @@ final class RealtimeSessionBridge implements AgentRealtimePort, DeviceSignalBrid
             List<MediaInputSource> mediaSources = (privateEndpoint != null && privateEndpoint.isVisualStreamActive())
                     ? List.of(mediaBridge.wrapEndpointImageSource(privateEndpoint)) : List.of();
 
-            if (profile.retainAmbientOnUiRelease() && primary != null) {
+            if (wearableProfile && primary != null) {
                 activeAmbientEndpoint = primary;
                 ownership = SessionOwnership.DEVICE_AMBIENT;
             } else {
@@ -257,7 +255,7 @@ final class RealtimeSessionBridge implements AgentRealtimePort, DeviceSignalBrid
                     outProfile,
                     AgentValueMapper.toSdkDuplex(duplex),
                     null,
-                    defaultMode,
+                    configuredMode,
                     null,
                     16_000));
         }
@@ -286,11 +284,13 @@ final class RealtimeSessionBridge implements AgentRealtimePort, DeviceSignalBrid
             }
         }
         if (retainAmbient) {
-            // 只要已连接声明 retainAmbientOnUiRelease 的陪伴终端（如 AI 吊坠），无论从设备还是 App 进入，
-            // 点击返回均退回悬浮球继续主动陪伴，只有显式挂断才彻底结束。
-            realtimeApi.sendSignal(activeSid, new SessionSignal.SwitchMode(
-                    RealtimeSessionMode.AMBIENT_COMPANION,
-                    null));
+            // 穿戴终端退出通话页退回悬浮球：保持用户所选的「AI 消息时机」（默认触摸时，或主动陪伴），
+            // 不再强行覆盖为主动陪伴。
+            RealtimeSessionMode backgroundMode = configuredSessionMode(true);
+            if (backgroundMode == RealtimeSessionMode.INTERACTIVE_CALL) {
+                backgroundMode = RealtimeSessionMode.TOUCH_TO_TALK;
+            }
+            realtimeApi.sendSignal(activeSid, new SessionSignal.SwitchMode(backgroundMode, null));
         } else {
             hangUpVoiceCall();
         }
@@ -338,6 +338,12 @@ final class RealtimeSessionBridge implements AgentRealtimePort, DeviceSignalBrid
         } catch (RuntimeException ignored) {
         }
         sendSignal(new SessionSignal.SetDuplex(AgentValueMapper.toSdkDuplex(duplex)));
+    }
+
+    @Override
+    public void setMessageTiming(@NonNull AiMessageTiming timing) {
+        Objects.requireNonNull(timing, "timing");
+        sendSignal(new SessionSignal.SwitchMode(toSdkMode(timing.toRealtimeMode()), null));
     }
 
     @Override
@@ -493,10 +499,16 @@ final class RealtimeSessionBridge implements AgentRealtimePort, DeviceSignalBrid
         }
         synchronized (stateLock) {
             if (active) {
-                // 若已有活跃会话（如 App 点击进入主动陪伴并拉起了外设 AV 流），不重开会话，仅动态挂载/卸载视觉帧。
+                // 若已有活跃会话（如 App 点击进入主动陪伴并拉起了外设 AV 流，或单轮 Q&A 期间开启了滑盖/AV 流），
+                // 不重开会话；若原会话为单轮 Q&A 则平滑升级为持久外设会话（取消自动关闭），并动态挂载/卸载视觉帧。
                 String existingSid = resolveRunningSessionIdLocked();
                 if (existingSid != null) {
                     activeAmbientEndpoint = endpoint;
+                    if (ownership == SessionOwnership.DEVICE_SINGLE_TURN) {
+                        ownership = SessionOwnership.DEVICE_AMBIENT;
+                        realtimeApi.sendSignal(existingSid, new SessionSignal.SwitchMode(
+                                configuredSessionMode(true), null));
+                    }
                     if (hasVideo) {
                         realtimeApi.sendSignal(existingSid, new SessionSignal.AttachMediaSource(
                                 mediaBridge.wrapEndpointImageSource(endpoint)));
@@ -514,6 +526,7 @@ final class RealtimeSessionBridge implements AgentRealtimePort, DeviceSignalBrid
                 sessionObservedActive = false;
                 List<MediaInputSource> mediaSources = hasVideo
                         ? List.of(mediaBridge.wrapEndpointImageSource(endpoint)) : List.of();
+                RealtimeSessionMode wearableMode = configuredSessionMode(true);
                 trackedSessionId = realtimeApi.open(new RealtimeSessionRequest(
                         YoBotAgentPlugin.AGENT_ID,
                         null,
@@ -523,7 +536,7 @@ final class RealtimeSessionBridge implements AgentRealtimePort, DeviceSignalBrid
                         AudioOutputProfile.MEDIA_STREAM,
                         configuredInteractiveDuplex(),
                         null,
-                        RealtimeSessionMode.AMBIENT_COMPANION,
+                        wearableMode,
                         null,
                         16_000));
             } else {
@@ -813,8 +826,23 @@ final class RealtimeSessionBridge implements AgentRealtimePort, DeviceSignalBrid
     }
 
     @NonNull
+    private RealtimeSessionMode configuredSessionMode(boolean wearableProfile) {
+        try {
+            AiSettings loaded = settingsRepository.load();
+            if (loaded != null) {
+                return toSdkMode(loaded.voice().messageTimingForWearable(wearableProfile).toRealtimeMode());
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return wearableProfile
+                ? RealtimeSessionMode.TOUCH_TO_TALK
+                : RealtimeSessionMode.INTERACTIVE_CALL;
+    }
+
+    @NonNull
     private static RealtimeSessionMode toSdkMode(@NonNull AgentRealtimeMode mode) {
         return switch (mode) {
+            case TOUCH_TO_TALK -> RealtimeSessionMode.TOUCH_TO_TALK;
             case AMBIENT_COMPANION -> RealtimeSessionMode.AMBIENT_COMPANION;
             case SINGLE_TURN_QA -> RealtimeSessionMode.SINGLE_TURN_QA;
             case INTERACTIVE_CALL -> RealtimeSessionMode.INTERACTIVE_CALL;

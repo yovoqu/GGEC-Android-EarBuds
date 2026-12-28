@@ -27,6 +27,7 @@ import com.ggec.iot.domain.device.port.DeviceDriverPort;
 import com.ggec.iot.domain.device.port.RecordPort;
 import com.ggec.iot.domain.device.port.Subscription;
 import com.ggec.iot.provider.biz_ggec_hs.value.HsValueMapper;
+import com.ggec.iot.provider.lib_device_skill.DeviceSkillDomainAdapter;
 import com.yovo.biz_ggec_hs.YoHsSdk;
 import com.yovo.biz_ggec_hs.api.HsControl;
 import com.yovo.biz_ggec_hs.api.HsDevice;
@@ -76,7 +77,9 @@ public final class HsDeviceDriver implements DeviceDriverPort {
         this.sdk = Objects.requireNonNull(sdk, "sdk");
         this.catalog = Objects.requireNonNull(catalog, "catalog");
         this.recordPort = Objects.requireNonNull(recordPort, "recordPort");
-        this.agentEndpoint = new HsAiClipEndpoint(() -> current.connection());
+        this.agentEndpoint = new HsAiClipEndpoint(
+                () -> current.connection(),
+                DeviceSkillDomainAdapter.adapt(sdk.deviceSkill()));
         this.sdk.watch(observer);
     }
 

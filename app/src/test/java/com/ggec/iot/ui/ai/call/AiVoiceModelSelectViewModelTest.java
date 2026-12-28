@@ -7,6 +7,7 @@ import static org.junit.Assert.assertTrue;
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.ai.model.AiMessageTiming;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.usecase.LoadAiSettings;
@@ -115,5 +116,36 @@ public final class AiVoiceModelSelectViewModelTest {
         // 终端断连后，设备控制分区自动卸载
         ports.setDeviceAiSwitchAvailable(false);
         assertEquals(null, viewModel.uiState().getValue().deviceControl());
+    }
+
+    @Test
+    public void messageTimingDefaultsByDeviceProfileAndPersistsSelection() {
+        MemorySettingsRepository repository = new MemorySettingsRepository(AiSettings.EMPTY, new MemorySecretStore());
+        FakeAgentPorts ports = new FakeAgentPorts();
+        AiVoiceModelSelectViewModel viewModel = new AiVoiceModelSelectViewModel(
+                new LoadAiSettings(repository),
+                new ObserveAiSettings(repository),
+                new SaveAiSettings(repository),
+                ports,
+                ports);
+        viewModel.start();
+
+        // 耳机 / 手机默认「实时对话」
+        assertEquals(AiMessageTiming.REALTIME_CONVERSATION.id(), viewModel.uiState().getValue().messageTimingId());
+        assertEquals(3, viewModel.uiState().getValue().messageTimingOptions().size());
+
+        // 连接穿戴陪伴终端（如 AI 吊坠）后自动投影为默认「触摸时」
+        ports.setDeviceAiSwitchAvailable(true);
+        assertEquals(AiMessageTiming.ON_TOUCH.id(), viewModel.uiState().getValue().messageTimingId());
+
+        // 用户手动切为「主动陪伴」，持久化到穿戴终端配置，不破坏耳机默认配置
+        viewModel.selectMessageTiming(AiMessageTiming.PROACTIVE_COMPANION.id());
+        assertEquals(AiMessageTiming.PROACTIVE_COMPANION, repository.load().voice().wearableMessageTiming());
+        assertEquals(AiMessageTiming.REALTIME_CONVERSATION, repository.load().voice().audioDeviceMessageTiming());
+        assertEquals(AiMessageTiming.PROACTIVE_COMPANION.id(), viewModel.uiState().getValue().messageTimingId());
+
+        // 断开穿戴终端回到耳机默认，依然保持「实时对话」
+        ports.setDeviceAiSwitchAvailable(false);
+        assertEquals(AiMessageTiming.REALTIME_CONVERSATION.id(), viewModel.uiState().getValue().messageTimingId());
     }
 }

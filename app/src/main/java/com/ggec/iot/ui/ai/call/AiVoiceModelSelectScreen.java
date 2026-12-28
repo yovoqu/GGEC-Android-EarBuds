@@ -56,6 +56,8 @@ final class AiVoiceModelSelectScreen {
 
         void onSelectVoiceModel(@NonNull String modelId);
 
+        void onSelectMessageTiming(@NonNull String timingId);
+
         void onSelectDefaultDuplex(@NonNull String duplexId);
 
         void onEnterAiChat();
@@ -79,19 +81,26 @@ final class AiVoiceModelSelectScreen {
     private final YoSwitch aiSwitch;
 
     // Experience card views
+    private final FrameLayout timingSlot;
+    private final TextView timingDescView;
     private final FrameLayout duplexSlot;
     private final YoSwitch userBubbleSwitch;
 
     @Nullable
+    private YoSegmentButton timingSegment;
+    @Nullable
     private YoSegmentButton duplexSegment;
     @Nullable
     private List<AiVoiceModelSelectUiState.VoiceOption> currentVoiceOptions;
+    @Nullable
+    private List<AiVoiceModelSelectUiState.TimingOption> currentTimingOptions;
     @Nullable
     private List<AiVoiceModelSelectUiState.DuplexOption> currentDuplexOptions;
     private String lastVoiceOptionsSignature = "";
     private int lastVoiceSelectedId = -1;
     private String lastVoiceValue = "";
     private int lastVoiceIconRes;
+    private int renderedTimingDescRes;
     @Nullable
     private Boolean renderedDeviceControlVisible;
     @Nullable
@@ -99,6 +108,7 @@ final class AiVoiceModelSelectScreen {
     @Nullable
     private Boolean renderedShowUserBubble;
     private boolean bindingSwitch;
+    private boolean bindingTiming;
     private boolean bindingDuplex;
     private boolean updatingModelSelect;
 
@@ -269,7 +279,7 @@ final class AiVoiceModelSelectScreen {
         column.addView(deviceControlSection, AppLayouts.matchWrap());
 
         // ============================================================
-        // 3. Experience Settings Card (Duplex + User Bubble)
+        // 3. Experience Settings Card (Message Timing + Duplex + User Bubble)
         // ============================================================
         column.addView(AppSectionHeader.titleOnly(theme.base, context,
                 context.getString(R.string.ai_chat_section_experience)), AppLayouts.matchWrap());
@@ -277,6 +287,38 @@ final class AiVoiceModelSelectScreen {
         LinearLayout experienceCard = createSurfaceCard();
         experienceCard.setClipChildren(false);
         experienceCard.setClipToPadding(false);
+
+        LinearLayout timingBlock = new LinearLayout(context);
+        timingBlock.setOrientation(LinearLayout.VERTICAL);
+        timingBlock.setPadding(theme.dp(16f), theme.dp(16f), theme.dp(16f), theme.dp(16f));
+        timingBlock.setClipChildren(false);
+        timingBlock.setClipToPadding(false);
+
+        TextView timingTitle = theme.text(AiTheme.TEXT_BODY, theme.text1, AiTheme.Weight.MEDIUM);
+        timingTitle.setText(R.string.ai_settings_voice_message_timing);
+        timingBlock.addView(timingTitle, AppLayouts.matchWrap());
+
+        timingDescView = theme.text(AiTheme.TEXT_CAPTION, theme.text3);
+        timingDescView.setText(R.string.ai_settings_voice_timing_on_touch_desc);
+        LinearLayout.LayoutParams timingDescLp = AppLayouts.matchWrap();
+        timingDescLp.topMargin = theme.dp(3f);
+        timingBlock.addView(timingDescView, timingDescLp);
+
+        timingSlot = new FrameLayout(context);
+        timingSlot.setClipChildren(false);
+        timingSlot.setClipToPadding(false);
+        LinearLayout.LayoutParams timingSlotLp = AppLayouts.matchWrap();
+        timingSlotLp.topMargin = theme.dp(12f);
+        timingBlock.addView(timingSlot, timingSlotLp);
+        experienceCard.addView(timingBlock, AppLayouts.matchWrap());
+
+        View timingDivider = new View(context);
+        timingDivider.setBackgroundColor(theme.divider);
+        LinearLayout.LayoutParams timingDivLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, theme.dp(0.5f)));
+        timingDivLp.leftMargin = theme.dp(16f);
+        timingDivLp.rightMargin = theme.dp(16f);
+        experienceCard.addView(timingDivider, timingDivLp);
 
         LinearLayout duplexBlock = new LinearLayout(context);
         duplexBlock.setOrientation(LinearLayout.VERTICAL);
@@ -397,6 +439,7 @@ final class AiVoiceModelSelectScreen {
 
         bindModelSelect(state);
         bindDeviceControl(state.deviceControl());
+        bindTimingRow(state.messageTimingOptions(), state.messageTimingDescRes());
         bindDuplexRow(state.duplexOptions());
 
         boolean showUserBubble = state.showUserBubbleWithReply();
@@ -464,6 +507,63 @@ final class AiVoiceModelSelectScreen {
         } finally {
             updatingModelSelect = false;
         }
+    }
+
+    private void bindTimingRow(
+            @NonNull List<AiVoiceModelSelectUiState.TimingOption> options,
+            int descRes) {
+        currentTimingOptions = options;
+        if (descRes != 0 && descRes != renderedTimingDescRes) {
+            renderedTimingDescRes = descRes;
+            timingDescView.setText(descRes);
+        }
+        if (options.isEmpty()) {
+            return;
+        }
+        int targetIndex = selectedTimingIndex(options);
+        if (timingSegment == null) {
+            YoSegmentButton.Builder builder = YoSegmentButton.create(context)
+                    .setType(YoSegmentButton.SegmentType.SINGLE_CHOICE)
+                    .setSize(YoSegmentButton.Size.MEDIUM)
+                    .setLayoutMode(YoSegmentButton.LayoutMode.DISTRIBUTE);
+            for (int i = 0; i < options.size(); i++) {
+                builder.addSegment(i, context.getString(options.get(i).labelRes()));
+            }
+            timingSegment = builder.setSelectedIndex(targetIndex)
+                    .setOnSelectionChangeListener(this::dispatchTimingSelection)
+                    .build();
+            components.own(timingSegment::destroy);
+            timingSlot.addView(timingSegment.getView(), new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            return;
+        }
+        if (timingSegment.getSelectedIndex() != targetIndex) {
+            bindingTiming = true;
+            try {
+                timingSegment.setSelectedIndex(targetIndex);
+            } finally {
+                bindingTiming = false;
+            }
+        }
+    }
+
+    private void dispatchTimingSelection(int index) {
+        if (bindingTiming) {
+            return;
+        }
+        List<AiVoiceModelSelectUiState.TimingOption> options = currentTimingOptions;
+        if (options != null && index >= 0 && index < options.size()) {
+            listener.onSelectMessageTiming(options.get(index).id());
+        }
+    }
+
+    private static int selectedTimingIndex(@NonNull List<AiVoiceModelSelectUiState.TimingOption> options) {
+        for (int i = 0; i < options.size(); i++) {
+            if (options.get(i).current()) {
+                return i;
+            }
+        }
+        return 0;
     }
 
     private void bindDuplexRow(@NonNull List<AiVoiceModelSelectUiState.DuplexOption> options) {

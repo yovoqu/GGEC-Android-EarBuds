@@ -3,18 +3,15 @@ package com.ggec.iot.provider.biz_ggec_record.device;
 import androidx.annotation.NonNull;
 
 import com.ggec.iot.domain.ai.model.AiAudioTransportMode;
-import com.ggec.iot.domain.ai.model.AiToolResult;
-import com.ggec.iot.domain.ai.model.AiToolSpec;
 import com.ggec.iot.domain.device.port.AgentEndpointPort;
 import com.ggec.iot.domain.device.port.Subscription;
+import com.ggec.iot.domain.device.skill.DomainDeviceSkill;
+import com.ggec.iot.provider.lib_device_skill.DeviceSkillDomainAdapter;
 import com.yovo.biz_ggec_record.api.RecordControl;
 import com.yovo.biz_ggec_record.api.RecordRuntime;
 import com.yovo.biz_ggec_record.api.YoRecordClient;
-import com.yovo.biz_ggec_record.model.RecordPhotoFailure;
 
-import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
@@ -29,26 +26,11 @@ import java.util.function.Consumer;
 public final class RecordAgentEndpoint implements AgentEndpointPort {
 
     public static final String ENDPOINT_ID = "endpoint.record_wearable";
-    public static final String TOOL_TAKE_PHOTO = "take_photo";
     private static final int ERR_NOT_READY = 16;
-
-    private static final AiToolSpec TAKE_PHOTO_SPEC = new AiToolSpec(
-            TOOL_TAKE_PHOTO,
-            "Capture or retrieve the latest photo from the connected wearable camera so you can see what is in front of the user.",
-            AiToolSpec.EMPTY_OBJECT_SCHEMA,
-            AiToolSpec.Category.MEDIA_PERCEPTION,
-            AiToolSpec.ExecutionClass.INTERACTIVE_TURN,
-            AiToolSpec.RiskTier.READ_ONLY,
-            true,
-            false,
-            false,
-            12_000L,
-            true);
-
-    private static final List<AiToolSpec> TOOLS = List.of(TAKE_PHOTO_SPEC);
 
     private final RecordRuntime runtime;
     private final YoRecordClient client;
+    private final DomainDeviceSkill deviceSkill;
     private final CopyOnWriteArrayList<PcmConsumer> audioConsumers = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<ImageConsumer> imageConsumers = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<Consumer<EndpointEvent>> eventListeners = new CopyOnWriteArrayList<>();
@@ -97,6 +79,7 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
     public RecordAgentEndpoint(@NonNull RecordRuntime runtime) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.client = runtime.client();
+        this.deviceSkill = DeviceSkillDomainAdapter.adapt(runtime.deviceSkill());
         this.client.setManualAiSessionOpenReply(true);
         this.lastReadyNotified = this.client.isReady();
         this.runtime.watch(connectionBridge);
@@ -170,36 +153,8 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
 
     @NonNull
     @Override
-    public List<AiToolSpec> tools() {
-        return TOOLS;
-    }
-
-    @Override
-    public void executeTool(
-            @NonNull String name,
-            @NonNull String argumentsJson,
-            @NonNull Consumer<AiToolResult> callback) {
-        Objects.requireNonNull(name, "name");
-        Objects.requireNonNull(callback, "callback");
-        if (!TOOL_TAKE_PHOTO.equals(name)) {
-            callback.accept(AiToolResult.error("UNSUPPORTED_TOOL", "Unsupported device tool: " + name));
-            return;
-        }
-        client.captureLatestPhoto(new YoRecordClient.RecordPhotoCallback() {
-            @Override
-            public void onPhoto(@NonNull byte[] jpegBytes, long capturedAtMs) {
-                callback.accept(AiToolResult.okWithImage(
-                        "{\"ok\":true,\"capturedAtMs\":" + capturedAtMs
-                                + ",\"note\":\"Latest photo from the wearable camera has been attached.\"}",
-                        jpegBytes,
-                        "image/jpeg"));
-            }
-
-            @Override
-            public void onFailure(@NonNull RecordPhotoFailure failure, @NonNull String detail) {
-                callback.accept(AiToolResult.error(failure.name(), detail));
-            }
-        });
+    public DomainDeviceSkill deviceSkill() {
+        return deviceSkill;
     }
 
     @NonNull

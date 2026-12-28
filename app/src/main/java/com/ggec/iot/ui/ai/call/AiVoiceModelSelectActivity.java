@@ -66,6 +66,11 @@ public final class AiVoiceModelSelectActivity extends AppCompatActivity {
                     }
 
                     @Override
+                    public void onSelectMessageTiming(@NonNull String timingId) {
+                        viewModel.selectMessageTiming(timingId);
+                    }
+
+                    @Override
                     public void onSelectDefaultDuplex(@NonNull String duplexId) {
                         viewModel.selectDefaultDuplex(duplexId);
                     }

@@ -26,6 +26,8 @@
     <string name="ai_call_phase_muted">已静音</string>
     <string name="ai_call_phase_paused">已暂停</string>
     <string name="ai_call_phase_tool_photo">正在拍照识别</string>
+    <string name="ai_call_phase_tool_device_read">正在读取设备状态</string>
+    <string name="ai_call_phase_tool_device_write">正在调节设备设置</string>
     <string name="ai_call_phase_tool_reasoner">正在深度思考</string>
     <string name="ai_call_phase_tool_running">正在调用工具</string>
     <string name="ai_call_paused_hint">陪伴已暂停 · 轻触继续或按住直接提问</string>

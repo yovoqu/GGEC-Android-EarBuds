@@ -6,6 +6,7 @@ import com.ggec.iot.domain.ai.model.AiAudioTransportMode;
 import com.ggec.iot.domain.device.model.ConnectionState;
 import com.ggec.iot.domain.device.port.AgentEndpointPort;
 import com.ggec.iot.domain.device.port.Subscription;
+import com.ggec.iot.domain.device.skill.DomainDeviceSkill;
 
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -25,10 +26,25 @@ public final class HsAiClipEndpoint implements AgentEndpointPort {
     public static final String ENDPOINT_ID = "endpoint.aiclip_hs";
 
     private final Supplier<ConnectionState> connectionStateSupplier;
+    @androidx.annotation.Nullable
+    private final DomainDeviceSkill deviceSkill;
     private final CopyOnWriteArrayList<Consumer<EndpointEvent>> listeners = new CopyOnWriteArrayList<>();
 
     public HsAiClipEndpoint(@NonNull Supplier<ConnectionState> connectionStateSupplier) {
+        this(connectionStateSupplier, null);
+    }
+
+    public HsAiClipEndpoint(
+            @NonNull Supplier<ConnectionState> connectionStateSupplier,
+            @androidx.annotation.Nullable DomainDeviceSkill deviceSkill) {
         this.connectionStateSupplier = Objects.requireNonNull(connectionStateSupplier, "connectionStateSupplier");
+        this.deviceSkill = deviceSkill;
+    }
+
+    @androidx.annotation.Nullable
+    @Override
+    public DomainDeviceSkill deviceSkill() {
+        return deviceSkill;
     }
 
     @NonNull

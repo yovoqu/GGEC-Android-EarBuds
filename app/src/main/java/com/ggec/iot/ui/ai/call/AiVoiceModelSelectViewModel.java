@@ -2,6 +2,7 @@ package com.ggec.iot.ui.ai.call;
 
 import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
@@ -9,8 +10,10 @@ import androidx.lifecycle.ViewModel;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.agent.AgentControlPort;
+import com.ggec.iot.domain.ai.agent.AgentRealtimePort;
 import com.ggec.iot.domain.ai.model.AiFailure;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
+import com.ggec.iot.domain.ai.model.AiMessageTiming;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiSettingsChanges;
 import com.ggec.iot.domain.ai.model.AiVoiceConfig;
@@ -31,9 +34,10 @@ import java.util.concurrent.CompletableFuture;
 /**
  * AI 对话页 ViewModel（单一数据源 + 响应声明式设备能力投影）：
  * <ul>
- *   <li>模型选择、默认双工模式、气泡显示偏好全部直接读写 {@code AiSettingsRepository}；</li>
- *   <li>「设备控制 / AI 开关」完全按 {@link AgentControlPort#supportsDeviceAiSwitch()} 动态声明，
- *       仅在已连接支持该能力的终端（如 AI 吊坠）时投射出 {@link AiVoiceModelSelectUiState.DeviceControl}。</li>
+ *   <li>模型选择、AI 消息时机（触摸时 / 主动陪伴 / 实时对话）、默认双工模式、气泡显示偏好全部直接读写 {@code AiSettingsRepository}；</li>
+ *   <li>AI 消息时机按当前已连接终端形态自动映射默认项（穿戴陪伴终端如 AI 吊坠默认「触摸时」，AI 耳机/手机默认「实时对话」），
+ *       用户手动切换后立即持久化并零断连热同步至活跃实时会话；</li>
+ *   <li>「设备控制 / AI 开关」完全按 {@link AgentControlPort#supportsDeviceAiSwitch()} 动态声明。</li>
  * </ul>
  */
 public final class AiVoiceModelSelectViewModel extends ViewModel {
@@ -42,6 +46,8 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
     private final ObserveAiSettings observeSettings;
     private final SaveAiSettings saveSettings;
     private final AgentControlPort controlPort;
+    @Nullable
+    private final AgentRealtimePort realtimePort;
 
     private final MutableLiveData<AiVoiceModelSelectUiState> uiState =
             new MutableLiveData<>(AiVoiceModelSelectUiState.empty());
@@ -53,20 +59,32 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
     private Subscription subscription;
     private Subscription aiEnableSubscription;
     private Subscription deviceSwitchAvailableSubscription;
+    private Subscription wearableProfileSubscription;
     private volatile AiSettings latestSettings = AiSettings.EMPTY;
     private volatile boolean latestAiEnabled;
     private volatile boolean deviceAiSwitchAvailable;
+    private volatile boolean wearableProfileConnected;
 
     public AiVoiceModelSelectViewModel(@NonNull LoadAiSettings loadSettings,
                                        @NonNull ObserveAiSettings observeSettings,
                                        @NonNull SaveAiSettings saveSettings,
                                        @NonNull AgentControlPort controlPort) {
+        this(loadSettings, observeSettings, saveSettings, controlPort, null);
+    }
+
+    public AiVoiceModelSelectViewModel(@NonNull LoadAiSettings loadSettings,
+                                       @NonNull ObserveAiSettings observeSettings,
+                                       @NonNull SaveAiSettings saveSettings,
+                                       @NonNull AgentControlPort controlPort,
+                                       @Nullable AgentRealtimePort realtimePort) {
         this.loadSettings = Objects.requireNonNull(loadSettings, "loadSettings");
         this.observeSettings = Objects.requireNonNull(observeSettings, "observeSettings");
         this.saveSettings = Objects.requireNonNull(saveSettings, "saveSettings");
         this.controlPort = Objects.requireNonNull(controlPort, "controlPort");
+        this.realtimePort = realtimePort;
         this.latestAiEnabled = this.controlPort.isGlobalEnabled();
         this.deviceAiSwitchAvailable = this.controlPort.supportsDeviceAiSwitch();
+        this.wearableProfileConnected = this.controlPort.isWearableCompanionConnected();
     }
 
     @NonNull
@@ -91,6 +109,7 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
         started = true;
         latestAiEnabled = controlPort.isGlobalEnabled();
         deviceAiSwitchAvailable = controlPort.supportsDeviceAiSwitch();
+        wearableProfileConnected = controlPort.isWearableCompanionConnected();
         aiEnableSubscription = controlPort.observeGlobalEnable(enabled -> {
             latestAiEnabled = Boolean.TRUE.equals(enabled);
             if (settingsLoaded) {
@@ -99,6 +118,12 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
         });
         deviceSwitchAvailableSubscription = controlPort.observeDeviceAiSwitchAvailable(available -> {
             deviceAiSwitchAvailable = Boolean.TRUE.equals(available);
+            if (settingsLoaded) {
+                publish(latestSettings, false);
+            }
+        });
+        wearableProfileSubscription = controlPort.observeWearableProfileConnected(connected -> {
+            wearableProfileConnected = Boolean.TRUE.equals(connected);
             if (settingsLoaded) {
                 publish(latestSettings, false);
             }
@@ -133,15 +158,17 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
         });
     }
 
-    /** 页面回到前台时刷新已连接终端的设备控制能力与开关状态。 */
+    /** 页面回到前台时刷新已连接终端的设备控制能力与形态画像。 */
     public void refreshDeviceCapabilities() {
         if (!started) {
             return;
         }
         controlPort.refreshGlobalEnable();
         boolean available = controlPort.supportsDeviceAiSwitch();
-        if (available != deviceAiSwitchAvailable) {
+        boolean wearable = controlPort.isWearableCompanionConnected();
+        if (available != deviceAiSwitchAvailable || wearable != wearableProfileConnected) {
             deviceAiSwitchAvailable = available;
+            wearableProfileConnected = wearable;
             if (settingsLoaded) {
                 publish(latestSettings, true);
             }
@@ -165,6 +192,25 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
         }
         try {
             saveSettings.execute(AiSettingsChanges.showUserBubbleWithReply(enabled));
+        } catch (AiFailure failure) {
+            toasts.postValue(AiMessages.failure(failure.kind()));
+        }
+    }
+
+    public void selectMessageTiming(@NonNull String timingId) {
+        if (!settingsLoaded) {
+            return;
+        }
+        AiMessageTiming timing = AiMessageTiming.fromId(timingId).orElse(null);
+        if (timing == null) {
+            toasts.postValue(R.string.ai_settings_value_invalid);
+            return;
+        }
+        try {
+            saveSettings.execute(AiSettingsChanges.voiceMessageTiming(wearableProfileConnected, timing));
+            if (realtimePort != null) {
+                realtimePort.setMessageTiming(timing);
+            }
         } catch (AiFailure failure) {
             toasts.postValue(AiMessages.failure(failure.kind()));
         }
@@ -212,6 +258,7 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
         AiVoiceConfig voice = settings.voice();
         AiVoiceModel active = voice.model();
         VoiceDuplex defaultDuplex = voice.defaultDuplex();
+        AiMessageTiming activeTiming = voice.messageTimingForWearable(wearableProfileConnected);
         boolean showUserBubble = settings.preferences().showUserBubbleWithReply();
         List<AiVoiceModelSelectUiState.VoiceOption> voiceOptions =
                 new ArrayList<>(AiVoiceModel.values().length);
@@ -230,6 +277,9 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
                 active.displayName(),
                 iconFor(active),
                 voiceOptions,
+                activeTiming.id(),
+                timingDesc(activeTiming),
+                timingOptions(activeTiming),
                 defaultDuplex.id(),
                 duplexOptions(defaultDuplex));
         if (!Objects.equals(uiState.getValue(), next)) {
@@ -239,6 +289,39 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
                 uiState.postValue(next);
             }
         }
+    }
+
+    @NonNull
+    private static List<AiVoiceModelSelectUiState.TimingOption> timingOptions(@NonNull AiMessageTiming selected) {
+        AiMessageTiming[] ordered = {
+                AiMessageTiming.ON_TOUCH,
+                AiMessageTiming.PROACTIVE_COMPANION,
+                AiMessageTiming.REALTIME_CONVERSATION
+        };
+        List<AiVoiceModelSelectUiState.TimingOption> items = new ArrayList<>(ordered.length);
+        for (AiMessageTiming timing : ordered) {
+            items.add(new AiVoiceModelSelectUiState.TimingOption(
+                    timing.id(), timingLabel(timing), timing == selected));
+        }
+        return items;
+    }
+
+    @StringRes
+    private static int timingLabel(@NonNull AiMessageTiming timing) {
+        return switch (timing) {
+            case ON_TOUCH -> R.string.ai_settings_voice_timing_on_touch;
+            case PROACTIVE_COMPANION -> R.string.ai_settings_voice_timing_proactive;
+            case REALTIME_CONVERSATION -> R.string.ai_settings_voice_timing_realtime;
+        };
+    }
+
+    @StringRes
+    private static int timingDesc(@NonNull AiMessageTiming timing) {
+        return switch (timing) {
+            case ON_TOUCH -> R.string.ai_settings_voice_timing_on_touch_desc;
+            case PROACTIVE_COMPANION -> R.string.ai_settings_voice_timing_proactive_desc;
+            case REALTIME_CONVERSATION -> R.string.ai_settings_voice_timing_realtime_desc;
+        };
     }
 
     @NonNull
@@ -281,6 +364,10 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
         if (deviceSwitchAvailableSubscription != null) {
             deviceSwitchAvailableSubscription.cancel();
             deviceSwitchAvailableSubscription = null;
+        }
+        if (wearableProfileSubscription != null) {
+            wearableProfileSubscription.cancel();
+            wearableProfileSubscription = null;
         }
     }
 }

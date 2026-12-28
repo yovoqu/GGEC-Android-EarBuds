@@ -9,7 +9,8 @@ import java.util.Optional;
 public enum AiProtocol {
     CHAT_COMPLETIONS("chat_completions"),
     RESPONSES("responses"),
-    MESSAGES("messages");
+    MESSAGES("messages"),
+    GEMINI_GENERATE_CONTENT("gemini_generate_content");
 
     private final String id;
 

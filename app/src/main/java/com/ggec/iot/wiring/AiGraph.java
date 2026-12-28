@@ -152,7 +152,8 @@ public final class AiGraph {
                         new LoadAiSettings(settings),
                         new ObserveAiSettings(settings),
                         new SaveAiSettings(settings),
-                        agentProviders.control()));
+                        agentProviders.control(),
+                        agentProviders.realtime()));
             }
             if (AiSettingsViewModel.class.equals(modelClass)) {
                 return modelClass.cast(new AiSettingsViewModel(

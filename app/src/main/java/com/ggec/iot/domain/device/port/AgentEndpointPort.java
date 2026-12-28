@@ -6,6 +6,7 @@ import com.ggec.iot.domain.ai.agent.AgentRealtimeMode;
 import com.ggec.iot.domain.ai.model.AiAudioTransportMode;
 import com.ggec.iot.domain.ai.model.AiToolResult;
 import com.ggec.iot.domain.ai.model.AiToolSpec;
+import com.ggec.iot.domain.device.skill.DomainDeviceSkill;
 
 import java.util.List;
 import java.util.Objects;
@@ -39,9 +40,9 @@ public interface AgentEndpointPort {
         public static final DispatchProfile DIRECT_CALL = new DispatchProfile(
                 AgentRealtimeMode.INTERACTIVE_CALL, false, false, false);
 
-        /** 持续多模态陪伴终端（如 AI 吊坠）：默认进入主动陪伴静默观察，退出通话页退回悬浮球继续陪伴，仅挂断彻底结束。 */
+        /** 持续多模态陪伴终端（如 AI 吊坠）：默认进入触摸触发态，支持切为主动陪伴，退出通话页退回悬浮球继续运行，仅挂断彻底结束。 */
         public static final DispatchProfile AMBIENT_WEARABLE = new DispatchProfile(
-                AgentRealtimeMode.AMBIENT_COMPANION, true, true, true);
+                AgentRealtimeMode.TOUCH_TO_TALK, true, true, true);
 
         public DispatchProfile {
             Objects.requireNonNull(defaultSessionMode, "defaultSessionMode");
@@ -106,15 +107,27 @@ public interface AgentEndpointPort {
         return false;
     }
 
+    /** 当前终端封装的标准化设备技能（包含设备简介、SKILL.md 文档与全部 GET/SET/ACTION 能力）。 */
+    @androidx.annotation.Nullable
+    default DomainDeviceSkill deviceSkill() {
+        return null;
+    }
+
     @NonNull
     default List<AiToolSpec> tools() {
-        return List.of();
+        DomainDeviceSkill skill = deviceSkill();
+        return skill != null ? skill.describe().operations() : List.of();
     }
 
     default void executeTool(
             @NonNull String name,
             @NonNull String argumentsJson,
             @NonNull Consumer<AiToolResult> callback) {
+        DomainDeviceSkill skill = deviceSkill();
+        if (skill != null) {
+            skill.execute(name, argumentsJson, callback);
+            return;
+        }
         callback.accept(AiToolResult.error("Endpoint does not support tools: " + endpointId()));
     }
 

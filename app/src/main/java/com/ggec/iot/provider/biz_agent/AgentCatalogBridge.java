@@ -58,7 +58,10 @@ final class AgentCatalogBridge implements
         this.credentials = Objects.requireNonNull(credentials, "credentials");
         List<AiPlatformTemplate> mapped = new ArrayList<>();
         for (ProviderTemplate t : catalogApi.templates()) {
-            mapped.add(toTemplate(t));
+            AiPlatformTemplate template = toTemplateOrNull(t);
+            if (template != null) {
+                mapped.add(template);
+            }
         }
         this.cachedTemplates = List.copyOf(mapped);
     }
@@ -140,13 +143,14 @@ final class AgentCatalogBridge implements
                 apiKey);
     }
 
-    @NonNull
-    private static AiPlatformTemplate toTemplate(@NonNull ProviderTemplate t) {
+    @Nullable
+    private static AiPlatformTemplate toTemplateOrNull(@NonNull ProviderTemplate t) {
         List<AiProtocol> protocols = new ArrayList<>(t.protocolIds().size());
         for (String id : t.protocolIds()) {
-            AiProtocol mapped = AiProtocol.fromId(id).orElseThrow(() ->
-                    new IllegalArgumentException("Unsupported protocol in catalog: " + id));
-            protocols.add(mapped);
+            AiProtocol.fromId(id).ifPresent(protocols::add);
+        }
+        if (protocols.isEmpty()) {
+            return null;
         }
         return new AiPlatformTemplate(
                 t.templateId(),

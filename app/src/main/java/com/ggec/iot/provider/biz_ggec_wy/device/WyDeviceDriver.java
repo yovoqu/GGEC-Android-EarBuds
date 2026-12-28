@@ -25,6 +25,7 @@ import com.ggec.iot.domain.device.port.DeviceDriverPort;
 import com.ggec.iot.domain.device.port.RecordPort;
 import com.ggec.iot.domain.device.port.Subscription;
 import com.ggec.iot.provider.biz_ggec_wy.value.WyValueMapper;
+import com.ggec.iot.provider.lib_device_skill.DeviceSkillDomainAdapter;
 import com.yovo.biz_ggec_wy.YoWySdk;
 import com.yovo.biz_ggec_wy.api.WyControl;
 import com.yovo.biz_ggec_wy.api.WyDevice;
@@ -72,7 +73,9 @@ public final class WyDeviceDriver implements DeviceDriverPort {
         this.sdk = Objects.requireNonNull(sdk, "sdk");
         this.catalog = Objects.requireNonNull(catalog, "catalog");
         this.recordPort = Objects.requireNonNull(recordPort, "recordPort");
-        this.agentEndpoint = new WyAiClipEndpoint(() -> current.connection());
+        this.agentEndpoint = new WyAiClipEndpoint(
+                () -> current.connection(),
+                DeviceSkillDomainAdapter.adapt(sdk.deviceSkill()));
         this.sdk.watch(observer);
     }
 
