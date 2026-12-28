@@ -27,8 +27,8 @@ import com.yovo.biz_appupdate.internal.infrastructure.local.SplashIntentBridge;
 import com.yovo.biz_appupdate.internal.infrastructure.platform.android.AndroidApkMetaReader;
 import com.yovo.biz_appupdate.internal.infrastructure.platform.android.AndroidApkVerifier;
 import com.yovo.biz_appupdate.internal.infrastructure.platform.android.AndroidInstallProvider;
-import com.yovo.biz_appupdate.internal.infrastructure.platform.android.AndroidNetworkPolicy;
 import com.yovo.biz_appupdate.internal.infrastructure.platform.android.AndroidVersionProvider;
+import com.yovo.biz_appupdate.provider.lib_common.network.YoNetworkPolicyProvider;
 import com.yovo.biz_appupdate.provider.lib_common.YoDownloadResumerProvider;
 import com.yovo.biz_appupdate.internal.infrastructure.platform.pgy.PgyUpdateCheckProvider;
 import com.yovo.biz_appupdate.internal.interactor.CheckUpdateAction;
@@ -84,7 +84,7 @@ public final class AppUpdateGraph {
         UpdateMetaStore metaStore = new PrefsUpdateMetaStore(app);
         DownloadProvider downloadProvider =
                 new YoDownloadProvider(app, apkStorage, downloadDirAccess);
-        AndroidNetworkPolicy networkPolicy = new AndroidNetworkPolicy(app);
+        YoNetworkPolicyProvider networkPolicy = new YoNetworkPolicyProvider(app);
         YoDownloadResumerProvider downloadResumer = new YoDownloadResumerProvider(app);
 
         CheckUpdateAction checkUpdateAction =
