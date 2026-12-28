@@ -32,11 +32,19 @@ public final class RtspPreview {
 
     private static final String TAG = "RtspPreview";
 
-    /** RTSP 低延迟验证：网络缓存 300ms（原 1000）。 */
-    private static final int NETWORK_CACHING_MS = 300;
+    /** RTSP 低延迟验证：网络缓存 200ms（300 → 200 → 原 1000）。 */
+    private static final int NETWORK_CACHING_MS = 200;
 
-    /** RTSP 统一软解：硬解在部分机型中途出错会停住，统一走软解更稳。 */
-    private static final boolean HW_DECODE_ENABLED = false;
+    /** 硬解优先：有 MediaCodec 硬解就用硬解，没有则走 ffmpeg 软解。 */
+    private static final boolean HW_DECODE_ENABLED = true;
+
+    /**
+     * force=true 才会真的尝试硬解：libvlc 3 的 {@code setHWDecoderEnabled} 在机型不在其硬解清单里、
+     * 且 force=false 时会直接产出 {@code :codec=all}（纯软解）。
+     * force=true 产出 {@code :codec=mediacodec_ndk,mediacodec_jni,iomx,all}：先试硬解，
+     * 打开失败自动回落 {@code all} 软解；机型被明确判定无硬解时仍是 {@code :codec=all}。
+     */
+    private static final boolean HW_DECODE_FORCE = true;
 
     public interface Listener {
         void onError(@NonNull String message);
@@ -139,13 +147,14 @@ public final class RtspPreview {
         attachSurfaceOnMain(surface);
 
         Media media = new Media(vlc, Uri.parse(url));
-        // 统一软解（MediaCodec 硬解在部分机型中途出错会停住）。
         media.addOption(":network-caching=" + NETWORK_CACHING_MS);
         if (!lan) {
             media.addOption(":rtsp-tcp");
         }
-        media.setHWDecoderEnabled(HW_DECODE_ENABLED, false);
-        RecordLog.i(TAG, "media options lan=" + lan + " hwDecoder=" + HW_DECODE_ENABLED);
+        // 有硬解用硬解（MediaCodec），机型/编码不支持时由 libvlc 自动回落 ffmpeg 软解。
+        media.setHWDecoderEnabled(HW_DECODE_ENABLED, HW_DECODE_FORCE);
+        RecordLog.i(TAG, "media options lan=" + lan
+                + " hwDecoder=" + HW_DECODE_ENABLED + " force=" + HW_DECODE_FORCE);
         player.setMedia(media);
         media.release();
         player.play();
