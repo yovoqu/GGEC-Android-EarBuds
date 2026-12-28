@@ -5,6 +5,7 @@
 -keep public class com.yovo.lib_common.archive.YoArchive { public protected *; }
 -keep public class com.yovo.lib_common.log.YoLog { public protected *; }
 -keep public class com.yovo.lib_common.log.YoLogBootstrap { public protected *; }
+-keep public class com.yovo.lib_common.network.YoNetwork { public protected *; }
 -keep public class com.yovo.lib_common.event.OneShotLiveData { public protected *; }
 -keep public class com.yovo.lib_common.system.permission.YoPermission { public protected *; }
 -keep public class com.yovo.lib_common.system.file.YoFileManager { public protected *; }
@@ -19,6 +20,8 @@
 -keep public class com.yovo.lib_common.download.model.** { public protected *; }
 -keep public class com.yovo.lib_common.archive.model.** { public protected *; }
 -keep public class com.yovo.lib_common.log.model.** { public protected *; }
+-keep public class com.yovo.lib_common.network.api.** { public protected *; }
+-keep public class com.yovo.lib_common.network.model.** { public protected *; }
 -keep public class com.yovo.lib_common.system.permission.model.** { public protected *; }
 -keep public class com.yovo.lib_common.system.file.model.** { public protected *; }
 -keep public class com.yovo.lib_common.system.share.model.** { public protected *; }

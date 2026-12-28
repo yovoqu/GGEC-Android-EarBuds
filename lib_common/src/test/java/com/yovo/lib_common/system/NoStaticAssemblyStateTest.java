@@ -36,6 +36,7 @@ public final class NoStaticAssemblyStateTest {
     private static final List<String> CORE_TYPES = Arrays.asList(
             "com.yovo.lib_common.log.internal.core.LogCore",
             "com.yovo.lib_common.download.internal.core.DownloadCore",
+            "com.yovo.lib_common.network.internal.core.NetworkCore",
             "com.yovo.lib_common.system.refresh_rate.internal.core.RefreshRateCore",
             "com.yovo.lib_common.system.permission.internal.core.PermissionCore",
             "com.yovo.lib_common.system.keepalive.internal.core.KeepAliveCore");
@@ -66,6 +67,11 @@ public final class NoStaticAssemblyStateTest {
                     "com.yovo.lib_common.download.YoDownload",
                     "com.yovo.lib_common.download.internal.core.DownloadInstallation",
                     "com.yovo.lib_common.download.internal.core.DownloadCore"
+            },
+            {
+                    "com.yovo.lib_common.network.YoNetwork",
+                    "com.yovo.lib_common.network.internal.core.NetworkInstallation",
+                    "com.yovo.lib_common.network.internal.core.NetworkCore"
             }
     };
 

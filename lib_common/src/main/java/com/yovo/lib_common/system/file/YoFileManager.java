@@ -40,7 +40,7 @@ import java.util.function.Predicate;
 public final class YoFileManager {
 
     /** 不限制读取/复制大小。 */
-    public static final long NO_SIZE_LIMIT = FileCore.NO_SIZE_LIMIT;
+    public static final long NO_SIZE_LIMIT = -1L;
 
     /** Path 写操作默认最低可用空间字节数。 */
     public static final long DEFAULT_MIN_USABLE_SPACE_BYTES =
