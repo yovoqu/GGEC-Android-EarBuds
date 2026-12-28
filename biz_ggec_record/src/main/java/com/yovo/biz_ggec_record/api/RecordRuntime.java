@@ -2,6 +2,8 @@ package com.yovo.biz_ggec_record.api;
 
 import androidx.annotation.NonNull;
 
+import com.yovo.lib_device_skill.DeviceSkill;
+
 import java.util.List;
 import java.util.Optional;
 
@@ -12,10 +14,17 @@ public final class RecordRuntime {
 
     private final YoRecordNearby nearby;
     private final YoRecordClient client;
+    private final RecordDeviceSkill deviceSkill;
 
     public RecordRuntime(@NonNull YoRecordNearby nearby, @NonNull YoRecordClient client) {
         this.nearby = nearby;
         this.client = client;
+        this.deviceSkill = new RecordDeviceSkill(client);
+    }
+
+    @NonNull
+    public DeviceSkill deviceSkill() {
+        return deviceSkill;
     }
 
     @NonNull
