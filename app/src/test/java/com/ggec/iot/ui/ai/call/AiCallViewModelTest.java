@@ -7,9 +7,11 @@ import static org.junit.Assert.assertTrue;
 import androidx.annotation.NonNull;
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule;
 
+import com.ggec.iot.domain.ai.agent.AgentRealtimeMode;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeSnapshot;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
 import com.ggec.iot.domain.ai.agent.AgentUiActivity;
+import com.ggec.iot.domain.ai.bot.BotVisualState;
 import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.usecase.LoadAiSettings;
@@ -63,15 +65,20 @@ public final class AiCallViewModelTest {
         assertTrue(vm.isStarted());
 
         AgentRealtimeView listening = new AgentRealtimeView(
-                "rt-1", "agent.yobot", AgentUiActivity.LISTENING, true, "qwen3.8-omni-flash-realtime",
+                "rt-1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
+                AgentUiActivity.LISTENING, BotVisualState.LISTENING,
+                true, true, false, "qwen3.8-omni-flash-realtime", null,
                 VoiceDuplex.FULL_DUPLEX, false, false, false, false,
-                0.65f, null, null, List.of(), null, null, System.currentTimeMillis());
+                0.65f, null, null, List.of(), null, null, System.currentTimeMillis(), null);
         ports.setRealtimeSnapshot(new AgentRealtimeSnapshot(true, true, listening, 1L));
         assertEquals(AiCallUiState.Phase.LISTENING, vm.uiState().getValue().phase());
         assertEquals(0.65f, vm.uiState().getValue().meter(), 0.01f);
 
         vm.setInputSource(AiAudioInputSource.PHONE_MIC);
         assertTrue(ports.log.contains("setAudioInputSource:PHONE_MIC"));
+
+        vm.toggleDuplex();
+        assertEquals(AiCallViewModel.Notice.DUPLEX_HALF, vm.notices().getValue());
 
         vm.beginInstantMessage();
         vm.commitInstantMessage();
@@ -90,5 +97,25 @@ public final class AiCallViewModelTest {
         assertTrue(ports.log.contains("hangUpVoiceCall"));
         assertEquals(AiCallUiState.Phase.ENDED, vm.uiState().getValue().phase());
         assertEquals(AiCallUiState.Action.NONE, vm.uiState().getValue().action());
+    }
+
+    @Test
+    public void observesExternalPhysicalKeySessionEvenWhenIdle() {
+        FakeAgentPorts ports = new FakeAgentPorts();
+        MemorySettingsRepository repo = new MemorySettingsRepository(AiSettings.EMPTY, new MemorySecretStore());
+        AiCallViewModel vm = new AiCallViewModel(
+                ports, SYNC_TICKER, new LoadAiSettings(repo), new ObserveAiSettings(repo), new FakeAudioRoutePort());
+
+        assertFalse(vm.isStarted());
+        AgentRealtimeView external = new AgentRealtimeView(
+                "rt-ext", "agent.yobot", AgentRealtimeMode.SINGLE_TURN_QA,
+                AgentUiActivity.LISTENING, BotVisualState.LISTENING,
+                true, true, false, "qwen3.8-omni-flash-realtime", null,
+                VoiceDuplex.HALF_DUPLEX, false, false, true, false,
+                0.4f, null, null, List.of(), null, null, System.currentTimeMillis(), null);
+        ports.setRealtimeSnapshot(new AgentRealtimeSnapshot(true, true, external, 1L));
+
+        assertTrue(vm.isStarted());
+        assertEquals(AiCallUiState.Phase.LISTENING, vm.uiState().getValue().phase());
     }
 }

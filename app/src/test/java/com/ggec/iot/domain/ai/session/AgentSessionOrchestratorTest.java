@@ -1,0 +1,284 @@
+package com.ggec.iot.domain.ai.session;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import com.ggec.iot.domain.ai.agent.AgentRealtimeMode;
+import com.ggec.iot.domain.ai.agent.AgentRealtimeSnapshot;
+import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
+import com.ggec.iot.domain.ai.agent.AgentUiActivity;
+import com.ggec.iot.domain.ai.bot.BotVisualState;
+import com.ggec.iot.domain.ai.model.AiAudioInputSource;
+import com.ggec.iot.domain.ai.model.AiAudioTransportMode;
+import com.ggec.iot.domain.ai.model.AiFailureKind;
+import com.ggec.iot.domain.ai.model.AiSettings;
+import com.ggec.iot.domain.ai.model.AiVoiceModel;
+import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.device.port.AgentEndpointPort;
+import com.ggec.iot.domain.device.port.Subscription;
+
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+
+public final class AgentSessionOrchestratorTest {
+
+    @Test
+    public void resetsAmbientOwnershipOnFailureStopsStreamOnPhoneMicAndPreservesOriginEndpointId() {
+        List<String> log = new ArrayList<>();
+        RecordingNode pendant = new RecordingNode("ep.pendant", log);
+        DeviceNodeFederation federation = new DeviceNodeFederation(List.of(pendant));
+        RecordingGateway gateway = new RecordingGateway(log);
+        AgentSessionOrchestrator orchestrator = new AgentSessionOrchestrator(
+                federation,
+                gateway,
+                () -> AiSettings.EMPTY,
+                new AgentSessionOrchestrator.HostCallbacks() {
+                    @Override
+                    public void onPersistDefaultDuplex(@NonNull VoiceDuplex duplex) {
+                        log.add("persistDuplex:" + duplex.name());
+                    }
+
+                    @NonNull
+                    @Override
+                    public String onPersistVoiceModel(@NonNull AiVoiceModel model) {
+                        log.add("persistModel:" + model.id());
+                        return "resolved-model";
+                    }
+
+                    @Override
+                    public void onDeviceAvailabilityChanged() {
+                    }
+
+                    @Override
+                    public void onGlobalEnabledSyncedFromEndpoint(boolean enabled) {
+                    }
+                });
+
+        // 1. Ambient 会话失败必须重置 ownership 为 NONE 并停止私有媒体流
+        orchestrator.onEndpointEvent(pendant, new AgentEndpointPort.EndpointEvent.AmbientStreamChanged(true, false));
+        assertEquals(AgentSessionOrchestrator.SessionOwnership.DEVICE_AMBIENT, orchestrator.ownership());
+
+        AgentRealtimeView failed = new AgentRealtimeView(
+                "rt-1", "agent.yobot", AgentRealtimeMode.AMBIENT_COMPANION,
+                AgentUiActivity.ERROR, BotVisualState.ERROR,
+                false, false, false, null, null, VoiceDuplex.FULL_DUPLEX,
+                false, false, false, true, 0f, null, null, List.of(),
+                AiFailureKind.NETWORK, null, 100L, null);
+        orchestrator.onRuntimeSnapshot(new AgentRealtimeSnapshot(true, false, failed, 1L));
+        assertEquals(AgentSessionOrchestrator.SessionOwnership.NONE, orchestrator.ownership());
+        assertTrue(log.contains("stopMediaStream:ep.pendant"));
+
+        // 2. 切换输入源回 PHONE_MIC 必须停止原外设私有媒体流
+        log.clear();
+        orchestrator.setAudioInputSource(AiAudioInputSource.BLUETOOTH_DEVICE);
+        assertTrue(log.contains("startMediaStream:ep.pendant"));
+        orchestrator.setAudioInputSource(AiAudioInputSource.PHONE_MIC);
+        assertTrue(log.contains("stopMediaStream:ep.pendant"));
+
+        // 3. 显式结束会话时 ActivityEnd 必须透传发起端 endpointId
+        log.clear();
+        orchestrator.onEndpointEvent(pendant, new AgentEndpointPort.EndpointEvent.SessionStartRequested(true));
+        orchestrator.onEndpointEvent(pendant, new AgentEndpointPort.EndpointEvent.SessionStopRequested());
+        assertTrue(log.contains("activityEnd:ep.pendant"));
+
+        // 4. 持久化回调向外发出而非 Provider 写盘
+        orchestrator.setVoiceDuplex(VoiceDuplex.HALF_DUPLEX);
+        assertTrue(log.contains("persistDuplex:HALF_DUPLEX"));
+    }
+
+    private static final class RecordingNode implements AgentEndpointPort {
+        final String id;
+        final List<String> log;
+
+        RecordingNode(String id, List<String> log) {
+            this.id = id;
+            this.log = log;
+        }
+
+        @NonNull
+        @Override
+        public String endpointId() {
+            return id;
+        }
+
+        @NonNull
+        @Override
+        public EndpointKind kind() {
+            return EndpointKind.MULTIMODAL_WEARABLE;
+        }
+
+        @NonNull
+        @Override
+        public DispatchProfile dispatchProfile() {
+            return DispatchProfile.AMBIENT_WEARABLE;
+        }
+
+        @NonNull
+        @Override
+        public AiAudioTransportMode audioTransportMode() {
+            return AiAudioTransportMode.DEVICE_PRIVATE_STREAM;
+        }
+
+        @Override
+        public boolean isConnected() {
+            return true;
+        }
+
+        @Override
+        public void startMediaStream() {
+            log.add("startMediaStream:" + id);
+        }
+
+        @Override
+        public void stopMediaStream() {
+            log.add("stopMediaStream:" + id);
+        }
+
+        @NonNull
+        @Override
+        public Subscription observeEvents(@NonNull Consumer<EndpointEvent> listener) {
+            return () -> {
+            };
+        }
+    }
+
+    private static final class RecordingGateway implements AgentSessionOrchestrator.SessionGateway {
+        final List<String> log;
+
+        RecordingGateway(List<String> log) {
+            this.log = log;
+        }
+
+        @NonNull
+        @Override
+        public String openSession(@NonNull AgentSessionOrchestrator.OpenCommand command) {
+            log.add("open");
+            return "rt-1";
+        }
+
+        @Override
+        public void closeSession(@NonNull String sessionId) {
+            log.add("close:" + sessionId);
+        }
+
+        @Nullable
+        @Override
+        public String activeRunningSessionId() {
+            return "rt-1";
+        }
+
+        @Nullable
+        @Override
+        public String activeOrLastSessionId() {
+            return "rt-1";
+        }
+
+        @Override
+        public boolean isGlobalEnabled() {
+            return true;
+        }
+
+        @Override
+        public void sendSwitchMode(@NonNull String sessionId, @NonNull AgentRealtimeMode mode,
+                                   @Nullable VoiceDuplex duplex) {
+        }
+
+        @Override
+        public void sendSetMuted(@NonNull String sessionId, boolean muted) {
+        }
+
+        @Override
+        public void sendSetPaused(@NonNull String sessionId, boolean paused) {
+        }
+
+        @Override
+        public void sendSetDuplex(@NonNull String sessionId, @NonNull VoiceDuplex duplex) {
+        }
+
+        @Override
+        public void sendInterrupt(@NonNull String sessionId) {
+        }
+
+        @Override
+        public void sendActivityStart(@NonNull String sessionId, @NonNull String endpointId,
+                                      @Nullable String turnToken, boolean forceInterrupt) {
+        }
+
+        @Override
+        public void sendActivityEnd(@NonNull String sessionId, @NonNull String endpointId,
+                                    @Nullable String turnToken, boolean autoCloseOnIdle) {
+            log.add("activityEnd:" + endpointId);
+        }
+
+        @Override
+        public void sendActivityCancel(@NonNull String sessionId, @NonNull String endpointId,
+                                       @Nullable String turnToken) {
+        }
+
+        @Override
+        public void sendTextContent(@NonNull String sessionId, @NonNull String endpointId, @NonNull String text) {
+        }
+
+        @Override
+        public void sendSwitchAudioRoute(@NonNull String sessionId, @Nullable AgentEndpointPort endpoint,
+                                         boolean usePrivateStream) {
+        }
+
+        @Override
+        public void sendAttachVisual(@NonNull String sessionId, @NonNull AgentEndpointPort endpoint) {
+        }
+
+        @Override
+        public void sendDetachVisual(@NonNull String sessionId, @NonNull AgentEndpointPort endpoint) {
+        }
+
+        @Override
+        public void sendSwitchModel(@NonNull String sessionId, @NonNull AiVoiceModel model,
+                                    @NonNull String resolvedModelId) {
+        }
+
+        @Override
+        public void dispatchSessionStartTrigger(@NonNull String endpointId, boolean singleTurn,
+                                                boolean hostInitiated) {
+        }
+
+        @Override
+        public void dispatchSessionStopTrigger(@NonNull String endpointId,
+                                               @NonNull AgentSessionOrchestrator.StopReason reason) {
+        }
+
+        @Override
+        public void dispatchAmbientStreamTrigger(@NonNull String endpointId, boolean audioActive,
+                                                 boolean visualActive) {
+        }
+
+        @Override
+        public void dispatchPhysicalVadTrigger(@NonNull String endpointId, boolean speaking, float confidence,
+                                               boolean standaloneAudio, @Nullable String turnToken) {
+        }
+
+        @Override
+        public void dispatchEndpointDisconnectedTrigger(@NonNull String endpointId) {
+        }
+
+        @Override
+        public boolean usesHybridCascadeWakeup(@NonNull String endpointId) {
+            return false;
+        }
+
+        @Override
+        public boolean supportsProactiveAmbientWakeup(@NonNull String endpointId) {
+            return true;
+        }
+
+        @Override
+        public void feedStandbyAudio(@NonNull String endpointId, @NonNull byte[] pcm16, int sampleRateHz) {
+        }
+    }
+}

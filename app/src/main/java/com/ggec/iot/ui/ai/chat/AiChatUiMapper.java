@@ -1,5 +1,8 @@
 package com.ggec.iot.ui.ai.chat;
 
+import androidx.annotation.NonNull;
+
+import com.ggec.iot.domain.ai.agent.AgentPendingApproval;
 import com.ggec.iot.domain.ai.agent.AgentTextView;
 import com.ggec.iot.domain.ai.model.AiActiveModel;
 import com.ggec.iot.domain.ai.model.AiFinishReason;
@@ -18,6 +21,14 @@ import java.util.Map;
 public final class AiChatUiMapper {
 
     public AiChatUiState map(AgentTextView state, Map<String, Boolean> reasoningOverrides) {
+        return map(state, reasoningOverrides, "", List.of());
+    }
+
+    public AiChatUiState map(
+            @NonNull AgentTextView state,
+            @NonNull Map<String, Boolean> reasoningOverrides,
+            @NonNull String draft,
+            @NonNull List<AgentPendingApproval> pendingApprovals) {
         List<AiMessage> messages = state.conversation().messages();
         List<AiMessageUi> items = new ArrayList<>(messages.size());
         for (int i = 0; i < messages.size(); i++) {
@@ -31,6 +42,8 @@ public final class AiChatUiMapper {
                 items,
                 welcome(state),
                 new AiChatUiState.Composer(state.ready(), state.generating(), model == null ? null : label),
+                draft,
+                pendingApprovals,
                 state.storageFailed(),
                 state.voiceReady());
     }

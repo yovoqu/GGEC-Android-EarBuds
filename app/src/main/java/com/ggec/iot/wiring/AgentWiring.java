@@ -17,6 +17,8 @@ import com.ggec.iot.domain.ai.port.AiSettingsRepository;
 import com.ggec.iot.domain.ai.usecase.ObserveAiSettings;
 import com.ggec.iot.domain.device.port.AgentEndpointPort;
 import com.ggec.iot.domain.device.port.Subscription;
+import com.ggec.iot.domain.diagnostics.AppFault;
+import com.ggec.iot.domain.diagnostics.AppLog;
 import com.ggec.iot.provider.biz_agent.AgentPlatformProviders;
 import com.ggec.iot.ui.ai.orb.AiSurfaceCoordinator;
 
@@ -79,7 +81,16 @@ public final class AgentWiring {
         started = true;
         registerNetworkMonitor();
         for (AgentEndpointPort endpoint : endpoints) {
-            deviceSubscriptions.add(endpoint.observeEvents(event -> deviceBridge.onEndpointEvent(endpoint, event)));
+            deviceSubscriptions.add(endpoint.observeEvents(event -> {
+                if (event instanceof AgentEndpointPort.EndpointEvent.Connected) {
+                    AppLog.i("AgentWiring", "Endpoint connected: " + endpoint.endpointId()
+                            + ", syncing online=" + online + " aiEnabled=" + controlPort.isGlobalEnabled());
+                    endpoint.syncHostNetworkState(online);
+                    endpoint.syncHostAiEnable(controlPort.isGlobalEnabled());
+                    endpoint.refreshEndpointAiEnable();
+                }
+                deviceBridge.onEndpointEvent(endpoint, event);
+            }));
             endpoint.syncHostNetworkState(online);
             endpoint.syncHostAiEnable(controlPort.isGlobalEnabled());
             if (endpoint.isConnected()) {
@@ -142,7 +153,10 @@ public final class AgentWiring {
         };
         try {
             connectivityManager.registerDefaultNetworkCallback(networkCallback);
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException ex) {
+            AppLog.w("AgentWiring", "registerDefaultNetworkCallback failed", ex);
+            AppFault.report(AppFault.Domain.NETWORK, "NETWORK_CALLBACK_REGISTER_FAILED",
+                    "AgentWiring", "registerDefaultNetworkCallback failed: " + ex.getMessage(), true, ex);
         }
     }
 
@@ -169,7 +183,8 @@ public final class AgentWiring {
         if (connectivityManager != null && networkCallback != null) {
             try {
                 connectivityManager.unregisterNetworkCallback(networkCallback);
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException ex) {
+                AppLog.w("AgentWiring", "unregisterNetworkCallback failed", ex);
             }
         }
         networkCallback = null;
@@ -182,6 +197,9 @@ public final class AgentWiring {
         if (!changed && !forceNotify) {
             return;
         }
+        AppLog.stateTransition("AgentWiring", "HostNetwork",
+                (!next) ? "ONLINE" : "OFFLINE", next ? "ONLINE" : "OFFLINE",
+                forceNotify ? "force_sync" : "connectivity_change");
         controlPort.setNetworkAvailable(next);
     }
 

@@ -30,6 +30,13 @@ public interface AiAudioPlayback {
     void flush();
 
     /**
+     * 非破坏性地读取当前条目已播出的毫秒数（不清空播放记账状态）。
+     */
+    default int currentPlayedDurationMs() {
+        return 0;
+    }
+
+    /**
      * 取出"用户已经听到"的进度并清零。
      *
      * @return 没有正在播的条目时返回 null

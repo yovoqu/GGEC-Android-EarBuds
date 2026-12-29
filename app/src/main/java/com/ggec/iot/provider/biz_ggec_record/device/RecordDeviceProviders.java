@@ -9,6 +9,7 @@ import com.ggec.iot.domain.record.port.RecordControlPort;
 import com.ggec.iot.domain.record.port.RecordScanPort;
 import com.ggec.iot.provider.biz_ggec_record.RecordPortAdapter;
 import com.ggec.iot.provider.biz_ggec_record.record.RecordAvRecordPort;
+import com.ggec.iot.provider.lib_device_skill.DeviceSkillDomainAdapter;
 import com.yovo.biz_ggec_record.YoRecordSdk;
 import com.yovo.biz_ggec_record.api.RecordRuntime;
 
@@ -30,7 +31,8 @@ public final class RecordDeviceProviders {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         RecordCapabilityCatalogAdapter catalog = new RecordCapabilityCatalogAdapter();
         RecordAvRecordPort record = new RecordAvRecordPort();
-        this.agentEndpoint = new RecordAgentEndpoint(runtime);
+        this.agentEndpoint = new RecordAgentEndpoint(
+                runtime, DeviceSkillDomainAdapter.adapt(runtime.deviceSkill()));
         this.driver = new RecordDeviceDriver(runtime, catalog, record, agentEndpoint);
         this.portAdapter = new RecordPortAdapter(runtime);
     }

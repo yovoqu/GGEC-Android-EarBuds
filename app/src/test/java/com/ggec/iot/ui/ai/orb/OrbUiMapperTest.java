@@ -89,9 +89,13 @@ public final class OrbUiMapperTest {
     private static AgentRealtimeSnapshot snapshot(
             AgentUiActivity activity, boolean hasVideo, String userText, String assistantText) {
         AgentRealtimeView view = new AgentRealtimeView(
-                "rt_1", "agent.yobot", activity, true, "qwen3.8-omni-flash-realtime",
+                "rt_1", "agent.yobot",
+                com.ggec.iot.domain.ai.agent.AgentRealtimeMode.AMBIENT_COMPANION,
+                activity,
+                com.ggec.iot.domain.ai.bot.BotVisualState.OBSERVING,
+                true, true, false, "qwen3.8-omni-flash-realtime", null,
                 VoiceDuplex.FULL_DUPLEX, false, hasVideo, false, true, 0.2f,
-                userText, assistantText, List.of(), null, null, 1_000L);
+                userText, assistantText, List.of(), null, null, 1_000L, null);
         return new AgentRealtimeSnapshot(true, true, view, 1L);
     }
 }

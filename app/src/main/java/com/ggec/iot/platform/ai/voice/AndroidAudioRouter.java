@@ -16,9 +16,11 @@ import android.os.Looper;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.ggec.iot.domain.ai.port.AiAudioFocusPort;
 import com.ggec.iot.domain.ai.port.AiAudioRoute;
 import com.ggec.iot.domain.ai.port.AiAudioRoutePort;
 import com.ggec.iot.domain.ai.port.AiAudioRouteSnapshot;
+import com.ggec.iot.domain.ai.port.Subscription;
 import com.ggec.iot.platform.ai.voice.AudioRouteStateMachine.Action;
 import com.ggec.iot.platform.ai.voice.AudioRouteStateMachine.CommunicationDevice;
 import com.ggec.iot.platform.ai.voice.AudioRouteStateMachine.Event;
@@ -29,8 +31,10 @@ import com.ggec.iot.platform.ai.voice.AudioRouteStateMachine.Transition;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 
 /**
  * Android 双向语音通信音频路由器（进程内唯一持有 {@link AudioManager} 通信模式的组件）：
@@ -46,7 +50,7 @@ import java.util.concurrent.Executor;
  *   <li>Android 10–11（API 29–30）兼容使用 {@code startBluetoothSco / setSpeakerphoneOn} 并监听 SCO 状态。</li>
  * </ul>
  */
-public final class AndroidAudioRouter implements AiAudioRoutePort {
+public final class AndroidAudioRouter implements AiAudioRoutePort, AiAudioFocusPort {
 
     interface VolumeListener {
         void onVolumeChanged(float volume);
@@ -60,16 +64,17 @@ public final class AndroidAudioRouter implements AiAudioRoutePort {
     /** 释放 routerLock 后按版本号顺序串行派发观察者快照，避免旧快照反超新快照或死锁。 */
     private final Object notifyLock = new Object();
     private final CopyOnWriteArraySet<Observer> observers = new CopyOnWriteArraySet<>();
+    private final CopyOnWriteArrayList<VolumeListener> volumeListeners = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<Consumer<Boolean>> focusObservers = new CopyOnWriteArrayList<>();
 
     private volatile AiAudioRouteSnapshot latestSnapshot = AiAudioRouteSnapshot.speaker();
     private volatile float latestVolume = 1f;
+    private volatile boolean latestFocused;
 
     private Model model = Model.initial();
     private long snapshotVersion;
     private long notifiedVersion;
     private int driftRetries;
-    @Nullable
-    private VolumeListener volumeListener;
     @Nullable
     private Handler mainHandler;
     @Nullable
@@ -178,9 +183,57 @@ public final class AndroidAudioRouter implements AiAudioRoutePort {
         }
     }
 
-    void setVolumeListener(@Nullable VolumeListener listener) {
+    void addVolumeListener(@NonNull VolumeListener listener) {
+        Objects.requireNonNull(listener, "listener");
+        volumeListeners.addIfAbsent(listener);
+        listener.onVolumeChanged(latestVolume);
+    }
+
+    void removeVolumeListener(@NonNull VolumeListener listener) {
+        Objects.requireNonNull(listener, "listener");
+        volumeListeners.remove(listener);
+    }
+
+    @Override
+    public boolean requestFocus() {
+        boolean granted;
         synchronized (routerLock) {
-            this.volumeListener = listener;
+            granted = requestVoiceAudioFocusLocked();
+        }
+        notifyFocusIfChanged(granted);
+        return granted;
+    }
+
+    @Override
+    public void abandonFocus() {
+        synchronized (routerLock) {
+            abandonVoiceAudioFocusLocked();
+        }
+        notifyFocusIfChanged(false);
+    }
+
+    @NonNull
+    @Override
+    public Subscription observeFocusChanges(@NonNull Consumer<Boolean> listener) {
+        Objects.requireNonNull(listener, "listener");
+        focusObservers.addIfAbsent(listener);
+        listener.accept(latestFocused);
+        return () -> focusObservers.remove(listener);
+    }
+
+    private void notifyFocusIfChanged(boolean focused) {
+        boolean changed;
+        synchronized (notifyLock) {
+            changed = (latestFocused != focused);
+            latestFocused = focused;
+        }
+        if (changed) {
+            for (Consumer<Boolean> observer : focusObservers) {
+                try {
+                    observer.accept(focused);
+                } catch (RuntimeException ignored) {
+                }
+            }
         }
     }
 
@@ -250,8 +303,9 @@ public final class AndroidAudioRouter implements AiAudioRoutePort {
             requestVoiceAudioFocusLocked();
             applySystemRouteLocked(apply.device());
         } else if (action instanceof Action.SetVolume volume) {
-            if (volumeListener != null) {
-                volumeListener.onVolumeChanged(volume.volume());
+            float targetVolume = volume.volume();
+            for (VolumeListener listener : volumeListeners) {
+                listener.onVolumeChanged(targetVolume);
             }
         } else if (action instanceof Action.RestoreSystemRoute) {
             unregisterActiveListenersLocked();
@@ -337,18 +391,27 @@ public final class AndroidAudioRouter implements AiAudioRoutePort {
         }
     }
 
-    private void requestVoiceAudioFocusLocked() {
+    private boolean requestVoiceAudioFocusLocked() {
         AudioManager manager = manager();
-        if (manager == null || audioFocusRequest != null) {
-            return;
+        if (manager == null) {
+            return false;
         }
-        audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        if (audioFocusRequest != null) {
+            return latestFocused;
+        }
+        AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 .setAudioAttributes(buildVoiceAudioAttributes())
                 .setOnAudioFocusChangeListener(focusChangeListener, mainHandler())
                 .build();
+        audioFocusRequest = request;
         try {
-            manager.requestAudioFocus(audioFocusRequest);
+            int result = manager.requestAudioFocus(request);
+            boolean granted = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+            latestFocused = granted;
+            return granted;
         } catch (RuntimeException ignored) {
+            audioFocusRequest = null;
+            return false;
         }
     }
 
@@ -469,6 +532,7 @@ public final class AndroidAudioRouter implements AiAudioRoutePort {
         };
         if (next != null) {
             applyEvent(new Event.AudioFocusChanged(next));
+            notifyFocusIfChanged(next == FocusState.GAINED);
         }
     }
 

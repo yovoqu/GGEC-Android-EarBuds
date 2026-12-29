@@ -1,4 +1,4 @@
-package com.ggec.iot.provider.biz_agent;
+package com.ggec.iot.provider.biz_agent.chat;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -7,7 +7,8 @@ import com.ggec.iot.domain.ai.agent.AgentTextChatPort;
 import com.ggec.iot.domain.ai.agent.AgentTextChatSnapshot;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.port.Subscription;
-import com.yovo.biz_agent.agents.chat.GeneralChatPlugin;
+import com.ggec.iot.provider.biz_agent.catalog.AgentValueMapper;
+import com.yovo.biz_agent.agents.yobot.YoBotAgentPlugin;
 import com.yovo.biz_agent.api.ConversationApi;
 import com.yovo.biz_agent.api.GovernanceApi;
 import com.yovo.biz_agent.model.session.AgentRuntimeSnapshot;
@@ -21,9 +22,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
- * 包私有文本对话与历史协作者：实现 {@link AgentTextChatPort}，含完整单条消息删除与清空。
+ * 文本对话与历史薄适配器：全部文本会话统一路由至 {@link YoBotAgentPlugin#AGENT_ID}，
+ * 与实时语音、环境陪伴共享同一 Personal Agent 人格与记忆上下文。
  */
-final class TextChatBridge implements AgentTextChatPort {
+public final class TextChatAdapter implements AgentTextChatPort {
 
     private final ConversationApi conversations;
     private final GovernanceApi governance;
@@ -34,12 +36,12 @@ final class TextChatBridge implements AgentTextChatPort {
     @Nullable
     private volatile String activeSessionId;
 
-    TextChatBridge(@NonNull ConversationApi conversations, @NonNull GovernanceApi governance) {
+    public TextChatAdapter(@NonNull ConversationApi conversations, @NonNull GovernanceApi governance) {
         this.conversations = Objects.requireNonNull(conversations, "conversations");
         this.governance = Objects.requireNonNull(governance, "governance");
     }
 
-    void publish(@NonNull AgentRuntimeSnapshot raw, @NonNull AiSettings settings) {
+    public void publish(@NonNull AgentRuntimeSnapshot raw, @NonNull AiSettings settings) {
         if (raw.activeTextSession() != null) {
             activeSessionId = raw.activeTextSession().sessionId();
         }
@@ -51,7 +53,7 @@ final class TextChatBridge implements AgentTextChatPort {
         }
     }
 
-    void clear() {
+    public void clear() {
         observers.clear();
     }
 
@@ -63,9 +65,9 @@ final class TextChatBridge implements AgentTextChatPort {
         List<AgentSessionSummary> existing = governance.snapshot().sessionHistory();
         if (!existing.isEmpty()) {
             activeSessionId = existing.get(0).sessionId();
-            conversations.openOrLoad(activeSessionId, GeneralChatPlugin.AGENT_ID);
+            conversations.openOrLoad(activeSessionId, YoBotAgentPlugin.AGENT_ID);
         } else {
-            activeSessionId = conversations.create(GeneralChatPlugin.AGENT_ID);
+            activeSessionId = conversations.create(YoBotAgentPlugin.AGENT_ID);
         }
     }
 
@@ -76,56 +78,62 @@ final class TextChatBridge implements AgentTextChatPort {
             return;
         }
         if (activeSessionId == null) {
-            activeSessionId = conversations.create(GeneralChatPlugin.AGENT_ID);
+            activeSessionId = conversations.create(YoBotAgentPlugin.AGENT_ID);
         }
         conversations.sendUserMessage(activeSessionId, List.of(new ContentPart.Text(trimmed)), null);
     }
 
     @Override
     public void stopTextGeneration() {
-        if (activeSessionId != null) {
-            conversations.stopGeneration(activeSessionId);
+        String sid = activeSessionId;
+        if (sid != null) {
+            conversations.stopGeneration(sid);
         }
     }
 
     @Override
     public void regenerateText() {
-        if (activeSessionId != null) {
-            conversations.regenerateLastTurn(activeSessionId, null);
+        String sid = activeSessionId;
+        if (sid != null) {
+            conversations.regenerateLastTurn(sid, null);
         }
     }
 
     @Override
     public void continueTextGeneration() {
-        if (activeSessionId != null) {
-            conversations.continueGeneration(activeSessionId, null);
+        String sid = activeSessionId;
+        if (sid != null) {
+            conversations.continueGeneration(sid, null);
         }
     }
 
     @Override
     public void editAndResendText(@NonNull String messageId, @NonNull String newText) {
-        if (activeSessionId != null && !newText.trim().isEmpty()) {
+        String sid = activeSessionId;
+        String trimmed = newText.trim();
+        if (sid != null && !trimmed.isEmpty()) {
             conversations.editAndBranch(
-                    activeSessionId, messageId, List.of(new ContentPart.Text(newText.trim())), null);
+                    sid, messageId, List.of(new ContentPart.Text(trimmed)), null);
         }
     }
 
     @Override
     public void deleteTextMessage(@NonNull String messageId) {
-        if (activeSessionId != null) {
-            conversations.deleteMessage(activeSessionId, messageId);
+        String sid = activeSessionId;
+        if (sid != null) {
+            conversations.deleteMessage(sid, messageId);
         }
     }
 
     @Override
     public void newTextConversation() {
-        activeSessionId = conversations.create(GeneralChatPlugin.AGENT_ID);
+        activeSessionId = conversations.create(YoBotAgentPlugin.AGENT_ID);
     }
 
     @Override
     public void openTextConversation(@NonNull String conversationId) {
         activeSessionId = conversationId;
-        conversations.openOrLoad(conversationId, GeneralChatPlugin.AGENT_ID);
+        conversations.openOrLoad(conversationId, YoBotAgentPlugin.AGENT_ID);
     }
 
     @Override
@@ -137,13 +145,13 @@ final class TextChatBridge implements AgentTextChatPort {
     public void deleteTextConversation(@NonNull String conversationId) {
         conversations.delete(conversationId);
         if (conversationId.equals(activeSessionId)) {
-            activeSessionId = conversations.create(GeneralChatPlugin.AGENT_ID);
+            activeSessionId = conversations.create(YoBotAgentPlugin.AGENT_ID);
         }
     }
 
     @Override
     public void clearAllTextConversations() {
-        conversations.clearAll(GeneralChatPlugin.AGENT_ID);
+        conversations.clearAll(YoBotAgentPlugin.AGENT_ID);
         activeSessionId = null;
     }
 

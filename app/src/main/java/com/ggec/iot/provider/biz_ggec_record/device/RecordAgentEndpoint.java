@@ -3,10 +3,11 @@ package com.ggec.iot.provider.biz_ggec_record.device;
 import androidx.annotation.NonNull;
 
 import com.ggec.iot.domain.ai.model.AiAudioTransportMode;
+import com.ggec.iot.domain.diagnostics.AppFault;
+import com.ggec.iot.domain.diagnostics.AppLog;
 import com.ggec.iot.domain.device.port.AgentEndpointPort;
 import com.ggec.iot.domain.device.port.Subscription;
 import com.ggec.iot.domain.device.skill.DomainDeviceSkill;
-import com.ggec.iot.provider.lib_device_skill.DeviceSkillDomainAdapter;
 import com.yovo.biz_ggec_record.api.RecordControl;
 import com.yovo.biz_ggec_record.api.RecordRuntime;
 import com.yovo.biz_ggec_record.api.YoRecordClient;
@@ -36,6 +37,7 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
     private final CopyOnWriteArrayList<Consumer<EndpointEvent>> eventListeners = new CopyOnWriteArrayList<>();
 
     private final Object vadStateLock = new Object();
+    private final Object listenerLock = new Object();
     private volatile boolean hostOnline = true;
     private volatile boolean hostAiEnabled = true;
     private volatile boolean lastReadyNotified;
@@ -64,11 +66,14 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
             if (state == RecordControl.State.READY) {
                 if (!lastReadyNotified) {
                     lastReadyNotified = true;
+                    AppLog.stateTransition("RecordAgentEndpoint", "Link", "NOT_READY", "READY", null);
                     dispatchEvent(new EndpointEvent.Connected());
                 }
             } else if (state == RecordControl.State.DISCONNECTED) {
                 if (lastReadyNotified) {
                     lastReadyNotified = false;
+                    AppLog.stateTransition("RecordAgentEndpoint", "Link", "READY", "DISCONNECTED",
+                            failure != null ? failure.name() : null);
                     resetEndpointState();
                     dispatchEvent(new EndpointEvent.Disconnected());
                 }
@@ -76,10 +81,10 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
         }
     };
 
-    public RecordAgentEndpoint(@NonNull RecordRuntime runtime) {
+    public RecordAgentEndpoint(@NonNull RecordRuntime runtime, @NonNull DomainDeviceSkill deviceSkill) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.client = runtime.client();
-        this.deviceSkill = DeviceSkillDomainAdapter.adapt(runtime.deviceSkill());
+        this.deviceSkill = Objects.requireNonNull(deviceSkill, "deviceSkill");
         this.client.setManualAiSessionOpenReply(true);
         this.lastReadyNotified = this.client.isReady();
         this.runtime.watch(connectionBridge);
@@ -161,15 +166,19 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
     @Override
     public Subscription subscribeAudioStream(@NonNull PcmConsumer consumer) {
         Objects.requireNonNull(consumer, "consumer");
-        boolean wasEmpty = audioConsumers.isEmpty();
-        audioConsumers.addIfAbsent(consumer);
-        if (wasEmpty) {
-            client.setAiAudioStreamListener(pcmBridge);
+        synchronized (listenerLock) {
+            boolean wasEmpty = audioConsumers.isEmpty();
+            audioConsumers.addIfAbsent(consumer);
+            if (wasEmpty) {
+                client.setAiAudioStreamListener(pcmBridge);
+            }
         }
         return () -> {
-            audioConsumers.remove(consumer);
-            if (audioConsumers.isEmpty()) {
-                client.setAiAudioStreamListener(null);
+            synchronized (listenerLock) {
+                audioConsumers.remove(consumer);
+                if (audioConsumers.isEmpty()) {
+                    client.setAiAudioStreamListener(null);
+                }
             }
         };
     }
@@ -178,15 +187,19 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
     @Override
     public Subscription subscribeImageStream(@NonNull ImageConsumer consumer) {
         Objects.requireNonNull(consumer, "consumer");
-        boolean wasEmpty = imageConsumers.isEmpty();
-        imageConsumers.addIfAbsent(consumer);
-        if (wasEmpty) {
-            client.setAiImageStreamListener(imageBridge);
+        synchronized (listenerLock) {
+            boolean wasEmpty = imageConsumers.isEmpty();
+            imageConsumers.addIfAbsent(consumer);
+            if (wasEmpty) {
+                client.setAiImageStreamListener(imageBridge);
+            }
         }
         return () -> {
-            imageConsumers.remove(consumer);
-            if (imageConsumers.isEmpty()) {
-                client.setAiImageStreamListener(null);
+            synchronized (listenerLock) {
+                imageConsumers.remove(consumer);
+                if (imageConsumers.isEmpty()) {
+                    client.setAiImageStreamListener(null);
+                }
             }
         };
     }
@@ -243,11 +256,13 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
     public void close() {
         lastReadyNotified = false;
         resetEndpointState();
-        audioConsumers.clear();
-        imageConsumers.clear();
+        synchronized (listenerLock) {
+            audioConsumers.clear();
+            imageConsumers.clear();
+            client.setAiAudioStreamListener(null);
+            client.setAiImageStreamListener(null);
+        }
         eventListeners.clear();
-        client.setAiAudioStreamListener(null);
-        client.setAiImageStreamListener(null);
         runtime.unwatch(connectionBridge);
         runtime.unwatchEvents(eventBridge);
     }
@@ -273,9 +288,15 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
             // 私有协议 CmdAiSessionOpen（3s 超时 ACK/NCK 与 av_type=0/1 语义）完全收口在 Biz 层，
             // 对外统一投影为标准「设备物理 VAD 信号」供 Agent 唤醒/即时消息层消费，绝不泄漏私有协议。
             if (!hostOnline || !hostAiEnabled) {
+                AppLog.w("RecordAgentEndpoint", "Reject CmdAiSessionOpen sid=" + open.sessionId()
+                        + " online=" + hostOnline + " aiEnabled=" + hostAiEnabled);
+                AppFault.breadcrumb(AppFault.Domain.PROTOCOL, "RecordAgentEndpoint",
+                        "reject_open online=" + hostOnline + " enabled=" + hostAiEnabled);
                 client.rejectAiSessionOpen(ERR_NOT_READY);
                 return;
             }
+            AppLog.i("RecordAgentEndpoint", "Accept CmdAiSessionOpen sid=" + open.sessionId()
+                    + " avType=" + open.avType());
             client.acceptAiSessionOpen();
             boolean standaloneAudio = open.avType() == 0;
             String token = "pendant:" + open.sessionId();
@@ -296,7 +317,24 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
                 activePhysicalVadSessionId = null;
                 lastPhysicalVadStandalone = false;
             }
+            AppLog.i("RecordAgentEndpoint", "CmdAiSessionStop sid=" + stop.sessionId()
+                    + " reason=" + stop.reason() + " standalone=" + standalone);
             mapped = new EndpointEvent.PhysicalVadChanged(false, 0.0f, standalone, token);
+        } else if (event instanceof RecordControl.Event.AiSessionStatusChanged statusChanged) {
+            if (statusChanged.status() == 0) {
+                Integer clearedId;
+                boolean standalone;
+                synchronized (vadStateLock) {
+                    clearedId = activePhysicalVadSessionId;
+                    standalone = lastPhysicalVadStandalone;
+                    activePhysicalVadSessionId = null;
+                    lastPhysicalVadStandalone = false;
+                }
+                if (clearedId != null) {
+                    AppLog.w("RecordAgentEndpoint", "AiSessionStatus=0 reconciled stale physical VAD sid=" + clearedId);
+                    mapped = new EndpointEvent.PhysicalVadChanged(false, 0.0f, standalone, "pendant:" + clearedId);
+                }
+            }
         } else if (event instanceof RecordControl.Event.AiEnableChanged enable) {
             hostAiEnabled = enable.enabled();
             mapped = new EndpointEvent.GlobalAiEnableSynced(enable.enabled());

@@ -8,7 +8,8 @@ import java.util.Optional;
  */
 public enum AiRole {
     USER,
-    ASSISTANT;
+    ASSISTANT,
+    TOOL;
 
     public static Optional<AiRole> fromName(String name) {
         if (name == null) {

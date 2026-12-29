@@ -6,7 +6,6 @@ import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModel;
 
-import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.agent.AgentRealtimePort;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeSnapshot;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
@@ -26,12 +25,16 @@ import com.yovo.lib_common.event.OneShotLiveData;
 
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * 通话页 ViewModel：严格单向数据流，仅依赖窄端口 {@link AgentRealtimePort}，
- * 与悬浮球共享底层 `:biz_agent` 同一条活连接并支持零断连热交接。
+ * 通话页 ViewModel：严格单向数据流，零 {@code R.string} 引用：
+ * <ul>
+ *   <li>使用单一 {@link AttachState} 收敛会话附着生命周期，消除多重重叠布尔标志；</li>
+ *   <li>即便在空闲态也响应外部物理键拉起的活跃会话快照；</li>
+ *   <li>{@link AiCallUiState.Phase#PAUSED} 期间冻结通话计时器；</li>
+ *   <li>一次性提示以结构化 {@link Notice} 枚举发出，文案由 Activity 层解析。</li>
+ * </ul>
  */
 public final class AiCallViewModel extends ViewModel {
 
@@ -39,6 +42,19 @@ public final class AiCallViewModel extends ViewModel {
         void post(@NonNull Runnable r);
         void postDelayed(@NonNull Runnable r, long delayMs);
         void removeCallbacks(@NonNull Runnable r);
+    }
+
+    /** 结构化一次性界面提示（零 Android 资源 ID 耦合）。 */
+    public enum Notice {
+        DUPLEX_FULL,
+        DUPLEX_HALF
+    }
+
+    private enum AttachState {
+        IDLE,
+        CONNECTING_ATTACHED,
+        LIVE_ATTACHED,
+        DETACHED
     }
 
     private final AgentRealtimePort realtimePort;
@@ -50,18 +66,16 @@ public final class AiCallViewModel extends ViewModel {
 
     private final MutableLiveData<AiCallUiState> uiState =
             new MutableLiveData<>(AiCallUiState.idle(VoiceDuplex.defaultMode()));
-    private final OneShotLiveData<Integer> toasts = new OneShotLiveData<>();
+    private final OneShotLiveData<Notice> notices = new OneShotLiveData<>();
 
-    private boolean attached;
-    private boolean sessionObservedLive;
-    private boolean detachedByUser;
+    private AttachState attachState = AttachState.IDLE;
     private AiAudioInputSource selectedInputSource;
 
     private final Runnable timerRunnable = new Runnable() {
         @Override
         public void run() {
             AiCallUiState current = requireState(uiState.getValue());
-            if (!current.live()) {
+            if (!current.live() || current.phase() == AiCallUiState.Phase.PAUSED) {
                 return;
             }
             uiState.setValue(current.withDurationSeconds(current.durationSeconds() + 1));
@@ -116,8 +130,8 @@ public final class AiCallViewModel extends ViewModel {
     }
 
     @NonNull
-    public LiveData<Integer> toasts() {
-        return toasts;
+    public LiveData<Notice> notices() {
+        return notices;
     }
 
     public boolean canUseExternalDeviceAudio() {
@@ -131,24 +145,22 @@ public final class AiCallViewModel extends ViewModel {
 
     public void retry() {
         stopTimer();
-        attached = false;
-        sessionObservedLive = false;
+        attachState = AttachState.IDLE;
         realtimePort.hangUpVoiceCall();
         start();
     }
 
     /** 启动或无缝接管当前活着的实时会话（统一 YoBot Personal Agent 原地切换模式，零断连）。 */
     public void start() {
-        if (attached) {
+        if (isStarted()) {
             return;
         }
-        attached = true;
-        detachedByUser = false;
         AiCallUiState current = requireState(uiState.getValue());
         boolean privateCapable = realtimePort.canUseExternalDeviceAudio();
         AgentRealtimeView existing = realtimePort.realtimeSnapshot().activeRealtime();
-        sessionObservedLive = existing != null && existing.running();
-        if (!sessionObservedLive) {
+        boolean alreadyLive = existing != null && existing.running();
+        attachState = alreadyLive ? AttachState.LIVE_ATTACHED : AttachState.CONNECTING_ATTACHED;
+        if (!alreadyLive) {
             uiState.setValue(AiCallUiState.connecting(current.duplex())
                     .withMicMuted(current.micMuted())
                     .withAudioRoute(audioRoutePort.snapshot())
@@ -165,17 +177,21 @@ public final class AiCallViewModel extends ViewModel {
         if (current.micMuted()) {
             realtimePort.setVoiceMuted(true);
         }
-        startTimer();
+        if (alreadyLive && existing.paused()) {
+            stopTimer();
+        } else {
+            startTimer();
+        }
     }
 
     public boolean isStarted() {
-        return attached;
+        return attachState == AttachState.CONNECTING_ATTACHED || attachState == AttachState.LIVE_ATTACHED;
     }
 
     public void permissionDenied() {
         AiCallUiState current = requireState(uiState.getValue());
         stopTimer();
-        attached = false;
+        attachState = AttachState.IDLE;
         uiState.setValue(AiCallUiState.permissionDenied(current.duplex())
                 .withMicMuted(current.micMuted())
                 .withAudioRoute(current.audioRoute())
@@ -196,6 +212,11 @@ public final class AiCallViewModel extends ViewModel {
     }
 
     public void setPaused(boolean paused) {
+        if (paused) {
+            stopTimer();
+        } else if (requireState(uiState.getValue()).live()) {
+            startTimer();
+        }
         realtimePort.setVoicePaused(paused);
     }
 
@@ -229,11 +250,11 @@ public final class AiCallViewModel extends ViewModel {
     }
 
     public void toggleDuplex() {
-        VoiceDuplex active = duplex();
-        setDuplex(active == VoiceDuplex.FULL_DUPLEX ? VoiceDuplex.HALF_DUPLEX : VoiceDuplex.FULL_DUPLEX);
-        toasts.setValue(duplex() == VoiceDuplex.FULL_DUPLEX
-                ? R.string.ai_call_duplex_full_hint
-                : R.string.ai_call_duplex_half_hint);
+        VoiceDuplex next = duplex() == VoiceDuplex.FULL_DUPLEX
+                ? VoiceDuplex.HALF_DUPLEX
+                : VoiceDuplex.FULL_DUPLEX;
+        setDuplex(next);
+        notices.setValue(next == VoiceDuplex.FULL_DUPLEX ? Notice.DUPLEX_FULL : Notice.DUPLEX_HALF);
     }
 
     @NonNull
@@ -262,7 +283,7 @@ public final class AiCallViewModel extends ViewModel {
 
     /** 按住中央 AI 形象发起用户即时消息（强制打断当前播报/静默态并开启上行音频采集）。 */
     public void beginInstantMessage() {
-        if (!attached) {
+        if (!isStarted()) {
             return;
         }
         realtimePort.beginInstantMessage();
@@ -270,7 +291,7 @@ public final class AiCallViewModel extends ViewModel {
 
     /** 松手提交用户即时消息。 */
     public void commitInstantMessage() {
-        if (!attached) {
+        if (!isStarted()) {
             return;
         }
         realtimePort.commitInstantMessage();
@@ -278,7 +299,7 @@ public final class AiCallViewModel extends ViewModel {
 
     /** 上滑或意外取消用户即时消息，丢弃当前音频并恢复原态。 */
     public void cancelInstantMessage() {
-        if (!attached) {
+        if (!isStarted()) {
             return;
         }
         realtimePort.cancelInstantMessage();
@@ -295,24 +316,21 @@ public final class AiCallViewModel extends ViewModel {
 
     /** 退出全屏页但不强行挂断底层持续感知流：如有外设流运行，自动热交回悬浮球陪伴态。 */
     public void detachUi() {
-        if (detachedByUser) {
+        if (attachState == AttachState.DETACHED) {
             return;
         }
-        detachedByUser = true;
+        boolean wasStarted = isStarted();
+        attachState = AttachState.DETACHED;
         stopTimer();
-        if (attached) {
-            attached = false;
-            sessionObservedLive = false;
+        if (wasStarted) {
             realtimePort.releaseVoiceCallUi();
         }
     }
 
     /** 用户显式点击挂断：彻底结束底层实时会话，呈现静谧 ENDED 态（非红球异常态）。 */
     public void hangUp() {
-        detachedByUser = true;
+        attachState = AttachState.DETACHED;
         stopTimer();
-        attached = false;
-        sessionObservedLive = false;
         realtimePort.hangUpVoiceCall();
         AiCallUiState current = requireState(uiState.getValue());
         if (current.live()) {
@@ -326,8 +344,8 @@ public final class AiCallViewModel extends ViewModel {
         settingsSubscription.cancel();
         hostSubscription.cancel();
         stopTimer();
-        if (attached && !detachedByUser) {
-            attached = false;
+        if (isStarted()) {
+            attachState = AttachState.DETACHED;
             realtimePort.releaseVoiceCallUi();
         }
     }
@@ -351,7 +369,7 @@ public final class AiCallViewModel extends ViewModel {
                 .withActiveVoiceModel(settings.voice().model())
                 .withConfiguredVoiceModels(settings.voice().configuredProviders());
         VoiceDuplex configured = settings.voice().defaultDuplex();
-        if (!attached && !current.live() && current.duplex() != configured) {
+        if (!isStarted() && !current.live() && current.duplex() != configured) {
             next = next.withDuplex(configured);
         }
         if (!Objects.equals(current, next)) {
@@ -360,29 +378,40 @@ public final class AiCallViewModel extends ViewModel {
     }
 
     private void onRealtimeSnapshot(@NonNull AgentRealtimeSnapshot snapshot) {
-        if (!attached) {
+        AgentRealtimeView rt = snapshot.activeRealtime();
+        // 空闲态也感知外部物理按键拉起的活跃会话，避免状态盲区。
+        if (attachState == AttachState.IDLE) {
+            if (rt != null && rt.running()) {
+                attachState = AttachState.LIVE_ATTACHED;
+            } else {
+                return;
+            }
+        } else if (attachState == AttachState.DETACHED) {
             return;
         }
-        AgentRealtimeView rt = snapshot.activeRealtime();
+
         AiCallUiState previous = requireState(uiState.getValue());
         boolean privateCapable = realtimePort.canUseExternalDeviceAudio();
         if (rt == null) {
-            // 尚未收到本次 open() 对应的首次活跃会话快照前，忽略中间的 wakeup/idle 空快照，避免抢跑置为 ENDED
-            if (!sessionObservedLive) {
+            // 尚未收到本次 open() 对应的首次活跃会话快照前，忽略中间的 wakeup/idle 空快照。
+            if (attachState == AttachState.CONNECTING_ATTACHED) {
                 return;
             }
             stopTimer();
-            attached = false;
-            sessionObservedLive = false;
+            attachState = AttachState.IDLE;
             if (previous.live()) {
                 uiState.setValue(previous.withNormalEnded(audioRoutePort.snapshot()));
             }
             return;
         }
         if (rt.running()) {
-            sessionObservedLive = true;
+            attachState = AttachState.LIVE_ATTACHED;
         }
-        float level = (rt.activity() == AgentUiActivity.LISTENING || rt.activity() == AgentUiActivity.SILENT_LISTENING)
+        if (!privateCapable && selectedInputSource == AiAudioInputSource.BLUETOOTH_DEVICE) {
+            selectedInputSource = AiAudioInputSource.PHONE_MIC;
+        }
+        float level = (rt.activity() == AgentUiActivity.LISTENING
+                || rt.activity() == AgentUiActivity.SILENT_LISTENING)
                 ? rt.audioLevel() : 0f;
         int duration = previous.durationSeconds();
         if (duration == 0 && rt.startedAtMs() > 0L) {
@@ -402,8 +431,10 @@ public final class AiCallViewModel extends ViewModel {
 
         if (!mapped.live()) {
             stopTimer();
-            attached = false;
-        } else if (!previous.live()) {
+            attachState = AttachState.IDLE;
+        } else if (mapped.phase() == AiCallUiState.Phase.PAUSED) {
+            stopTimer();
+        } else if (!previous.live() || previous.phase() == AiCallUiState.Phase.PAUSED) {
             startTimer();
         }
         if (!Objects.equals(previous, mapped)) {

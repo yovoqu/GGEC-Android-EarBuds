@@ -59,6 +59,7 @@ public final class WyDeviceDriver implements DeviceDriverPort {
     private final Observer observer = new Observer();
 
     private volatile DeviceSnapshot current = DeviceSnapshot.idle();
+    private volatile String lastSkillHash = "";
     private String targetModelId = "";
     private WyDevice.Radios targetRadios = WyDevice.Radios.none();
     @Nullable
@@ -390,8 +391,10 @@ public final class WyDeviceDriver implements DeviceDriverPort {
             }
             publish();
             if (state == WyControl.State.READY) {
+                lastSkillHash = currentSkillHash();
                 agentEndpoint.notifyConnected();
             } else if (state == WyControl.State.DISCONNECTED) {
+                lastSkillHash = "";
                 agentEndpoint.notifyDisconnected();
             }
             if (callback != null) {
@@ -401,10 +404,24 @@ public final class WyDeviceDriver implements DeviceDriverPort {
 
         @Override
         public void onSnapshotChanged(@NonNull WyDevice.Snapshot snapshot) {
+            boolean ready;
             synchronized (lock) {
                 sessionSnapshot = snapshot;
+                ready = snapshot.connection() == WyControl.State.READY;
             }
             publish();
+            if (ready) {
+                String hash = currentSkillHash();
+                if (!hash.isEmpty() && !hash.equals(lastSkillHash)) {
+                    lastSkillHash = hash;
+                    agentEndpoint.notifyToolsChanged();
+                }
+            }
+        }
+
+        private String currentSkillHash() {
+            com.ggec.iot.domain.device.skill.DomainDeviceSkill skill = agentEndpoint.deviceSkill();
+            return skill != null ? skill.describe().contentHash() : "";
         }
     }
 }

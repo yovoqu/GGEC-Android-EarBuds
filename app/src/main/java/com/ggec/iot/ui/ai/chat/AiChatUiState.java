@@ -1,18 +1,23 @@
 package com.ggec.iot.ui.ai.chat;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.ggec.iot.domain.ai.agent.AgentPendingApproval;
+
 import java.util.List;
+import java.util.Objects;
 
 /**
- * 对话页的整体界面状态。
- * {@code welcome} 不是 NONE 时显示空状态，而不是消息列表；当前模型只在 {@code composer} 里出现一次。
+ * 对话页的整体不可变界面状态（含输入框草稿 {@code draft} 与 HITL 待审批队列 {@code pendingApprovals}）。
  */
 public record AiChatUiState(
         boolean loaded,
-        List<AiMessageUi> messages,
-        Welcome welcome,
-        Composer composer,
+        @NonNull List<AiMessageUi> messages,
+        @NonNull Welcome welcome,
+        @NonNull Composer composer,
+        @NonNull String draft,
+        @NonNull List<AgentPendingApproval> pendingApprovals,
         boolean storageFailed,
         boolean voiceReady) {
 
@@ -30,11 +35,21 @@ public record AiChatUiState(
     }
 
     public AiChatUiState {
-        messages = List.copyOf(messages);
+        messages = List.copyOf(Objects.requireNonNull(messages, "messages"));
+        Objects.requireNonNull(welcome, "welcome");
+        Objects.requireNonNull(composer, "composer");
+        draft = draft == null ? "" : draft;
+        pendingApprovals = List.copyOf(Objects.requireNonNull(pendingApprovals, "pendingApprovals"));
+    }
+
+    @NonNull
+    public AiChatUiState withDraft(@NonNull String nextDraft) {
+        return new AiChatUiState(loaded, messages, welcome, composer, nextDraft,
+                pendingApprovals, storageFailed, voiceReady);
     }
 
     public static AiChatUiState empty() {
         return new AiChatUiState(false, List.of(), Welcome.NONE,
-                new Composer(false, false, null), false, false);
+                new Composer(false, false, null), "", List.of(), false, false);
     }
 }

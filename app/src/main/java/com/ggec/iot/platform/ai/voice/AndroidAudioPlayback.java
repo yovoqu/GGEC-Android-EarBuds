@@ -71,7 +71,7 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
     @Override
     public void start(int sampleRateHz) {
         int rate = sampleRateHz > 0 ? sampleRateHz : DEFAULT_SAMPLE_RATE_HZ;
-        router.setVolumeListener(volumeListener);
+        router.addVolumeListener(volumeListener);
         openOrRebuildTrack(rate);
     }
 
@@ -118,6 +118,13 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
     }
 
     @Override
+    public int currentPlayedDurationMs() {
+        synchronized (lock) {
+            return computePlayedDurationMsLocked();
+        }
+    }
+
+    @Override
     public Heard captureHeard() {
         synchronized (lock) {
             if (playedItemId == null || playedBytes <= 0) {
@@ -126,25 +133,32 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
                 itemStartHeadFrames = -1L;
                 return null;
             }
-            long writtenFrames = playedBytes / 2L;
-            long heardFrames = writtenFrames;
-            AudioTrack active = track;
-            if (active != null
-                    && active.getState() == AudioTrack.STATE_INITIALIZED
-                    && itemStartHeadFrames >= 0L) {
-                long head = active.getPlaybackHeadPosition() & 0xFFFFFFFFL;
-                if (head >= itemStartHeadFrames) {
-                    heardFrames = Math.min(writtenFrames, head - itemStartHeadFrames);
-                }
-            }
-            int elapsedMs = (int) Math.min(Integer.MAX_VALUE,
-                    heardFrames * 1000L / Math.max(1, playedSampleRateHz));
+            int elapsedMs = computePlayedDurationMsLocked();
             Heard heard = new Heard(playedItemId, playedContentIndex, elapsedMs);
             playedItemId = null;
             playedBytes = 0;
             itemStartHeadFrames = -1L;
             return heard;
         }
+    }
+
+    private int computePlayedDurationMsLocked() {
+        if (playedItemId == null || playedBytes <= 0) {
+            return 0;
+        }
+        long writtenFrames = playedBytes / 2L;
+        long heardFrames = writtenFrames;
+        AudioTrack active = track;
+        if (active != null
+                && active.getState() == AudioTrack.STATE_INITIALIZED
+                && itemStartHeadFrames >= 0L) {
+            long head = active.getPlaybackHeadPosition() & 0xFFFFFFFFL;
+            if (head >= itemStartHeadFrames) {
+                heardFrames = Math.min(writtenFrames, head - itemStartHeadFrames);
+            }
+        }
+        return (int) Math.min(Integer.MAX_VALUE,
+                heardFrames * 1000L / Math.max(1, playedSampleRateHz));
     }
 
     @Override
@@ -174,7 +188,7 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
 
     @Override
     public void stop() {
-        router.setVolumeListener(null);
+        router.removeVolumeListener(volumeListener);
         AudioTrack stopping;
         Thread working;
         synchronized (lock) {

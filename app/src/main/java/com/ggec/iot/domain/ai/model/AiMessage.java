@@ -2,6 +2,7 @@ package com.ggec.iot.domain.ai.model;
 
 import androidx.annotation.Nullable;
 
+import java.util.Arrays;
 import java.util.Objects;
 
 /**
@@ -18,7 +19,25 @@ public record AiMessage(
         @Nullable String modelLabel,
         long createdAtMillis,
         long elapsedMillis,
-        @Nullable AiUsage usage) {
+        @Nullable AiUsage usage,
+        @Nullable byte[] imageBytes,
+        @Nullable String imageMimeType) {
+
+    public AiMessage(
+            String id,
+            AiRole role,
+            String text,
+            @Nullable String reasoning,
+            AiMessageStatus status,
+            @Nullable AiMessageFailure failure,
+            AiFinishReason finishReason,
+            @Nullable String modelLabel,
+            long createdAtMillis,
+            long elapsedMillis,
+            @Nullable AiUsage usage) {
+        this(id, role, text, reasoning, status, failure, finishReason, modelLabel,
+                createdAtMillis, elapsedMillis, usage, null, null);
+    }
 
     public AiMessage {
         Objects.requireNonNull(id, "id");
@@ -27,20 +46,27 @@ public record AiMessage(
         Objects.requireNonNull(status, "status");
         Objects.requireNonNull(finishReason, "finishReason");
         reasoning = reasoning == null || reasoning.isEmpty() ? null : reasoning;
+        if (imageBytes != null) {
+            imageBytes = Arrays.copyOf(imageBytes, imageBytes.length);
+        }
     }
 
     public static AiMessage user(String id, String text, long createdAtMillis) {
         return new AiMessage(id, AiRole.USER, text, null, AiMessageStatus.COMPLETE, null,
-                AiFinishReason.STOP, null, createdAtMillis, 0L, null);
+                AiFinishReason.STOP, null, createdAtMillis, 0L, null, null, null);
     }
 
     public static AiMessage assistantPlaceholder(String id, @Nullable String modelLabel, long createdAtMillis) {
         return new AiMessage(id, AiRole.ASSISTANT, "", null, AiMessageStatus.STREAMING, null,
-                AiFinishReason.STOP, modelLabel, createdAtMillis, 0L, null);
+                AiFinishReason.STOP, modelLabel, createdAtMillis, 0L, null, null, null);
     }
 
     public boolean user() {
         return role == AiRole.USER;
+    }
+
+    public boolean hasImage() {
+        return imageBytes != null && imageBytes.length > 0;
     }
 
     public boolean streaming() {
@@ -48,7 +74,7 @@ public record AiMessage(
     }
 
     public boolean blank() {
-        return text.isBlank() && reasoning == null;
+        return text.isBlank() && reasoning == null && !hasImage();
     }
 
     public AiMessage appendText(String delta) {
@@ -77,6 +103,42 @@ public record AiMessage(
         return with(text, reasoning, AiMessageStatus.STOPPED, null, finishReason, elapsed, usage);
     }
 
+    @Override
+    public byte[] imageBytes() {
+        return imageBytes == null ? null : Arrays.copyOf(imageBytes, imageBytes.length);
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof AiMessage that)) {
+            return false;
+        }
+        return createdAtMillis == that.createdAtMillis
+                && elapsedMillis == that.elapsedMillis
+                && Objects.equals(id, that.id)
+                && role == that.role
+                && Objects.equals(text, that.text)
+                && Objects.equals(reasoning, that.reasoning)
+                && status == that.status
+                && Objects.equals(failure, that.failure)
+                && finishReason == that.finishReason
+                && Objects.equals(modelLabel, that.modelLabel)
+                && Objects.equals(usage, that.usage)
+                && Arrays.equals(imageBytes, that.imageBytes)
+                && Objects.equals(imageMimeType, that.imageMimeType);
+    }
+
+    @Override
+    public int hashCode() {
+        int result = Objects.hash(id, role, text, reasoning, status, failure, finishReason,
+                modelLabel, createdAtMillis, elapsedMillis, usage, imageMimeType);
+        result = 31 * result + Arrays.hashCode(imageBytes);
+        return result;
+    }
+
     private AiMessage with(
             String newText,
             @Nullable String newReasoning,
@@ -86,6 +148,6 @@ public record AiMessage(
             long newElapsed,
             @Nullable AiUsage newUsage) {
         return new AiMessage(id, role, newText, newReasoning, newStatus, newFailure, newFinish, modelLabel,
-                createdAtMillis, newElapsed, newUsage);
+                createdAtMillis, newElapsed, newUsage, imageBytes, imageMimeType);
     }
 }

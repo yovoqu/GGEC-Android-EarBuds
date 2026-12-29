@@ -2,7 +2,13 @@ package com.ggec.iot.wiring;
 
 import androidx.annotation.NonNull;
 
+import com.ggec.iot.domain.diagnostics.AppFault;
+import com.ggec.iot.domain.diagnostics.AppLog;
+
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -88,18 +94,49 @@ public final class AppExecutors {
     private static Executor fixed(String name, int threads) {
         ThreadPoolExecutor executor = new ThreadPoolExecutor(
                 threads, threads, 30, TimeUnit.SECONDS,
-                new LinkedBlockingQueue<>(), threadFactory(name));
+                new LinkedBlockingQueue<>(), threadFactory(name)) {
+            @Override
+            protected void afterExecute(Runnable r, Throwable t) {
+                super.afterExecute(r, t);
+                reportIfFailed(name, r, t);
+            }
+        };
         executor.allowCoreThreadTimeOut(true);
         return executor;
     }
 
     @NonNull
     private static ScheduledExecutorService scheduled(String name) {
-        ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1, threadFactory(name));
+        ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1, threadFactory(name)) {
+            @Override
+            protected void afterExecute(Runnable r, Throwable t) {
+                super.afterExecute(r, t);
+                reportIfFailed(name, r, t);
+            }
+        };
         // 取消掉的任务立刻出队：语音会话每次打断都会取消上一轮定时，队列不能攒着它们。
         executor.setRemoveOnCancelPolicy(true);
         executor.allowCoreThreadTimeOut(true);
         return executor;
+    }
+
+    private static void reportIfFailed(String poolName, Runnable runnable, Throwable thrown) {
+        if (thrown != null) {
+            return;
+        }
+        if (runnable instanceof Future<?> future && future.isDone()) {
+            try {
+                future.get();
+            } catch (CancellationException ignored) {
+                return;
+            } catch (ExecutionException ex) {
+                Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                AppFault.report(AppFault.Domain.SYSTEM, "APP_WORKER_FAILURE", poolName,
+                        cause.getClass().getSimpleName() + ": " + cause.getMessage(), false, cause);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     @NonNull
@@ -108,6 +145,14 @@ public final class AppExecutors {
         return task -> {
             Thread thread = new Thread(task, name + "-" + counter.incrementAndGet());
             thread.setDaemon(true);
+            thread.setUncaughtExceptionHandler((t, ex) -> {
+                if (ex != null) {
+                    AppLog.e("AppExecutors", "Uncaught on " + t.getName(), ex);
+                    AppFault.report(AppFault.Domain.SYSTEM, "APP_WORKER_UNCAUGHT",
+                            t.getName() != null ? t.getName() : name,
+                            ex.getClass().getSimpleName() + ": " + ex.getMessage(), false, ex);
+                }
+            });
             return thread;
         };
     }

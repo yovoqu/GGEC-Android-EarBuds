@@ -1,6 +1,7 @@
 package com.ggec.iot.domain.ai.agent;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.ggec.iot.domain.ai.port.Subscription;
 
@@ -8,7 +9,7 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * 平台治理与动态模型查询专用领域端口（ISP 窄端口：供模型选择页与系统装配桥使用）。
+ * 平台治理、动态模型查询、HITL 审批与记忆/技能/MCP/追踪只读/写控制端口（ISP 窄端口）。
  */
 public interface AgentControlPort {
 
@@ -43,4 +44,86 @@ public interface AgentControlPort {
 
     @NonNull
     Subscription observeGlobalEnable(@NonNull Consumer<Boolean> listener);
+
+    // ---- HITL 人工审批 ----
+
+    @NonNull
+    default List<AgentPendingApproval> pendingApprovals() {
+        return List.of();
+    }
+
+    @NonNull
+    default Subscription observePendingApprovals(@NonNull Consumer<List<AgentPendingApproval>> listener) {
+        listener.accept(List.of());
+        return () -> {
+        };
+    }
+
+    default boolean resolveApproval(
+            @NonNull String runId,
+            @NonNull String approvalId,
+            @NonNull AgentApprovalDecision decision,
+            @Nullable String editedArgumentsJson,
+            @Nullable String reason) {
+        return false;
+    }
+
+    // ---- 记忆治理（MemoryApi 投影） ----
+
+    default boolean isMemoryEnabled() {
+        return false;
+    }
+
+    default void setMemoryEnabled(boolean enabled) {
+    }
+
+    @NonNull
+    default List<AgentMemoryEntry> searchMemory(@NonNull String query, int limit) {
+        return List.of();
+    }
+
+    default int forgetMemoryByTopic(@NonNull String topic) {
+        return 0;
+    }
+
+    default void compactMemory() {
+    }
+
+    @NonNull
+    default String exportMemoryReport() {
+        return "";
+    }
+
+    // ---- 技能诊断与开关（SkillApi 投影） ----
+
+    @NonNull
+    default List<AgentSkillInfo> listSkills() {
+        return List.of();
+    }
+
+    default void reloadSkills() {
+    }
+
+    default void setSkillEnabled(@NonNull String skillName, boolean enabled) {
+    }
+
+    // ---- 外部 MCP 服务状态与生命周期（McpApi 投影） ----
+
+    @NonNull
+    default List<AgentMcpServerInfo> listMcpServers() {
+        return List.of();
+    }
+
+    default void connectMcpServer(@NonNull String serverId) {
+    }
+
+    default void disconnectMcpServer(@NonNull String serverId) {
+    }
+
+    // ---- Activity View 追踪（GovernanceApi.recentTraces 投影） ----
+
+    @NonNull
+    default List<AgentTraceSpan> recentTraces() {
+        return List.of();
+    }
 }

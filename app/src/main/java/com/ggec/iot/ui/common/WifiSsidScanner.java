@@ -13,7 +13,6 @@ import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.text.TextUtils;
-import android.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -21,6 +20,8 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.diagnostics.AppFault;
+import com.ggec.iot.domain.diagnostics.AppLog;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -58,7 +59,7 @@ public final class WifiSsidScanner {
                     || !WifiManager.SCAN_RESULTS_AVAILABLE_ACTION.equals(intent.getAction())) {
                 return;
             }
-            Log.i(TAG, "SCAN_RESULTS_AVAILABLE_ACTION updated="
+            AppLog.i(TAG, "SCAN_RESULTS_AVAILABLE_ACTION updated="
                     + intent.getBooleanExtra(WifiManager.EXTRA_RESULTS_UPDATED, false));
             emitCollect();
         }
@@ -131,7 +132,9 @@ public final class WifiSsidScanner {
         try {
             started = wifiManager.startScan();
         } catch (SecurityException e) {
-            Log.e(TAG, "startScan SecurityException", e);
+            AppLog.e(TAG, "startScan SecurityException", e);
+            AppFault.report(AppFault.Domain.WIFI, "WIFI_SCAN_PERMISSION_DENIED", TAG,
+                    "startScan SecurityException: " + e.getMessage(), false, e);
             requestScanPermission();
             listener.onHint(R.string.record_wifi_provision_permission);
             return;

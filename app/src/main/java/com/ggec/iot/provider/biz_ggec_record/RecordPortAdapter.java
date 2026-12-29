@@ -547,6 +547,11 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
     }
 
     @Override
+    public void setDebugFileCaptureEnabled(boolean enabled) {
+        client.setDebugFileCaptureEnabled(enabled);
+    }
+
+    @Override
     public int clearPendantStorage() {
         return client.clearPendantStorage();
     }

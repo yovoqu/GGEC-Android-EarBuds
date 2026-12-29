@@ -9,7 +9,6 @@ import android.os.Looper;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
-import android.util.Log;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
@@ -31,6 +30,8 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.diagnostics.AppFault;
+import com.ggec.iot.domain.diagnostics.AppLog;
 import com.ggec.iot.domain.record.model.RecordConnectionState;
 import com.ggec.iot.domain.record.model.RecordWifiStatus;
 import com.ggec.iot.domain.record.port.RecordControlPort;
@@ -199,7 +200,7 @@ public final class RtspPreviewActivity extends AppCompatActivity {
         control.setObserver(new RecordObserver() {
             @Override
             public void onRtspPlaying() {
-                Log.i(TAG, "onRtspPlaying: hide placeholder");
+                AppLog.i(TAG, "onRtspPlaying: hide placeholder");
                 suppressProvisionPlayFailure = false;
                 videoView.setVisibility(View.VISIBLE);
                 AppMotion.setVisibilityFade(videoPlaceholder, false,
@@ -213,7 +214,8 @@ public final class RtspPreviewActivity extends AppCompatActivity {
 
             @Override
             public void onSessionError(@NonNull String message) {
-                Log.e(TAG, "onSessionError: " + message);
+                AppLog.e(TAG, "onSessionError: " + message);
+                AppFault.report(AppFault.Domain.RTSP, "RTSP_SESSION_ERROR", TAG, message, true, null);
                 previewStarted = false;
                 videoView.setVisibility(View.INVISIBLE);
                 AppMotion.setVisibilityFade(videoPlaceholder, true,
@@ -579,7 +581,7 @@ public final class RtspPreviewActivity extends AppCompatActivity {
             return;
         }
         String url = "rtsp://" + ip + ":" + RTSP_PORT + RTSP_PATH;
-        Log.i(TAG, "WIFI CmdStatus ip=" + ip + " -> " + url);
+        AppLog.i(TAG, "WIFI CmdStatus ip=" + ip + " -> " + url);
         lastWifiIp = ip;
         lastRtspUrl = url;
         pendingRtspUrl = url;
@@ -698,7 +700,7 @@ public final class RtspPreviewActivity extends AppCompatActivity {
         }
         String url = pendingRtspUrl;
         pendingRtspUrl = null;
-        Log.i(TAG, "tryStartPendingRtsp url=" + url
+        AppLog.i(TAG, "tryStartPendingRtsp url=" + url
                 + " surface=" + surfaceWidth + "x" + surfaceHeight);
         previewStarted = true;
         control.previewRtsp(url);

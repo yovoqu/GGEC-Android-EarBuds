@@ -184,12 +184,6 @@ public final class AiChatPage implements AiMessageActions {
 
     private void observe() {
         viewModel.uiState().observe(activity, this::render);
-        viewModel.events().observe(activity, event -> {
-            String text = event.argument() == null
-                    ? activity.getString(event.message())
-                    : activity.getString(event.message(), event.argument());
-            YoToast.show(activity, text);
-        });
     }
 
     // ---- 渲染 ----
@@ -214,7 +208,7 @@ public final class AiChatPage implements AiMessageActions {
             composer.hideKeyboard();
         }
         composer.setState(state.composer());
-        composer.setDraft(viewModel.draft());
+        composer.setDraft(state.draft());
     }
 
     // ---- 消息操作 ----

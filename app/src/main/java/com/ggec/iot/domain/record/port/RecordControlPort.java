@@ -188,6 +188,10 @@ public interface RecordControlPort {
         return List.of();
     }
 
+    /** 开启或关闭开发者调试落盘模式（默认关闭：常规 AI 伴随与对话仅走纯内存流式）。 */
+    default void setDebugFileCaptureEnabled(boolean enabled) {
+    }
+
     /** 清空挂件落盘目录下所有文件，返回删除数量。 */
     default int clearPendantStorage() {
         return 0;

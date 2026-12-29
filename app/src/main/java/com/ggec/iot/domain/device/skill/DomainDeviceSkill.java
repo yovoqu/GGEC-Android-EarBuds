@@ -23,6 +23,7 @@ public interface DomainDeviceSkill {
             @NonNull String summary,
             @NonNull String skillMarkdown,
             @NonNull String compactPromptSummary,
+            @NonNull String contentHash,
             @NonNull List<AiToolSpec> operations) {
 
         public Snapshot {
@@ -33,6 +34,7 @@ public interface DomainDeviceSkill {
             Objects.requireNonNull(summary, "summary");
             Objects.requireNonNull(skillMarkdown, "skillMarkdown");
             Objects.requireNonNull(compactPromptSummary, "compactPromptSummary");
+            contentHash = contentHash == null ? "" : contentHash;
             operations = List.copyOf(Objects.requireNonNull(operations, "operations"));
         }
     }

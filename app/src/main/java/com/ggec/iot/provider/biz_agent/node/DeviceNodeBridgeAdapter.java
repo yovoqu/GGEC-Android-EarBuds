@@ -1,4 +1,4 @@
-package com.ggec.iot.provider.biz_agent;
+package com.ggec.iot.provider.biz_agent.node;
 
 import androidx.annotation.NonNull;
 
@@ -25,6 +25,7 @@ import com.yovo.biz_agent.spi.ToolExecutor;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -32,29 +33,31 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 /**
- * 统一设备技能（Device Skill）与四维工具生命周期协调器（替代旧版 {@code DeviceToolRegistrar}）：
+ * 设备节点工具与 {@code SKILL.md} 生命周期桥接适配器：
  * <ul>
- *   <li>按 {@code endpointId} 命名空间动态注册/卸载各连接设备的四维可执行工具（{@link ToolOrigin#HOST_ENDPOINT}）；</li>
- *   <li>同步将设备 Biz 模块封装的 {@link DomainDeviceSkill}（设备简介、能力清单与 {@code SKILL.md}）
- *       注册至 {@link ExtensionApi#registerSkill} 与实时只读资源 {@value #SKILLS_RESOURCE_URI}；</li>
- *   <li>当设备连接/断开时自动热更新活会话的工具清单与设备能力上下文，零设备硬编码。</li>
+ *   <li>严格按 {@link DomainDeviceSkill.Snapshot#contentHash()}（无技能描述的回退节点按工具列表签名）去重，
+ *       杜绝 VAD / 环境流高频事件触发重复注册与 {@code session.update} 风暴；</li>
+ *   <li>完整追踪所有已注册工具命名空间 {@link #registeredToolOwners}，
+ *       保证 {@link #clearAll()} 同步注销缺乏 {@code deviceSkill()} 的回退节点。</li>
  * </ul>
  */
-final class DeviceSkillRegistrar {
+public final class DeviceNodeBridgeAdapter {
 
-    static final String SKILLS_RESOURCE_URI = "resource://endpoint/skills";
+    public static final String SKILLS_RESOURCE_URI = "resource://endpoint/skills";
 
     private final ExtensionApi extensions;
     private final Map<String, DomainDeviceSkill.Snapshot> connectedSkills = new LinkedHashMap<>();
+    private final Map<String, String> registeredFingerprints = new LinkedHashMap<>();
     private final Map<String, AgentSubscription> skillSubscriptions = new LinkedHashMap<>();
+    private final Set<String> registeredToolOwners = new LinkedHashSet<>();
     private final AgentSubscription resourceSubscription;
 
-    DeviceSkillRegistrar(@NonNull ExtensionApi extensions) {
+    public DeviceNodeBridgeAdapter(@NonNull ExtensionApi extensions) {
         this.extensions = Objects.requireNonNull(extensions, "extensions");
         this.resourceSubscription = this.extensions.registerResource(new ConnectedDeviceSkillsResource());
     }
 
-    synchronized void syncEndpoint(@NonNull AgentEndpointPort endpoint) {
+    public synchronized void syncEndpoint(@NonNull AgentEndpointPort endpoint) {
         Objects.requireNonNull(endpoint, "endpoint");
         String ownerId = endpoint.endpointId();
         if (!endpoint.isConnected()) {
@@ -64,8 +67,15 @@ final class DeviceSkillRegistrar {
         DomainDeviceSkill skill = endpoint.deviceSkill();
         DomainDeviceSkill.Snapshot skillSnapshot = skill != null ? skill.describe() : null;
         List<AiToolSpec> declared = skillSnapshot != null ? skillSnapshot.operations() : endpoint.tools();
+        String fingerprint = skillSnapshot != null
+                ? "skill:" + skillSnapshot.contentHash()
+                : "tools:" + toolListFingerprint(declared);
 
-        // 1. 先刷新技能元数据与资源视图（在 registerTools 触发 live session.update 之前保证最新）
+        // 指纹完全一致说明技能文档与工具契约均未变更，直接跳过避免无谓 session.update 风暴。
+        if (fingerprint.equals(registeredFingerprints.get(ownerId))) {
+            return;
+        }
+
         unregisterSkillSubLocked(ownerId);
         if (skillSnapshot != null) {
             connectedSkills.put(ownerId, skillSnapshot);
@@ -80,42 +90,70 @@ final class DeviceSkillRegistrar {
             connectedSkills.remove(ownerId);
         }
 
-        // 2. 原子替换该设备命名空间的四维可执行工具集
         if (declared.isEmpty()) {
-            extensions.unregisterToolsByOwner(ownerId);
-            return;
+            if (registeredToolOwners.remove(ownerId)) {
+                extensions.unregisterToolsByOwner(ownerId);
+            }
+        } else {
+            List<ToolExecutor> executors = new ArrayList<>(declared.size());
+            for (AiToolSpec spec : declared) {
+                executors.add(toToolExecutor(endpoint, spec));
+            }
+            extensions.registerTools(ownerId, executors);
+            registeredToolOwners.add(ownerId);
         }
-        List<ToolExecutor> executors = new ArrayList<>(declared.size());
-        for (AiToolSpec spec : declared) {
-            executors.add(toToolExecutor(endpoint, spec));
-        }
-        extensions.registerTools(ownerId, executors);
+        registeredFingerprints.put(ownerId, fingerprint);
     }
 
-    synchronized void clearEndpoint(@NonNull String endpointId) {
+    public synchronized void clearEndpoint(@NonNull String endpointId) {
+        Objects.requireNonNull(endpointId, "endpointId");
         connectedSkills.remove(endpointId);
+        registeredFingerprints.remove(endpointId);
         unregisterSkillSubLocked(endpointId);
+        registeredToolOwners.remove(endpointId);
         extensions.unregisterToolsByOwner(endpointId);
     }
 
-    synchronized void clearAll() {
-        for (String owner : List.copyOf(connectedSkills.keySet())) {
-            unregisterSkillSubLocked(owner);
-            extensions.unregisterToolsByOwner(owner);
-        }
-        for (String owner : List.copyOf(skillSubscriptions.keySet())) {
+    public synchronized void clearAll() {
+        Set<String> allOwners = new LinkedHashSet<>();
+        allOwners.addAll(connectedSkills.keySet());
+        allOwners.addAll(skillSubscriptions.keySet());
+        allOwners.addAll(registeredToolOwners);
+        allOwners.addAll(registeredFingerprints.keySet());
+        for (String owner : allOwners) {
             unregisterSkillSubLocked(owner);
             extensions.unregisterToolsByOwner(owner);
         }
         connectedSkills.clear();
+        registeredFingerprints.clear();
+        registeredToolOwners.clear();
         resourceSubscription.cancel();
     }
 
     private void unregisterSkillSubLocked(@NonNull String ownerId) {
-        AgentSubscription old = skillSubscriptions.remove(ownerId);
-        if (old != null) {
-            old.cancel();
+        AgentSubscription previous = skillSubscriptions.remove(ownerId);
+        if (previous != null) {
+            previous.cancel();
         }
+    }
+
+    @NonNull
+    private static String toolListFingerprint(@NonNull List<AiToolSpec> tools) {
+        if (tools.isEmpty()) {
+            return "empty";
+        }
+        StringBuilder sb = new StringBuilder(tools.size() * 64);
+        for (AiToolSpec spec : tools) {
+            sb.append(spec.name()).append('|')
+                    .append(spec.description()).append('|')
+                    .append(spec.parametersJson()).append('|')
+                    .append(spec.category().name()).append('|')
+                    .append(spec.executionClass().name()).append('|')
+                    .append(spec.riskTier().name()).append('|')
+                    .append(spec.requiresVision()).append('|')
+                    .append(spec.timeoutMs()).append(';');
+        }
+        return sb.toString();
     }
 
     @NonNull
@@ -205,9 +243,10 @@ final class DeviceSkillRegistrar {
                         callback.accept(new ToolOutcome.Failure(code, msg));
                         return;
                     }
-                    List<ContentPart> atts = result.hasImage() && result.imageBytes() != null
+                    byte[] imgBytes = result.imageBytes();
+                    List<ContentPart> atts = result.hasImage() && imgBytes != null
                             ? List.of(new ContentPart.Image(
-                                    result.imageBytes(),
+                                    imgBytes,
                                     result.imageMimeType() != null ? result.imageMimeType() : "image/jpeg",
                                     System.currentTimeMillis()))
                             : List.of();

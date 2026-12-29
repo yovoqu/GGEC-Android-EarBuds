@@ -14,6 +14,8 @@ import androidx.annotation.Nullable;
 
 import com.ggec.iot.domain.device.model.PlaybackOutput;
 import com.ggec.iot.domain.device.port.PcmPlaybackPort;
+import com.ggec.iot.domain.diagnostics.AppFault;
+import com.ggec.iot.domain.diagnostics.AppLog;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -130,7 +132,9 @@ public final class AndroidPcmPlayback implements PcmPlaybackPort {
             try {
                 track.play();
             } catch (RuntimeException playFailure) {
-                android.util.Log.w("PcmPlayback", "track.play failed", playFailure);
+                AppLog.w("PcmPlayback", "track.play failed", playFailure);
+                AppFault.report(AppFault.Domain.AUDIO, "PCM_TRACK_PLAY_FAILED", "AndroidPcmPlayback",
+                        "track.play failed: " + playFailure.getMessage(), false, playFailure);
                 session.releaseTrack();
                 mainHandler.post(onCompletion);
                 return;
@@ -141,7 +145,9 @@ public final class AndroidPcmPlayback implements PcmPlaybackPort {
         try {
             worker.start();
         } catch (RuntimeException startFailure) {
-            android.util.Log.w("PcmPlayback", "play thread start failed", startFailure);
+            AppLog.w("PcmPlayback", "play thread start failed", startFailure);
+            AppFault.report(AppFault.Domain.AUDIO, "PCM_WORKER_START_FAILED", "AndroidPcmPlayback",
+                    "play thread start failed: " + startFailure.getMessage(), false, startFailure);
             clearActiveSessionIfSame(session);
             session.releaseTrack();
             mainHandler.post(onCompletion);
@@ -172,10 +178,14 @@ public final class AndroidPcmPlayback implements PcmPlaybackPort {
                 }
             }
         } catch (IOException readFailure) {
-            android.util.Log.w("PcmPlayback", "pcm read failed", readFailure);
+            AppLog.w("PcmPlayback", "pcm read failed", readFailure);
+            AppFault.report(AppFault.Domain.AUDIO, "PCM_READ_FAILED", "AndroidPcmPlayback",
+                    "pcm read failed: " + readFailure.getMessage(), false, readFailure);
         } catch (RuntimeException playbackFailure) {
             if (!session.stopped) {
-                android.util.Log.w("PcmPlayback", "pcm playback failed", playbackFailure);
+                AppLog.w("PcmPlayback", "pcm playback failed", playbackFailure);
+                AppFault.report(AppFault.Domain.AUDIO, "PCM_PLAYBACK_FAILED", "AndroidPcmPlayback",
+                        "pcm playback failed: " + playbackFailure.getMessage(), false, playbackFailure);
             }
         } finally {
             session.releaseTrack();
@@ -401,7 +411,7 @@ public final class AndroidPcmPlayback implements PcmPlaybackPort {
                 try {
                     track.release();
                 } catch (RuntimeException releaseFailure) {
-                    android.util.Log.w("PcmPlayback", "release after playback failed", releaseFailure);
+                    AppLog.w("PcmPlayback", "release after playback failed", releaseFailure);
                 }
             }
         }

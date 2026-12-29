@@ -47,6 +47,7 @@ public final class DeviceSkillDomainAdapter {
                         d.summary(),
                         d.toSkillMarkdown(),
                         d.toCompactPromptSummary(),
+                        d.contentHash(),
                         ops);
             }
 
@@ -89,11 +90,15 @@ public final class DeviceSkillDomainAdapter {
                     result.errorCode() != null ? result.errorCode() : "DEVICE_SKILL_ERROR",
                     result.errorMessage() != null ? result.errorMessage() : "Device skill execution failed");
         }
-        if (result.hasMedia() && result.mediaBytes() != null) {
-            return AiToolResult.okWithImage(
-                    result.outputJson(),
-                    result.mediaBytes(),
-                    result.mediaMimeType() != null ? result.mediaMimeType() : "image/jpeg");
+        if (result.hasMedia()) {
+            // mediaBytes() 每次调用都会返回防御性拷贝，仅读取一次消除冗余内存分配。
+            byte[] media = result.mediaBytes();
+            if (media != null && media.length > 0) {
+                return AiToolResult.okWithImage(
+                        result.outputJson(),
+                        media,
+                        result.mediaMimeType() != null ? result.mediaMimeType() : "image/jpeg");
+            }
         }
         return AiToolResult.ok(result.outputJson());
     }

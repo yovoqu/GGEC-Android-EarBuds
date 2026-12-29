@@ -1,4 +1,4 @@
-package com.ggec.iot.provider.biz_agent;
+package com.ggec.iot.provider.biz_agent.node;
 
 import androidx.annotation.NonNull;
 
@@ -24,15 +24,20 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
- * 包私有媒体流适配桥：将外部设备音视频流、手机麦克风与播报路由统一包装为 `:biz_agent` 抽象感知与音频流端口。
+ * 媒体流薄适配器：将外部设备音视频流、手机麦克风与播报路由精确翻译为 {@code :biz_agent} 抽象媒体端口。
+ * <ul>
+ *   <li>严格使用 7 参数 {@link AudioStreamDescriptor}：{@code isLocalMicrophone} 仅对本地手机麦克风为 {@code true}；</li>
+ *   <li>播报进度通过非破坏性 {@link AiAudioPlayback#currentPlayedDurationMs()} 读取；</li>
+ *   <li>准确映射 {@link AiFailureKind#PERMISSION} 等采集失败原因。</li>
+ * </ul>
  */
-final class AgentMediaBridge {
+public final class AgentMediaAdapter {
 
     private final AiAudioCapture phoneMicCapture;
     private final Function<Boolean, AiAudioPlayback> playbackFactory;
     private final AiAudioRoutePort audioRoutePort;
 
-    AgentMediaBridge(
+    public AgentMediaAdapter(
             @NonNull AiAudioCapture phoneMicCapture,
             @NonNull Function<Boolean, AiAudioPlayback> playbackFactory,
             @NonNull AiAudioRoutePort audioRoutePort) {
@@ -42,18 +47,26 @@ final class AgentMediaBridge {
     }
 
     @NonNull
-    static String endpointImageSourceId(@NonNull AgentEndpointPort endpoint) {
+    public static String endpointImageSourceId(@NonNull AgentEndpointPort endpoint) {
         return endpoint.endpointId() + ":image";
     }
 
     @NonNull
-    AudioInputStream wrapEndpointAudioStream(@NonNull AgentEndpointPort endpoint) {
+    public AudioInputStream wrapEndpointAudioStream(@NonNull AgentEndpointPort endpoint) {
+        boolean hwVad = endpoint.supportsHardwareVad();
+        AudioStreamDescriptor descriptor = new AudioStreamDescriptor(
+                endpoint.endpointId() + ":audio",
+                16_000,
+                1,
+                false,
+                hwVad,
+                true,
+                hwVad);
         return new AudioInputStream() {
             @NonNull
             @Override
             public AudioStreamDescriptor descriptor() {
-                return new AudioStreamDescriptor(
-                        endpoint.endpointId() + ":audio", 16_000, 1, endpoint.supportsHardwareVad());
+                return descriptor;
             }
 
             @NonNull
@@ -67,7 +80,7 @@ final class AgentMediaBridge {
     }
 
     @NonNull
-    MediaInputSource wrapEndpointImageSource(@NonNull AgentEndpointPort endpoint) {
+    public MediaInputSource wrapEndpointImageSource(@NonNull AgentEndpointPort endpoint) {
         String sourceId = endpointImageSourceId(endpoint);
         MediaSourceDescriptor descriptor = new MediaSourceDescriptor(sourceId, MediaModality.IMAGE, true, false);
         return new MediaInputSource() {
@@ -82,20 +95,30 @@ final class AgentMediaBridge {
             public AgentSubscription open(
                     @NonNull Consumer<MediaFrame> onFrame,
                     @NonNull Consumer<AgentError> onError) {
-                Subscription sub = endpoint.subscribeImageStream((jpeg, ts) ->
-                        onFrame.accept(MediaFrame.image(sourceId, jpeg, "image/jpeg", ts)));
+                Subscription sub = endpoint.subscribeImageStream((jpeg, ts) -> {
+                    byte[] payload = ImageFrameCompressor.compressForRealtime(jpeg, "image/jpeg");
+                    onFrame.accept(MediaFrame.image(sourceId, payload, "image/jpeg", ts));
+                });
                 return sub::unsubscribe;
             }
         };
     }
 
     @NonNull
-    AudioInputStream wrapPhoneMicStream() {
+    public AudioInputStream wrapPhoneMicStream() {
+        AudioStreamDescriptor descriptor = new AudioStreamDescriptor(
+                "phone_mic",
+                16_000,
+                1,
+                true,
+                false,
+                true,
+                false);
         return new AudioInputStream() {
             @NonNull
             @Override
             public AudioStreamDescriptor descriptor() {
-                return new AudioStreamDescriptor("phone_mic", 16_000, 1, true);
+                return descriptor;
             }
 
             @NonNull
@@ -109,7 +132,7 @@ final class AgentMediaBridge {
 
                     @Override
                     public void onFailure(@NonNull AiFailureKind kind, @NonNull String detail) {
-                        consumer.onError(AgentError.of(AgentError.Kind.INTERNAL, detail));
+                        consumer.onError(AgentError.of(mapCaptureErrorKind(kind), detail));
                     }
                 });
                 return phoneMicCapture::stop;
@@ -118,10 +141,10 @@ final class AgentMediaBridge {
     }
 
     @NonNull
-    AudioOutputSink wrapAudioPlayback(boolean mediaUsage) {
+    public AudioOutputSink wrapAudioPlayback(boolean mediaUsage) {
         AiAudioPlayback playback = playbackFactory.apply(mediaUsage);
         return new AudioOutputSink() {
-            private boolean started;
+            private volatile boolean started;
 
             @Override
             public void start(int sampleRateHz, @NonNull AudioOutputProfile profile) {
@@ -144,8 +167,7 @@ final class AgentMediaBridge {
 
             @Override
             public int playedDurationMs() {
-                AiAudioPlayback.Heard heard = playback.captureHeard();
-                return heard != null ? heard.elapsedMs() : 0;
+                return playback.currentPlayedDurationMs();
             }
 
             @Override
@@ -166,6 +188,17 @@ final class AgentMediaBridge {
                     audioRoutePort.release();
                 }
             }
+        };
+    }
+
+    @NonNull
+    private static AgentError.Kind mapCaptureErrorKind(@NonNull AiFailureKind kind) {
+        return switch (kind) {
+            case PERMISSION -> AgentError.Kind.AUTH_INVALID;
+            case CANCELLED -> AgentError.Kind.AUDIO_FOCUS_LOST;
+            case TIMEOUT -> AgentError.Kind.TOOL_TIMEOUT;
+            case NETWORK -> AgentError.Kind.NETWORK_OFFLINE;
+            default -> AgentError.Kind.INTERNAL;
         };
     }
 }

@@ -16,6 +16,7 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.lifecycle.ViewModelProvider;
 
+import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.port.AiAudioRoute;
@@ -92,8 +93,12 @@ public final class AiCallActivity extends AppCompatActivity {
                 screen.render(state);
             }
         });
-        viewModel.toasts().observe(this, messageRes -> {
-            if (messageRes != null) {
+        viewModel.notices().observe(this, notice -> {
+            if (notice != null) {
+                int messageRes = switch (notice) {
+                    case DUPLEX_FULL -> R.string.ai_call_duplex_full_hint;
+                    case DUPLEX_HALF -> R.string.ai_call_duplex_half_hint;
+                };
                 YoToast.show(this, getString(messageRes));
             }
         });

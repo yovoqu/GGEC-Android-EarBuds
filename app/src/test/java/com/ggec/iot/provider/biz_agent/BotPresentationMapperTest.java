@@ -21,68 +21,85 @@ import org.junit.Test;
 
 import java.util.List;
 
-/** 验证防火墙边界单向投影：:biz_agent 纯内核事实 -> :app GGEC Bot 7 态表现模型。 */
+/** 验证严格优先级与正交性：ERROR > CONNECTING/RECONNECTING > PAUSED > SPEAKING > THINKING > LISTENING > OBSERVING > SLEEPING。 */
 public final class BotPresentationMapperTest {
 
     @Test
-    public void projectsPureKernelFactsToDecoupledBotVisualStates() {
+    public void projectsPureKernelFactsWithStrictPriorityAndOrthogonalMute() {
         assertEquals(BotVisualState.SLEEPING, BotPresentationMapper.projectBotVisualState(null));
 
-        // 1. 建连与重连 -> CONNECTING
-        AgentSessionSnapshot connecting = snapshot(
-                RealtimeSessionMode.AMBIENT_COMPANION, SessionPhase.RUNNING, TransportState.CONNECTING,
-                AgentTurnState.IDLE, AudioGateState.OPEN, false, false, null);
-        assertEquals(BotVisualState.CONNECTING, BotPresentationMapper.projectBotVisualState(connecting));
-        assertEquals(AgentUiActivity.CONNECTING, BotPresentationMapper.projectUiActivity(connecting));
+        // 1. ERROR 始终高于 CONNECTING/PAUSED/SPEAKING
+        AgentSessionSnapshot errDuringConnecting = snapshot(
+                RealtimeSessionMode.INTERACTIVE_CALL, SessionPhase.RUNNING, TransportState.CONNECTING,
+                AgentTurnState.SPEAKING, AudioGateState.OPEN, false, false,
+                AgentError.of(AgentError.Kind.AUTH_INVALID, "401"));
+        assertEquals(BotVisualState.ERROR, BotPresentationMapper.projectBotVisualState(errDuringConnecting));
+        assertEquals(AgentUiActivity.ERROR, BotPresentationMapper.projectUiActivity(errDuringConnecting));
 
-        // 2. 主动陪伴稳态 -> OBSERVING (UI: SILENT_LISTENING)
-        AgentSessionSnapshot observing = snapshot(
+        // 1b. 存活连接中的 TURN_REJECTED 不得塌缩为 ERROR（避免 UI 误报“通话已断开”）
+        AgentSessionSnapshot turnRejectedWhileLive = snapshot(
+                RealtimeSessionMode.TOUCH_TO_TALK, SessionPhase.RUNNING, TransportState.CONNECTED,
+                AgentTurnState.IDLE, AudioGateState.GATED, false, false,
+                AgentError.of(AgentError.Kind.TURN_REJECTED, "append image before audio"));
+        assertEquals(BotVisualState.OBSERVING, BotPresentationMapper.projectBotVisualState(turnRejectedWhileLive));
+        assertEquals(AgentUiActivity.CONNECTED_READY, BotPresentationMapper.projectUiActivity(turnRejectedWhileLive));
+
+        // 2. CONNECTING / RECONNECTING 高于 PAUSED 与 HOLDING
+        AgentSessionSnapshot connectingWhilePaused = snapshot(
+                RealtimeSessionMode.AMBIENT_COMPANION, SessionPhase.PAUSED, TransportState.RECONNECTING,
+                AgentTurnState.IDLE, AudioGateState.HOLDING, false, false, null);
+        assertEquals(BotVisualState.CONNECTING, BotPresentationMapper.projectBotVisualState(connectingWhilePaused));
+        assertEquals(AgentUiActivity.SUSPENDED, BotPresentationMapper.projectUiActivity(connectingWhilePaused));
+
+        // 3. PAUSED 高于 SPEAKING / HOLDING
+        AgentSessionSnapshot pausedSpeaking = snapshot(
+                RealtimeSessionMode.AMBIENT_COMPANION, SessionPhase.PAUSED, TransportState.CONNECTED,
+                AgentTurnState.SPEAKING, AudioGateState.HOLDING, false, false, null);
+        assertEquals(BotVisualState.PAUSED, BotPresentationMapper.projectBotVisualState(pausedSpeaking));
+        assertEquals(AgentUiActivity.PAUSED, BotPresentationMapper.projectUiActivity(pausedSpeaking));
+
+        // 4. SPEAKING 高于 THINKING / HOLDING / MUTED
+        AgentSessionSnapshot speakingMuted = snapshot(
                 RealtimeSessionMode.AMBIENT_COMPANION, SessionPhase.RUNNING, TransportState.CONNECTED,
-                AgentTurnState.IDLE, AudioGateState.OPEN, false, false, null);
-        assertEquals(BotVisualState.OBSERVING, BotPresentationMapper.projectBotVisualState(observing));
-        assertEquals(AgentUiActivity.SILENT_LISTENING, BotPresentationMapper.projectUiActivity(observing));
+                AgentTurnState.SPEAKING, AudioGateState.MUTED, true, false, null);
+        assertEquals(BotVisualState.SPEAKING, BotPresentationMapper.projectBotVisualState(speakingMuted));
+        assertEquals(AgentUiActivity.SPEAKING, BotPresentationMapper.projectUiActivity(speakingMuted));
 
-        // 3. 主动陪伴下按住直问 (HOLDING) -> LISTENING
+        // 5. THINKING
+        AgentSessionSnapshot thinking = snapshot(
+                RealtimeSessionMode.AMBIENT_COMPANION, SessionPhase.RUNNING, TransportState.CONNECTED,
+                AgentTurnState.THINKING, AudioGateState.GATED, false, false, null);
+        assertEquals(BotVisualState.THINKING, BotPresentationMapper.projectBotVisualState(thinking));
+
+        // 6. HOLDING -> LISTENING
         AgentSessionSnapshot holding = snapshot(
                 RealtimeSessionMode.AMBIENT_COMPANION, SessionPhase.RUNNING, TransportState.CONNECTED,
                 AgentTurnState.IDLE, AudioGateState.HOLDING, false, true, null);
         assertEquals(BotVisualState.LISTENING, BotPresentationMapper.projectBotVisualState(holding));
         assertEquals(AgentUiActivity.LISTENING, BotPresentationMapper.projectUiActivity(holding));
 
-        // 4. 直接对话稳态 -> LISTENING
-        AgentSessionSnapshot dialogListening = snapshot(
-                RealtimeSessionMode.INTERACTIVE_CALL, SessionPhase.RUNNING, TransportState.CONNECTED,
+        // 7. MUTED 与 PAUSED 严格正交：主动陪伴闭麦仍为 OBSERVING，UI 活动态暴露 MUTED
+        AgentSessionSnapshot ambientMuted = snapshot(
+                RealtimeSessionMode.AMBIENT_COMPANION, SessionPhase.RUNNING, TransportState.CONNECTED,
+                AgentTurnState.IDLE, AudioGateState.MUTED, true, false, null);
+        assertEquals(BotVisualState.OBSERVING, BotPresentationMapper.projectBotVisualState(ambientMuted));
+        assertEquals(AgentUiActivity.MUTED, BotPresentationMapper.projectUiActivity(ambientMuted));
+
+        // 8. 主动陪伴稳态 -> OBSERVING (UI: SILENT_LISTENING)
+        AgentSessionSnapshot observing = snapshot(
+                RealtimeSessionMode.AMBIENT_COMPANION, SessionPhase.RUNNING, TransportState.CONNECTED,
                 AgentTurnState.IDLE, AudioGateState.OPEN, false, false, null);
-        assertEquals(BotVisualState.LISTENING, BotPresentationMapper.projectBotVisualState(dialogListening));
+        assertEquals(BotVisualState.OBSERVING, BotPresentationMapper.projectBotVisualState(observing));
+        assertEquals(AgentUiActivity.SILENT_LISTENING, BotPresentationMapper.projectUiActivity(observing));
 
-        // 5. 思考 / 工具调用 -> THINKING
-        AgentSessionSnapshot thinking = snapshot(
-                RealtimeSessionMode.AMBIENT_COMPANION, SessionPhase.RUNNING, TransportState.CONNECTED,
-                AgentTurnState.THINKING, AudioGateState.GATED, false, false, null);
-        assertEquals(BotVisualState.THINKING, BotPresentationMapper.projectBotVisualState(thinking));
+        // 9. 直接对话闭麦仍为 LISTENING（不塌缩为 PAUSED），UI 活动态为 MUTED
+        AgentSessionSnapshot callMuted = snapshot(
+                RealtimeSessionMode.INTERACTIVE_CALL, SessionPhase.RUNNING, TransportState.CONNECTED,
+                AgentTurnState.IDLE, AudioGateState.MUTED, true, false, null);
+        assertEquals(BotVisualState.LISTENING, BotPresentationMapper.projectBotVisualState(callMuted));
+        assertEquals(AgentUiActivity.MUTED, BotPresentationMapper.projectUiActivity(callMuted));
 
-        // 6. 播报中即使静音麦克风，Bot 视觉仍保持 SPEAKING（Mute 与播报正交！）
-        AgentSessionSnapshot speakingMuted = snapshot(
-                RealtimeSessionMode.AMBIENT_COMPANION, SessionPhase.RUNNING, TransportState.CONNECTED,
-                AgentTurnState.SPEAKING, AudioGateState.MUTED, true, false, null);
-        assertEquals(BotVisualState.SPEAKING, BotPresentationMapper.projectBotVisualState(speakingMuted));
-
-        // 7. 用户主动 Pause（即便底层物理通道已休眠 DISCONNECTED）-> PAUSED
-        AgentSessionSnapshot pausedSleeping = snapshot(
-                RealtimeSessionMode.AMBIENT_COMPANION, SessionPhase.PAUSED, TransportState.DISCONNECTED,
-                AgentTurnState.IDLE, AudioGateState.MUTED, false, false, null);
-        assertEquals(BotVisualState.PAUSED, BotPresentationMapper.projectBotVisualState(pausedSleeping));
-        assertEquals(AgentUiActivity.PAUSED, BotPresentationMapper.projectUiActivity(pausedSleeping));
-
-        // 8. 致命失败回 STANDBY + error -> ERROR
-        AgentSessionSnapshot failed = snapshot(
-                RealtimeSessionMode.INTERACTIVE_CALL, SessionPhase.STANDBY, TransportState.DISCONNECTED,
-                AgentTurnState.IDLE, AudioGateState.MUTED, false, false,
-                AgentError.of(AgentError.Kind.AUTH_INVALID, "401"));
-        assertEquals(BotVisualState.ERROR, BotPresentationMapper.projectBotVisualState(failed));
-        assertEquals(AgentUiActivity.ERROR, BotPresentationMapper.projectUiActivity(failed));
-
-        // 9. 离线待命态投影
+        // 10. 离线待命态投影
         assertEquals(AgentUiActivity.IDLE, BotPresentationMapper.projectStandbyActivity(WakeupStandbyStatus.DORMANT));
         assertEquals(AgentUiActivity.STANDBY, BotPresentationMapper.projectStandbyActivity(WakeupStandbyStatus.ARMED));
         assertEquals(AgentUiActivity.WAKING, BotPresentationMapper.projectStandbyActivity(WakeupStandbyStatus.VERIFYING));

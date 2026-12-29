@@ -62,6 +62,7 @@ public final class HsDeviceDriver implements DeviceDriverPort {
     private final Observer observer = new Observer();
 
     private volatile DeviceSnapshot current = DeviceSnapshot.idle();
+    private volatile String lastSkillHash = "";
     private String targetModelId = "";
     private HsDevice.Radios targetRadios = HsDevice.Radios.none();
     @Nullable
@@ -441,8 +442,10 @@ public final class HsDeviceDriver implements DeviceDriverPort {
             }
             publish();
             if (state == HsControl.State.READY) {
+                lastSkillHash = currentSkillHash();
                 agentEndpoint.notifyConnected();
             } else if (state == HsControl.State.DISCONNECTED) {
+                lastSkillHash = "";
                 agentEndpoint.notifyDisconnected();
             }
             if (callback != null) {
@@ -452,10 +455,24 @@ public final class HsDeviceDriver implements DeviceDriverPort {
 
         @Override
         public void onSnapshotChanged(@NonNull HsDevice.Snapshot snapshot) {
+            boolean ready;
             synchronized (lock) {
                 sessionSnapshot = snapshot;
+                ready = snapshot.connection() == HsControl.State.READY;
             }
             publish();
+            if (ready) {
+                String hash = currentSkillHash();
+                if (!hash.isEmpty() && !hash.equals(lastSkillHash)) {
+                    lastSkillHash = hash;
+                    agentEndpoint.notifyToolsChanged();
+                }
+            }
+        }
+
+        private String currentSkillHash() {
+            com.ggec.iot.domain.device.skill.DomainDeviceSkill skill = agentEndpoint.deviceSkill();
+            return skill != null ? skill.describe().contentHash() : "";
         }
 
         @Override

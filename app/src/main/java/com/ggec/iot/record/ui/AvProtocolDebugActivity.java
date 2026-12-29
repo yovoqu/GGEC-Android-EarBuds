@@ -117,6 +117,7 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
             return;
         }
         control = container.device().recordControlPort();
+        control.setDebugFileCaptureEnabled(true);
         pcmPlayback = new AndroidPcmPlayback(this);
 
         View root = findViewById(android.R.id.content);
@@ -262,6 +263,7 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
             pcmPlayback.stop();
         }
         if (control != null) {
+            control.setDebugFileCaptureEnabled(false);
             control.setObserver(null);
         }
         super.onDestroy();

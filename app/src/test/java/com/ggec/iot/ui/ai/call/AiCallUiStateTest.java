@@ -5,8 +5,10 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.ai.agent.AgentRealtimeMode;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
 import com.ggec.iot.domain.ai.agent.AgentUiActivity;
+import com.ggec.iot.domain.ai.bot.BotVisualState;
 import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
 import com.ggec.iot.domain.ai.port.AiAudioRouteSnapshot;
@@ -21,9 +23,11 @@ public final class AiCallUiStateTest {
     @Test
     public void mapsActiveSpeakingRealtimeViewToInterruptibleSpeakingPhase() {
         AgentRealtimeView rt = new AgentRealtimeView(
-                "s1", "voice_dialog", AgentUiActivity.SPEAKING, true, "gpt-realtime",
+                "s1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
+                AgentUiActivity.SPEAKING, BotVisualState.SPEAKING,
+                true, true, false, "gpt-realtime", null,
                 VoiceDuplex.FULL_DUPLEX, false, false, false, false,
-                0.4f, null, "Hello", List.of(), null, null, 1000L);
+                0.4f, null, "Hello", List.of(), null, null, 1000L, null);
 
         AiCallUiState ui = AiCallUiState.fromRealtime(
                 rt, AiAudioRouteSnapshot.speaker(), true, AiAudioInputSource.BLUETOOTH_DEVICE);
@@ -38,18 +42,22 @@ public final class AiCallUiStateTest {
     @Test
     public void mapsAuthErrorToSettingsActionAndRetryableErrorToRetryAction() {
         AgentRealtimeView authErr = new AgentRealtimeView(
-                "s1", "agent.yobot", AgentUiActivity.ERROR, false, null,
+                "s1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
+                AgentUiActivity.ERROR, BotVisualState.ERROR,
+                false, false, false, null, null,
                 VoiceDuplex.FULL_DUPLEX, false, false, false, false,
-                0f, null, null, List.of(), AiFailureKind.VOICE_NOT_CONFIGURED, "missing key", 1000L);
+                0f, null, null, List.of(), AiFailureKind.VOICE_NOT_CONFIGURED, null, 1000L, null);
         AiCallUiState uiAuth = AiCallUiState.fromRealtime(
                 authErr, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);
         assertEquals(AiCallUiState.Phase.ERROR, uiAuth.phase());
         assertEquals(AiCallUiState.Action.SETTINGS, uiAuth.action());
 
         AgentRealtimeView netErr = new AgentRealtimeView(
-                "s1", "agent.yobot", AgentUiActivity.ERROR, false, null,
+                "s1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
+                AgentUiActivity.ERROR, BotVisualState.ERROR,
+                false, false, false, null, null,
                 VoiceDuplex.FULL_DUPLEX, false, false, false, false,
-                0f, null, null, List.of(), AiFailureKind.NETWORK, "offline", 1000L);
+                0f, null, null, List.of(), AiFailureKind.NETWORK, null, 1000L, null);
         AiCallUiState uiNet = AiCallUiState.fromRealtime(
                 netErr, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);
         assertEquals(AiCallUiState.Phase.ERROR, uiNet.phase());
@@ -66,9 +74,11 @@ public final class AiCallUiStateTest {
     @Test
     public void mapsConnectedReadyOfflineStandbyAndInstantListeningCleanly() {
         AgentRealtimeView connectedReady = new AgentRealtimeView(
-                "s1", "agent.yobot", AgentUiActivity.CONNECTED_READY, true, "qwen3.8-omni-flash-realtime",
+                "s1", "agent.yobot", AgentRealtimeMode.TOUCH_TO_TALK,
+                AgentUiActivity.CONNECTED_READY, BotVisualState.OBSERVING,
+                true, true, false, "qwen3.8-omni-flash-realtime", null,
                 VoiceDuplex.HALF_DUPLEX, false, false, false, false,
-                0f, null, null, List.of(), null, null, 1000L);
+                0f, null, null, List.of(), null, null, 1000L, null);
         AiCallUiState uiReady = AiCallUiState.fromRealtime(
                 connectedReady, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);
         assertEquals(AiCallUiState.Phase.CONNECTED_READY, uiReady.phase());
@@ -77,9 +87,11 @@ public final class AiCallUiStateTest {
         assertTrue(uiReady.cloudConnected());
 
         AgentRealtimeView offlineStandby = new AgentRealtimeView(
-                "s1", "agent.yobot", AgentUiActivity.STANDBY, false, "qwen3.8-omni-flash-realtime",
+                "s1", "agent.yobot", AgentRealtimeMode.SINGLE_TURN_QA,
+                AgentUiActivity.STANDBY, BotVisualState.SLEEPING,
+                false, false, false, "qwen3.8-omni-flash-realtime", null,
                 VoiceDuplex.HALF_DUPLEX, false, false, false, false,
-                0f, null, null, List.of(), null, null, 1000L);
+                0f, null, null, List.of(), null, null, 1000L, null);
         AiCallUiState uiStandby = AiCallUiState.fromRealtime(
                 offlineStandby, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);
         assertEquals(AiCallUiState.Phase.STANDBY, uiStandby.phase());
@@ -87,11 +99,12 @@ public final class AiCallUiStateTest {
         assertFalse(uiStandby.live());
         assertFalse(uiStandby.cloudConnected());
 
-        // 物理 VAD 或按住触发即时消息时，标题必须统一为「正在聆听」而非「正在录音」
         AgentRealtimeView instantListening = new AgentRealtimeView(
-                "s1", "agent.yobot", AgentUiActivity.LISTENING, true, "qwen3.8-omni-flash-realtime",
+                "s1", "agent.yobot", AgentRealtimeMode.TOUCH_TO_TALK,
+                AgentUiActivity.LISTENING, BotVisualState.LISTENING,
+                true, true, false, "qwen3.8-omni-flash-realtime", null,
                 VoiceDuplex.HALF_DUPLEX, false, false, true, false,
-                0.5f, null, null, List.of(), null, null, 1000L);
+                0.5f, null, null, List.of(), null, null, 1000L, null);
         AiCallUiState uiListening = AiCallUiState.fromRealtime(
                 instantListening, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);
         assertEquals(AiCallUiState.Phase.LISTENING, uiListening.phase());
@@ -99,10 +112,9 @@ public final class AiCallUiStateTest {
         assertTrue(uiListening.live());
         assertTrue(uiListening.explicitTurnActive());
 
-        // 暂停态与工具执行态标题映射验证
         AgentRealtimeView pausedView = new AgentRealtimeView(
-                "s1", "agent.yobot", com.ggec.iot.domain.ai.agent.AgentRealtimeMode.AMBIENT_COMPANION,
-                AgentUiActivity.PAUSED, com.ggec.iot.domain.ai.bot.BotVisualState.PAUSED,
+                "s1", "agent.yobot", AgentRealtimeMode.AMBIENT_COMPANION,
+                AgentUiActivity.PAUSED, BotVisualState.PAUSED,
                 true, false, true, "gpt-realtime", null, VoiceDuplex.FULL_DUPLEX,
                 false, false, false, true, 0f, null, null, List.of(), null, null, 1000L, null);
         AiCallUiState uiPaused = AiCallUiState.fromRealtime(
@@ -112,8 +124,8 @@ public final class AiCallUiStateTest {
         assertTrue(uiPaused.live());
 
         AgentRealtimeView photoToolView = new AgentRealtimeView(
-                "s1", "agent.yobot", com.ggec.iot.domain.ai.agent.AgentRealtimeMode.AMBIENT_COMPANION,
-                AgentUiActivity.THINKING, com.ggec.iot.domain.ai.bot.BotVisualState.THINKING,
+                "s1", "agent.yobot", AgentRealtimeMode.AMBIENT_COMPANION,
+                AgentUiActivity.THINKING, BotVisualState.THINKING,
                 true, true, false, "gpt-realtime", null, VoiceDuplex.FULL_DUPLEX,
                 false, true, false, true, 0f, null, null, List.of(), null, null, 1000L, "take_photo");
         AiCallUiState uiPhotoTool = AiCallUiState.fromRealtime(

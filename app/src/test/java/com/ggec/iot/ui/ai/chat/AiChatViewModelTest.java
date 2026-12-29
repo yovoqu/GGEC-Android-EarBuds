@@ -23,13 +23,18 @@ public final class AiChatViewModelTest {
     public final InstantTaskExecutorRule tasks = new InstantTaskExecutorRule();
 
     @Test
-    public void delegatesActionsIncludingDeleteMessageAndMapsTextView() {
+    public void delegatesActionsAndTracksDraftInsideUiState() {
         FakeAgentPorts ports = new FakeAgentPorts();
-        AiChatViewModel vm = new AiChatViewModel(ports, new AiChatUiMapper());
+        AiChatViewModel vm = new AiChatViewModel(ports, ports, new AiChatUiMapper());
 
         assertTrue(ports.log.contains("startTextChat"));
 
+        vm.setDraft("草稿内容");
+        assertEquals("草稿内容", vm.uiState().getValue().draft());
+        assertEquals("草稿内容", vm.draft());
+
         vm.send("你好");
+        assertEquals("", vm.uiState().getValue().draft());
         vm.stop();
         vm.regenerate();
         vm.continueGeneration();

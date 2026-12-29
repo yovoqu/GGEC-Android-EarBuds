@@ -1,4 +1,4 @@
-package com.ggec.iot.provider.biz_agent;
+package com.ggec.iot.provider.biz_agent.catalog;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -38,10 +38,9 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * 平台目录、远端模型拉取与延迟测速适配器（完全经由 `:biz_agent` {@link ProviderCatalogApi} 实现，
- * 零 `:lib_ai` 直接引用）。
+ * 平台目录、远端模型拉取与延迟测速薄适配器（经由 {@link ProviderCatalogApi} 翻译）。
  */
-final class AgentCatalogBridge implements
+public final class AgentCatalogAdapter implements
         AiPlatformCatalog,
         AiModelGateway,
         AiVoiceModelGateway,
@@ -51,7 +50,7 @@ final class AgentCatalogBridge implements
     private final AiCredentialStore credentials;
     private final List<AiPlatformTemplate> cachedTemplates;
 
-    AgentCatalogBridge(
+    public AgentCatalogAdapter(
             @NonNull ProviderCatalogApi catalogApi,
             @NonNull AiCredentialStore credentials) {
         this.catalogApi = Objects.requireNonNull(catalogApi, "catalogApi");
