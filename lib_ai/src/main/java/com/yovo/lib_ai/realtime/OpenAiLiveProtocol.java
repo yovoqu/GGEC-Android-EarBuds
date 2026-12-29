@@ -54,6 +54,11 @@ final class OpenAiLiveProtocol implements RealtimeWireProtocol {
     static final String TYPE_SESSION_USAGE_UPDATED = "session.usage.updated";
     static final String TYPE_ERROR = "error";
     static final String TYPE_SESSION_ERROR = "session.error";
+    /**
+     * OpenAI Live API 官方对 {@code session.commentary/thinking/instructions.append} 单次内容硬限制为 500 tokens；
+     * 协议层保守裁剪至 480 估算 tokens 安全余量内，杜绝超长文本触发服务端 {@code BAD_REQUEST}。
+     */
+    static final int MAX_LIVE_APPEND_TOKENS = 480;
 
     private OpenAiLiveProtocol() {
     }
@@ -155,24 +160,27 @@ final class OpenAiLiveProtocol implements RealtimeWireProtocol {
                         : new InboundAction.Emit(new YoRealtimeOutput.UserTranscript(
                                 transcript, RealtimeWireCodec.itemIdOf(frame)));
             }
-            case TYPE_OUTPUT_TRANSCRIPT_DONE -> new InboundAction.Emit(
-                    new YoRealtimeOutput.ResponseDone(
-                            "completed",
-                            null,
-                            RealtimeWireCodec.responseIdOf(frame)));
+            case TYPE_OUTPUT_TRANSCRIPT_DONE -> {
+                String transcript = frame.optString("transcript", "");
+                yield new InboundAction.Emit(
+                        new YoRealtimeOutput.AssistantTranscriptDone(
+                                transcript,
+                                RealtimeWireCodec.responseIdOf(frame)));
+            }
             case TYPE_DELEGATION_CREATED -> {
                 JSONObject del = frame.optJSONObject("delegation");
                 String id = del != null ? del.optString("id", "") : frame.optString("delegation_id", "");
                 if (id.isEmpty()) {
                     id = "del_" + System.currentTimeMillis();
                 }
-                String delType = del != null ? del.optString("type", "client") : "client";
-                String target = del != null ? del.optString("target", "") : "";
+                String delType = del != null ? del.optString("type", "delegation") : "delegation";
+                String target = del != null ? del.optString("target", "") : frame.optString("target", "");
+                // 保留完整外层信封（含 offset_ms / event_id / delegation），供上层准确关联上下文
                 yield new InboundAction.Emit(new YoRealtimeOutput.DelegationCreated(
                         id,
                         delType,
                         target.isEmpty() ? null : target,
-                        del != null ? del.toString() : frame.toString()));
+                        frame.toString()));
             }
             case TYPE_DELEGATION_COMPLETED -> {
                 JSONObject del = frame.optJSONObject("delegation");
@@ -189,8 +197,7 @@ final class OpenAiLiveProtocol implements RealtimeWireProtocol {
                 YoRealtimeUsage usage = RealtimeWireCodec.readUsage(usageJson);
                 yield usage == null
                         ? InboundAction.Ignore.INSTANCE
-                        : new InboundAction.Emit(new YoRealtimeOutput.ResponseDone(
-                                "usage_updated", usage, RealtimeWireCodec.responseIdOf(frame)));
+                        : new InboundAction.Emit(new YoRealtimeOutput.UsageUpdated(usage));
             }
             case "session.input_audio.muted",
                     "session.input_audio.unmuted",
@@ -263,13 +270,66 @@ final class OpenAiLiveProtocol implements RealtimeWireProtocol {
             @NonNull String type,
             @NonNull String content,
             @Nullable String delegationId) throws JSONException {
-        // OpenAI Live API 规范要求 delegation_id 为必填字段：命中具体委派传字符串，会话全局注入显式传 null。
+        // OpenAI Live API 规范：
+        // 1) delegation_id 为必填字段（命中具体委派传字符串，会话全局注入显式传 null）；
+        // 2) 单次 append content 上限 500 tokens，保守裁剪至 480 估算 tokens 以内。
+        String boundedContent = clampToLiveAppendBudget(content, MAX_LIVE_APPEND_TOKENS);
         return new JSONObject()
                 .put("type", type)
-                .put("content", content)
+                .put("content", boundedContent)
                 .put("delegation_id", (delegationId != null && !delegationId.isBlank())
                         ? delegationId
                         : JSONObject.NULL);
+    }
+
+    /**
+     * 按保守 CJK/ASCII 混合估算将 Live append 文本裁剪至目标 token 上限以内（预留省略号余量）。
+     */
+    @NonNull
+    static String clampToLiveAppendBudget(@NonNull String raw, int maxTokens) {
+        if (raw.isEmpty() || maxTokens <= 0) {
+            return "";
+        }
+        if (estimateLiveTokens(raw) <= maxTokens) {
+            return raw;
+        }
+        int targetUnits = Math.max(10, (maxTokens - 2) * 10);
+        int units = 0;
+        int endIdx = 0;
+        while (endIdx < raw.length()) {
+            int cp = raw.codePointAt(endIdx);
+            int cpUnits = codePointTokenUnits(cp);
+            if (units + cpUnits > targetUnits) {
+                break;
+            }
+            units += cpUnits;
+            endIdx += Character.charCount(cp);
+        }
+        if (endIdx <= 0) {
+            return "...";
+        }
+        return raw.substring(0, endIdx).trim() + "...";
+    }
+
+    static int estimateLiveTokens(@NonNull String text) {
+        if (text.isEmpty()) {
+            return 0;
+        }
+        int units = 0;
+        for (int i = 0; i < text.length(); ) {
+            int cp = text.codePointAt(i);
+            units += codePointTokenUnits(cp);
+            i += Character.charCount(cp);
+        }
+        return (units + 9) / 10;
+    }
+
+    /** 以 0.1 token 为单位：CJK/非拉丁字符按 1.0 token（10 units），ASCII 按 0.35 token（4 units 保守上界）。 */
+    private static int codePointTokenUnits(int cp) {
+        if (cp <= 0x7F) {
+            return 4;
+        }
+        return 10;
     }
 
     @NonNull

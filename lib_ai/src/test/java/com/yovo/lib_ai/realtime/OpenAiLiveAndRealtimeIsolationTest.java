@@ -153,6 +153,35 @@ public final class OpenAiLiveAndRealtimeIsolationTest {
                 "{\"type\":\"session.instructions.appended\"}", cfg)
                 instanceof RealtimeWireProtocol.InboundAction.Ignore);
 
+        // 500-token hard budget guard on commentary/thinking/instructions append (ASCII & CJK)
+        String longCjk = "实时语音全双工委派结果摘要测试内容".repeat(80);
+        JSONObject clampedCjk = OpenAiLiveProtocol.INSTANCE.encodeInput(
+                new YoRealtimeInput.AppendCommentary(longCjk, "del_9"));
+        assertNotNull(clampedCjk);
+        String clampedContent = clampedCjk.getString("content");
+        assertTrue(clampedContent.endsWith("..."));
+        assertTrue(OpenAiLiveProtocol.estimateLiveTokens(clampedContent) <= 500);
+
+        String longAscii = "backend delegation status report payload ".repeat(120);
+        JSONObject clampedAscii = OpenAiLiveProtocol.INSTANCE.encodeInput(
+                new YoRealtimeInput.AppendThinking(longAscii, null));
+        assertNotNull(clampedAscii);
+        assertTrue(clampedAscii.isNull("delegation_id"));
+        assertTrue(OpenAiLiveProtocol.estimateLiveTokens(clampedAscii.getString("content")) <= 500);
+
+        // DelegationCreated preserves full envelope including offset_ms
+        RealtimeWireProtocol.InboundAction delWithOffset = OpenAiLiveProtocol.INSTANCE.onTextFrame(
+                "{\"type\":\"session.delegation.created\",\"offset_ms\":4250,\"delegation\":{\"id\":\"item_del_42\",\"type\":\"delegation\",\"target\":\"client\"}}",
+                cfg);
+        assertTrue(delWithOffset instanceof RealtimeWireProtocol.InboundAction.Emit);
+        YoRealtimeOutput.DelegationCreated delOut =
+                (YoRealtimeOutput.DelegationCreated) ((RealtimeWireProtocol.InboundAction.Emit) delWithOffset).output();
+        assertEquals("item_del_42", delOut.delegationId());
+        assertEquals("delegation", delOut.delegationType());
+        assertEquals("client", delOut.target());
+        assertNotNull(delOut.payloadJson());
+        assertTrue(delOut.payloadJson().contains("\"offset_ms\":4250"));
+
         RealtimeWireProtocol.InboundAction action = OpenAiLiveProtocol.INSTANCE.onTextFrame(
                 "{\"type\":\"session.delegation.created\",\"delegation\":{\"id\":\"del_9\",\"type\":\"client\",\"target\":\"lookup_order\"}}",
                 cfg);

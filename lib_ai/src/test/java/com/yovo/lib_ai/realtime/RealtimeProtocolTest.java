@@ -153,8 +153,8 @@ public final class RealtimeProtocolTest {
         RealtimeWireProtocol.InboundAction.Emit outTranscriptDone = assertInstanceOf(
                 RealtimeWireProtocol.InboundAction.Emit.class,
                 live.onTextFrame("{\"type\":\"session.output_transcript.done\",\"transcript\":\"你好\"}", config));
-        assertEquals("completed",
-                assertInstanceOf(YoRealtimeOutput.ResponseDone.class, outTranscriptDone.output()).status());
+        assertEquals("你好",
+                assertInstanceOf(YoRealtimeOutput.AssistantTranscriptDone.class, outTranscriptDone.output()).transcript());
 
         assertInstanceOf(RealtimeWireProtocol.InboundAction.Ignore.class,
                 live.onTextFrame("{\"type\":\"session.usage.updated\",\"usage\":{}}", config));

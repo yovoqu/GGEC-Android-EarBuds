@@ -357,10 +357,18 @@ public final class ProtocolParityAndErrorHardeningTest {
                 "{\"type\":\"session.usage.updated\",\"usage\":{\"input_tokens\":12,\"output_tokens\":8,\"total_tokens\":20}}",
                 liveCfg);
         assertTrue(usageAction instanceof RealtimeWireProtocol.InboundAction.Emit);
-        YoRealtimeOutput.ResponseDone usageDone =
-                (YoRealtimeOutput.ResponseDone) ((RealtimeWireProtocol.InboundAction.Emit) usageAction).output();
-        assertNotNull(usageDone.usage());
-        assertEquals(20, usageDone.usage().totalTokens());
+        YoRealtimeOutput.UsageUpdated usageUpdated =
+                (YoRealtimeOutput.UsageUpdated) ((RealtimeWireProtocol.InboundAction.Emit) usageAction).output();
+        assertNotNull(usageUpdated.usage());
+        assertEquals(20, usageUpdated.usage().totalTokens());
+
+        RealtimeWireProtocol.InboundAction transcriptDoneAction = OpenAiLiveProtocol.INSTANCE.onTextFrame(
+                "{\"type\":\"session.output_transcript.done\",\"transcript\":\"All set.\"}",
+                liveCfg);
+        assertTrue(transcriptDoneAction instanceof RealtimeWireProtocol.InboundAction.Emit);
+        YoRealtimeOutput.AssistantTranscriptDone done =
+                (YoRealtimeOutput.AssistantTranscriptDone) ((RealtimeWireProtocol.InboundAction.Emit) transcriptDoneAction).output();
+        assertEquals("All set.", done.transcript());
     }
 
     @Test

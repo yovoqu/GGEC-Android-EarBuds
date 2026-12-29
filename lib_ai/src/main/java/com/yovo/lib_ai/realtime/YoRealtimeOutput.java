@@ -61,6 +61,21 @@ public sealed interface YoRealtimeOutput {
         }
     }
 
+    /** 助手单句口语转写定稿（用于全双工 Live 通道，独立于底层音频播报生命周期，避免提前冲掉尾音）。 */
+    record AssistantTranscriptDone(@NonNull String transcript, @Nullable String responseId)
+            implements YoRealtimeOutput {
+        public AssistantTranscriptDone {
+            Objects.requireNonNull(transcript, "transcript");
+        }
+    }
+
+    /** 全双工流式会话的周期性用量遥测（如 {@code session.usage.updated}，不代表当前音频播报回合结束）。 */
+    record UsageUpdated(@NonNull YoRealtimeUsage usage) implements YoRealtimeOutput {
+        public UsageUpdated {
+            Objects.requireNonNull(usage, "usage");
+        }
+    }
+
     /**
      * 助手的一段音频载荷，字节速率与 {@link Opened#outputSampleRateHz()} 一致。
      *
