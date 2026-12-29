@@ -162,6 +162,8 @@ public final class PendantMediaRecorder {
     /** 音频 / 图片各自独立的 seq 缺帧统计（两者 seq 是独立计数器，不能混算）。 */
     private final SeqStats audioSeq = new SeqStats();
     private final SeqStats imageSeq = new SeqStats();
+    /** 当前统计中的图片 id（挂件固件每张新图片都会从 seq=0 重新计数，换图/START 时必须同步重置）。 */
+    private int imageSeqImageId = -1;
 
     private static final class SeqStats {
         int last = -1;
@@ -411,7 +413,7 @@ public final class PendantMediaRecorder {
             int audio = 0;
             int jpeg = 0;
             for (MediaFrame frame : parsed) {
-                noteMediaSeq(frame.seq, frame.type);
+                noteMediaSeq(frame);
                 if (frame.type == MediaFrame.TYPE_OPUS) {
                     audio++;
                     noteRxPacket(Math.max(0, frame.payload.length - OPUS_TS_BYTES));
@@ -434,7 +436,7 @@ public final class PendantMediaRecorder {
         }
         for (MediaFrame frame : parsed) {
             // seq 由音频/图片各自独立计数，这里按 type 分别做缺帧统计。
-            noteMediaSeq(frame.seq, frame.type);
+            noteMediaSeq(frame);
             if (frame.type == MediaFrame.TYPE_OPUS) {
                 writeOpus(frame);
             } else if (frame.type == MediaFrame.TYPE_JPEG) {
@@ -455,11 +457,15 @@ public final class PendantMediaRecorder {
 
     /**
      * 按本类型独立 seq（u8 回绕）统计缺帧：音频、图片各用一条计数器，互不比较。
+     * <p>JPEG 图片在设备侧按「每张图独立从 seq=0 起算」，因此在 {@link PendantMediaProtocol#FLAG_START}
+     * 或图片 id 切换时重置图片 seq 基准，避免跨图误报缺帧/乱序。</p>
      */
-    private void noteMediaSeq(int seq, int type) {
+    private void noteMediaSeq(@NonNull MediaFrame frame) {
         if (!sessionActive) {
             return;
         }
+        int type = frame.type;
+        int seq = frame.seq & 0xFF;
         SeqStats stats;
         String label;
         if (type == MediaFrame.TYPE_OPUS) {
@@ -468,10 +474,14 @@ public final class PendantMediaRecorder {
         } else if (type == MediaFrame.TYPE_JPEG) {
             stats = imageSeq;
             label = "图片";
+            if (frame.flags == PendantMediaProtocol.FLAG_START || frame.id != imageSeqImageId) {
+                imageSeqImageId = frame.id;
+                stats.last = seq;
+                return;
+            }
         } else {
             return;
         }
-        seq &= 0xFF;
         if (stats.last < 0) {
             stats.last = seq;
             return;
@@ -895,6 +905,7 @@ public final class PendantMediaRecorder {
         jpegDataLogCount = 0;
         audioSeq.reset();
         imageSeq.reset();
+        imageSeqImageId = -1;
     }
 
     private void emitOpusStats(boolean finished) {
