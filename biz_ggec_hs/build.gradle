@@ -152,6 +152,7 @@ tasks.register('checkBizGgecHsBoundary') {
                             || target.startsWith('android.')
                             || target.startsWith('androidx.')
                             || target.startsWith('com.yovo.lib_common.log.')
+                            || target.startsWith('com.yovo.lib_common.fault.')
                     if (!allowed) {
                         offenders << "${location}: 鏃ュ織缂濆彧濮旀墭 lib_common.log -> ${target}"
                     }

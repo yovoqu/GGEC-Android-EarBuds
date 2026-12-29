@@ -7,6 +7,7 @@ import com.yovo.biz_ggec_hs.api.HsControl;
 import com.yovo.biz_ggec_hs.api.HsDevice;
 import com.yovo.lib_device_skill.DeviceSkill;
 import com.yovo.lib_device_skill.DeviceSkillDescriptor;
+import com.yovo.lib_device_skill.DeviceSkillExecutionGuard;
 import com.yovo.lib_device_skill.DeviceSkillOperation;
 import com.yovo.lib_device_skill.DeviceSkillResult;
 
@@ -15,7 +16,6 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -24,10 +24,12 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 /**
- * HS 系列蓝牙耳机（HS02 / HS01）标准 {@link DeviceSkill} 封装：
+ * HS 系列蓝牙耳机（HS02 / HS01）标准 {@link DeviceSkill} 实现：
  * <ul>
  *   <li>动态结合当前连接机型（如 HS02）的能力目录，只暴露当前机型真实支持的简单开关项与电量信息；</li>
- *   <li>提供规范化的 GET / SET 输入输出契约：电量查询、简单开关状态查询、简单开关设置与设备状态总览；</li>
+ *   <li>未知/未匹配机型或空开关集合时仅暴露只读电量与设备概览，省略开关读写工具，绝不生成空 {@code enum} Schema；</li>
+ *   <li>开关快照全部从缓存 {@link HsDevice.Snapshot} 读取，避免在调用线程上串行阻塞读取；</li>
+ *   <li>执行过程统一由 {@link DeviceSkillExecutionGuard} 保障超时收敛与单次回调；</li>
  *   <li>底层 GATT 协议与异步回包全部收敛在 {@code biz_ggec_hs} 内，对外只暴露标准 {@link DeviceSkill}。</li>
  * </ul>
  */
@@ -38,6 +40,10 @@ public final class HsDeviceSkill implements DeviceSkill {
     public static final String OP_GET_SWITCHES = "hs_get_switches";
     public static final String OP_SET_SWITCH = "hs_set_switch";
     public static final String OP_GET_DEVICE_INFO = "hs_get_device_info";
+
+    private static final String UNKNOWN_MODEL_ID = "UNKNOWN";
+    private static final long GET_TIMEOUT_MS = 6_000L;
+    private static final long SET_TIMEOUT_MS = 8_000L;
 
     /** 抽象数据源端口（方便 SDK 接入与纯 JVM 单元测试）。 */
     public interface Backend {
@@ -83,9 +89,17 @@ public final class HsDeviceSkill implements DeviceSkill {
     );
 
     private final Backend backend;
+    private final DeviceSkillExecutionGuard executionGuard;
 
     public HsDeviceSkill(@NonNull Backend backend) {
+        this(backend, DeviceSkillExecutionGuard.shared());
+    }
+
+    public HsDeviceSkill(
+            @NonNull Backend backend,
+            @NonNull DeviceSkillExecutionGuard executionGuard) {
         this.backend = Objects.requireNonNull(backend, "backend");
+        this.executionGuard = Objects.requireNonNull(executionGuard, "executionGuard");
     }
 
     @NonNull
@@ -93,38 +107,56 @@ public final class HsDeviceSkill implements DeviceSkill {
     public DeviceSkillDescriptor describe() {
         String modelId = resolveModelId();
         List<SwitchEntry> supportedSwitches = resolveSupportedSwitches(modelId);
-        List<String> switchKeys = new ArrayList<>(supportedSwitches.size());
-        List<String> switchDescParts = new ArrayList<>(supportedSwitches.size());
-        for (SwitchEntry entry : supportedSwitches) {
-            switchKeys.add(entry.key());
-            switchDescParts.add(entry.key() + "(" + entry.titleCn() + ")");
-        }
-        String joinedKeys = String.join(", ", switchDescParts);
-        String getSwitchesSchema = buildGetSwitchesSchema(switchKeys);
-        String setSwitchSchema = buildSetSwitchSchema(switchKeys);
+        List<DeviceSkillOperation> ops = new ArrayList<>(4);
+        ops.add(DeviceSkillOperation.get(
+                OP_GET_BATTERY,
+                "查询耳机电量",
+                "Get left earbud, right earbud, and charging case battery levels and charging status of the connected " + modelId + " earbuds.",
+                DeviceSkillOperation.EMPTY_OBJECT_SCHEMA));
 
-        List<DeviceSkillOperation> ops = List.of(
-                DeviceSkillOperation.get(
-                        OP_GET_BATTERY,
-                        "查询耳机电量",
-                        "Get left earbud, right earbud, and charging case battery levels and charging status of the connected " + modelId + " earbuds.",
-                        DeviceSkillOperation.EMPTY_OBJECT_SCHEMA),
-                DeviceSkillOperation.get(
-                        OP_GET_SWITCHES,
-                        "查询耳机开关状态",
-                        "Get current ON/OFF state of supported simple toggle switches on " + modelId + ": " + joinedKeys + ".",
-                        getSwitchesSchema),
-                DeviceSkillOperation.set(
-                        OP_SET_SWITCH,
-                        "设置耳机开关项",
-                        "Turn ON or OFF a supported simple toggle switch on " + modelId + ". Supported settings: " + joinedKeys + ".",
-                        setSwitchSchema),
-                DeviceSkillOperation.get(
-                        OP_GET_DEVICE_INFO,
-                        "查询耳机设备概览",
-                        "Get model, firmware version, connection status, battery levels, and all supported switch states of the connected " + modelId + " earbuds.",
-                        DeviceSkillOperation.EMPTY_OBJECT_SCHEMA)
-        );
+        List<String> highlights = new ArrayList<>(2);
+        highlights.add("查询左耳、右耳与充电仓电量及充电状态");
+
+        List<String> guidelines = new ArrayList<>(3);
+        guidelines.add("查询耳机电量时调用 " + OP_GET_BATTERY + "，未知电量(-1)时明确告知暂未上报，严禁编造数字。");
+
+        String summary;
+        if (!supportedSwitches.isEmpty()) {
+            List<String> switchKeys = new ArrayList<>(supportedSwitches.size());
+            List<String> switchDescParts = new ArrayList<>(supportedSwitches.size());
+            for (SwitchEntry entry : supportedSwitches) {
+                switchKeys.add(entry.key());
+                switchDescParts.add(entry.key() + "(" + entry.titleCn() + ")");
+            }
+            String joinedKeys = String.join(", ", switchDescParts);
+            ops.add(DeviceSkillOperation.get(
+                    OP_GET_SWITCHES,
+                    "查询耳机开关状态",
+                    "Get current ON/OFF state of supported simple toggle switches on " + modelId + ": " + joinedKeys + ".",
+                    buildGetSwitchesSchema(switchKeys)));
+            ops.add(DeviceSkillOperation.set(
+                    OP_SET_SWITCH,
+                    "设置耳机开关项",
+                    "Turn ON or OFF a supported simple toggle switch on " + modelId + ". Supported settings: " + joinedKeys + ".",
+                    buildSetSwitchSchema(switchKeys)));
+            highlights.add("读取和设置简单开关项：" + joinedKeys);
+            guidelines.add("修改耳机开关（如打开/关闭游戏模式、佩戴检测、LDAC、双设备连接等）时调用 "
+                    + OP_SET_SWITCH + "，操作完成后用一句简短自然的话确认结果。");
+            guidelines.add("当前仅封装了简单开关项与电量信息；如用户要求超出此范围的高级设置，诚实告知当前暂不支持直接调节。");
+            summary = modelId + " 智能蓝牙耳机，支持实时电量查询与常用简单开关项的状态读取（GET）和开关控制（SET）。";
+        } else {
+            highlights.add("查询耳机型号、固件版本与连接状态（当前仅开放只读信息）");
+            guidelines.add("当前机型未匹配到可写开关能力目录，仅支持查询电量与设备基础信息。");
+            summary = modelId + " 智能蓝牙耳机，当前提供只读电量与设备基础信息查询。";
+        }
+
+        ops.add(DeviceSkillOperation.get(
+                OP_GET_DEVICE_INFO,
+                "查询耳机设备概览",
+                supportedSwitches.isEmpty()
+                        ? "Get model, firmware version, connection status, and battery levels of the connected " + modelId + " earbuds."
+                        : "Get model, firmware version, connection status, battery levels, and all supported switch states of the connected " + modelId + " earbuds.",
+                DeviceSkillOperation.EMPTY_OBJECT_SCHEMA));
 
         String btName = resolveDisplayName(modelId);
         return new DeviceSkillDescriptor(
@@ -132,17 +164,10 @@ public final class HsDeviceSkill implements DeviceSkill {
                 "audio_earbuds",
                 btName,
                 modelId,
-                modelId + " 智能蓝牙耳机，支持实时电量查询与常用简单开关项的状态读取（GET）和开关控制（SET）。",
-                List.of(
-                        "查询左耳、右耳与充电仓电量及充电状态",
-                        "读取和设置简单开关项：" + joinedKeys
-                ),
-                List.of(
-                        "查询耳机电量时调用 " + OP_GET_BATTERY + "，未知电量(-1)时明确告知暂未上报，严禁编造数字。",
-                        "修改耳机开关（如打开/关闭游戏模式、佩戴检测、LDAC、双设备连接等）时调用 " + OP_SET_SWITCH + "，操作完成后用一句简短自然的话确认结果。",
-                        "当前仅封装了简单开关项与电量信息；如用户要求超出此范围的高级设置，诚实告知当前暂不支持直接调节。"
-                ),
-                ops);
+                summary,
+                List.copyOf(highlights),
+                List.copyOf(guidelines),
+                List.copyOf(ops));
     }
 
     @Override
@@ -157,21 +182,30 @@ public final class HsDeviceSkill implements DeviceSkill {
             @NonNull Consumer<DeviceSkillResult> callback) {
         Objects.requireNonNull(operationName, "operationName");
         Objects.requireNonNull(callback, "callback");
-        if (!isAvailable()) {
-            callback.accept(DeviceSkillResult.error("DEVICE_NOT_CONNECTED", "HS earbuds are not connected or ready."));
-            return;
-        }
-        switch (operationName) {
-            case OP_GET_BATTERY -> executeGetBattery(callback);
-            case OP_GET_SWITCHES -> executeGetSwitches(argumentsJson, callback);
-            case OP_SET_SWITCH -> executeSetSwitch(argumentsJson, callback);
-            case OP_GET_DEVICE_INFO -> executeGetDeviceInfo(callback);
-            default -> callback.accept(DeviceSkillResult.error(
-                    "UNSUPPORTED_OPERATION", "Unsupported HS earbuds operation: " + operationName));
-        }
+        long timeoutMs = timeoutForOperation(operationName);
+        executionGuard.run(operationName, timeoutMs, callback, guarded -> {
+            if (!isAvailable()) {
+                guarded.accept(DeviceSkillResult.error(
+                        "DEVICE_NOT_CONNECTED", "HS earbuds are not connected or ready."));
+                return;
+            }
+            switch (operationName) {
+                case OP_GET_BATTERY -> executeGetBattery(argumentsJson, guarded);
+                case OP_GET_SWITCHES -> executeGetSwitches(argumentsJson, guarded);
+                case OP_SET_SWITCH -> executeSetSwitch(argumentsJson, guarded);
+                case OP_GET_DEVICE_INFO -> executeGetDeviceInfo(argumentsJson, guarded);
+                default -> guarded.accept(DeviceSkillResult.error(
+                        "UNSUPPORTED_OPERATION", "Unsupported HS earbuds operation: " + operationName));
+            }
+        });
     }
 
-    private void executeGetBattery(@NonNull Consumer<DeviceSkillResult> callback) {
+    private void executeGetBattery(
+            @Nullable String argumentsJson,
+            @NonNull Consumer<DeviceSkillResult> callback) {
+        if (!validateEmptyArguments(OP_GET_BATTERY, argumentsJson, callback)) {
+            return;
+        }
         HsDevice.Snapshot snap = backend.snapshot();
         try {
             JSONObject root = new JSONObject();
@@ -190,10 +224,35 @@ public final class HsDeviceSkill implements DeviceSkill {
             @NonNull Consumer<DeviceSkillResult> callback) {
         String modelId = resolveModelId();
         List<SwitchEntry> supported = resolveSupportedSwitches(modelId);
-        String requestedKey = parseOptionalSettingKey(argumentsJson);
+        if (supported.isEmpty()) {
+            callback.accept(DeviceSkillResult.error(
+                    "UNSUPPORTED_OPERATION",
+                    "Operation '" + OP_GET_SWITCHES + "' is not supported for model " + modelId + "."));
+            return;
+        }
+        String requestedKey = null;
+        if (argumentsJson != null && !argumentsJson.isBlank()) {
+            JSONObject obj;
+            try {
+                obj = new JSONObject(argumentsJson);
+            } catch (JSONException ex) {
+                callback.accept(DeviceSkillResult.error(
+                        "INVALID_ARGUMENTS", "Malformed JSON arguments: " + safeMessage(ex)));
+                return;
+            }
+            if (obj.has("setting") && !obj.isNull("setting")) {
+                Object rawSetting = obj.opt("setting");
+                if (!(rawSetting instanceof String rawText) || rawText.trim().isEmpty()) {
+                    callback.accept(DeviceSkillResult.error(
+                            "INVALID_ARGUMENTS", "Field 'setting' must be a non-empty string when provided."));
+                    return;
+                }
+                requestedKey = rawText.trim().toLowerCase(Locale.ROOT);
+            }
+        }
         HsDevice.Snapshot snap = backend.snapshot();
         try {
-            if (requestedKey != null && !requestedKey.isBlank()) {
+            if (requestedKey != null) {
                 SwitchEntry matched = findSwitch(supported, requestedKey);
                 if (matched == null) {
                     callback.accept(DeviceSkillResult.error(
@@ -201,7 +260,7 @@ public final class HsDeviceSkill implements DeviceSkill {
                             "Setting '" + requestedKey + "' is not supported on " + modelId));
                     return;
                 }
-                Boolean currentVal = readSwitchValue(snap, matched.capability());
+                Boolean currentVal = readSwitchFromSnapshot(snap, matched.capability());
                 JSONObject root = new JSONObject()
                         .put("ok", true)
                         .put("model", modelId)
@@ -228,6 +287,12 @@ public final class HsDeviceSkill implements DeviceSkill {
             @NonNull Consumer<DeviceSkillResult> callback) {
         String modelId = resolveModelId();
         List<SwitchEntry> supported = resolveSupportedSwitches(modelId);
+        if (supported.isEmpty()) {
+            callback.accept(DeviceSkillResult.error(
+                    "UNSUPPORTED_OPERATION",
+                    "Operation '" + OP_SET_SWITCH + "' is not supported for model " + modelId + "."));
+            return;
+        }
         if (argumentsJson == null || argumentsJson.isBlank()) {
             callback.accept(DeviceSkillResult.error("INVALID_ARGUMENTS", "Fields 'setting' and 'enabled' are required."));
             return;
@@ -236,10 +301,12 @@ public final class HsDeviceSkill implements DeviceSkill {
         Boolean enabled;
         try {
             JSONObject obj = new JSONObject(argumentsJson);
-            settingKey = obj.optString("setting", "").trim().toLowerCase(Locale.ROOT);
+            Object rawSetting = obj.has("setting") && !obj.isNull("setting") ? obj.opt("setting") : null;
+            settingKey = (rawSetting instanceof String s) ? s.trim().toLowerCase(Locale.ROOT) : "";
             enabled = parseBooleanField(obj, "enabled");
         } catch (JSONException ex) {
-            callback.accept(DeviceSkillResult.error("INVALID_ARGUMENTS", "Invalid JSON arguments."));
+            callback.accept(DeviceSkillResult.error(
+                    "INVALID_ARGUMENTS", "Malformed JSON arguments: " + safeMessage(ex)));
             return;
         }
         if (settingKey.isEmpty() || enabled == null) {
@@ -277,7 +344,12 @@ public final class HsDeviceSkill implements DeviceSkill {
         });
     }
 
-    private void executeGetDeviceInfo(@NonNull Consumer<DeviceSkillResult> callback) {
+    private void executeGetDeviceInfo(
+            @Nullable String argumentsJson,
+            @NonNull Consumer<DeviceSkillResult> callback) {
+        if (!validateEmptyArguments(OP_GET_DEVICE_INFO, argumentsJson, callback)) {
+            return;
+        }
         String modelId = resolveModelId();
         List<SwitchEntry> supported = resolveSupportedSwitches(modelId);
         HsDevice.Snapshot snap = backend.snapshot();
@@ -292,7 +364,9 @@ public final class HsDeviceSkill implements DeviceSkill {
             root.put("earInCase", snap.deviceInfo() != null && snap.deviceInfo().earInCase() != null
                     ? snap.deviceInfo().earInCase().name() : HsDevice.Ear.UNKNOWN.name());
             root.put("battery", encodeBattery(snap.battery()));
-            root.put("switches", encodeAllSwitches(snap, supported));
+            if (!supported.isEmpty()) {
+                root.put("switches", encodeAllSwitches(snap, supported));
+            }
             callback.accept(DeviceSkillResult.ok(root.toString()));
         } catch (JSONException ex) {
             callback.accept(DeviceSkillResult.error("SERIALIZE_ERROR",
@@ -324,14 +398,14 @@ public final class HsDeviceSkill implements DeviceSkill {
             @NonNull List<SwitchEntry> supported) throws JSONException {
         JSONObject out = new JSONObject();
         for (SwitchEntry entry : supported) {
-            Boolean val = readSwitchValue(snap, entry.capability());
+            Boolean val = readSwitchFromSnapshot(snap, entry.capability());
             out.put(entry.key(), val != null ? val : JSONObject.NULL);
         }
         return out;
     }
 
     @Nullable
-    private Boolean readSwitchValue(
+    private static Boolean readSwitchFromSnapshot(
             @NonNull HsDevice.Snapshot snap,
             @NonNull HsDevice.Capability capability) {
         if (capability == HsDevice.Capability.DUAL_CONNECTION && snap.dualConnection().isPresent()) {
@@ -339,11 +413,6 @@ public final class HsDeviceSkill implements DeviceSkill {
         }
         Map<HsDevice.Capability, HsControl.Value> values = snap.values();
         if (values != null && values.get(capability) instanceof HsControl.Value.Toggle toggle) {
-            return toggle.enabled();
-        }
-        HsControl.Outcome<HsControl.Value> read = backend.read(capability);
-        if (read instanceof HsControl.Outcome.Ok<HsControl.Value> ok
-                && ok.value() instanceof HsControl.Value.Toggle toggle) {
             return toggle.enabled();
         }
         return null;
@@ -355,7 +424,7 @@ public final class HsDeviceSkill implements DeviceSkill {
         if (peer != null && peer.modelId() != null && !peer.modelId().isBlank()) {
             return peer.modelId().trim();
         }
-        return "HS02";
+        return UNKNOWN_MODEL_ID;
     }
 
     @NonNull
@@ -371,11 +440,14 @@ public final class HsDeviceSkill implements DeviceSkill {
                 return ble.trim();
             }
         }
-        return modelId + " 智能耳机";
+        return UNKNOWN_MODEL_ID.equals(modelId) ? "智能耳机" : (modelId + " 智能耳机");
     }
 
     @NonNull
     private List<SwitchEntry> resolveSupportedSwitches(@NonNull String modelId) {
+        if (UNKNOWN_MODEL_ID.equals(modelId)) {
+            return List.of();
+        }
         Set<HsDevice.Capability> caps = null;
         for (HsDevice.Product product : backend.products()) {
             if (modelId.equalsIgnoreCase(product.modelId())) {
@@ -383,8 +455,8 @@ public final class HsDeviceSkill implements DeviceSkill {
                 break;
             }
         }
-        if (caps == null) {
-            return ALL_SIMPLE_SWITCHES;
+        if (caps == null || caps.isEmpty()) {
+            return List.of();
         }
         List<SwitchEntry> filtered = new ArrayList<>(ALL_SIMPLE_SWITCHES.size());
         for (SwitchEntry entry : ALL_SIMPLE_SWITCHES) {
@@ -393,6 +465,37 @@ public final class HsDeviceSkill implements DeviceSkill {
             }
         }
         return List.copyOf(filtered);
+    }
+
+    private static long timeoutForOperation(@NonNull String operationName) {
+        return switch (operationName) {
+            case OP_GET_BATTERY, OP_GET_SWITCHES, OP_GET_DEVICE_INFO -> GET_TIMEOUT_MS;
+            case OP_SET_SWITCH -> SET_TIMEOUT_MS;
+            default -> DeviceSkillExecutionGuard.DEFAULT_TIMEOUT_MS;
+        };
+    }
+
+    private static boolean validateEmptyArguments(
+            @NonNull String operationName,
+            @Nullable String argumentsJson,
+            @NonNull Consumer<DeviceSkillResult> callback) {
+        if (argumentsJson == null || argumentsJson.isBlank()) {
+            return true;
+        }
+        try {
+            JSONObject obj = new JSONObject(argumentsJson);
+            if (obj.length() > 0) {
+                callback.accept(DeviceSkillResult.error(
+                        "INVALID_ARGUMENTS",
+                        "Operation '" + operationName + "' does not accept arguments."));
+                return false;
+            }
+            return true;
+        } catch (JSONException ex) {
+            callback.accept(DeviceSkillResult.error(
+                    "INVALID_ARGUMENTS", "Malformed JSON arguments: " + safeMessage(ex)));
+            return false;
+        }
     }
 
     @Nullable
@@ -404,20 +507,6 @@ public final class HsDeviceSkill implements DeviceSkill {
             }
         }
         return null;
-    }
-
-    @Nullable
-    private static String parseOptionalSettingKey(@Nullable String argumentsJson) {
-        if (argumentsJson == null || argumentsJson.isBlank()) {
-            return null;
-        }
-        try {
-            JSONObject obj = new JSONObject(argumentsJson);
-            String s = obj.optString("setting", "").trim();
-            return s.isEmpty() ? null : s.toLowerCase(Locale.ROOT);
-        } catch (JSONException ignored) {
-            return null;
-        }
     }
 
     @Nullable
@@ -442,6 +531,9 @@ public final class HsDeviceSkill implements DeviceSkill {
 
     @NonNull
     private static String buildGetSwitchesSchema(@NonNull List<String> keys) {
+        if (keys.isEmpty()) {
+            throw new IllegalArgumentException("Switch keys must not be empty when building schema");
+        }
         try {
             JSONArray enumArr = new JSONArray();
             for (String k : keys) {
@@ -457,13 +549,16 @@ public final class HsDeviceSkill implements DeviceSkill {
                     .put("properties", props)
                     .put("additionalProperties", false)
                     .toString();
-        } catch (JSONException ignored) {
-            return DeviceSkillOperation.EMPTY_OBJECT_SCHEMA;
+        } catch (JSONException ex) {
+            throw new IllegalStateException("Failed to build get switches schema", ex);
         }
     }
 
     @NonNull
     private static String buildSetSwitchSchema(@NonNull List<String> keys) {
+        if (keys.isEmpty()) {
+            throw new IllegalArgumentException("Switch keys must not be empty when building schema");
+        }
         try {
             JSONArray enumArr = new JSONArray();
             for (String k : keys) {
@@ -485,8 +580,14 @@ public final class HsDeviceSkill implements DeviceSkill {
                     .put("required", new JSONArray().put("setting").put("enabled"))
                     .put("additionalProperties", false)
                     .toString();
-        } catch (JSONException ignored) {
-            return DeviceSkillOperation.EMPTY_OBJECT_SCHEMA;
+        } catch (JSONException ex) {
+            throw new IllegalStateException("Failed to build set switch schema", ex);
         }
+    }
+
+    @NonNull
+    private static String safeMessage(@NonNull Throwable error) {
+        String message = error.getMessage();
+        return (message == null || message.isBlank()) ? error.getClass().getSimpleName() : message;
     }
 }
