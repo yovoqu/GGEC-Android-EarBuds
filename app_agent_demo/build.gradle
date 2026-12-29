@@ -1,0 +1,94 @@
+plugins {
+    id 'com.android.application'
+}
+
+def localProps = new Properties()
+def localPropsFile = rootProject.file("local.properties")
+if (localPropsFile.exists()) {
+    localPropsFile.withInputStream { localProps.load(it) }
+}
+def escapeBuildConfig = { String v -> (v ?: "").replace("\\", "\\\\").replace("\"", "\\\"") }
+def openaiApiKey = escapeBuildConfig(localProps.getProperty("OPENAI_API_KEY", project.findProperty("OPENAI_API_KEY") ?: ""))
+def qwenApiKey = escapeBuildConfig(localProps.getProperty("QWEN_API_KEY", project.findProperty("QWEN_API_KEY") ?: ""))
+def openaiBaseUrl = escapeBuildConfig(localProps.getProperty("OPENAI_BASE_URL", project.findProperty("OPENAI_BASE_URL") ?: "https://api.openai.com/v1"))
+def qwenBaseUrl = escapeBuildConfig(localProps.getProperty("QWEN_BASE_URL", project.findProperty("QWEN_BASE_URL") ?: "https://dashscope.aliyuncs.com/compatible-mode/v1"))
+
+android {
+    namespace = 'com.yovo.agent.demo'
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
+
+    defaultConfig {
+        applicationId = 'com.yovo.agent.demo'
+        minSdk = 29
+        targetSdk {
+            version = release(37)
+        }
+        versionCode = 1
+        versionName = '1.0.0'
+        testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
+
+        buildConfigField "String", "DEFAULT_OPENAI_API_KEY", "\"${openaiApiKey}\""
+        buildConfigField "String", "DEFAULT_QWEN_API_KEY", "\"${qwenApiKey}\""
+        buildConfigField "String", "DEFAULT_OPENAI_BASE_URL", "\"${openaiBaseUrl}\""
+        buildConfigField "String", "DEFAULT_QWEN_BASE_URL", "\"${qwenBaseUrl}\""
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+}
+
+dependencies {
+    implementation project(':lib_common')
+    implementation project(':lib_ai')
+    implementation project(':biz_agent')
+
+    implementation 'androidx.appcompat:appcompat:1.8.0'
+    implementation 'androidx.activity:activity:1.13.0'
+    implementation 'androidx.core:core:1.18.0'
+    implementation 'com.google.android.material:material:1.14.0'
+
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+}
+
+tasks.register('checkDemoDecoupledFromFormalApp') {
+    group = 'verification'
+    description = 'Verify :app_agent_demo has zero compile or source coupling to formal :app.'
+    doLast {
+        def offenders = []
+        fileTree(project.file('src')) { include '**/*.java', '**/*.xml' }.each { File f ->
+            f.eachLine { line, idx ->
+                if (line =~ /com\.ggec\.iot/) {
+                    offenders << "${project.relativePath(f)}:${idx + 1}: forbidden formal :app reference -> ${line.trim()}"
+                }
+            }
+        }
+        if (!offenders.isEmpty()) {
+            throw new GradleException('checkDemoDecoupledFromFormalApp failed:\n' + offenders.join('\n'))
+        }
+    }
+}
+
+tasks.named('check') {
+    dependsOn('checkDemoDecoupledFromFormalApp')
+}

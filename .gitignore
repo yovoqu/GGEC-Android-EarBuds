@@ -61,7 +61,7 @@ google-services.json
 /ui-work/
 /manifest.json
 
-# 说明：/tmpdata/ 为个人数据与架构文档目录，仅随 GitHub origin/main 正常跟踪与推送；
+# 说明：/tmpdata/（个人数据与架构文档）与 /app_agent_demo/（独立 Agent 测试 Demo APP）仅随 GitHub origin/main 正常跟踪与推送；
 # 向 GitLab (gitlab/ces) 提交或推送时由本地 Git 钩子（pre-commit / pre-push）自动拦截，严禁同步至 GitLab。
 
 # 重写过程的草稿，以及交给模型接手用的 prompt，只留在本机。

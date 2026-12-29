@@ -28,3 +28,9 @@ include ':yotheme'
 include ':lib_ggec_audiocodec'
 include ':lib_ggec_audio'
 include ':lib_device_skill'
+
+// 独立 Agent 测试 Demo APP：仅在 GitHub (origin/main) 跟踪，不进入 GitLab (ces)。
+// 条件引入保证 GitLab 分支不存在 app_agent_demo/ 目录时依然可正常构建。
+if (file('app_agent_demo').isDirectory()) {
+    include ':app_agent_demo'
+}
