@@ -315,8 +315,17 @@ public final class DemoModelPool implements ModelPoolPort {
         if (caps.semanticVad()) {
             set.add(ModelCapability.SEMANTIC_VAD);
         }
-        if (caps.instructionAppendSupported() || caps.dynamicSessionUpdate()) {
+        if (caps.perTurnInstructions()) {
             set.add(ModelCapability.PER_TURN_INSTRUCTION_OVERRIDE);
+        }
+        if (caps.nativeFullDuplex()) {
+            set.add(ModelCapability.NATIVE_FULL_DUPLEX);
+        }
+        if (caps.delegationSupported()) {
+            set.add(ModelCapability.CLIENT_DELEGATION);
+        }
+        if (caps.instructionAppendSupported() || caps.commentaryAppendSupported()) {
+            set.add(ModelCapability.LIVE_CONTEXT_INJECTION);
         }
         return new ModelDescriptor(
                 new ModelRef(providerId, modelId),
