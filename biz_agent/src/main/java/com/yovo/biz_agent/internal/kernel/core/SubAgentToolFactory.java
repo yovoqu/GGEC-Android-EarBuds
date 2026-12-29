@@ -22,6 +22,7 @@ import org.json.JSONObject;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -105,11 +106,36 @@ public final class SubAgentToolFactory {
                     return;
                 }
 
-                SubAgentPort.CancellationNode parentScope =
-                        scopeResolver != null ? scopeResolver.apply(context) : null;
+                ActiveRunContextRegistry.Entry parentCtx = ActiveRunContextRegistry.lookup(context.traceId());
+                int effectiveDepth = Math.max(
+                        context.callDepth(),
+                        parentCtx != null ? parentCtx.depth() : 0);
+                SubAgentPort.CancellationNode parentScope = scopeResolver != null
+                        ? scopeResolver.apply(context)
+                        : (parentCtx != null ? parentCtx.scope() : null);
 
-                subAgentPort.delegate(context.traceId(), parentScope, spec, taskBrief, excerpt)
-                        .whenComplete((result, err) -> {
+                CompletableFuture<SubAgentPort.SubAgentResult> delegationFuture;
+                if (subAgentPort instanceof SubAgentRunner runner) {
+                    delegationFuture = runner.delegate(
+                            context.traceId(),
+                            parentScope,
+                            parentCtx != null ? parentCtx.budgetGovernor() : null,
+                            spec,
+                            taskBrief,
+                            excerpt,
+                            effectiveDepth,
+                            parentCtx != null ? parentCtx.sink() : null);
+                } else {
+                    delegationFuture = subAgentPort.delegate(
+                            context.traceId(),
+                            parentScope,
+                            spec,
+                            taskBrief,
+                            excerpt,
+                            effectiveDepth);
+                }
+
+                delegationFuture.whenComplete((result, err) -> {
                             if (err != null) {
                                 String msg = err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName();
                                 callback.accept(new ToolOutcome.Failure("SUBAGENT_EXECUTION_ERROR", msg));

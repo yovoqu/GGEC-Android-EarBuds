@@ -54,7 +54,8 @@ public final class RuntimeApprovalRouter {
         Objects.requireNonNull(runId, "runId");
         int[] removed = {0};
         workflowPendingApprovals.entrySet().removeIf(entry -> {
-            if (runId.equals(entry.getValue().sessionId())) {
+            PendingApproval approval = entry.getValue();
+            if (runId.equals(approval.runId()) || runId.equals(approval.sessionId())) {
                 removed[0]++;
                 return true;
             }

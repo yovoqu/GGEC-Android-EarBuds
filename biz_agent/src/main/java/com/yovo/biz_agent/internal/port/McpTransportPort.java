@@ -88,6 +88,9 @@ public interface McpTransportPort extends AutoCloseable {
         default void onEventId(@NonNull String eventId) {
         }
 
+        default void onRetryDelayMs(long retryMs) {
+        }
+
         default void onSessionIdAssigned(@NonNull String sessionId) {
         }
 

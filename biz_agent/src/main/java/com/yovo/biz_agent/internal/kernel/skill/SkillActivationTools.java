@@ -101,23 +101,30 @@ public final class SkillActivationTools {
                         return;
                     }
                     boolean alreadyActive = skillPort.isActivatedInSession(context.sessionId(), skillName);
-                    ActivatedSkillPayload payload = skillPort.activate(context.sessionId(), skillName);
+                    ActivatedSkillPayload payload = skillPort.activateForAgent(
+                            context.sessionId(),
+                            context.agentId(),
+                            skillName);
 
                     JSONArray resources = new JSONArray();
                     for (String path : payload.resourcePaths()) {
                         resources.put(path);
                     }
                     JSONObject out = new JSONObject()
+                            .put("activated", true)
                             .put("status", alreadyActive ? "ALREADY_ACTIVE" : "ACTIVATED")
                             .put("already_active", alreadyActive)
                             .put("skill_name", payload.skillName())
                             .put("version", payload.version())
                             .put("activated_at_ms", payload.activatedAtMs())
+                            .put("instructions_loaded_in_system_context", true)
+                            .put("references", resources)
                             .put("resource_paths", resources);
                     if (alreadyActive) {
-                        out.put("message", "Skill is already active in this session.");
+                        out.put("message", "Skill is already active in this session; full instructions remain loaded in system context.");
                     } else {
-                        out.put("body_markdown", payload.bodyMarkdown());
+                        out.put("summary", summarizeBodyFirstLine(payload.bodyMarkdown()));
+                        out.put("message", "Skill activated. Full Level 2 instructions are injected into the system context.");
                     }
                     callback.accept(ToolOutcome.Respond.json(out.toString()));
                 } catch (SkillException ex) {
@@ -240,5 +247,16 @@ public final class SkillActivationTools {
                 }
             }
         };
+    }
+
+    @NonNull
+    private static String summarizeBodyFirstLine(@NonNull String bodyMarkdown) {
+        for (String line : bodyMarkdown.split("\\R")) {
+            String trimmed = line.trim();
+            if (!trimmed.isEmpty()) {
+                return trimmed.length() > 160 ? trimmed.substring(0, 160) + "..." : trimmed;
+            }
+        }
+        return "";
     }
 }

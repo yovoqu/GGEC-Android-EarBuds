@@ -4,14 +4,11 @@ import androidx.annotation.NonNull;
 
 import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.internal.port.MemoryService;
-import com.yovo.biz_agent.model.memory.BiTemporalSpan;
-import com.yovo.biz_agent.model.memory.FactLifecycleState;
 import com.yovo.biz_agent.model.memory.MemoryCategory;
 import com.yovo.biz_agent.model.memory.MemoryFact;
 import com.yovo.biz_agent.model.memory.MemoryHit;
 import com.yovo.biz_agent.model.memory.MemoryQuery;
 import com.yovo.biz_agent.model.memory.MemoryScope;
-import com.yovo.biz_agent.model.memory.MemoryStatus;
 import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.tool.ToolAnnotations;
 import com.yovo.biz_agent.model.tool.ToolCategory;
@@ -32,7 +29,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
-import java.util.UUID;
 import java.util.function.Consumer;
 
 /** 平台基座内置记忆工具集（归属 {@link ToolCategory#COGNITION_MEMORY}，仅在记忆开启时动态挂载）。 */
@@ -168,43 +164,38 @@ public final class MemoryTools {
                     String predicate = args.optString("predicate", "").trim();
                     String objectValue = args.optString("object_value", "").trim();
 
-                    if (!subject.isEmpty() && !predicate.isEmpty() && memoryService instanceof DefaultMemoryService dms) {
-                        long now = clock.nowMs();
-                        MemoryFact candidate = new MemoryFact(
-                                "fact_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
+                    if (memoryService instanceof DefaultMemoryService dms) {
+                        BiTemporalConflictResolver.ResolutionResult res = dms.saveFactChecked(
                                 MemoryScope.GLOBAL,
                                 category,
                                 title,
                                 content,
                                 tags,
                                 List.of(),
-                                0.88,
                                 0.8,
-                                0,
-                                now,
                                 null,
-                                null,
-                                null,
-                                MemoryStatus.ACTIVE,
-                                now,
-                                now,
                                 subject,
                                 predicate,
-                                objectValue,
-                                1,
-                                BiTemporalSpan.activeAt(now),
-                                FactLifecycleState.CANDIDATE,
-                                null,
-                                0,
-                                List.of());
-                        BiTemporalConflictResolver.ResolutionResult res = dms.saveFactWithResolution(candidate);
+                                objectValue);
                         JSONObject out = new JSONObject()
                                 .put("saved", res.isCommitted())
                                 .put("outcome", res.outcome().name());
                         if (res.committedFact() != null) {
                             out.put("fact_id", res.committedFact().id());
+                        } else {
+                            out.put("reason", "rejected_by_policy");
+                            out.put("detail", res.reason());
                         }
                         callback.accept(ToolOutcome.Respond.json(out.toString()));
+                        return;
+                    }
+
+                    if (!memoryService.isEnabled()) {
+                        callback.accept(ToolOutcome.Respond.json(new JSONObject()
+                                .put("saved", false)
+                                .put("reason", "rejected_by_policy")
+                                .put("detail", "memory_disabled")
+                                .toString()));
                         return;
                     }
 

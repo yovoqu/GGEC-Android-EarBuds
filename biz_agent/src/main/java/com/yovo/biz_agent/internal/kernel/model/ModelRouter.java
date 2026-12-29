@@ -4,6 +4,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.api.ModelPoolPort;
+import com.yovo.biz_agent.internal.port.ModelRoutingPort;
 import com.yovo.biz_agent.model.model.ModelCandidate;
 import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.model.ModelCapabilitySlot;
@@ -31,7 +32,7 @@ import java.util.Set;
  *   <li>支持 {@link #resolveCandidates} 导出按健康度与优先级排序的候选端点列表，自动跳过 5xx 熔断与 429 冷却中端点，支撑首字前自动 Failover。</li>
  * </ul>
  */
-public final class ModelRouter {
+public final class ModelRouter implements ModelRoutingPort {
 
     private final ModelPoolPort pool;
     private final EndpointCircuitBreaker circuitBreaker;
@@ -47,6 +48,7 @@ public final class ModelRouter {
     }
 
     @NonNull
+    @Override
     public ModelResolution resolve(
             @NonNull String agentId,
             @NonNull ModelRequirement requirement,
@@ -56,6 +58,7 @@ public final class ModelRouter {
 
     /** 按模型角色（不限定 Agent 绑定）解析最匹配的健康模型端点。 */
     @NonNull
+    @Override
     public ModelResolution resolveForRole(
             @NonNull ModelRole role,
             @NonNull ModelRequirement requirement) {
@@ -66,6 +69,7 @@ public final class ModelRouter {
 
     /** 按 Agent + 模型角色 + 可选显式覆写解析最匹配的健康模型端点。 */
     @NonNull
+    @Override
     public ModelResolution resolveForRole(
             @NonNull String agentId,
             @NonNull ModelRole role,
@@ -82,6 +86,7 @@ public final class ModelRouter {
      * 供推理循环在首字前失败时自动 Failover。
      */
     @NonNull
+    @Override
     public List<ResolvedModelEndpoint> resolveCandidates(@NonNull ModelRequirement requirement) {
         Objects.requireNonNull(requirement, "requirement");
         return resolveCandidates(null, null, requirement, null);
@@ -91,6 +96,7 @@ public final class ModelRouter {
      * 返回满足 Agent / 角色 / 能力需求且当前健康（自动跳过 OPEN 熔断与 429 冷却中端点）的有序候选端点列表。
      */
     @NonNull
+    @Override
     public List<ResolvedModelEndpoint> resolveCandidates(
             @Nullable String agentId,
             @Nullable ModelRole role,
@@ -116,17 +122,9 @@ public final class ModelRouter {
             }
         }
 
-        // L3: 全局槽位默认（按 ModelRole 匹配优先槽位）
-        ModelCapabilitySlot slot = resolveSlotForRole(role, requirement);
-        ModelRef globalDefault = pool.globalDefaults().get(slot);
-        if (globalDefault != null) {
-            appendHealthyCandidate(byKey.get(globalDefault.key()), requirement, seenKeys, ordered);
-        }
-        if (slot != requirement.defaultSlot()) {
-            ModelRef reqDefault = pool.globalDefaults().get(requirement.defaultSlot());
-            if (reqDefault != null) {
-                appendHealthyCandidate(byKey.get(reqDefault.key()), requirement, seenKeys, ordered);
-            }
+        // L3: 全局槽位默认（与 resolveInternal 严格共享 L3 角色槽位解析与偏好过滤逻辑）
+        for (ModelDescriptor l3Candidate : resolveL3SlotDescriptors(role, requirement, byKey)) {
+            appendHealthyCandidate(l3Candidate, requirement, seenKeys, ordered);
         }
 
         // L4: 所有满足必需能力且已配置的健康模型，按角色感知契合度降序排列
@@ -172,6 +170,7 @@ public final class ModelRouter {
 
     /** 列出所有满足某 Agent 必需能力的模型候选（供 UI 动态展示，不再硬编码枚举）。 */
     @NonNull
+    @Override
     public List<ModelCandidate> compatibleModelsFor(
             @NonNull String agentId,
             @NonNull ModelRequirement requirement) {
@@ -195,18 +194,22 @@ public final class ModelRouter {
         return List.copyOf(result);
     }
 
+    @Override
     public void recordSuccess(@NonNull ModelRef ref) {
         circuitBreaker.recordSuccess(ref);
     }
 
+    @Override
     public void recordFailure(@NonNull ModelRef ref) {
         circuitBreaker.recordFailure(ref);
     }
 
+    @Override
     public void recordRateLimit(@NonNull ModelRef ref, long retryAfterMs) {
         circuitBreaker.recordRateLimit(ref, retryAfterMs);
     }
 
+    @Override
     public void recordRateLimit(@NonNull String endpointKey, long retryAfterMs) {
         circuitBreaker.recordRateLimit(endpointKey, retryAfterMs);
     }
@@ -247,12 +250,12 @@ public final class ModelRouter {
             }
         }
 
-        // L3: 全局/角色能力槽位默认
+        // L3: 全局/角色能力槽位默认（与 resolveCandidates 严格一致）
         ModelCapabilitySlot slot = resolveSlotForRole(role, requirement);
         ModelRef globalDefault = pool.globalDefaults().get(slot);
-        if (globalDefault != null && (role == null || matchesRolePreference(byKey.get(globalDefault.key()), role))) {
+        for (ModelDescriptor l3Candidate : resolveL3SlotDescriptors(role, requirement, byKey)) {
             ModelResolution defRes = tryCandidate(
-                    byKey.get(globalDefault.key()),
+                    l3Candidate,
                     requirement,
                     ModelResolution.ResolutionSource.L3_GLOBAL_DEFAULT,
                     true);
@@ -372,6 +375,47 @@ public final class ModelRouter {
     }
 
     @NonNull
+    private List<ModelDescriptor> resolveL3SlotDescriptors(
+            @Nullable ModelRole role,
+            @NonNull ModelRequirement requirement,
+            @NonNull Map<String, ModelDescriptor> byKey) {
+        List<ModelDescriptor> candidates = new ArrayList<>(2);
+        Map<ModelCapabilitySlot, ModelRef> defaults = pool.globalDefaults();
+        ModelCapabilitySlot primarySlot = resolveSlotForRole(role, requirement);
+
+        ModelRef primaryRef = defaults.get(primarySlot);
+        if (primaryRef != null) {
+            ModelDescriptor desc = byKey.get(primaryRef.key());
+            if (desc != null && (role == null || isDedicatedRoleSlot(primarySlot, role)
+                    || matchesRolePreference(desc, role))) {
+                candidates.add(desc);
+            }
+        }
+
+        if (primarySlot != requirement.defaultSlot()) {
+            ModelRef fallbackRef = defaults.get(requirement.defaultSlot());
+            if (fallbackRef != null && !fallbackRef.equals(primaryRef)) {
+                ModelDescriptor fallbackDesc = byKey.get(fallbackRef.key());
+                if (fallbackDesc != null && (role == null || matchesRolePreference(fallbackDesc, role))) {
+                    candidates.add(fallbackDesc);
+                }
+            }
+        }
+        return candidates;
+    }
+
+    private static boolean isDedicatedRoleSlot(
+            @NonNull ModelCapabilitySlot slot,
+            @NonNull ModelRole role) {
+        return switch (role) {
+            case REASONER -> slot == ModelCapabilitySlot.DEFAULT_REASONER;
+            case UTILITY_FAST -> slot == ModelCapabilitySlot.DEFAULT_FAST_UTILITY;
+            case EMBEDDING -> slot == ModelCapabilitySlot.DEFAULT_EMBEDDING;
+            case PRIMARY, EXTRACTION, RERANK -> false;
+        };
+    }
+
+    @NonNull
     private static ModelCapabilitySlot resolveSlotForRole(
             @Nullable ModelRole role,
             @NonNull ModelRequirement requirement) {
@@ -379,9 +423,10 @@ public final class ModelRouter {
             return requirement.defaultSlot();
         }
         return switch (role) {
+            case REASONER -> ModelCapabilitySlot.DEFAULT_REASONER;
             case UTILITY_FAST -> ModelCapabilitySlot.DEFAULT_FAST_UTILITY;
             case EMBEDDING -> ModelCapabilitySlot.DEFAULT_EMBEDDING;
-            case PRIMARY, REASONER, EXTRACTION, RERANK -> requirement.defaultSlot();
+            case PRIMARY, EXTRACTION, RERANK -> requirement.defaultSlot();
         };
     }
 

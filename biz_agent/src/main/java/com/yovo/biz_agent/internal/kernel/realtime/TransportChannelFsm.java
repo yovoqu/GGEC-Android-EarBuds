@@ -24,6 +24,7 @@ final class TransportChannelFsm {
     private boolean transportOpened;
     private boolean suspendedOffline;
     private boolean drainClosePending;
+    private boolean goAwayDrainPending;
 
     TransportChannelFsm(@NonNull AgentLogger logger) {
         this.logger = Objects.requireNonNull(logger, "logger");
@@ -46,9 +47,24 @@ final class TransportChannelFsm {
         return drainClosePending;
     }
 
+    boolean isGoAwayDrainPending() {
+        return goAwayDrainPending;
+    }
+
+    void armGoAwayDrain(@NonNull String detail) {
+        goAwayDrainPending = true;
+        logger.i(TAG, "[TransportFSM] arm_go_away_drain | state=" + state
+                + (detail.isEmpty() ? "" : " | " + detail));
+    }
+
+    void clearGoAwayDrain() {
+        goAwayDrainPending = false;
+    }
+
     void onConnecting(boolean isReconnect, @NonNull String detail) {
         transportOpened = false;
         suspendedOffline = false;
+        goAwayDrainPending = false;
         transition(isReconnect ? TransportState.RECONNECTING : TransportState.CONNECTING,
                 isReconnect ? "reconnect_start" : "connect_start", detail);
     }
@@ -56,18 +72,21 @@ final class TransportChannelFsm {
     void onTransportOpened(@NonNull String detail) {
         transportOpened = true;
         suspendedOffline = false;
+        goAwayDrainPending = false;
         transition(TransportState.CONNECTED, "transport_opened", detail);
     }
 
     void onSuspendOffline(@NonNull String detail) {
         transportOpened = false;
         suspendedOffline = true;
+        goAwayDrainPending = false;
         transition(TransportState.RECONNECTING, "network_offline", detail);
     }
 
     void onReconnectScheduled(@NonNull String detail) {
         transportOpened = false;
         suspendedOffline = false;
+        goAwayDrainPending = false;
         transition(TransportState.RECONNECTING, "reconnect_scheduled", detail);
     }
 
@@ -90,6 +109,7 @@ final class TransportChannelFsm {
         transportOpened = false;
         suspendedOffline = false;
         drainClosePending = false;
+        goAwayDrainPending = false;
         transition(TransportState.DISCONNECTED, event, detail != null ? detail : "");
     }
 
@@ -98,6 +118,7 @@ final class TransportChannelFsm {
         transportOpened = false;
         suspendedOffline = false;
         drainClosePending = false;
+        goAwayDrainPending = false;
     }
 
     private void transition(@NonNull TransportState next, @NonNull String event, @NonNull String detail) {

@@ -16,17 +16,14 @@ import com.yovo.biz_agent.model.catalog.RemoteModelCategory;
 import com.yovo.biz_agent.model.catalog.RemoteModelFeature;
 import com.yovo.biz_agent.model.catalog.RemoteModelInfo;
 import com.yovo.lib_ai.api.YoAiCall;
-import com.yovo.lib_ai.api.YoAiClient;
 import com.yovo.lib_ai.api.YoProtocol;
 import com.yovo.lib_ai.catalog.YoPlatformCatalog;
 import com.yovo.lib_ai.catalog.YoPlatformDescriptor;
-import com.yovo.lib_ai.catalog.YoPlatformSettings;
 import com.yovo.lib_ai.models.YoModelInfo;
 import com.yovo.lib_ai.models.spec.YoModality;
 import com.yovo.lib_ai.models.spec.YoModelCapability;
 import com.yovo.lib_ai.models.spec.YoModelCategory;
 import com.yovo.lib_ai.models.spec.YoModelSpec;
-import com.yovo.lib_ai.platform.YoPlatform;
 import com.yovo.lib_ai.platform.gemini.GeminiPlatform;
 import com.yovo.lib_ai.probe.YoProbeListener;
 import com.yovo.lib_ai.probe.YoProbePlan;
@@ -51,9 +48,6 @@ public final class LibAiProviderCatalogAdapter implements ProviderCatalogApi {
     private static final String VOICE_MODELS_INSTANCE_ID = "voice-models";
     private static final int PROBE_CONCURRENCY = 3;
     private static final long PROBE_TIMEOUT_MILLIS = 25_000L;
-    private static final long VOICE_CONNECT_TIMEOUT_MILLIS = 15_000L;
-    private static final long VOICE_READ_TIMEOUT_MILLIS = 30_000L;
-    private static final long VOICE_WRITE_TIMEOUT_MILLIS = 30_000L;
 
     private final LibAiClientPool pool;
     private final List<ProviderTemplate> templates;
@@ -118,21 +112,9 @@ public final class LibAiProviderCatalogAdapter implements ProviderCatalogApi {
         String templateId = effectiveUrl.toLowerCase(Locale.ROOT).contains("generativelanguage.googleapis.com")
                 ? GeminiPlatform.ID
                 : YoPlatformCatalog.OPENAI_COMPATIBLE;
-        YoPlatform platform = YoPlatformCatalog.standard().create(
-                YoPlatformSettings.builder(templateId)
-                        .instanceId(VOICE_MODELS_INSTANCE_ID)
-                        .apiKey(apiKey)
-                        .baseUrl(effectiveUrl)
-                        .build());
-        try (YoAiClient client = YoAiClient.builder()
-                .platform(platform)
-                .maxRetries(2)
-                .connectTimeoutMillis(VOICE_CONNECT_TIMEOUT_MILLIS)
-                .readTimeoutMillis(VOICE_READ_TIMEOUT_MILLIS)
-                .writeTimeoutMillis(VOICE_WRITE_TIMEOUT_MILLIS)
-                .callbackExecutor(Runnable::run)
-                .build()) {
-            return mapModels(client.models().list(), baseUrl);
+        try (LibAiClientPool.Lease lease = pool.acquire(
+                VOICE_MODELS_INSTANCE_ID, templateId, effectiveUrl, apiKey)) {
+            return mapModels(lease.client().models(VOICE_MODELS_INSTANCE_ID).list(), baseUrl);
         } catch (RuntimeException error) {
             throw LibAiErrorMapper.toProviderException(error, apiKey);
         }
@@ -267,7 +249,7 @@ public final class LibAiProviderCatalogAdapter implements ProviderCatalogApi {
             if (spec.supports(YoModelCapability.FUNCTION_CALLING)) {
                 features.add(RemoteModelFeature.TOOL_CALLING);
             }
-            if (spec.category() == YoModelCategory.REALTIME) {
+            if (spec.category() == YoModelCategory.REALTIME || spec.category() == YoModelCategory.LIVE) {
                 YoRealtimeCapabilities rt = YoRealtimeCapabilities.resolve(baseUrl, info.id());
                 if (rt.visionInput()) {
                     features.add(RemoteModelFeature.VISION);
@@ -304,6 +286,7 @@ public final class LibAiProviderCatalogAdapter implements ProviderCatalogApi {
             case SPEECH_SYNTHESIS -> RemoteModelCategory.SPEECH_SYNTHESIS;
             case EMBEDDING -> RemoteModelCategory.EMBEDDING;
             case REALTIME -> RemoteModelCategory.REALTIME;
+            case LIVE -> RemoteModelCategory.LIVE;
             case IMAGE_GENERATION -> RemoteModelCategory.IMAGE_GENERATION;
             case VIDEO_GENERATION -> RemoteModelCategory.VIDEO_GENERATION;
             case RERANK -> RemoteModelCategory.RERANK;

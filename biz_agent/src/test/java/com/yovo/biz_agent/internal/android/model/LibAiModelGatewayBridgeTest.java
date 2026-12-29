@@ -55,8 +55,10 @@ import com.yovo.lib_ai.messages.YoMessageRequest;
 import com.yovo.lib_ai.messages.YoMessageTool;
 import com.yovo.lib_ai.messages.YoSystemBlock;
 import com.yovo.lib_ai.messages.YoThinkingConfig;
+import com.yovo.lib_ai.platform.deepseek.DeepSeekChatPolicy;
 import com.yovo.lib_ai.platform.deepseek.DeepSeekPlatform;
 import com.yovo.lib_ai.platform.gemini.GeminiPlatform;
+import com.yovo.lib_ai.platform.openai.OpenAiPlatform;
 import com.yovo.lib_ai.platform.qwen.QwenPlatform;
 import com.yovo.lib_ai.realtime.YoRealtimeConfig;
 import com.yovo.lib_ai.realtime.YoRealtimeDialect;
@@ -71,6 +73,7 @@ import org.json.JSONObject;
 import org.junit.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -402,7 +405,7 @@ public final class LibAiModelGatewayBridgeTest {
         assertEquals(2048, genConfig.getJSONObject("thinkingConfig").getInt("thinkingBudget"));
         assertEquals("application/json", genConfig.getString("responseMimeType"));
 
-        // 无 budget 时改用 thinkingLevel 且不包含 thinkingBudget
+        // 无 budget 时：Gemini 3+ 使用 thinkingLevel，Gemini 2.5 映射为 thinkingBudget
         ModelGatewayPort.ChatRequest levelReq = new ModelGatewayPort.ChatRequest(
                 List.of(new PromptBlock("sys", PromptZone.ZONE_A_STATIC, true, "Be concise.")),
                 List.of(userMsg),
@@ -412,11 +415,16 @@ public final class LibAiModelGatewayBridgeTest {
                 ModelGatewayPort.ReasoningConfig.of(ModelGatewayPort.ReasoningEffort.HIGH),
                 null,
                 null);
-        YoGeminiRequest levelBuilt = LibAiModelGateway.buildGeminiRequest("gemini-2.5-flash", levelReq);
-        assertEquals("Be concise.", levelBuilt.systemInstruction());
-        assertEquals(1, levelBuilt.tools().size());
-        assertEquals(YoGeminiThinkingConfig.ThinkingLevel.HIGH, levelBuilt.thinkingConfig().thinkingLevel());
-        assertNull(levelBuilt.thinkingConfig().thinkingBudget());
+        YoGeminiRequest gemini3Built = LibAiModelGateway.buildGeminiRequest("gemini-3-flash-preview", levelReq);
+        assertEquals("Be concise.", gemini3Built.systemInstruction());
+        assertEquals(1, gemini3Built.tools().size());
+        assertEquals(YoGeminiThinkingConfig.ThinkingLevel.HIGH, gemini3Built.thinkingConfig().thinkingLevel());
+        assertNull(gemini3Built.thinkingConfig().thinkingBudget());
+
+        YoGeminiRequest gemini25Built = LibAiModelGateway.buildGeminiRequest("gemini-2.5-flash", levelReq);
+        assertNull(gemini25Built.thinkingConfig().thinkingLevel());
+        assertEquals(Integer.valueOf(8192), gemini25Built.thinkingConfig().thinkingBudget());
+        assertEquals(Boolean.TRUE, gemini25Built.thinkingConfig().includeThoughts());
     }
 
     // ---------------------------------------------------------------- OpenAI Chat Completions
@@ -538,8 +546,10 @@ public final class LibAiModelGatewayBridgeTest {
         assertEquals("low", deepSeek.reasoningEffort());
         assertNull(deepSeek.temperature());
         assertNotNull(deepSeek.responseFormat());
-        assertEquals(YoChatResponseFormat.Kind.JSON_SCHEMA, deepSeek.responseFormat().kind());
-        assertEquals("calc_result", deepSeek.responseFormat().schemaName());
+        // DeepSeek Chat 不支持 json_schema，应平滑降级为 json_object 并在 system 中附加 Schema 约束且通过本地策略校验
+        assertEquals(YoChatResponseFormat.Kind.JSON_OBJECT, deepSeek.responseFormat().kind());
+        assertTrue(deepSeek.messages().get(0).content().contains("calc_result"));
+        DeepSeekChatPolicy.INSTANCE.check(deepSeek);
         assertNotNull(deepSeek.options());
         assertEquals("chat-cache-key", deepSeek.options().promptCacheKey());
         assertNotNull(deepSeek.options().thinking());
@@ -553,8 +563,15 @@ public final class LibAiModelGatewayBridgeTest {
         assertEquals("tool", deepSeek.messages().get(4).role());
         assertEquals("c2", deepSeek.messages().get(4).toolCallId());
 
+        // 官方 OpenAI Chat 端点不得透传跨厂商 assistant reasoning_content，但保留 json_schema
+        YoChatCompletionRequest openAi = LibAiModelGateway.buildChatRequest(
+                "gpt-4o", OpenAiPlatform.ID, chatRequest);
+        assertEquals(YoChatResponseFormat.Kind.JSON_SCHEMA, openAi.responseFormat().kind());
+        assertNull(openAi.messages().get(2).reasoningContent());
+
         YoChatCompletionRequest qwen = LibAiModelGateway.buildChatRequest(
                 "qwen-max", QwenPlatform.ID, chatRequest);
+        assertEquals("thinking trace", qwen.messages().get(2).reasoningContent());
         assertNotNull(qwen.options());
         assertNotNull(qwen.options().thinking());
         assertEquals("enabled", qwen.options().thinking().getString("type"));
@@ -737,7 +754,257 @@ public final class LibAiModelGatewayBridgeTest {
 
         YoTokenCountRequest openai = LibAiModelGateway.buildTokenCountRequest(
                 "gpt-4.1", YoProtocol.RESPONSES, chatRequest);
-        assertEquals(2, openai.inputItems().size());
+        // system 仅由 builder.system -> instructions 承载，不再重复写入 inputItems，且透传 tools
+        assertEquals("System prompt", openai.system());
+        assertEquals(1, openai.inputItems().size());
+        assertEquals(1, openai.tools().size());
+        assertEquals("function", openai.tools().get(0).optString("type"));
+        assertEquals("ping", openai.tools().get(0).optString("name"));
+    }
+
+    // ---------------------------------------------------------------- Wave 1 Multi-Provider Switching Parity Tests
+
+    @Test
+    public void errorMapperMapsContextLengthAndPreservesRetryableAndRetryAfter() {
+        AgentError ctxErr = LibAiErrorMapper.toAgentError(
+                YoAiErrorKind.CONTEXT_LENGTH, "context_length_exceeded", null, -1L);
+        assertEquals(AgentError.Kind.CONTEXT_LENGTH, ctxErr.kind());
+        assertFalse(ctxErr.retryable());
+
+        YoAiHttpException overloaded503 = new YoAiHttpException(
+                "Service overloaded", 503, "req_503", "overloaded_error", "{}", 9_000L);
+        AgentError overloadedErr = LibAiErrorMapper.toAgentError(overloaded503, null);
+        assertEquals(AgentError.Kind.UPSTREAM_UNAVAILABLE, overloadedErr.kind());
+        assertTrue(overloadedErr.retryable());
+        assertEquals(9_000L, overloadedErr.retryAfterMs());
+
+        AgentError serverErr = LibAiErrorMapper.toAgentError(YoAiErrorKind.SERVER, "500", null, 3_000L);
+        assertEquals(AgentError.Kind.UPSTREAM_UNAVAILABLE, serverErr.kind());
+        assertTrue(serverErr.retryable());
+        assertEquals(3_000L, serverErr.retryAfterMs());
+
+        AgentError netErr = LibAiErrorMapper.toAgentError(YoAiErrorKind.NETWORK, "reset", null, -1L);
+        assertEquals(AgentError.Kind.TRANSPORT_DROPPED, netErr.kind());
+        assertTrue(netErr.retryable());
+
+        AgentError timeoutErr = LibAiErrorMapper.toAgentError(YoAiErrorKind.TIMEOUT, "timeout", null, -1L);
+        assertEquals(AgentError.Kind.TRANSPORT_DROPPED, timeoutErr.kind());
+        assertTrue(timeoutErr.retryable());
+    }
+
+    @Test
+    public void persistedSignaturesAndRedactedReasoningReplayWithoutLruMaps() {
+        // Anthropic: persisted ContentPart.Reasoning.signature() + ContentPart.RedactedReasoning without LRU maps
+        AgentMessage anthropicAssistant = new AgentMessage(
+                "a_persisted",
+                AgentMessage.Role.ASSISTANT,
+                List.of(
+                        new ContentPart.Reasoning("persisted thought", "sig_persisted_ant"),
+                        new ContentPart.RedactedReasoning("opaque_persisted_redacted"),
+                        new ContentPart.Text("Here is the answer."),
+                        new ContentPart.ToolInvocation("call_ant", "lookup", "{}")),
+                AgentMessage.Status.COMPLETE,
+                null, null, AgentUsage.EMPTY, null, AgentMessage.FinishReason.TOOL_CALLS, 1L, 1L);
+        ModelGatewayPort.ChatRequest antReq = new ModelGatewayPort.ChatRequest(
+                List.of(), List.of(userMessage("hi"), anthropicAssistant), List.of(),
+                null, 2048, ModelGatewayPort.ReasoningConfig.DISABLED, null, null);
+
+        YoMessageRequest builtAnt = LibAiModelGateway.buildAnthropicRequest("claude-sonnet-4-5", antReq);
+        List<YoMessageContent> antBlocks = builtAnt.messages().get(1).blocks();
+        assertEquals(YoMessageContent.Type.THINKING, antBlocks.get(0).type());
+        assertEquals("sig_persisted_ant", antBlocks.get(0).signature());
+        assertEquals(YoMessageContent.Type.REDACTED_THINKING, antBlocks.get(1).type());
+        assertEquals("opaque_persisted_redacted", antBlocks.get(1).payload());
+        assertEquals(YoMessageContent.Type.TEXT, antBlocks.get(2).type());
+        assertEquals(YoMessageContent.Type.TOOL_USE, antBlocks.get(3).type());
+
+        // Gemini: persisted ToolInvocation.thoughtSignature() + Reasoning.signature() without LRU maps
+        AgentMessage geminiAssistant = new AgentMessage(
+                "g_persisted",
+                AgentMessage.Role.ASSISTANT,
+                List.of(
+                        new ContentPart.Reasoning("gemini deep thought", "sig_gem_thought"),
+                        new ContentPart.ToolInvocation("fc_persisted", "get_weather", "{\"city\":\"Paris\"}", "sig_gem_fc")),
+                AgentMessage.Status.COMPLETE,
+                null, null, AgentUsage.EMPTY, null, AgentMessage.FinishReason.TOOL_CALLS, 1L, 1L);
+        ModelGatewayPort.ChatRequest gemReq = new ModelGatewayPort.ChatRequest(
+                List.of(), List.of(userMessage("weather?"), geminiAssistant), List.of(),
+                null, 2048, ModelGatewayPort.ReasoningConfig.DISABLED, null, null);
+
+        YoGeminiRequest builtGem = LibAiModelGateway.buildGeminiRequest("gemini-2.5-pro", gemReq);
+        List<YoGeminiPart> gemParts = builtGem.contents().get(1).parts();
+        assertEquals(2, gemParts.size());
+        assertEquals(YoGeminiPart.Type.THOUGHT, gemParts.get(0).type());
+        assertEquals("sig_gem_thought", gemParts.get(0).thoughtSignature());
+        assertEquals(YoGeminiPart.Type.FUNCTION_CALL, gemParts.get(1).type());
+        assertEquals("sig_gem_fc", gemParts.get(1).thoughtSignature());
+    }
+
+    @Test
+    public void parallelToolCallsWithImagesKeepToolOutputsContiguousOnChatAndResponses() {
+        byte[] photo = "fake-jpeg".getBytes(StandardCharsets.UTF_8);
+        AgentMessage assistant = new AgentMessage(
+                "a1",
+                AgentMessage.Role.ASSISTANT,
+                List.of(
+                        new ContentPart.ToolInvocation("c1", "take_photo", "{}"),
+                        new ContentPart.ToolInvocation("c2", "get_gps", "{}")),
+                AgentMessage.Status.COMPLETE,
+                null, null, AgentUsage.EMPTY, null, AgentMessage.FinishReason.TOOL_CALLS, 1L, 1L);
+        AgentMessage tool1WithImage = new AgentMessage(
+                "t1",
+                AgentMessage.Role.TOOL,
+                List.of(
+                        new ContentPart.ToolOutput("c1", "take_photo", "{\"ok\":true}", false),
+                        new ContentPart.Image(photo, "image/jpeg", 2L)),
+                AgentMessage.Status.COMPLETE,
+                null, null, AgentUsage.EMPTY, null, null, 2L, 2L);
+        AgentMessage tool2 = new AgentMessage(
+                "t2",
+                AgentMessage.Role.TOOL,
+                List.of(new ContentPart.ToolOutput("c2", "get_gps", "{\"lat\":31.2}", false)),
+                AgentMessage.Status.COMPLETE,
+                null, null, AgentUsage.EMPTY, null, null, 3L, 3L);
+
+        ModelGatewayPort.ChatRequest req = new ModelGatewayPort.ChatRequest(
+                List.of(),
+                List.of(userMessage("Look around"), assistant, tool1WithImage, tool2),
+                List.of(),
+                null, 1024, ModelGatewayPort.ReasoningConfig.DISABLED, null, null);
+
+        // OpenAI Chat Completions: [user, assistant, tool(c1), tool(c2), user(image)]
+        YoChatCompletionRequest chat = LibAiModelGateway.buildChatRequest("gpt-4o", OpenAiPlatform.ID, req);
+        assertEquals(5, chat.messages().size());
+        assertEquals("user", chat.messages().get(0).role());
+        assertEquals("assistant", chat.messages().get(1).role());
+        assertEquals("tool", chat.messages().get(2).role());
+        assertEquals("c1", chat.messages().get(2).toolCallId());
+        assertEquals("tool", chat.messages().get(3).role());
+        assertEquals("c2", chat.messages().get(3).toolCallId());
+        assertEquals("user", chat.messages().get(4).role());
+        assertNotNull(chat.messages().get(4).parts());
+        assertEquals(2, chat.messages().get(4).parts().length);
+
+        // OpenAI Responses: [user, fn_call(c1), fn_call(c2), fn_call_output(c1), fn_call_output(c2), user(image)]
+        YoResponseRequest responses = LibAiModelGateway.buildResponsesRequest("gpt-5", req);
+        assertEquals(6, responses.inputItems().size());
+        assertEquals(YoResponseInput.Type.FUNCTION_CALL_OUTPUT, responses.inputItems().get(3).type());
+        assertEquals("c1", responses.inputItems().get(3).callId());
+        assertEquals(YoResponseInput.Type.FUNCTION_CALL_OUTPUT, responses.inputItems().get(4).type());
+        assertEquals("c2", responses.inputItems().get(4).callId());
+        assertEquals(YoResponseInput.Type.MESSAGE, responses.inputItems().get(5).type());
+        assertEquals("user", responses.inputItems().get(5).role());
+        assertEquals(2, responses.inputItems().get(5).parts().size());
+    }
+
+    @Test
+    public void anthropicMergesAnyConsecutiveSameRoleTurnsIncludingUserUserAndToolUser() {
+        AgentMessage u1 = userMessage("First user turn");
+        AgentMessage u2 = userMessage("Second user turn");
+        AgentMessage a1 = new AgentMessage(
+                "a1",
+                AgentMessage.Role.ASSISTANT,
+                List.of(new ContentPart.ToolInvocation("c1", "ping", "{}")),
+                AgentMessage.Status.COMPLETE,
+                null, null, AgentUsage.EMPTY, null, AgentMessage.FinishReason.TOOL_CALLS, 2L, 2L);
+        AgentMessage t1 = new AgentMessage(
+                "t1",
+                AgentMessage.Role.TOOL,
+                List.of(new ContentPart.ToolOutput("c1", "ping", "{\"pong\":true}", false)),
+                AgentMessage.Status.COMPLETE,
+                null, null, AgentUsage.EMPTY, null, null, 3L, 3L);
+        AgentMessage u3 = userMessage("Follow-up after tool");
+
+        ModelGatewayPort.ChatRequest req = new ModelGatewayPort.ChatRequest(
+                List.of(), List.of(u1, u2, a1, t1, u3), List.of(),
+                null, 1024, ModelGatewayPort.ReasoningConfig.DISABLED, null, null);
+
+        YoMessageRequest built = LibAiModelGateway.buildAnthropicRequest("claude-sonnet-4-5", req);
+        // [user(u1+u2), assistant(a1), user(t1+u3)]
+        assertEquals(3, built.messages().size());
+        assertEquals("user", built.messages().get(0).role());
+        assertEquals(2, built.messages().get(0).blocks().size());
+        assertEquals("assistant", built.messages().get(1).role());
+        assertEquals("user", built.messages().get(2).role());
+        assertEquals(2, built.messages().get(2).blocks().size());
+        assertEquals(YoMessageContent.Type.TOOL_RESULT, built.messages().get(2).blocks().get(0).type());
+        assertEquals(YoMessageContent.Type.TEXT, built.messages().get(2).blocks().get(1).type());
+    }
+
+    @Test
+    public void anthropicClampsLowBudgetAndUsesEnabledThinkingForPre46Models() {
+        // Explicit budget < 1024 clamped to 1024
+        ModelGatewayPort.ChatRequest tinyBudgetReq = new ModelGatewayPort.ChatRequest(
+                List.of(), List.of(userMessage("think")), List.of(),
+                null, 512,
+                ModelGatewayPort.ReasoningConfig.ofBudget(ModelGatewayPort.ReasoningEffort.LOW, 256),
+                null, null);
+        YoMessageRequest clamped = LibAiModelGateway.buildAnthropicRequest("claude-sonnet-4-6", tinyBudgetReq);
+        assertEquals(YoThinkingConfig.Type.ENABLED, clamped.thinking().type());
+        assertEquals(Integer.valueOf(1024), clamped.thinking().budgetTokens());
+        assertTrue(clamped.maxTokens() > 1024);
+
+        // Pre-4.6 models with no explicit budget must use ENABLED (not ADAPTIVE) and bump maxTokens > budget
+        ModelGatewayPort.ChatRequest effortMediumReq = new ModelGatewayPort.ChatRequest(
+                List.of(), List.of(userMessage("think")), List.of(),
+                null, 2048,
+                ModelGatewayPort.ReasoningConfig.of(ModelGatewayPort.ReasoningEffort.MEDIUM),
+                null, null);
+        YoMessageRequest pre46 = LibAiModelGateway.buildAnthropicRequest("claude-sonnet-4-5", effortMediumReq);
+        assertEquals(YoThinkingConfig.Type.ENABLED, pre46.thinking().type());
+        assertEquals(Integer.valueOf(4096), pre46.thinking().budgetTokens());
+        assertTrue(pre46.maxTokens() > 4096);
+
+        YoMessageRequest claude37 = LibAiModelGateway.buildAnthropicRequest(
+                "claude-3-7-sonnet-20250219",
+                new ModelGatewayPort.ChatRequest(
+                        List.of(), List.of(userMessage("think")), List.of(),
+                        null, 2048,
+                        ModelGatewayPort.ReasoningConfig.of(ModelGatewayPort.ReasoningEffort.LOW),
+                        null, null));
+        assertEquals(YoThinkingConfig.Type.ENABLED, claude37.thinking().type());
+        assertEquals(Integer.valueOf(2048), claude37.thinking().budgetTokens());
+
+        // Claude 4.6+ with no explicit budget uses ADAPTIVE
+        YoMessageRequest claude46 = LibAiModelGateway.buildAnthropicRequest("claude-sonnet-4-6", effortMediumReq);
+        assertEquals(YoThinkingConfig.Type.ADAPTIVE, claude46.thinking().type());
+    }
+
+    @Test
+    public void fallbackCallIdsAreUniqueToolArgsNormalizedAndDelegationIsDecoupled() {
+        LibAiModelGateway gateway = new LibAiModelGateway(Runnable::run);
+        Set<String> ids = new HashSet<>();
+        for (int i = 0; i < 20; i++) {
+            assertTrue(ids.add(gateway.nextFallbackCallId("gemini_call")));
+            assertTrue(ids.add(gateway.nextFallbackCallId("response_call")));
+        }
+        assertEquals("{}", LibAiModelGateway.normalizeToolArguments(null));
+        assertEquals("{}", LibAiModelGateway.normalizeToolArguments(""));
+        assertEquals("{}", LibAiModelGateway.normalizeToolArguments("   "));
+        assertEquals("{\"k\":1}", LibAiModelGateway.normalizeToolArguments("{\"k\":1}"));
+
+        // GPT-Live DelegationCreated decouples from hardcoded YoBot tool name
+        AtomicReference<String> calledName = new AtomicReference<>();
+        AtomicReference<String> calledArgs = new AtomicReference<>();
+        ModelGatewayPort.RealtimeListener listener = new StubRealtimeListener() {
+            @Override
+            public void onToolCall(@NonNull String callId, @NonNull String name, @NonNull String argumentsJson) {
+                calledName.set(name);
+                calledArgs.set(argumentsJson);
+            }
+        };
+        StringBuilder buf = new StringBuilder();
+        LibAiModelGateway.dispatchRealtimeOutput(
+                new YoRealtimeOutput.DelegationCreated("del_1", "client", "search_calendar", "{\"q\":\"today\"}"),
+                "gpt-live-1.1", "gpt-live-1.1", "sk-test", buf, listener);
+        assertEquals("search_calendar", calledName.get());
+        assertEquals("{\"q\":\"today\"}", calledArgs.get());
+
+        LibAiModelGateway.dispatchRealtimeOutput(
+                new YoRealtimeOutput.DelegationCreated("del_2", "client", null, null),
+                "gpt-live-1.1", "gpt-live-1.1", "sk-test", buf, listener);
+        assertEquals("delegation", calledName.get());
+        assertEquals("{}", calledArgs.get());
     }
 
     // ---------------------------------------------------------------- ModelPoolEmbeddingAdapter & GatewayTokenCounterAdapter

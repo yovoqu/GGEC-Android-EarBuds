@@ -361,8 +361,14 @@ public final class BiTemporalConflictResolver {
             @NonNull MemoryFact existing,
             @NonNull MemoryFact incoming,
             long now) {
-        int nextEvidence = existing.evidenceCount() + incoming.evidenceCount();
-        double boostedConfidence = Math.min(
+        // 3. 等价强化：若 incoming 来源情景已被记录（例如让路/重试重复提交），保持幂等不重复累加证据与置信度
+        boolean alreadySeenEpisode = isDuplicateEpisodeReinforcement(existing, incoming);
+        int nextEvidence = alreadySeenEpisode
+                ? existing.evidenceCount()
+                : existing.evidenceCount() + incoming.evidenceCount();
+        double boostedConfidence = alreadySeenEpisode
+                ? existing.confidence()
+                : Math.min(
                 MAX_REINFORCED_CONFIDENCE,
                 Math.max(
                         Math.max(existing.confidence(), incoming.confidence()),
@@ -418,6 +424,47 @@ public final class BiTemporalConflictResolver {
                     fact.confidence(),
                     now));
         }
+    }
+
+    /**
+     * 校验并脱敏候选知识图谱关系边：拦截隐私凭证、黑名单谓词与纯噪音边，防止被拒事实的敏感内容通过 KG 通道泄漏。
+     */
+    @Nullable
+    public static KnowledgeRelation sanitizeRelation(@NonNull KnowledgeRelation relation) {
+        Objects.requireNonNull(relation, "relation");
+        String rawSrc = relation.sourceEntity().trim();
+        String rawRel = relation.relationType().trim();
+        String rawDst = relation.targetEntity().trim();
+        if (rawSrc.isEmpty() || rawRel.isEmpty() || rawDst.isEmpty()) {
+            return null;
+        }
+        if (isSensitiveBlacklist(rawSrc, rawSrc + " " + rawRel + " " + rawDst, rawRel, rawDst)) {
+            return null;
+        }
+        String safeSrc = SecretRedactor.redact(rawSrc);
+        String safeRel = SecretRedactor.redact(rawRel);
+        String safeDst = SecretRedactor.redact(rawDst);
+        if (isOnlyRedactedOrNoise(safeSrc, "")
+                || isOnlyRedactedOrNoise(safeDst, safeDst)
+                || safeRel.contains("***REDACTED***")) {
+            return null;
+        }
+        return new KnowledgeRelation(
+                safeSrc,
+                safeRel,
+                safeDst,
+                relation.confidence(),
+                relation.updatedAtMs());
+    }
+
+    private static boolean isDuplicateEpisodeReinforcement(
+            @NonNull MemoryFact existing,
+            @NonNull MemoryFact incoming) {
+        List<String> incomingEpisodes = incoming.sourceEpisodeIds();
+        if (incomingEpisodes.isEmpty() || existing.sourceEpisodeIds().isEmpty()) {
+            return false;
+        }
+        return existing.sourceEpisodeIds().containsAll(incomingEpisodes);
     }
 
     private static boolean isSensitiveBlacklist(

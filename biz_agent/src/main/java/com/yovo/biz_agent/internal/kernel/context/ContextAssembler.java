@@ -276,11 +276,12 @@ public final class ContextAssembler implements ContextPort {
         CompactionCheckpoint activeCheckpoint = checkpointSlice.checkpoint();
         List<AgentMessage> workingMessages = checkpointSlice.activeMessages();
 
-        // 若存在已持久化的清理锚点，先确定性重放锚点区内的清理状态，保障历史前缀字节一致
+        // 若存在已持久化的清理锚点，仅确定性重放锚点区（<= persistedAnchor）内的清理状态，
+        // 绝不提前推进锚点或触碰锚点之后的新增工具输出，保障绿区零提前清理与前缀字节一致
         String persistedAnchor = activeCheckpoint != null ? activeCheckpoint.clearingAnchorMessageId() : null;
         int clearedToolResultsCount = 0;
         if (persistedAnchor != null) {
-            ToolResultCleaner.CleaningResult replayed = toolResultCleaner.cleanAnchored(
+            ToolResultCleaner.CleaningResult replayed = toolResultCleaner.replayAnchoredOnly(
                     workingMessages, persistedAnchor);
             if (replayed.applied()) {
                 workingMessages = replayed.messages();
@@ -292,7 +293,7 @@ public final class ContextAssembler implements ContextPort {
         int retrievedBudgetTokens = isRealtimeChannel ? 700 : 2_000;
         List<MemoryHit> retrieved = isStructuredBackground
                 ? List.of()
-                : retrieveMemories(spec, request.latestUserText(), retrievedBudgetTokens);
+                : retrieveMemories(spec, request.latestUserText(), retrievedBudgetTokens, isRealtimeChannel);
         String beliefSection = isStructuredBackground ? "" : resolveBeliefSection(request.beliefSummary());
         int resourceBudgetChars = (isRealtimeChannel ? 400 : 1_200) * 3;
         Map<String, String> resources = readBoundedResources(spec.resourceUris(), resourceBudgetChars);
@@ -314,9 +315,14 @@ public final class ContextAssembler implements ContextPort {
                 beliefSection,
                 resources);
 
-        int systemTokens = tokenMeter.estimatePromptBlocks(systemBlocks);
-        int toolsTokens = tokenMeter.estimateTools(request.visibleTools());
-        int historyTokens = tokenMeter.estimateMessages(workingMessages);
+        String activeModelKey = request.activeEndpoint() != null
+                ? request.activeEndpoint().descriptor().ref().key()
+                : null;
+        tokenMeter.setActiveModelKey(activeModelKey);
+
+        int systemTokens = tokenMeter.estimatePromptBlocks(activeModelKey, systemBlocks);
+        int toolsTokens = tokenMeter.estimateTools(activeModelKey, request.visibleTools());
+        int historyTokens = tokenMeter.estimateMessages(activeModelKey, workingMessages);
         int totalTokens = systemTokens + toolsTokens + historyTokens;
 
         // 非实时高压通道在挂接远端精确计数器时刷新一次精确 Token 估算（失败自动降级本地值）
@@ -346,8 +352,8 @@ public final class ContextAssembler implements ContextPort {
                     toolResultCleaner.cleanAnchored(workingMessages, persistedAnchor);
             if (cleaning.applied()) {
                 workingMessages = cleaning.messages();
-                clearedToolResultsCount = cleaning.clearedCount();
-                historyTokens = tokenMeter.estimateMessages(workingMessages);
+                clearedToolResultsCount = Math.max(clearedToolResultsCount, cleaning.clearedCount());
+                historyTokens = tokenMeter.estimateMessages(activeModelKey, workingMessages);
                 totalTokens = systemTokens + toolsTokens + historyTokens;
                 ratio = (double) totalTokens / (double) targetBudget;
             }
@@ -392,8 +398,8 @@ public final class ContextAssembler implements ContextPort {
                             retrieved,
                             beliefSection,
                             resources);
-                    systemTokens = tokenMeter.estimatePromptBlocks(systemBlocks);
-                    historyTokens = tokenMeter.estimateMessages(workingMessages);
+                    systemTokens = tokenMeter.estimatePromptBlocks(activeModelKey, systemBlocks);
+                    historyTokens = tokenMeter.estimateMessages(activeModelKey, workingMessages);
                     totalTokens = systemTokens + toolsTokens + historyTokens;
                     ratio = (double) totalTokens / (double) targetBudget;
                 }
@@ -406,7 +412,7 @@ public final class ContextAssembler implements ContextPort {
                             compactor.emergencyTrim(workingMessages, redMaxHistory);
                     workingMessages = trimResult.messages();
                     emergencyTrimmed = trimResult.trimmed();
-                    historyTokens = tokenMeter.estimateMessages(workingMessages);
+                    historyTokens = tokenMeter.estimateMessages(activeModelKey, workingMessages);
                     totalTokens = systemTokens + toolsTokens + historyTokens;
                     pressureZone = ContextBudgetReport.PressureZone.EMERGENCY_RED;
                 } else if (compactedThisTurn) {
@@ -723,7 +729,8 @@ public final class ContextAssembler implements ContextPort {
     private List<MemoryHit> retrieveMemories(
             @NonNull AgentSpec spec,
             @Nullable String queryText,
-            int retrievedBudgetTokens) {
+            int retrievedBudgetTokens,
+            boolean isRealtimeChannel) {
         List<MemoryHit> retrieved = new ArrayList<>();
         MemoryPolicy memPolicy = spec.memoryPolicy();
         if (!memoryService.isEnabled()
@@ -738,8 +745,9 @@ public final class ContextAssembler implements ContextPort {
         scopes.add(MemoryScope.agentPrivate(spec.descriptor().id()));
         int tokenLimit = Math.min(retrievedBudgetTokens, Math.max(128, memPolicy.maxMemoryTokens()));
         int usedTokens = 0;
-        for (MemoryHit hit : memoryService.retrieve(
-                new MemoryQuery(queryText, null, scopes, memPolicy.topK(), true))) {
+        MemoryQuery query = new MemoryQuery(queryText, null, scopes, memPolicy.topK(), true)
+                .withLiveEmbeddingPolicy(!isRealtimeChannel, null);
+        for (MemoryHit hit : memoryService.retrieve(query)) {
             int est = tokenMeter.estimateText(hit.fact().title() + hit.fact().content());
             if (usedTokens + est > tokenLimit) {
                 break;

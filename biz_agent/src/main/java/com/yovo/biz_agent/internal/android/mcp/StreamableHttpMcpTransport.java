@@ -8,6 +8,10 @@ import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.McpTransportPort;
 import com.yovo.biz_agent.model.mcp.McpServerConfig;
 
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -28,6 +32,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * 零额外依赖的 MCP 2025 Streamable HTTP 传输实现（基于 {@link HttpURLConnection}）：
@@ -345,8 +350,21 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
 
             String contentType = conn.getContentType();
             if (contentType != null && contentType.toLowerCase(Locale.ROOT).contains("text/event-stream")) {
+                String expectedRequestId = expectResponse ? extractJsonRpcRequestId(bodyJson) : null;
+                boolean[] responseObserved = {false};
                 try (InputStream is = conn.getInputStream()) {
-                    consumeSseStream(is);
+                    consumeSseStream(is, data -> {
+                        if (expectedRequestId != null && !responseObserved[0]
+                                && containsJsonRpcResponseForId(data, expectedRequestId)) {
+                            responseObserved[0] = true;
+                        }
+                    });
+                }
+                if (expectResponse && expectedRequestId != null && !responseObserved[0] && !closed.get()) {
+                    throw McpTransportException.networkError(
+                            "MCP POST text/event-stream reached EOF before emitting JSON-RPC response for id="
+                                    + expectedRequestId,
+                            null);
                 }
                 return new TransportResponse(status, assignedSession, null, true);
             }
@@ -408,14 +426,20 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
             if (status == 401) {
                 String wwwAuth = findHeaderIgnoreCase(conn, "WWW-Authenticate");
                 McpTransportException ex = McpTransportException.unauthorized(wwwAuth, "GET SSE HTTP 401");
-                opened.completeExceptionally(ex);
-                notifyClosed(false, ex.getMessage(), 401);
+                if (!opened.isDone()) {
+                    opened.completeExceptionally(ex);
+                } else if (!opened.isCompletedExceptionally() && !closed.get()) {
+                    notifyClosed(false, ex.getMessage(), 401);
+                }
                 return;
             }
             if (status == 404) {
                 McpTransportException ex = McpTransportException.sessionExpired("GET SSE HTTP 404");
-                opened.completeExceptionally(ex);
-                notifyClosed(false, ex.getMessage(), 404);
+                if (!opened.isDone()) {
+                    opened.completeExceptionally(ex);
+                } else if (!opened.isCompletedExceptionally() && !closed.get()) {
+                    notifyClosed(false, ex.getMessage(), 404);
+                }
                 return;
             }
             if (status >= 400) {
@@ -428,16 +452,16 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
 
             opened.complete(null);
             try (InputStream is = conn.getInputStream()) {
-                consumeSseStream(is);
+                consumeSseStream(is, null);
             }
-            if (!closed.get()) {
+            if (!closed.get() && opened.isDone() && !opened.isCompletedExceptionally()) {
                 notifyClosed(false, "Server closed SSE stream", 0);
             }
         } catch (IOException ex) {
             if (!opened.isDone()) {
                 opened.completeExceptionally(McpTransportException.networkError(
                         "GET SSE failed: " + ex.getMessage(), ex));
-            } else if (!closed.get()) {
+            } else if (!opened.isCompletedExceptionally() && !closed.get()) {
                 notifyClosed(false, "SSE stream interrupted: " + ex.getMessage(), 0);
             }
         } finally {
@@ -448,7 +472,9 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
         }
     }
 
-    private void consumeSseStream(@NonNull InputStream inputStream) throws IOException {
+    private void consumeSseStream(
+            @NonNull InputStream inputStream,
+            @Nullable Consumer<String> dataObserver) throws IOException {
         SseFrameParser parser = new SseFrameParser(
                 (eventId, eventType, data) -> {
                     InboundMessageListener l = listener;
@@ -459,10 +485,25 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
                         l.onEventId(eventId);
                     }
                     if (data != null && !data.isBlank()) {
+                        if (dataObserver != null) {
+                            dataObserver.accept(data);
+                        }
                         l.onJsonRpcMessage(data);
                     }
                 },
-                retryMs -> this.serverRetryDelayMs = retryMs);
+                retryMs -> {
+                    this.serverRetryDelayMs = retryMs;
+                    InboundMessageListener l = listener;
+                    if (!closed.get() && l != null) {
+                        l.onRetryDelayMs(retryMs);
+                    }
+                },
+                eventId -> {
+                    InboundMessageListener l = listener;
+                    if (!closed.get() && l != null) {
+                        l.onEventId(eventId);
+                    }
+                });
 
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(inputStream, StandardCharsets.UTF_8))) {
@@ -474,6 +515,53 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
                 parser.finish();
             }
         }
+    }
+
+    @Nullable
+    private static String extractJsonRpcRequestId(@NonNull String bodyJson) {
+        try {
+            JSONObject obj = new JSONObject(bodyJson);
+            if (obj.has("id") && !obj.isNull("id")) {
+                return String.valueOf(obj.get("id"));
+            }
+        } catch (JSONException ignored) {
+        }
+        return null;
+    }
+
+    private static boolean containsJsonRpcResponseForId(@NonNull String data, @NonNull String expectedId) {
+        String trimmed = data.trim();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        try {
+            if (trimmed.startsWith("[")) {
+                JSONArray batch = new JSONArray(trimmed);
+                for (int i = 0; i < batch.length(); i++) {
+                    JSONObject item = batch.optJSONObject(i);
+                    if (item != null && isMatchingJsonRpcResponse(item, expectedId)) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if (trimmed.startsWith("{")) {
+                return isMatchingJsonRpcResponse(new JSONObject(trimmed), expectedId);
+            }
+        } catch (JSONException ignored) {
+        }
+        return false;
+    }
+
+    private static boolean isMatchingJsonRpcResponse(@NonNull JSONObject msg, @NonNull String expectedId) {
+        boolean hasMethod = msg.has("method") && !msg.isNull("method");
+        if (hasMethod) {
+            return false;
+        }
+        if (!msg.has("id") || msg.isNull("id")) {
+            return false;
+        }
+        return expectedId.equals(String.valueOf(msg.opt("id")));
     }
 
     private void applyHeaders(
@@ -608,23 +696,39 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
             void onRetry(long retryDelayMs);
         }
 
+        @FunctionalInterface
+        public interface EventIdCallback {
+            void onEventId(@NonNull String eventId);
+        }
+
         private final EventCallback callback;
         @Nullable
         private final RetryCallback retryCallback;
+        @Nullable
+        private final EventIdCallback eventIdCallback;
         private final StringBuilder dataBuffer = new StringBuilder();
         @Nullable
         private String lastEventId;
         private String eventType = "message";
         private boolean hasData;
+        private boolean hasEventIdInFrame;
         private boolean firstLine = true;
 
         public SseFrameParser(@NonNull EventCallback callback) {
-            this(callback, null);
+            this(callback, null, null);
         }
 
         public SseFrameParser(@NonNull EventCallback callback, @Nullable RetryCallback retryCallback) {
+            this(callback, retryCallback, null);
+        }
+
+        public SseFrameParser(
+                @NonNull EventCallback callback,
+                @Nullable RetryCallback retryCallback,
+                @Nullable EventIdCallback eventIdCallback) {
             this.callback = Objects.requireNonNull(callback, "callback");
             this.retryCallback = retryCallback;
+            this.eventIdCallback = eventIdCallback;
         }
 
         public void onLine(@NonNull String rawLine) {
@@ -667,6 +771,7 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
                     // WHATWG SSE: 允许空 id: 值显式清空 lastEventId（拒绝含 NUL 字符的非法值）
                     if (value.indexOf('\0') < 0) {
                         lastEventId = value;
+                        hasEventIdInFrame = true;
                     }
                 }
                 case "event" -> eventType = value.isEmpty() ? "message" : value;
@@ -706,6 +811,18 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
 
         private void dispatchIfPending() {
             if (!hasData) {
+                if (hasEventIdInFrame && lastEventId != null) {
+                    String id = lastEventId;
+                    String type = eventType;
+                    hasEventIdInFrame = false;
+                    eventType = "message";
+                    if (eventIdCallback != null) {
+                        eventIdCallback.onEventId(id);
+                    } else {
+                        callback.onEvent(id, type, "");
+                    }
+                    return;
+                }
                 eventType = "message";
                 return;
             }
@@ -714,6 +831,7 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
             String id = lastEventId;
             dataBuffer.setLength(0);
             hasData = false;
+            hasEventIdInFrame = false;
             eventType = "message";
             callback.onEvent(id, type, payload);
         }

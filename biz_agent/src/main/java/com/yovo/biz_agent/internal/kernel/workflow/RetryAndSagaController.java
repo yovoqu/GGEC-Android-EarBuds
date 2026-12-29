@@ -20,6 +20,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
@@ -162,11 +163,21 @@ public final class RetryAndSagaController {
                 lastError = "Node '" + nodeId + "' failed on attempt " + attempt + "/" + policy.maxAttempts()
                         + ": " + formatThrowable(cause);
                 logger.w(TAG, lastError);
+                if (!policy.isRetryable(cause)) {
+                    logger.w(TAG, "Node '" + nodeId + "' failed with non-retryable exception "
+                            + cause.getClass().getSimpleName() + "; aborting further retries");
+                    reporter.onStateChanged(nodeId, currentState, WorkflowNodeState.FAILED, attempt, lastError);
+                    return new NodeExecutionOutcome.Failed(nodeId, lastError, attempt);
+                }
             } catch (TimeoutException ex) {
                 future.cancel(true);
                 lastError = "Node '" + nodeId + "' timed out after " + policy.nodeTimeoutMs()
                         + "ms on attempt " + attempt + "/" + policy.maxAttempts();
                 logger.w(TAG, lastError);
+                if (!policy.isRetryable(ex)) {
+                    reporter.onStateChanged(nodeId, currentState, WorkflowNodeState.FAILED, attempt, lastError);
+                    return new NodeExecutionOutcome.Failed(nodeId, lastError, attempt);
+                }
             } catch (CancellationException ex) {
                 reporter.onStateChanged(nodeId, currentState, WorkflowNodeState.CANCELLED,
                         attempt, cancellation.cancelReason());
@@ -187,7 +198,8 @@ public final class RetryAndSagaController {
             }
 
             if (attempt < policy.maxAttempts()) {
-                long backoffMs = policy.computeBackoffMs(attempt);
+                long backoffMs = policy.computeJitteredBackoffMs(
+                        attempt, ThreadLocalRandom.current().nextDouble());
                 reporter.onStateChanged(nodeId, currentState, WorkflowNodeState.RETRY_WAIT,
                         attempt, "Retrying after " + backoffMs + "ms: " + lastError);
                 currentState = WorkflowNodeState.RETRY_WAIT;

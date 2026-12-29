@@ -22,6 +22,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,6 +36,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -62,6 +64,18 @@ public final class SleepTimeConsolidator implements AutoCloseable {
     private static final double CORE_SYNC_CONFIDENCE_THRESHOLD = 0.80;
     private static final int CORE_BLOCK_MAX_CHARS = 1_600;
     private static final long EMBED_AWAIT_TIMEOUT_MS = 3_000L;
+
+    /**
+     * 供 LLM 巩固抽取调用方（如主运行时网关）复用的唯一 JSON 输出契约规范，确保抽取端与解析端严格一致。
+     */
+    public static final String EXTRACTION_JSON_SCHEMA_PROMPT =
+            "Return ONLY a valid JSON object matching this exact schema (no markdown explanation):\n"
+                    + "{\"facts\":[{\"subject\":\"user\",\"predicate\":\"lives_in\",\"objectValue\":\"Shanghai\","
+                    + "\"content\":\"User lives in Shanghai\",\"title\":\"User City\","
+                    + "\"category\":\"PROFILE|FACT|PREFERENCE|PROCEDURAL|EVENT\",\"kind\":\"SEMANTIC|PROCEDURAL|PREFERENCE\","
+                    + "\"confidence\":0.85,\"importance\":0.80,\"tags\":[],\"links\":[],\"sourceEpisodeIds\":[]}],"
+                    + "\"relations\":[{\"from\":\"user\",\"relation\":\"LIVES_IN\",\"to\":\"Shanghai\",\"confidence\":0.85}],"
+                    + "\"coreUpdates\":{\"USER\":[\"...\"],\"ACTIVE_CONTEXT\":[\"...\"]}}";
 
     /** Sleep-Time 6 态有限状态机枚举。 */
     public enum ConsolidationState {
@@ -166,6 +180,12 @@ public final class SleepTimeConsolidator implements AutoCloseable {
         this.unconsolidatedThreshold = Math.max(1, unconsolidatedThreshold);
         this.maxEpisodesPerRun = Math.max(1, maxEpisodesPerRun);
         this.lastActivityAtMs.set(clock.nowMs());
+        if (store instanceof BiTemporalFactStore biStore) {
+            long persisted = biStore.loadConsolidationWatermarkMs();
+            if (persisted > 0L) {
+                this.lastWatermarkTimestampMs.set(persisted);
+            }
+        }
     }
 
     @NonNull
@@ -407,9 +427,16 @@ public final class SleepTimeConsolidator implements AutoCloseable {
                 batch = parseLlmExtractionJson(json, episodes, now);
                 usedFallback = false;
             } catch (Exception ex) {
-                logger.w(TAG, "Sleep-Time LLM extraction failed; aborting without advancing watermark: " + ex.getMessage());
-                transitionToDormant();
-                return failedReport(false, episodes.size(), "llm_extraction_failed:" + ex.getMessage());
+                if (shouldDegradeToRuleBased(ex)) {
+                    logger.w(TAG, "Sleep-Time LLM extraction unavailable or schema mismatch; degrading to RuleBasedMemoryExtractor: "
+                            + ex.getMessage());
+                    batch = RuleBasedMemoryExtractor.extract(episodes, now);
+                    usedFallback = true;
+                } else {
+                    logger.w(TAG, "Sleep-Time LLM extraction failed; aborting without advancing watermark: " + ex.getMessage());
+                    transitionToDormant();
+                    return failedReport(false, episodes.size(), "llm_extraction_failed:" + ex.getMessage());
+                }
             }
         } else {
             batch = RuleBasedMemoryExtractor.extract(episodes, now);
@@ -463,7 +490,12 @@ public final class SleepTimeConsolidator implements AutoCloseable {
                     transitionToDormant();
                     return yieldedReport("yielded_during_relation_sync");
                 }
-                store.upsertRelation(relation);
+                KnowledgeRelation safeRelation = BiTemporalConflictResolver.sanitizeRelation(relation);
+                if (safeRelation == null) {
+                    rejected++;
+                    continue;
+                }
+                store.upsertRelation(safeRelation);
             }
         } catch (RuntimeException ex) {
             logger.e(TAG, "Resolving stage failed; watermark NOT advanced", ex);
@@ -627,12 +659,15 @@ public final class SleepTimeConsolidator implements AutoCloseable {
     }
 
     @NonNull
-    private static RuleBasedMemoryExtractor.ExtractionBatch parseLlmExtractionJson(
+    static RuleBasedMemoryExtractor.ExtractionBatch parseLlmExtractionJson(
             @NonNull String rawJson,
             @NonNull List<MemoryEpisode> episodes,
             long nowMs) throws JSONException {
         String cleaned = stripCodeFence(rawJson.trim());
         JSONObject root = new JSONObject(cleaned);
+        if (!root.has("facts") && !root.has("relations") && !root.has("coreUpdates")) {
+            throw new JSONException("Extraction JSON missing expected top-level keys (facts/relations/coreUpdates)");
+        }
         String defaultEpisodeId = episodes.isEmpty() ? null : episodes.get(0).id();
 
         List<MemoryFact> facts = new ArrayList<>();
@@ -648,7 +683,9 @@ public final class SleepTimeConsolidator implements AutoCloseable {
                 if (title.isEmpty()) {
                     title = content.length() <= 32 ? content : content.substring(0, 32);
                 }
-                MemoryCategory category = parseCategory(o.optString("category", "FACT"));
+                MemoryCategory category = parseCategoryOrKind(
+                        o.optString("category", ""),
+                        o.optString("kind", ""));
                 String subject = o.optString("subject", "").trim();
                 String predicate = o.optString("predicate", "").trim();
                 String objectValue = o.optString("objectValue", o.optString("object_value", "")).trim();
@@ -697,9 +734,9 @@ public final class SleepTimeConsolidator implements AutoCloseable {
         if (relArr != null) {
             for (int i = 0; i < relArr.length(); i++) {
                 JSONObject r = relArr.getJSONObject(i);
-                String src = r.optString("source", "").trim();
+                String src = r.optString("source", r.optString("from", "")).trim();
                 String rel = r.optString("relation", "").trim();
-                String dst = r.optString("target", "").trim();
+                String dst = r.optString("target", r.optString("to", "")).trim();
                 if (!src.isEmpty() && !rel.isEmpty() && !dst.isEmpty()) {
                     relations.add(new KnowledgeRelation(
                             src, rel, dst, r.optDouble("confidence", 0.85), nowMs));
@@ -717,12 +754,60 @@ public final class SleepTimeConsolidator implements AutoCloseable {
                     if (!lines.isEmpty()) {
                         coreUpdates.put(key, lines);
                     }
+                } else {
+                    String single = coreObj.optString(key, "").trim();
+                    if (!single.isEmpty()) {
+                        coreUpdates.put(key, List.of(single));
+                    }
                 }
             }
         }
 
         return new RuleBasedMemoryExtractor.ExtractionBatch(
                 List.copyOf(facts), List.copyOf(relations), Map.copyOf(coreUpdates));
+    }
+
+    private static boolean shouldDegradeToRuleBased(@NonNull Exception ex) {
+        if (ex instanceof JSONException
+                || ex instanceof IOException
+                || ex instanceof TimeoutException) {
+            return true;
+        }
+        Throwable cause = ex.getCause();
+        while (cause != null) {
+            if (cause instanceof JSONException
+                    || cause instanceof IOException
+                    || cause instanceof TimeoutException) {
+                return true;
+            }
+            cause = cause.getCause();
+        }
+        String msg = ex.getMessage();
+        if (msg != null) {
+            String lower = msg.toLowerCase(Locale.ROOT);
+            return lower.contains("timeout")
+                    || lower.contains("timed out")
+                    || lower.contains("network")
+                    || lower.contains("offline")
+                    || lower.contains("unavailable")
+                    || lower.contains("connection");
+        }
+        return false;
+    }
+
+    @NonNull
+    private static MemoryCategory parseCategoryOrKind(@NonNull String rawCategory, @NonNull String rawKind) {
+        if (!rawCategory.isBlank()) {
+            return parseCategory(rawCategory);
+        }
+        String upperKind = rawKind.trim().toUpperCase(Locale.ROOT);
+        return switch (upperKind) {
+            case "PROCEDURAL" -> MemoryCategory.PROCEDURAL;
+            case "PREFERENCE" -> MemoryCategory.PREFERENCE;
+            case "PROFILE" -> MemoryCategory.PROFILE;
+            case "EVENT" -> MemoryCategory.EVENT;
+            default -> MemoryCategory.FACT;
+        };
     }
 
     @NonNull
@@ -768,6 +853,9 @@ public final class SleepTimeConsolidator implements AutoCloseable {
                 return;
             }
             if (lastWatermarkTimestampMs.compareAndSet(current, candidateTsMs)) {
+                if (store instanceof BiTemporalFactStore biStore) {
+                    biStore.saveConsolidationWatermarkMs(candidateTsMs);
+                }
                 return;
             }
         }

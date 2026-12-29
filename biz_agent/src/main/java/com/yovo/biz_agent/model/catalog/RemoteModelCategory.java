@@ -9,6 +9,7 @@ public enum RemoteModelCategory {
     SPEECH_SYNTHESIS,
     EMBEDDING,
     REALTIME,
+    LIVE,
     IMAGE_GENERATION,
     VIDEO_GENERATION,
     RERANK,

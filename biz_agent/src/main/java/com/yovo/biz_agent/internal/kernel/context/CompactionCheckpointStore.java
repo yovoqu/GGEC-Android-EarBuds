@@ -12,6 +12,8 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -107,13 +109,26 @@ public interface CompactionCheckpointStore {
                 String anchor = root.has("clearingAnchorMessageId") && !root.isNull("clearingAnchorMessageId")
                         ? root.optString("clearingAnchorMessageId", null)
                         : null;
+                Map<String, String> offloadedArtifacts = new LinkedHashMap<>();
+                JSONObject offloadedObj = root.optJSONObject("offloadedToolArtifacts");
+                if (offloadedObj != null) {
+                    Iterator<String> keys = offloadedObj.keys();
+                    while (keys.hasNext()) {
+                        String callId = keys.next();
+                        String uri = offloadedObj.optString(callId, "").trim();
+                        if (!callId.isBlank() && !uri.isEmpty()) {
+                            offloadedArtifacts.put(callId, uri);
+                        }
+                    }
+                }
                 CompactionCheckpoint loaded = new CompactionCheckpoint(
                         root.getString("sessionId"),
                         root.getString("upToMessageId"),
                         root.optInt("compactedMessageCount", 0),
                         root.getString("structuredSummary"),
                         root.optLong("createdAtMs", 0L),
-                        anchor);
+                        anchor,
+                        offloadedArtifacts);
                 cache.put(sessionId, loaded);
                 return loaded;
             } catch (IOException | JSONException ex) {
@@ -136,6 +151,13 @@ public interface CompactionCheckpointStore {
                 root.put("createdAtMs", checkpoint.createdAtMs());
                 if (checkpoint.clearingAnchorMessageId() != null) {
                     root.put("clearingAnchorMessageId", checkpoint.clearingAnchorMessageId());
+                }
+                if (!checkpoint.offloadedToolArtifacts().isEmpty()) {
+                    JSONObject offloadedObj = new JSONObject();
+                    for (Map.Entry<String, String> entry : checkpoint.offloadedToolArtifacts().entrySet()) {
+                        offloadedObj.put(entry.getKey(), entry.getValue());
+                    }
+                    root.put("offloadedToolArtifacts", offloadedObj);
                 }
                 AtomicFileCodec.writeUtf8Atomic(fileFor(checkpoint.sessionId()), root.toString());
                 cache.put(checkpoint.sessionId(), checkpoint);

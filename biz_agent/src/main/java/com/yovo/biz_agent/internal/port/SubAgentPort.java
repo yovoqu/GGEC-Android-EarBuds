@@ -66,4 +66,16 @@ public interface SubAgentPort {
             @NonNull SubAgentSpec spec,
             @NonNull String taskBrief,
             @Nullable String sharedExcerpt);
+
+    /** 带显式跨线程嵌套深度传递的子代理委派重载（避免 ThreadLocal 在跨线程池调度下失效）。 */
+    @NonNull
+    default CompletableFuture<SubAgentResult> delegate(
+            @NonNull String parentRunId,
+            @Nullable CancellationNode parentScope,
+            @NonNull SubAgentSpec spec,
+            @NonNull String taskBrief,
+            @Nullable String sharedExcerpt,
+            int depth) {
+        return delegate(parentRunId, parentScope, spec, taskBrief, sharedExcerpt);
+    }
 }

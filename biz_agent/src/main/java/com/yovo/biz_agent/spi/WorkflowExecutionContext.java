@@ -11,6 +11,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
 
 /**
  * 工作流节点执行上下文（纯公开 SPI 契约，零 internal 依赖）。
@@ -121,21 +122,58 @@ public interface WorkflowExecutionContext {
         }
     }
 
+    /** 节点调用模型/工具/子代理时透传的真实运行身份与取消探针元数据。 */
+    record InvocationMeta(
+            @NonNull String runId,
+            @NonNull String graphId,
+            @NonNull String nodeId,
+            int superstep,
+            @NonNull BooleanSupplier isCancelled) {
+        public InvocationMeta {
+            Objects.requireNonNull(runId, "runId");
+            Objects.requireNonNull(graphId, "graphId");
+            Objects.requireNonNull(nodeId, "nodeId");
+            Objects.requireNonNull(isCancelled, "isCancelled");
+        }
+    }
+
     @FunctionalInterface
     interface ModelInvoker {
         @NonNull
         ModelInvocationResult invoke(@NonNull ModelInvocationRequest request);
+
+        @NonNull
+        default ModelInvocationResult invoke(
+                @NonNull InvocationMeta meta,
+                @NonNull ModelInvocationRequest request) {
+            return invoke(request);
+        }
     }
 
     @FunctionalInterface
     interface ToolInvoker {
         @NonNull
         ToolOutcome invoke(@NonNull String toolName, @NonNull String argumentsJson);
+
+        @NonNull
+        default ToolOutcome invoke(
+                @NonNull InvocationMeta meta,
+                @NonNull String toolName,
+                @NonNull String argumentsJson) {
+            return invoke(toolName, argumentsJson);
+        }
     }
 
     @FunctionalInterface
     interface SubAgentInvoker {
         @NonNull
         SubAgentInvocationResult invoke(@NonNull SubAgentInvocationRequest request);
+
+        @NonNull
+        default SubAgentInvocationResult invoke(
+                @NonNull InvocationMeta meta,
+                @NonNull SubAgentInvocationRequest request) {
+            return invoke(request);
+        }
     }
 }

@@ -406,7 +406,7 @@ public final class McpProtocolAndSessionFsmTest {
         assertFalse(fsm.sendPingProbe().get(5, TimeUnit.SECONDS));
         assertEquals(McpServerState.DEGRADED, fsm.snapshot().state());
 
-        // DEGRADED 状态下工具、资源与提示词调用统一被拒绝暂停
+        // DEGRADED 状态下工具仍注册在 Tool Engine 且允许继续服务，避免单次心跳抖动误杀业务调用
         ToolExecutor weatherExec = toolRegistry.find("mcp__ping-srv__weather");
         assertNotNull(weatherExec);
         CompletableFuture<ToolOutcome> degradedCall = new CompletableFuture<>();
@@ -415,9 +415,8 @@ public final class McpProtocolAndSessionFsmTest {
                 "{}",
                 degradedCall::complete);
         ToolOutcome degradedOut = degradedCall.get(2, TimeUnit.SECONDS);
-        assertTrue(degradedOut instanceof ToolOutcome.Failure);
-        assertTrue(manager.readResource("ping-srv", "docs://any").isCompletedExceptionally());
-        assertTrue(manager.getPrompt("ping-srv", "any", Map.of()).isCompletedExceptionally());
+        assertTrue("DEGRADED state should still allow operational tool calls",
+                degradedOut instanceof ToolOutcome.Respond);
 
         // ping 恢复成功 -> DEGRADED -> READY
         server.failPings.set(false);

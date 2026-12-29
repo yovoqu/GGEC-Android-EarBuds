@@ -107,6 +107,16 @@ public final class McpElicitationBridge {
         this.uiHandler = uiHandler;
     }
 
+    /** 是否已配置宿主 UI 交互回调（用于 initialize 能力声明真实性校验）。 */
+    public boolean isConfigured() {
+        return uiHandler != null;
+    }
+
+    /** 等价于 {@link #isConfigured()}。 */
+    public boolean isEnabled() {
+        return isConfigured();
+    }
+
     @NonNull
     public CompletableFuture<McpElicitationResponse> handleElicitation(
             @NonNull McpServerConfig config,

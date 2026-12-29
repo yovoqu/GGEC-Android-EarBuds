@@ -109,6 +109,7 @@ public final class PromptComposerTest {
 
         String skillsText = zoneA.get(2).text();
         assertTrue(skillsText.contains("<available_skills>"));
+        assertTrue(skillsText.contains("activate_skill(skill_name)"));
         assertTrue(skillsText.indexOf("alpha_planner") < skillsText.indexOf("zebra_writer"));
 
         // 4. 铁律验证：Zone A 绝不含时间、召回记忆或 WorkingBelief

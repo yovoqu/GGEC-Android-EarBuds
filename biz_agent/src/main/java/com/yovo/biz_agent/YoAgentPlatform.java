@@ -73,10 +73,30 @@ import com.yovo.biz_agent.internal.port.ToolPort;
 import com.yovo.biz_agent.internal.port.ToolRegistry;
 import com.yovo.biz_agent.model.agent.HostPersonaOverride;
 import com.yovo.biz_agent.model.background.RoutineSpec;
+import com.yovo.biz_agent.model.context.PromptBlock;
+import com.yovo.biz_agent.model.context.PromptZone;
+import com.yovo.biz_agent.model.mcp.McpSamplingRequest;
+import com.yovo.biz_agent.model.mcp.McpSamplingResponse;
+import com.yovo.biz_agent.model.mcp.McpToolDefinition;
 import com.yovo.biz_agent.model.memory.MemoryBackendMode;
+import com.yovo.biz_agent.model.model.ModelCapability;
+import com.yovo.biz_agent.model.model.ModelCapabilitySlot;
+import com.yovo.biz_agent.model.model.ModelRequirement;
+import com.yovo.biz_agent.model.model.ModelResolution;
+import com.yovo.biz_agent.model.model.ModelRole;
+import com.yovo.biz_agent.model.model.ModelTier;
+import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
+import com.yovo.biz_agent.model.session.AgentError;
+import com.yovo.biz_agent.model.session.AgentMessage;
+import com.yovo.biz_agent.model.session.AgentUsage;
+import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.SessionPhase;
 import com.yovo.biz_agent.model.skill.SkillSourcePriority;
+import com.yovo.biz_agent.model.tool.ToolCategory;
+import com.yovo.biz_agent.model.tool.ToolExecutionClass;
 import com.yovo.biz_agent.model.tool.ToolOrigin;
+import com.yovo.biz_agent.model.tool.ToolRiskTier;
+import com.yovo.biz_agent.model.tool.ToolSpec;
 import com.yovo.biz_agent.spi.AgentPlugin;
 import com.yovo.biz_agent.spi.AmbientPolicySpi;
 import com.yovo.biz_agent.spi.AudioFocusProvider;
@@ -88,7 +108,11 @@ import com.yovo.lib_ai.wiring.YoAiRuntime;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
@@ -229,6 +253,10 @@ public final class YoAgentPlatform implements AutoCloseable {
         private AmbientPolicySpi ambientPolicy = AmbientPolicySpi.DEFAULT;
         private McpAuthProvider mcpAuthProvider = McpAuthProvider.NO_OP;
         @Nullable
+        private McpElicitationBridge.ElicitationUiHandler mcpElicitationHandler;
+        @Nullable
+        private McpSamplingBridge.SamplingGate mcpSamplingGate;
+        @Nullable
         private AudioFocusProvider audioFocusProvider;
         @Nullable
         private Executor callbackExecutor;
@@ -284,6 +312,18 @@ public final class YoAgentPlatform implements AutoCloseable {
         @NonNull
         public Builder mcpAuthProvider(@NonNull McpAuthProvider provider) {
             this.mcpAuthProvider = Objects.requireNonNull(provider, "provider");
+            return this;
+        }
+
+        @NonNull
+        public Builder mcpElicitationHandler(@Nullable McpElicitationBridge.ElicitationUiHandler handler) {
+            this.mcpElicitationHandler = handler;
+            return this;
+        }
+
+        @NonNull
+        public Builder mcpSamplingGate(@Nullable McpSamplingBridge.SamplingGate gate) {
+            this.mcpSamplingGate = gate;
             return this;
         }
 
@@ -406,14 +446,16 @@ public final class YoAgentPlatform implements AutoCloseable {
             };
             McpTransportPort.Factory mcpTransportFactory = config ->
                     new StreamableHttpMcpTransport(executors.netIoExecutor(), executors.mcpSseExecutor(), logger);
+            McpSamplingBridge.SamplingModelInvoker defaultSamplingInvoker =
+                    createDefaultMcpSamplingInvoker(modelRouter, gateway, clock);
             McpClientManager mcpClientManager = new McpClientManager(
                     mcpTransportFactory,
                     mcpAuthProvider,
                     new McpToolBridge(unifiedMcpToolSink, logger),
                     resourceRegistry,
                     core.skills(),
-                    new McpElicitationBridge(null, logger),
-                    new McpSamplingBridge(null, null, logger),
+                    new McpElicitationBridge(mcpElicitationHandler, logger),
+                    new McpSamplingBridge(mcpSamplingGate, defaultSamplingInvoker, logger),
                     executors.timerExecutor(),
                     clock,
                     logger,
@@ -471,6 +513,145 @@ public final class YoAgentPlatform implements AutoCloseable {
                 public void observeFocusChanges(@NonNull Consumer<Boolean> listener) {
                     provider.observeFocusChanges(listener);
                 }
+            };
+        }
+
+        @NonNull
+        private static McpSamplingBridge.SamplingModelInvoker createDefaultMcpSamplingInvoker(
+                @NonNull ModelRouter modelRouter,
+                @NonNull ModelGatewayPort gateway,
+                @NonNull AgentClock clock) {
+            ModelRequirement samplingReq = new ModelRequirement(
+                    ModelCapabilitySlot.DEFAULT_CHAT,
+                    Set.of(ModelCapability.TEXT_STREAM),
+                    Set.of(ModelCapability.TOOL_CALLING),
+                    ModelTier.BALANCED,
+                    0);
+            return approvedRequest -> {
+                CompletableFuture<McpSamplingResponse> future = new CompletableFuture<>();
+                ModelResolution res = modelRouter.resolveForRole(ModelRole.UTILITY_FAST, samplingReq);
+                if (!(res instanceof ModelResolution.Resolved)) {
+                    res = modelRouter.resolveForRole(ModelRole.PRIMARY, samplingReq);
+                }
+                if (!(res instanceof ModelResolution.Resolved resolved)) {
+                    future.completeExceptionally(
+                            new IllegalStateException("No configured model available for MCP sampling"));
+                    return future;
+                }
+                ResolvedModelEndpoint endpoint = resolved.endpoint();
+                List<PromptBlock> systemBlocks = approvedRequest.systemPrompt() != null
+                        && !approvedRequest.systemPrompt().isBlank()
+                        ? List.of(new PromptBlock(
+                                "mcp.sampling.system",
+                                PromptZone.ZONE_A_STATIC,
+                                false,
+                                approvedRequest.systemPrompt()))
+                        : List.of();
+                long now = clock.nowMs();
+                List<AgentMessage> messages = new ArrayList<>(approvedRequest.messages().size());
+                for (McpSamplingRequest.SamplingMessage sm : approvedRequest.messages()) {
+                    String roleLower = sm.role().toLowerCase(Locale.ROOT);
+                    AgentMessage.Role role = "assistant".equals(roleLower)
+                            ? AgentMessage.Role.ASSISTANT
+                            : ("tool".equals(roleLower) ? AgentMessage.Role.TOOL : AgentMessage.Role.USER);
+                    messages.add(new AgentMessage(
+                            "mcp_samp_" + UUID.randomUUID().toString().substring(0, 8),
+                            role,
+                            sm.content(),
+                            AgentMessage.Status.COMPLETE,
+                            null,
+                            null,
+                            AgentUsage.EMPTY,
+                            null,
+                            null,
+                            now,
+                            now));
+                }
+                List<ToolSpec> toolSpecs = new ArrayList<>(approvedRequest.tools().size());
+                for (McpToolDefinition def : approvedRequest.tools()) {
+                    toolSpecs.add(new ToolSpec(
+                            def.name(),
+                            def.description(),
+                            def.inputSchemaJson(),
+                            ToolCategory.EXTERNAL_SERVICE,
+                            ToolExecutionClass.INTERACTIVE_TURN,
+                            def.annotations(),
+                            ToolOrigin.EXTERNAL_MCP,
+                            ToolRiskTier.TIER_2_CONSEQUENTIAL_HITL,
+                            15_000L,
+                            Set.of()));
+                }
+                ModelGatewayPort.ChatRequest chatRequest = new ModelGatewayPort.ChatRequest(
+                        systemBlocks,
+                        messages,
+                        toolSpecs,
+                        approvedRequest.temperature(),
+                        approvedRequest.maxTokens(),
+                        ModelGatewayPort.ReasoningConfig.DISABLED,
+                        null,
+                        null);
+                StringBuilder textBuf = new StringBuilder();
+                List<ContentPart> toolParts = new ArrayList<>();
+                AgentSubscription sub = gateway.streamChat(endpoint, chatRequest, new ModelGatewayPort.ChatListener() {
+                    @Override
+                    public void onTextDelta(@NonNull String delta) {
+                        synchronized (textBuf) {
+                            textBuf.append(delta);
+                        }
+                    }
+
+                    @Override
+                    public void onReasoningDelta(@NonNull String delta) {
+                    }
+
+                    @Override
+                    public void onToolCall(@NonNull String callId, @NonNull String name, @NonNull String argumentsJson) {
+                        synchronized (toolParts) {
+                            toolParts.add(new ContentPart.ToolInvocation(callId, name, argumentsJson));
+                        }
+                    }
+
+                    @Override
+                    public void onComplete(@NonNull AgentMessage.FinishReason finishReason, @NonNull AgentUsage usage) {
+                        modelRouter.recordSuccess(endpoint.descriptor().ref());
+                        List<ContentPart> content = new ArrayList<>();
+                        String finalText;
+                        synchronized (textBuf) {
+                            finalText = textBuf.toString();
+                        }
+                        if (!finalText.isEmpty()) {
+                            content.add(new ContentPart.Text(finalText));
+                        }
+                        synchronized (toolParts) {
+                            content.addAll(toolParts);
+                        }
+                        if (content.isEmpty()) {
+                            content.add(new ContentPart.Text(""));
+                        }
+                        future.complete(new McpSamplingResponse(
+                                "assistant",
+                                content,
+                                endpoint.descriptor().ref().modelId(),
+                                finishReason.name().toLowerCase(Locale.ROOT)));
+                    }
+
+                    @Override
+                    public void onError(@NonNull AgentError error) {
+                        if (error.kind() == AgentError.Kind.RATE_LIMITED) {
+                            modelRouter.recordRateLimit(endpoint.descriptor().ref(), error.retryAfterMs());
+                        } else if (error.retryable()) {
+                            modelRouter.recordFailure(endpoint.descriptor().ref());
+                        }
+                        future.completeExceptionally(new IllegalStateException(
+                                error.detail() != null ? error.detail() : error.code()));
+                    }
+                });
+                future.whenComplete((r, err) -> {
+                    if (future.isCancelled()) {
+                        sub.cancel();
+                    }
+                });
+                return future;
             };
         }
 

@@ -66,7 +66,7 @@ public final class LibAiErrorMapper {
     public static AgentError toAgentError(@NonNull Throwable error, @Nullable String apiKey) {
         YoAiErrorKind kind = YoAiErrors.kindOf(error);
         YoAiHttpException http = findHttpException(error);
-        long retryAfterMs = (http != null && (http.statusCode() == 429 || kind == YoAiErrorKind.RATE_LIMITED))
+        long retryAfterMs = (http != null && http.retryAfterMs() >= 0L)
                 ? http.retryAfterMs()
                 : -1L;
         return toAgentError(kind, error.getMessage(), apiKey, retryAfterMs);
@@ -93,12 +93,23 @@ public final class LibAiErrorMapper {
         return switch (kind) {
             case AUTHENTICATION, PERMISSION, QUOTA -> AgentError.of(AgentError.Kind.AUTH_INVALID, safeMsg);
             case RATE_LIMITED -> AgentError.rateLimited(safeMsg, retryAfterMs);
-            case NETWORK, TIMEOUT -> AgentError.of(AgentError.Kind.TRANSPORT_DROPPED, safeMsg);
-            case SERVER, OVERLOADED -> AgentError.of(AgentError.Kind.UPSTREAM_UNAVAILABLE, safeMsg);
+            case NETWORK, TIMEOUT -> new AgentError(
+                    AgentError.Kind.TRANSPORT_DROPPED,
+                    AgentError.Kind.TRANSPORT_DROPPED.name(),
+                    safeMsg,
+                    true,
+                    retryAfterMs);
+            case SERVER, OVERLOADED -> new AgentError(
+                    AgentError.Kind.UPSTREAM_UNAVAILABLE,
+                    AgentError.Kind.UPSTREAM_UNAVAILABLE.name(),
+                    safeMsg,
+                    true,
+                    retryAfterMs);
             case UNSUPPORTED_CAPABILITY, UNSUPPORTED_PARAM, NOT_FOUND ->
                     AgentError.of(AgentError.Kind.MODEL_INCOMPATIBLE, safeMsg);
             case CONTENT_FILTERED -> AgentError.of(AgentError.Kind.GUARDRAIL_BLOCKED, safeMsg);
-            case BAD_REQUEST, CONTEXT_LENGTH, PROTOCOL -> AgentError.of(AgentError.Kind.TURN_REJECTED, safeMsg);
+            case CONTEXT_LENGTH -> AgentError.of(AgentError.Kind.CONTEXT_LENGTH, safeMsg);
+            case BAD_REQUEST, PROTOCOL -> AgentError.of(AgentError.Kind.TURN_REJECTED, safeMsg);
             case CANCELLED, UNKNOWN -> AgentError.of(AgentError.Kind.INTERNAL, safeMsg);
         };
     }

@@ -151,6 +151,8 @@ public final class McpServerSessionFsm {
     private volatile String activeAuthHeader;
     private volatile long activeTokenExpiresAtMs;
     private volatile boolean authRefreshAttemptedInCycle;
+    private volatile boolean pendingCapabilityResync;
+    private volatile boolean pendingSseSoftReconnect;
 
     @Nullable
     private volatile McpTransportPort activeTransport;
@@ -308,6 +310,7 @@ public final class McpServerSessionFsm {
             reconnectAttempts.set(0);
             consecutivePingFailures.set(0);
             authRefreshAttemptedInCycle = false;
+            pendingCapabilityResync = false;
             future = new CompletableFuture<>();
             pendingConnectFuture = future;
             requiresAuth = config.oauthConfig() != null;
@@ -459,11 +462,21 @@ public final class McpServerSessionFsm {
                     }
                     if (error == null) {
                         consecutivePingFailures.set(0);
+                        boolean shouldSyncCoalesced = false;
                         synchronized (stateLock) {
                             if (state == McpServerState.DEGRADED) {
                                 logger.i(TAG, "MCP server recovered from DEGRADED -> READY: " + config.serverId());
-                                transitionLocked(McpServerState.READY, null);
+                                if (pendingCapabilityResync) {
+                                    pendingCapabilityResync = false;
+                                    transitionLocked(McpServerState.SYNCING_CAPABILITIES, null);
+                                    shouldSyncCoalesced = true;
+                                } else {
+                                    transitionLocked(McpServerState.READY, null);
+                                }
                             }
+                        }
+                        if (shouldSyncCoalesced) {
+                            syncAllCapabilities(generation);
                         }
                         return true;
                     }
@@ -610,7 +623,7 @@ public final class McpServerSessionFsm {
                 logger,
                 this::buildDynamicHeaders);
         dispatcher.setNotificationListener((method, params) -> onServerNotification(generation, method, params));
-        dispatcher.setReverseRequestHandler((reqId, method, params) -> onReverseRequest(reqId, method, params));
+        dispatcher.setReverseRequestHandler((reqId, method, params) -> onReverseRequest(generation, reqId, method, params));
 
         synchronized (stateLock) {
             if (!isCurrentGeneration(generation)) {
@@ -635,6 +648,13 @@ public final class McpServerSessionFsm {
                 if (isCurrentGeneration(generation)) {
                     // WHATWG SSE: 空 id: 显式清空 lastEventId
                     lastEventId = eventId.isEmpty() ? null : eventId;
+                }
+            }
+
+            @Override
+            public void onRetryDelayMs(long retryMs) {
+                if (isCurrentGeneration(generation)) {
+                    onSseRetryDelayMs(retryMs);
                 }
             }
 
@@ -704,14 +724,16 @@ public final class McpServerSessionFsm {
             long generation,
             @NonNull McpTransportPort transport,
             @NonNull JsonRpc20Dispatcher dispatcher) {
+        boolean advertiseElicitation = config.allowElicitation() && elicitationBridge.isConfigured();
+        boolean advertiseSampling = config.allowSampling() && samplingBridge.isConfigured();
         dispatcher.sendRequest(
                 id -> codec.encodeInitialize(
                         id,
                         options.clientName(),
                         options.clientVersion(),
                         McpProtocolVersion.PREFERRED,
-                        config.allowElicitation(),
-                        config.allowSampling()),
+                        advertiseElicitation,
+                        advertiseSampling),
                 options.initializeTimeoutMs()
         ).whenComplete((result, error) -> {
             if (!isCurrentGeneration(generation)) {
@@ -770,8 +792,14 @@ public final class McpServerSessionFsm {
 
                 if (options.openEventStreamOnReady()) {
                     transport.openServerEventStream(lastEventId, buildDynamicHeaders()).exceptionally(sseErr -> {
-                        logger.d(TAG, "Optional GET SSE stream did not open for server="
-                                + config.serverId() + ": " + sseErr.getMessage());
+                        if (isCurrentGeneration(generation)) {
+                            Throwable cause = unwrap(sseErr);
+                            if (handleHttpSessionSignals(generation, cause)) {
+                                return null;
+                            }
+                            logger.d(TAG, "Optional GET SSE stream did not open for server="
+                                    + config.serverId() + ": " + cause.getMessage());
+                        }
                         return null;
                     });
                 }
@@ -845,6 +873,8 @@ public final class McpServerSessionFsm {
 
                     McpServerSnapshot readySnapshot;
                     CompletableFuture<McpServerSnapshot> toComplete;
+                    boolean shouldResyncAgain;
+                    boolean shouldDrainSseReconnect;
                     synchronized (stateLock) {
                         if (!isCurrentGeneration(generation)) {
                             throw new CancellationException("Session changed during sync");
@@ -857,15 +887,28 @@ public final class McpServerSessionFsm {
                         sseSoftReconnectAttempts.set(0);
                         consecutivePingFailures.set(0);
                         authRefreshAttemptedInCycle = false;
+                        shouldResyncAgain = pendingCapabilityResync;
+                        pendingCapabilityResync = false;
+                        shouldDrainSseReconnect = !shouldResyncAgain && pendingSseSoftReconnect;
+                        pendingSseSoftReconnect = false;
                         transitionLocked(McpServerState.READY, null);
                         startKeepaliveTimerLocked(generation);
                         readySnapshot = snapshot();
                         toComplete = pendingConnectFuture;
                         pendingConnectFuture = null;
+                        if (shouldResyncAgain) {
+                            transitionLocked(McpServerState.SYNCING_CAPABILITIES, null);
+                        }
                     }
 
                     if (toComplete != null && !toComplete.isDone()) {
                         toComplete.complete(readySnapshot);
+                    }
+                    if (shouldResyncAgain) {
+                        logger.i(TAG, "Draining coalesced capability resync for server=" + config.serverId());
+                        syncAllCapabilities(generation);
+                    } else if (shouldDrainSseReconnect) {
+                        enterSseSoftReconnect(generation, "Draining SSE reconnect observed during initial sync");
                     }
                     return readySnapshot;
                 });
@@ -945,10 +988,10 @@ public final class McpServerSessionFsm {
             return McpFutures.failed(new IllegalStateException("MCP dispatcher unavailable"));
         }
 
-        return dispatcher.sendRequest(
+        CompletableFuture<JSONObject> rpcFuture = dispatcher.sendRequest(
                 id -> codec.encodeToolsCall(id, remoteToolName, argumentsJson),
-                config.requestTimeoutMs()
-        ).handle((result, error) -> {
+                config.requestTimeoutMs());
+        CompletableFuture<McpProtocolCodec.ToolCallResult> mapped = rpcFuture.handle((result, error) -> {
             if (error != null) {
                 Throwable cause = unwrap(error);
                 if (isCurrentGeneration(generation)) {
@@ -968,6 +1011,12 @@ public final class McpServerSessionFsm {
             }
             return codec.decodeToolsCallResult(result);
         });
+        mapped.whenComplete((ignored, err) -> {
+            if (err instanceof CancellationException) {
+                rpcFuture.cancel(true);
+            }
+        });
+        return mapped;
     }
 
     @NonNull
@@ -1073,14 +1122,22 @@ public final class McpServerSessionFsm {
                 boolean shouldSync = false;
                 synchronized (stateLock) {
                     if (state == McpServerState.READY) {
+                        pendingCapabilityResync = false;
                         transitionLocked(McpServerState.SYNCING_CAPABILITIES, null);
                         shouldSync = true;
+                    } else if (state == McpServerState.SYNCING_CAPABILITIES
+                            || state == McpServerState.DEGRADED
+                            || state == McpServerState.SSE_SOFT_RECONNECTING) {
+                        pendingCapabilityResync = true;
                     }
                 }
                 if (shouldSync) {
                     logger.i(TAG, "Received " + method + "; hot-refreshing capabilities for server="
                             + config.serverId());
                     syncAllCapabilities(generation);
+                } else {
+                    logger.d(TAG, "Coalesced " + method + " while state=" + state
+                            + " for server=" + config.serverId());
                 }
             }
             case McpProtocolCodec.NOTIF_RESOURCES_UPDATED -> {
@@ -1097,17 +1154,36 @@ public final class McpServerSessionFsm {
 
     @NonNull
     private CompletableFuture<JSONObject> onReverseRequest(
+            long generation,
             @NonNull String requestId,
             @NonNull String method,
             @Nullable JSONObject params) {
+        if (!isCurrentGeneration(generation)) {
+            return McpFutures.failed(new JsonRpc20Exception(
+                    JsonRpc20Exception.INVALID_REQUEST,
+                    "Stale MCP session generation for server=" + config.serverId()));
+        }
         JSONObject safeParams = params != null ? params : new JSONObject();
+        String negotiatedVersion = negotiatedProtocolVersion;
         if (McpProtocolCodec.METHOD_ELICITATION_CREATE.equals(method)) {
             McpElicitationRequest req = codec.decodeElicitationRequest(requestId, config.serverId(), safeParams);
+            if (req.mode() == McpElicitationRequest.Mode.URL
+                    && !McpProtocolVersion.supportsUrlElicitation(negotiatedVersion)) {
+                return McpFutures.failed(new JsonRpc20Exception(
+                        JsonRpc20Exception.INVALID_PARAMS,
+                        "URL elicitation requires MCP protocol 2025-11-25 (negotiated=" + negotiatedVersion + ")"));
+            }
             return elicitationBridge.handleElicitation(config, req)
                     .thenApply(codec::encodeElicitationResponse);
         }
         if (McpProtocolCodec.METHOD_SAMPLING_CREATE_MESSAGE.equals(method)) {
             McpSamplingRequest req = codec.decodeSamplingRequest(config.serverId(), safeParams);
+            if (!req.tools().isEmpty()
+                    && !McpProtocolVersion.supportsSamplingTools(negotiatedVersion)) {
+                return McpFutures.failed(new JsonRpc20Exception(
+                        JsonRpc20Exception.INVALID_PARAMS,
+                        "Sampling tools require MCP protocol 2025-11-25 (negotiated=" + negotiatedVersion + ")"));
+            }
             return samplingBridge.handleSampling(config, req)
                     .thenApply(codec::encodeSamplingResponse);
         }
@@ -1147,7 +1223,17 @@ public final class McpServerSessionFsm {
             if (!isCurrentGeneration(generation)) {
                 return;
             }
-            canRefresh = config.oauthConfig() != null && !authRefreshAttemptedInCycle;
+            // 防止并发请求/GET SSE 重复触发 401 时把正在静默刷新的状态打入终态 AUTH_FAILED
+            if (state == McpServerState.AUTHENTICATING
+                    || state == McpServerState.AWAITING_USER_AUTH
+                    || state == McpServerState.AUTH_FAILED
+                    || state == McpServerState.SHUTTING_DOWN
+                    || state == McpServerState.DISCONNECTED) {
+                logger.d(TAG, "Ignoring duplicate HTTP 401 in state=" + state
+                        + " server=" + config.serverId());
+                return;
+            }
+            canRefresh = authProvider != McpAuthProvider.NO_OP && !authRefreshAttemptedInCycle;
             if (canRefresh) {
                 authRefreshAttemptedInCycle = true;
                 cancelTimersLocked();
@@ -1186,8 +1272,14 @@ public final class McpServerSessionFsm {
         int attempt;
         long delayMs;
         synchronized (stateLock) {
-            if (!isCurrentGeneration(generation)
-                    || (state != McpServerState.READY && state != McpServerState.SSE_SOFT_RECONNECTING)) {
+            if (!isCurrentGeneration(generation)) {
+                return;
+            }
+            if (state == McpServerState.SYNCING_CAPABILITIES) {
+                pendingSseSoftReconnect = true;
+                return;
+            }
+            if (state != McpServerState.READY && state != McpServerState.SSE_SOFT_RECONNECTING) {
                 return;
             }
             attempt = sseSoftReconnectAttempts.incrementAndGet();
@@ -1241,11 +1333,21 @@ public final class McpServerSessionFsm {
                 enterSseSoftReconnect(generation, "SSE reopen failed: " + cause.getMessage());
                 return;
             }
+            boolean shouldSyncCoalesced = false;
             synchronized (stateLock) {
                 if (isCurrentGeneration(generation) && state == McpServerState.SSE_SOFT_RECONNECTING) {
                     sseSoftReconnectAttempts.set(0);
-                    transitionLocked(McpServerState.READY, null);
+                    if (pendingCapabilityResync) {
+                        pendingCapabilityResync = false;
+                        transitionLocked(McpServerState.SYNCING_CAPABILITIES, null);
+                        shouldSyncCoalesced = true;
+                    } else {
+                        transitionLocked(McpServerState.READY, null);
+                    }
                 }
+            }
+            if (shouldSyncCoalesced) {
+                syncAllCapabilities(generation);
             }
         });
     }
@@ -1372,7 +1474,9 @@ public final class McpServerSessionFsm {
     }
 
     private boolean isOperationalLocked() {
-        return state == McpServerState.READY || state == McpServerState.SSE_SOFT_RECONNECTING;
+        return state == McpServerState.READY
+                || state == McpServerState.DEGRADED
+                || state == McpServerState.SSE_SOFT_RECONNECTING;
     }
 
     private static boolean isCleanSseEof(@Nullable String reason) {

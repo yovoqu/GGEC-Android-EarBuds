@@ -22,6 +22,21 @@ public interface RunApi {
 
     boolean cancelRun(@NonNull String runId, @Nullable String reason);
 
+    /** 请求在下一个安全边界暂停指定 Run 并落盘检查点。 */
+    default boolean pauseRun(@NonNull String runId, @Nullable String reason) {
+        return false;
+    }
+
+    /** 恢复指定暂停态 Run，并可选附加恢复提示备注。 */
+    default boolean resumeRun(@NonNull String runId, @Nullable String resumeNote) {
+        return false;
+    }
+
+    /** 向指定活跃 Run 注入运行中纠偏指令（STEER）。 */
+    default boolean steerRun(@NonNull String runId, @NonNull String instruction) {
+        return false;
+    }
+
     @NonNull
     List<RunHandle> listActiveRuns();
 

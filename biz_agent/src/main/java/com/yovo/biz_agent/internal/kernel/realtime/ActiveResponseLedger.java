@@ -1,0 +1,166 @@
+package com.yovo.biz_agent.internal.kernel.realtime;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+/**
+ * 实时通道活跃响应账本与过期围栏（取代散落的 {@code activeResponse*}、{@code turnSilenced} 与盲目计数 {@code pendingOrphanedResponses}）：
+ * <ul>
+ *   <li>以显式 {@link ResponseDisposition} 区分正常活跃、环境静默、工具静默、用户打断、暂停取消与看门狗过期；</li>
+ *   <li>看门狗超时后仅建立有界时间与回合围栏（默认 15s），一旦新用户输入或新回合开始立即清除围栏，彻底杜绝误杀下一轮正常 Server-VAD 响应。</li>
+ * </ul>
+ */
+final class ActiveResponseLedger {
+
+    private static final long ORPHAN_FENCE_WINDOW_MS = 15_000L;
+
+    enum ResponseDisposition {
+        NONE,
+        ACTIVE,
+        SUPPRESSED_AMBIENT,
+        SILENCED_BY_TOOL,
+        CANCELLED_BY_USER,
+        CANCELLED_BY_PAUSE,
+        EXPIRED_WATCHDOG
+    }
+
+    private long responseEpoch = -1L;
+    @Nullable
+    private String responseId;
+    @Nullable
+    private String itemId;
+    private int contentIndex;
+    @NonNull
+    private ResponseDisposition disposition = ResponseDisposition.NONE;
+
+    private long orphanFenceUntilMs;
+    private long orphanFenceTurnSeq = -1L;
+
+    long responseEpoch() {
+        return responseEpoch;
+    }
+
+    @Nullable
+    String responseId() {
+        return responseId;
+    }
+
+    @Nullable
+    String itemId() {
+        return itemId;
+    }
+
+    int contentIndex() {
+        return contentIndex;
+    }
+
+    @NonNull
+    ResponseDisposition disposition() {
+        return disposition;
+    }
+
+    boolean isSuppressedOrSilenced() {
+        return disposition == ResponseDisposition.SUPPRESSED_AMBIENT
+                || disposition == ResponseDisposition.SILENCED_BY_TOOL
+                || disposition == ResponseDisposition.CANCELLED_BY_USER
+                || disposition == ResponseDisposition.CANCELLED_BY_PAUSE
+                || disposition == ResponseDisposition.EXPIRED_WATCHDOG;
+    }
+
+    boolean hasActiveResponse() {
+        return disposition == ResponseDisposition.ACTIVE && responseEpoch >= 0L;
+    }
+
+    void beginActive(long epoch, @Nullable String responseId) {
+        this.responseEpoch = epoch;
+        this.responseId = responseId;
+        this.itemId = null;
+        this.contentIndex = 0;
+        this.disposition = ResponseDisposition.ACTIVE;
+        clearExpirationFence();
+    }
+
+    void adoptLiveStreamIfUnbound(long epoch) {
+        if (this.responseEpoch == -1L || this.disposition == ResponseDisposition.NONE) {
+            this.responseEpoch = epoch;
+            this.disposition = ResponseDisposition.ACTIVE;
+            clearExpirationFence();
+        }
+    }
+
+    void attachAudioItem(@NonNull String itemId, int contentIndex) {
+        this.itemId = itemId;
+        this.contentIndex = contentIndex;
+    }
+
+    void clearResponseIdOnly() {
+        this.responseId = null;
+    }
+
+    void markDisposed(@NonNull ResponseDisposition nextDisposition) {
+        this.disposition = nextDisposition;
+        this.responseId = null;
+        this.responseEpoch = -1L;
+    }
+
+    void clearActive() {
+        this.responseId = null;
+        this.itemId = null;
+        this.contentIndex = 0;
+        this.responseEpoch = -1L;
+        if (this.disposition == ResponseDisposition.ACTIVE) {
+            this.disposition = ResponseDisposition.NONE;
+        }
+    }
+
+    boolean matchesEpoch(long currentEpoch) {
+        return this.responseEpoch == currentEpoch && this.disposition == ResponseDisposition.ACTIVE;
+    }
+
+    boolean isStaleFrame(@Nullable String frameResponseId) {
+        return frameResponseId != null
+                && !frameResponseId.isBlank()
+                && this.responseId != null
+                && !this.responseId.equals(frameResponseId);
+    }
+
+    /** 看门狗超时时记录有界时间 + 回合序号围栏，防止迟到响应被误播，但不跨新用户输入生效。 */
+    void armExpirationFence(long nowMs, long expiredTurnSeq) {
+        this.orphanFenceUntilMs = nowMs + ORPHAN_FENCE_WINDOW_MS;
+        this.orphanFenceTurnSeq = expiredTurnSeq;
+        markDisposed(ResponseDisposition.EXPIRED_WATCHDOG);
+    }
+
+    /** 任意新用户发言或显式回合开始时立即清除过期围栏。 */
+    void clearExpirationFence() {
+        this.orphanFenceUntilMs = 0L;
+        this.orphanFenceTurnSeq = -1L;
+    }
+
+    /** 判断某条无主 {@code response.created} 是否命中有效看门狗过期围栏（命中后自动消耗该围栏）。 */
+    boolean consumeMatchingExpirationFence(long nowMs, long currentTurnSeq, boolean idleOrigin) {
+        if (!idleOrigin || orphanFenceTurnSeq < 0L) {
+            return false;
+        }
+        if (nowMs > orphanFenceUntilMs || currentTurnSeq != orphanFenceTurnSeq) {
+            clearExpirationFence();
+            return false;
+        }
+        clearExpirationFence();
+        markDisposed(ResponseDisposition.EXPIRED_WATCHDOG);
+        return true;
+    }
+
+    void resetForNewTurn() {
+        this.disposition = ResponseDisposition.NONE;
+        this.responseId = null;
+        this.itemId = null;
+        this.contentIndex = 0;
+        this.responseEpoch = -1L;
+    }
+
+    void resetAll() {
+        resetForNewTurn();
+        clearExpirationFence();
+    }
+}

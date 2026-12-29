@@ -28,9 +28,11 @@ import com.yovo.biz_agent.internal.kernel.context.CompactionCheckpointStore;
 import com.yovo.biz_agent.internal.kernel.context.ContextAssembler;
 import com.yovo.biz_agent.internal.kernel.context.ConversationCompactor;
 import com.yovo.biz_agent.internal.kernel.context.ToolResultCleaner;
+import com.yovo.biz_agent.internal.kernel.core.FileRunCheckpointStore;
 import com.yovo.biz_agent.internal.kernel.core.GuardrailEvaluator;
 import com.yovo.biz_agent.internal.kernel.core.ReasonerEscalator;
 import com.yovo.biz_agent.internal.kernel.core.ReasoningLoop;
+import com.yovo.biz_agent.internal.kernel.core.RunCheckpointStore;
 import com.yovo.biz_agent.internal.kernel.core.RunCoordinator;
 import com.yovo.biz_agent.internal.kernel.core.SubAgentRunner;
 import com.yovo.biz_agent.internal.kernel.memory.DefaultMemoryService;
@@ -38,6 +40,7 @@ import com.yovo.biz_agent.internal.kernel.memory.MemoryTools;
 import com.yovo.biz_agent.internal.kernel.memory.SleepTimeConsolidator;
 import com.yovo.biz_agent.internal.kernel.model.ModelRouter;
 import com.yovo.biz_agent.internal.kernel.perception.MediaPerceptionHub;
+import com.yovo.biz_agent.internal.kernel.policy.DefaultPolicyEngine;
 import com.yovo.biz_agent.internal.kernel.realtime.RealtimeRunner;
 import com.yovo.biz_agent.internal.kernel.realtime.RealtimeRuntimeStateView;
 import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
@@ -66,6 +69,7 @@ import com.yovo.biz_agent.internal.port.ArtifactSpillPort;
 import com.yovo.biz_agent.internal.port.KeepAlivePort;
 import com.yovo.biz_agent.internal.port.MemoryService;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
+import com.yovo.biz_agent.internal.port.PolicyPort;
 import com.yovo.biz_agent.internal.port.ResourceRegistry;
 import com.yovo.biz_agent.internal.port.SessionStore;
 import com.yovo.biz_agent.internal.port.TokenCounterPort;
@@ -95,6 +99,8 @@ import com.yovo.biz_agent.model.model.ModelResolution;
 import com.yovo.biz_agent.model.model.ModelRole;
 import com.yovo.biz_agent.model.model.ModelTier;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
+import com.yovo.biz_agent.model.policy.PolicyAuditRecord;
+import com.yovo.biz_agent.model.policy.PolicyVerdict;
 import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
@@ -177,6 +183,7 @@ public final class AgentRuntimeCore {
     private final ModelRouter modelRouter;
     private final MemoryService memoryService;
     private final GuardrailChain guardrailChain;
+    private final DefaultPolicyEngine policyEngine;
     private final ToolEngineImpl toolEngine;
     private final SkillEngineImpl skillEngine;
     private final SuperstepWorkflowEngine superstepWorkflowEngine;
@@ -270,6 +277,17 @@ public final class AgentRuntimeCore {
         Objects.requireNonNull(hostPersona, "hostPersona");
         Objects.requireNonNull(ambientPolicy, "ambientPolicy");
 
+        // 统一一等策略治理引擎（零旁路绑定实时 globalEnabled / networkAvailable 与 HITL 风险底线）
+        HitlPolicyEngine hitlPolicyEngine = new HitlPolicyEngine(clock, executors.timerExecutor());
+        this.policyEngine = new DefaultPolicyEngine(
+                guardrailChain,
+                hitlPolicyEngine,
+                () -> globalEnabled,
+                () -> networkAvailable,
+                eventBus,
+                clock,
+                logger);
+
         // Engine 05: 统一 Tool Engine 治理中枢
         ArtifactSpillPort spillPort = storageRootDir != null
                 ? new FileArtifactSpillStore(new File(storageRootDir, "artifacts"), logger)
@@ -279,9 +297,9 @@ public final class AgentRuntimeCore {
                 new ToolNamespaceResolver(),
                 new ToolCircuitBreaker(clock),
                 new ToolRateLimiter(clock),
-                new HitlPolicyEngine(clock, executors.timerExecutor()),
+                hitlPolicyEngine,
                 new ToolBatchScheduler(executors.toolExecutor()),
-                guardrailChain,
+                this.policyEngine,
                 spillPort,
                 eventBus,
                 clock,
@@ -304,8 +322,8 @@ public final class AgentRuntimeCore {
             }
         });
 
-        // Engine 04: Skill Engine（三阶渐进式披露 + 动态工具依赖联动）
-        this.skillEngine = new SkillEngineImpl(clock, logger);
+        // Engine 04: Skill Engine（三阶渐进式披露 + 动态工具依赖联动 + 结构化目录变更事件）
+        this.skillEngine = new SkillEngineImpl(clock, logger, eventBus, 0);
         this.toolEngine.registerSourceTools(
                 SkillActivationTools.OWNER_ID,
                 ToolOrigin.BUILTIN_CORE,
@@ -387,9 +405,16 @@ public final class AgentRuntimeCore {
                 new BackgroundLoopRunner.Listener() {
                     @Override
                     public void onTaskCompleted(@NonNull BackgroundTask task, int urgency) {
-                        String payload = "{\"taskId\":\"" + task.taskId()
-                                + "\",\"status\":\"" + task.status().name()
-                                + "\",\"summary\":\"" + (task.resultSummary() != null ? task.resultSummary() : "") + "\"}";
+                        String payload;
+                        try {
+                            org.json.JSONObject json = new org.json.JSONObject()
+                                    .put("taskId", task.taskId())
+                                    .put("status", task.status().name())
+                                    .put("summary", task.resultSummary() != null ? task.resultSummary() : "");
+                            payload = json.toString();
+                        } catch (org.json.JSONException ignored) {
+                            payload = "{\"taskId\":\"\",\"status\":\"FAILED\",\"summary\":\"\"}";
+                        }
                         wakeupEngine.dispatch(new EndpointTrigger.ProactiveEvent(
                                 "background_task:" + task.agentId(), payload, urgency));
                         actorExecutor.execute(AgentRuntimeCore.this::publishRuntimeSnapshot);
@@ -409,32 +434,68 @@ public final class AgentRuntimeCore {
                     }
                 });
         this.dualBrainCoordinator = new DualBrainCoordinator(
-                workingBeliefState, backgroundLoop, modelRouter, modelGateway, memoryService, logger);
+                workingBeliefState,
+                backgroundLoop,
+                modelRouter,
+                modelGateway,
+                memoryService,
+                this.toolEngine,
+                clock,
+                this.policyEngine,
+                logger);
 
         // Engine 01: 唯一执行核心（ReasoningLoop + SubAgentRunner + RunCoordinator + SessionLaneQueue）
         GuardrailEvaluator coreGuardrail = guardrailChain::evaluateChain;
         ReasonerEscalator coreEscalator = escReq -> {
-            String taskId = dualBrainCoordinator.escalateGoal(
+            DualBrainCoordinator.EscalationHandle handle = dualBrainCoordinator.escalateGoalWithHandle(
                     escReq.sessionId(), escReq.agentId(), escReq.goal(),
                     escReq.extraContext(), null, escReq.urgency());
-            if (taskId.isBlank()) {
-                return CompletableFuture.completedFuture(
-                        ReasonerEscalator.EscalationResult.failure(
-                                AgentError.of(AgentError.Kind.UPSTREAM_UNAVAILABLE, "REASONER_UNAVAILABLE")));
-            }
-            return CompletableFuture.completedFuture(
-                    ReasonerEscalator.EscalationResult.success(
-                            "Escalated asynchronously to System 2 reasoner (taskId=" + taskId + ")",
-                            AgentUsage.EMPTY));
+            return handle.future().handle((answer, err) -> {
+                if (err != null) {
+                    return ReasonerEscalator.EscalationResult.failure(
+                            AgentError.of(AgentError.Kind.UPSTREAM_UNAVAILABLE, err.getMessage()));
+                }
+                dualBrainCoordinator.markInsightDelivered(handle.taskId());
+                return ReasonerEscalator.EscalationResult.success(
+                        answer != null ? answer : "(no output)", AgentUsage.EMPTY);
+            });
         };
+        RunCheckpointStore runCheckpointStore = storageRootDir != null
+                ? new FileRunCheckpointStore(new File(storageRootDir, "run_checkpoints"), logger)
+                : RunCheckpointStore.inMemory();
         SubAgentRunner subAgentRunner = new SubAgentRunner(
-                contextAssembler, this.toolEngine, modelGateway, modelRouter, agentRegistry,
-                clock, logger, coreGuardrail, coreEscalator, hostPersona, executors.orchestrationExecutor());
-        ReasoningLoop reasoningLoop = new ReasoningLoop(
-                contextAssembler, this.toolEngine, modelGateway, modelRouter, agentRegistry,
-                sessionStore, subAgentRunner, clock, logger, coreGuardrail, coreEscalator, hostPersona,
+                contextAssembler,
+                this.toolEngine,
+                modelGateway,
+                modelRouter,
+                agentRegistry,
+                clock,
+                logger,
+                coreGuardrail,
+                coreEscalator,
+                hostPersona,
+                executors.orchestrationExecutor(),
+                SubAgentRunner.DEFAULT_MAX_SUB_AGENT_DEPTH,
                 () -> new ReasoningLoop.RuntimeFlags(globalEnabled, networkAvailable),
-                SecretRedactor::redact);
+                this.policyEngine,
+                eventBus);
+        ReasoningLoop reasoningLoop = new ReasoningLoop(
+                contextAssembler,
+                this.toolEngine,
+                modelGateway,
+                modelRouter,
+                agentRegistry,
+                sessionStore,
+                subAgentRunner,
+                clock,
+                logger,
+                coreGuardrail,
+                coreEscalator,
+                hostPersona,
+                () -> new ReasoningLoop.RuntimeFlags(globalEnabled, networkAvailable),
+                SecretRedactor::redact,
+                this.policyEngine,
+                runCheckpointStore);
         this.runCoordinator = new RunCoordinator(
                 reasoningLoop, this.toolEngine, clock, logger, executors.orchestrationExecutor());
 
@@ -446,6 +507,9 @@ public final class AgentRuntimeCore {
                 memoryService,
                 sleepTimeConsolidator,
                 runCoordinator,
+                this.toolEngine,
+                contextAssembler,
+                this.skillEngine,
                 clock,
                 logger,
                 actorExecutor,
@@ -468,7 +532,7 @@ public final class AgentRuntimeCore {
 
         // Engine 07: Superstep Workflow Engine + 可取消桥接器 + 统一审批路由器
         this.workflowBridge = new WorkflowRuntimeBridge(
-                modelRouter, modelGateway, this.toolEngine, subAgentRunner, clock);
+                modelRouter, modelGateway, this.toolEngine, subAgentRunner, clock, this.policyEngine);
         DurableWorkflowCheckpointStore wfStore = storageRootDir != null
                 ? DurableWorkflowCheckpointStore.atomicFile(new File(storageRootDir, "workflow_checkpoints").toPath())
                 : DurableWorkflowCheckpointStore.inMemory();
@@ -479,9 +543,9 @@ public final class AgentRuntimeCore {
                 .logger(logger)
                 .eventBus(eventBus)
                 .memoryApi(this.memoryApi)
-                .modelInvoker(workflowBridge::invokeModel)
-                .toolInvoker(workflowBridge::invokeTool)
-                .subAgentInvoker(workflowBridge::invokeSubAgent)
+                .modelInvoker(workflowBridge.modelInvoker())
+                .toolInvoker(workflowBridge.toolInvoker())
+                .subAgentInvoker(workflowBridge.subAgentInvoker())
                 .approvalPublisher(this::onWorkflowApprovalRequested)
                 .build();
         this.approvalRouter = new RuntimeApprovalRouter(runCoordinator, superstepWorkflowEngine, this.toolEngine);
@@ -496,8 +560,12 @@ public final class AgentRuntimeCore {
                 }
             }
         }
+        // 启动水合：恢复重启前持久化挂起的工作流人工审批票据
+        for (PendingApproval pendingWf : superstepWorkflowEngine.listSuspendedInterrupts()) {
+            this.approvalRouter.recordWorkflowApproval(pendingWf);
+        }
 
-        // Realtime 通道内核（通过 ToolPort + ContextPort + AmbientPolicySpi 彻底解耦）
+        // Realtime 通道内核（通过 ToolPort + ContextPort + PolicyPort + AmbientPolicySpi 彻底解耦）
         this.realtimeRunner = new RealtimeRunner(
                 modelRouter,
                 modelGateway,
@@ -506,6 +574,7 @@ public final class AgentRuntimeCore {
                 mediaPerceptionHub,
                 contextAssembler,
                 guardrailChain,
+                this.policyEngine,
                 memoryService,
                 keepAlivePort,
                 hostPersona,
@@ -628,10 +697,45 @@ public final class AgentRuntimeCore {
             public void onProactiveEventAllowed(@NonNull String source, @NonNull String payloadJson, int urgency) {
                 actorExecutor.execute(() -> {
                     RealtimeRuntimeStateView view = realtimeRunner.runtimeStateView();
-                    if (view.activelyRunning()) {
-                        realtimeRunner.handleSignal(new SessionSignal.SendContent(
-                                "proactive:" + source,
-                                "[Proactive Event from " + source + "] " + payloadJson));
+                    if (source.startsWith("background_task:")) {
+                        String taskId = "";
+                        String summary = payloadJson;
+                        try {
+                            org.json.JSONObject json = new org.json.JSONObject(payloadJson);
+                            taskId = json.optString("taskId", "");
+                            summary = json.optString("summary", payloadJson);
+                        } catch (org.json.JSONException ignored) {
+                        }
+                        if (summary != null && !summary.isBlank()) {
+                            if (view.running()) {
+                                realtimeRunner.handleSignal(new SessionSignal.DeliverSystem2Insight(
+                                        taskId.isEmpty() ? "bg_" + clock.nowMs() : taskId,
+                                        source,
+                                        summary,
+                                        urgency));
+                            } else if (conversationService.appendSystem2Insight(
+                                    taskId.isEmpty() ? "bg_" + clock.nowMs() : taskId,
+                                    source,
+                                    summary)) {
+                                if (!taskId.isEmpty()) {
+                                    dualBrainCoordinator.markInsightDelivered(taskId);
+                                }
+                            } else if (memoryService.isEnabled()) {
+                                memoryService.recordEpisode(new MemoryEpisode(
+                                        "ep_pro_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
+                                        "proactive_deferred",
+                                        source,
+                                        Modality.TEXT,
+                                        "system",
+                                        "[Deferred] " + summary,
+                                        0.5,
+                                        false,
+                                        clock.nowMs()));
+                            }
+                        }
+                    } else if (view.activelyRunning()) {
+                        realtimeRunner.handleSignal(new SessionSignal.DeliverSystem2Insight(
+                                "pro_" + clock.nowMs(), source, payloadJson, urgency));
                     } else if (memoryService.isEnabled()) {
                         memoryService.recordEpisode(new MemoryEpisode(
                                 "ep_pro_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
@@ -651,18 +755,39 @@ public final class AgentRuntimeCore {
 
             @Override
             public void onProactiveEventSuppressed(@NonNull String source, @NonNull String payloadJson, @NonNull String reason) {
-                if (memoryService.isEnabled()) {
-                    memoryService.recordEpisode(new MemoryEpisode(
-                            "ep_pro_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
-                            "proactive_ambient",
-                            source,
-                            Modality.TEXT,
-                            "system",
-                            "[Suppressed:" + reason + "] " + payloadJson,
-                            0.35,
-                            false,
-                            clock.nowMs()));
-                }
+                actorExecutor.execute(() -> {
+                    RealtimeRuntimeStateView view = realtimeRunner.runtimeStateView();
+                    if (source.startsWith("background_task:") && view.running()) {
+                        String taskId = "";
+                        String summary = payloadJson;
+                        try {
+                            org.json.JSONObject json = new org.json.JSONObject(payloadJson);
+                            taskId = json.optString("taskId", "");
+                            summary = json.optString("summary", payloadJson);
+                        } catch (org.json.JSONException ignored) {
+                        }
+                        if (summary != null && !summary.isBlank()) {
+                            realtimeRunner.handleSignal(new SessionSignal.DeliverSystem2Insight(
+                                    taskId.isEmpty() ? "bg_" + clock.nowMs() : taskId,
+                                    source,
+                                    summary,
+                                    5));
+                            return;
+                        }
+                    }
+                    if (memoryService.isEnabled()) {
+                        memoryService.recordEpisode(new MemoryEpisode(
+                                "ep_pro_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
+                                "proactive_ambient",
+                                source,
+                                Modality.TEXT,
+                                "system",
+                                "[Suppressed:" + reason + "] " + payloadJson,
+                                0.35,
+                                false,
+                                clock.nowMs()));
+                    }
+                });
             }
 
             @Override
@@ -692,6 +817,9 @@ public final class AgentRuntimeCore {
                 sessionStore,
                 this.logger,
                 this.conversationService.resolveDefaultTextAgentId());
+
+        this.workingBeliefState.setChangeListener(() -> actorExecutor.execute(this::publishRuntimeSnapshot));
+        this.backgroundLoop.setSkipWhenBusyPredicate(() -> realtimeRunner.runtimeStateView().turnInFlight());
 
         this.toolEngine.onToolCatalogChanged(() -> actorExecutor.execute(() -> {
             if (realtimeRunner.runtimeStateView().running()) {
@@ -869,6 +997,26 @@ public final class AgentRuntimeCore {
             }
 
             @Override
+            public void pause(@NonNull String runId, @NonNull String reason) {
+                superstepWorkflowEngine.pause(runId, reason);
+                actorExecutor.execute(AgentRuntimeCore.this::publishRuntimeSnapshot);
+            }
+
+            @Override
+            public void resumePaused(@NonNull String runId) {
+                superstepWorkflowEngine.resumePaused(runId);
+                actorExecutor.execute(AgentRuntimeCore.this::publishRuntimeSnapshot);
+            }
+
+            @NonNull
+            @Override
+            public List<String> recoverRunningInstances() {
+                List<String> recovered = superstepWorkflowEngine.recoverRunningInstances();
+                actorExecutor.execute(AgentRuntimeCore.this::publishRuntimeSnapshot);
+                return recovered;
+            }
+
+            @Override
             public void cancelGraph(@NonNull String runId, @NonNull String reason) {
                 approvalRouter.clearWorkflowApprovalsForRun(runId);
                 superstepWorkflowEngine.cancel(runId, reason);
@@ -879,6 +1027,21 @@ public final class AgentRuntimeCore {
             @Override
             public WorkflowStateSnapshot getGraphSnapshot(@NonNull String runId) {
                 return superstepWorkflowEngine.getRunSnapshot(runId);
+            }
+
+            @NonNull
+            @Override
+            public List<WorkflowStateSnapshot> listRuns() {
+                return superstepWorkflowEngine.listRuns();
+            }
+
+            @NonNull
+            @Override
+            public String forkFromSuperstep(
+                    @NonNull String sourceRunId,
+                    int superstep,
+                    @Nullable Map<String, Object> stateOverrides) {
+                return superstepWorkflowEngine.forkFromSuperstep(sourceRunId, superstep, stateOverrides);
             }
 
             @NonNull
@@ -1080,6 +1243,12 @@ public final class AgentRuntimeCore {
             @Override
             public List<AgentSpan> recentTraces() {
                 return tracer.recentSpans();
+            }
+
+            @NonNull
+            @Override
+            public List<PolicyAuditRecord> recentPolicyAudits() {
+                return policyEngine.recentAudits();
             }
         };
     }
@@ -1292,17 +1461,16 @@ public final class AgentRuntimeCore {
                         AgentError.of(AgentError.Kind.INTERNAL, "Unknown agent: " + normalized.agentId()));
                 return;
             }
-            Guardrail.Result inputCheck = guardrailChain.evaluateChain(
-                    plugin.spec().guardrailIds(),
-                    new Guardrail.Context(
-                            Guardrail.Phase.INPUT, normalized.agentId(), preAllocatedId,
-                            "", globalEnabled, networkAvailable));
-            if (inputCheck instanceof Guardrail.Result.Block block) {
-                logger.w(TAG, "Realtime open blocked: " + block.code());
+            PolicyVerdict inputVerdict = policyEngine.evaluateInput(
+                    new PolicyPort.PolicyContext(tracer.newTraceId(), null, preAllocatedId, normalized.agentId()),
+                    "",
+                    plugin.spec().guardrailIds());
+            if (inputVerdict instanceof PolicyVerdict.Deny deny) {
+                logger.w(TAG, "Realtime open blocked: " + deny.ruleId());
                 AgentError err = new AgentError(
-                        "NETWORK_OFFLINE".equals(block.code())
+                        "NETWORK_OFFLINE".equals(deny.ruleId())
                                 ? AgentError.Kind.NETWORK_OFFLINE : AgentError.Kind.GUARDRAIL_BLOCKED,
-                        block.code(), block.reason(), false);
+                        deny.ruleId(), deny.reason(), false);
                 emitRealtimeOpenFailure(preAllocatedId, normalized.agentId(), normalized.initialDuplex(), err);
                 return;
             }
@@ -1384,7 +1552,7 @@ public final class AgentRuntimeCore {
                 error,
                 now,
                 now,
-                null,
+                com.yovo.biz_agent.model.session.SessionActivitySnapshot.IDLE,
                 null);
         publishRuntimeSnapshot();
     }
@@ -1502,7 +1670,7 @@ public final class AgentRuntimeCore {
                         now);
                 ModelGatewayPort.ChatRequest req = new ModelGatewayPort.ChatRequest(
                         List.of(new PromptBlock("sleep.system", PromptZone.ZONE_A_STATIC, true,
-                                "Return only valid JSON containing extracted facts and core block updates.")),
+                                SleepTimeConsolidator.EXTRACTION_JSON_SCHEMA_PROMPT)),
                         List.of(msg),
                         List.of(),
                         0.0,

@@ -1,6 +1,7 @@
 package com.yovo.biz_agent.model.cognition;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import java.util.List;
 import java.util.Objects;
@@ -17,13 +18,32 @@ public record WorkingBeliefSnapshot(
 
     public record ActiveTaskBrief(
             @NonNull String taskId,
+            @Nullable String sessionId,
             @NonNull String goal,
-            @NonNull String status,
+            @NonNull SlowBrainTaskStatus status,
+            @Nullable String activeToolName,
+            @Nullable String progressSummary,
+            int stepCount,
+            long startedAtMs,
             long updatedAtMs) {
+
         public ActiveTaskBrief {
             Objects.requireNonNull(taskId, "taskId");
             Objects.requireNonNull(goal, "goal");
             Objects.requireNonNull(status, "status");
+            stepCount = Math.max(0, stepCount);
+        }
+
+        public ActiveTaskBrief(
+                @NonNull String taskId,
+                @NonNull String goal,
+                @NonNull SlowBrainTaskStatus status,
+                long updatedAtMs) {
+            this(taskId, null, goal, status, null, null, 0, updatedAtMs, updatedAtMs);
+        }
+
+        public boolean isActive() {
+            return status.isActive();
         }
     }
 
@@ -51,5 +71,14 @@ public record WorkingBeliefSnapshot(
 
     public boolean isEmpty() {
         return runningTasks.isEmpty() && pendingInsights.isEmpty() && recentPerceptionNotes.isEmpty();
+    }
+
+    public boolean hasActiveTasks() {
+        for (ActiveTaskBrief task : runningTasks) {
+            if (task.isActive()) {
+                return true;
+            }
+        }
+        return false;
     }
 }

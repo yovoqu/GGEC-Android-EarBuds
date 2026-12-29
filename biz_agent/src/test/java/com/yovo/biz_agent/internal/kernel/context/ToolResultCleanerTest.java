@@ -142,8 +142,13 @@ public final class ToolResultCleanerTest {
         assertFalse("Anchor must NOT advance for small newly eligible output", pass2.anchorAdvanced());
         assertEquals("t1", pass2.nextAnchorMessageId());
         // t1 已清理，t2 仍保留原文（零滑动窗口缓存抖动）
-        assertTrue(firstToolOutput(findById(pass2.messages(), "t1")).resultJson().startsWith("[tool_result cleared;"));
-        assertFalse(firstToolOutput(findById(pass2.messages(), "t2")).resultJson().startsWith("[tool_result cleared;"));
+        // Verify replayAnchoredOnly never advances anchor or touches newer tool outputs
+        ToolResultCleaner.CleaningResult replayedOnly = cleaner.replayAnchoredOnly(history, pass1.nextAnchorMessageId());
+        assertTrue(replayedOnly.applied());
+        assertFalse(replayedOnly.anchorAdvanced());
+        assertEquals("t1", replayedOnly.nextAnchorMessageId());
+        assertTrue(firstToolOutput(findById(replayedOnly.messages(), "t1")).resultJson().startsWith("[tool_result cleared;"));
+        assertFalse(firstToolOutput(findById(replayedOnly.messages(), "t2")).resultJson().startsWith("[tool_result cleared;"));
     }
 
     @Test

@@ -70,7 +70,8 @@ public final class HybridMemoryRetriever {
         long refTime = asOf != null ? asOf : now;
         List<MemoryHit> ranked = new ArrayList<>(fused.size());
         for (Acc acc : fused.values()) {
-            double ageDays = Math.max(0.0, (refTime - acc.fact.lastAccessedAtMs()) / MILLIS_PER_DAY);
+            long effectiveAccessMs = effectiveAccessTimeMs(acc.fact, asOf);
+            double ageDays = Math.max(0.0, (refTime - effectiveAccessMs) / MILLIS_PER_DAY);
             double recency = 0.65 + 0.35 * Math.exp(-DECAY_LAMBDA_PER_DAY * ageDays);
             double importanceBoost = 0.5 + 0.5 * acc.fact.importance();
             double confidenceFactor = 0.7 + 0.3 * acc.fact.confidence();
@@ -105,6 +106,17 @@ public final class HybridMemoryRetriever {
             fused.computeIfAbsent(fact.id(), k -> new Acc(fact))
                     .add(contribution, sourceLabel);
         }
+    }
+
+    private static long effectiveAccessTimeMs(@NonNull MemoryFact fact, @Nullable Long asOfTimestampMs) {
+        if (asOfTimestampMs == null) {
+            return fact.lastAccessedAtMs();
+        }
+        long lastAccessed = fact.lastAccessedAtMs();
+        if (lastAccessed <= asOfTimestampMs) {
+            return lastAccessed;
+        }
+        return Math.min(fact.createdAtMs(), asOfTimestampMs);
     }
 
     private static boolean matchesTemporal(@NonNull MemoryFact fact, @Nullable Long asOfTimestampMs) {

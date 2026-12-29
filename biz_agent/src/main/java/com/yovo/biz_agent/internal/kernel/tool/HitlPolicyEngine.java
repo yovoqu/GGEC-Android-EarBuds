@@ -232,6 +232,7 @@ public final class HitlPolicyEngine {
         String ticketId = UUID.randomUUID().toString();
         PendingApproval approval = new PendingApproval(
                 ticketId,
+                runId,
                 sessionId,
                 agentId,
                 callId,

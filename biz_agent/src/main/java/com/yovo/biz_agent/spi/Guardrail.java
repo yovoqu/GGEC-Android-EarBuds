@@ -30,7 +30,9 @@ public interface Guardrail {
 
     enum Phase {
         INPUT,
-        OUTPUT
+        OUTPUT,
+        TOOL_INPUT,
+        TOOL_OUTPUT
     }
 
     sealed interface Result {

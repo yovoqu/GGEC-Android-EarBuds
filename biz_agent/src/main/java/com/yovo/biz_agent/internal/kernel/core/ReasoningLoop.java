@@ -12,19 +12,24 @@ import com.yovo.biz_agent.internal.port.AgentRegistry;
 import com.yovo.biz_agent.internal.port.AgentSessionRecord;
 import com.yovo.biz_agent.internal.port.ContextPort;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
+import com.yovo.biz_agent.internal.port.ModelRoutingPort;
+import com.yovo.biz_agent.internal.port.PolicyPort;
 import com.yovo.biz_agent.internal.port.SessionStore;
 import com.yovo.biz_agent.internal.port.SubAgentPort;
 import com.yovo.biz_agent.internal.port.ToolPort;
 import com.yovo.biz_agent.model.agent.HostPersonaOverride;
 import com.yovo.biz_agent.model.context.AssembledPrompt;
 import com.yovo.biz_agent.model.model.ModelCapability;
+import com.yovo.biz_agent.model.model.ModelRef;
 import com.yovo.biz_agent.model.model.ModelRequirement;
 import com.yovo.biz_agent.model.model.ModelResolution;
 import com.yovo.biz_agent.model.model.ModelRole;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
+import com.yovo.biz_agent.model.policy.PolicyVerdict;
 import com.yovo.biz_agent.model.run.AgentRunState;
 import com.yovo.biz_agent.model.run.ReasoningConfig;
 import com.yovo.biz_agent.model.run.ResponseSchema;
+import com.yovo.biz_agent.model.run.RunCheckpoint;
 import com.yovo.biz_agent.model.run.RunEvent;
 import com.yovo.biz_agent.model.run.RunRequest;
 import com.yovo.biz_agent.model.run.RunResult;
@@ -55,12 +60,14 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -71,11 +78,11 @@ import java.util.function.UnaryOperator;
 /**
  * 统一 ReAct + Extended Thinking 推理主循环（纯 Java 21，100% 通过端口通信，零跨引擎实现耦合）：
  * <ul>
- *   <li>严格驱动 10 态 {@link AgentRunState} 状态机；</li>
- *   <li>支持首字前自动 Failover 至备选健康端点（429 / 5xx），已吐出可见首字后绝不静默切换；</li>
+ *   <li>严格驱动 12 态 {@link AgentRunState} 状态机（含 {@code PAUSED} 检查点暂停/恢复与 {@code RETRY_BACKOFF} 退避重试）；</li>
+ *   <li>支持首字前自动 Failover 至备选健康端点与抖动指数退避重试（429 / 5xx / 步超时），以及 {@code CONTEXT_LENGTH} 紧急压缩自愈；</li>
  *   <li>完整打通 {@link ToolOutcome.Handoff}（经 {@link HandoffRouter} 原子切换目标 Agent 与上下文）、
  *       {@link ToolOutcome.EscalateToReasoner}（经 {@link ReasonerEscalator} 真实升级深思脑）、
- *       {@link ToolBatchDispatchResult.SuspendedForApproval}（HITL 挂起与恢复）；</li>
+ *       {@link ToolBatchDispatchResult.SuspendedForApproval}（HITL 挂起期间自动冻结墙钟并恢复）；</li>
  *   <li>原子防悬空 {@code tool_call_id} 保护：取消或异常中断时自动成对补齐 {@code tool_result(cancelled)} 或整组回滚，
  *       绝不向 {@link SessionStore} 持久化孤立 {@code assistant(tool_calls)}。</li>
  * </ul>
@@ -85,6 +92,7 @@ public final class ReasoningLoop {
     private static final String TAG = "ReasoningLoop";
     private static final int DEFAULT_CONTEXT_WINDOW_TOKENS = 32_000;
     private static final int DEFAULT_RESERVED_OUTPUT_TOKENS = 2_048;
+    private static final long BACKOFF_POLL_SLICE_MS = 25L;
 
     /** 运行时全局开关与网络可达性快照（供输入/输出护栏实时读取）。 */
     public record RuntimeFlags(boolean globalEnabled, boolean networkAvailable) {
@@ -102,6 +110,7 @@ public final class ReasoningLoop {
     public static final class ApprovalBridge {
         private final ToolPort toolPort;
         private final Map<String, CompletableFuture<ToolCallOutput>> pendingFutures = new ConcurrentHashMap<>();
+        private final Set<String> resolvedTicketIds = ConcurrentHashMap.newKeySet();
         @Nullable
         private volatile Function<String, ToolCallOutput> preResolvedLookup;
 
@@ -121,6 +130,7 @@ public final class ReasoningLoop {
             if (lookup != null) {
                 ToolCallOutput early = lookup.apply(approvalId);
                 if (early != null) {
+                    resolvedTicketIds.add(approvalId);
                     pendingFutures.remove(approvalId);
                     future.complete(early);
                 }
@@ -146,6 +156,11 @@ public final class ReasoningLoop {
             return pendingFutures.containsKey(approvalId);
         }
 
+        /** 判断指定审批票据是否已在本桥接器上完成裁决（避免终态回调误写为未认领票据）。 */
+        public boolean wasAlreadyResolved(@NonNull String approvalId) {
+            return resolvedTicketIds.contains(approvalId);
+        }
+
         /** 由 {@link ToolPort.TicketResolutionListener} 异步回调，立即唤醒超时/撤销/终态票据等待方。 */
         public boolean completeTicket(@NonNull String approvalId, @NonNull ToolCallOutput output) {
             Objects.requireNonNull(approvalId, "approvalId");
@@ -154,6 +169,7 @@ public final class ReasoningLoop {
             if (future == null) {
                 return false;
             }
+            resolvedTicketIds.add(approvalId);
             return future.complete(output);
         }
 
@@ -165,6 +181,7 @@ public final class ReasoningLoop {
                 return false;
             }
             return toolPort.resolveApproval(resolution, output -> {
+                resolvedTicketIds.add(resolution.ticketId());
                 pendingFutures.remove(resolution.ticketId());
                 future.complete(output);
             });
@@ -191,7 +208,7 @@ public final class ReasoningLoop {
     private final ContextPort contextPort;
     private final ToolPort toolPort;
     private final ModelGatewayPort modelGateway;
-    private final ModelRouter modelRouter;
+    private final ModelRoutingPort modelRouter;
     private final AgentRegistry agentRegistry;
     private final SessionStore sessionStore;
     @Nullable
@@ -204,12 +221,16 @@ public final class ReasoningLoop {
     private final HostPersonaOverride hostPersona;
     private final Supplier<RuntimeFlags> runtimeFlagsSupplier;
     private final UnaryOperator<String> textRedactor;
+    @Nullable
+    private final PolicyPort policyPort;
+    @Nullable
+    private final RunCheckpointStore checkpointStore;
 
     public ReasoningLoop(
             @NonNull ContextPort contextPort,
             @NonNull ToolPort toolPort,
             @NonNull ModelGatewayPort modelGateway,
-            @NonNull ModelRouter modelRouter,
+            @NonNull ModelRoutingPort modelRouter,
             @NonNull AgentRegistry agentRegistry,
             @NonNull SessionStore sessionStore,
             @Nullable SubAgentPort subAgentPort,
@@ -220,14 +241,14 @@ public final class ReasoningLoop {
             @NonNull HostPersonaOverride hostPersona) {
         this(contextPort, toolPort, modelGateway, modelRouter, agentRegistry, sessionStore,
                 subAgentPort, clock, logger, guardrailEvaluator, reasonerEscalator, hostPersona,
-                () -> RuntimeFlags.ALL_ONLINE, SecretRedactor::redact);
+                () -> RuntimeFlags.ALL_ONLINE, SecretRedactor::redact, null, null);
     }
 
     public ReasoningLoop(
             @NonNull ContextPort contextPort,
             @NonNull ToolPort toolPort,
             @NonNull ModelGatewayPort modelGateway,
-            @NonNull ModelRouter modelRouter,
+            @NonNull ModelRoutingPort modelRouter,
             @NonNull AgentRegistry agentRegistry,
             @NonNull SessionStore sessionStore,
             @Nullable SubAgentPort subAgentPort,
@@ -238,6 +259,28 @@ public final class ReasoningLoop {
             @NonNull HostPersonaOverride hostPersona,
             @NonNull Supplier<RuntimeFlags> runtimeFlagsSupplier,
             @NonNull UnaryOperator<String> textRedactor) {
+        this(contextPort, toolPort, modelGateway, modelRouter, agentRegistry, sessionStore,
+                subAgentPort, clock, logger, guardrailEvaluator, reasonerEscalator, hostPersona,
+                runtimeFlagsSupplier, textRedactor, null, null);
+    }
+
+    public ReasoningLoop(
+            @NonNull ContextPort contextPort,
+            @NonNull ToolPort toolPort,
+            @NonNull ModelGatewayPort modelGateway,
+            @NonNull ModelRoutingPort modelRouter,
+            @NonNull AgentRegistry agentRegistry,
+            @NonNull SessionStore sessionStore,
+            @Nullable SubAgentPort subAgentPort,
+            @NonNull AgentClock clock,
+            @NonNull AgentLogger logger,
+            @NonNull GuardrailEvaluator guardrailEvaluator,
+            @Nullable ReasonerEscalator reasonerEscalator,
+            @NonNull HostPersonaOverride hostPersona,
+            @NonNull Supplier<RuntimeFlags> runtimeFlagsSupplier,
+            @NonNull UnaryOperator<String> textRedactor,
+            @Nullable PolicyPort policyPort,
+            @Nullable RunCheckpointStore checkpointStore) {
         this.contextPort = Objects.requireNonNull(contextPort, "contextPort");
         this.toolPort = Objects.requireNonNull(toolPort, "toolPort");
         this.modelGateway = Objects.requireNonNull(modelGateway, "modelGateway");
@@ -252,6 +295,8 @@ public final class ReasoningLoop {
         this.hostPersona = Objects.requireNonNull(hostPersona, "hostPersona");
         this.runtimeFlagsSupplier = Objects.requireNonNull(runtimeFlagsSupplier, "runtimeFlagsSupplier");
         this.textRedactor = Objects.requireNonNull(textRedactor, "textRedactor");
+        this.policyPort = policyPort;
+        this.checkpointStore = checkpointStore;
     }
 
     @Nullable
@@ -259,8 +304,13 @@ public final class ReasoningLoop {
         return subAgentPort;
     }
 
+    @Nullable
+    public RunCheckpointStore checkpointStore() {
+        return checkpointStore;
+    }
+
     /**
-     * 在当前调用线程（通常为 Session Actor 泳道工作线程）同步驱动完整 10 态推理循环并返回终态 {@link RunResult}。
+     * 在当前调用线程（通常为 Session Actor 泳道工作线程）同步驱动完整 12 态推理循环并返回终态 {@link RunResult}。
      */
     @NonNull
     public RunResult execute(
@@ -269,6 +319,22 @@ public final class ReasoningLoop {
             @NonNull CancellationScope scope,
             @NonNull ApprovalBridge approvalBridge,
             @NonNull RunSink sink) {
+        return execute(runId, request, scope, approvalBridge, sink, null, null, 0);
+    }
+
+    /**
+     * 完整推理循环执行入口（支持协作式 {@link PauseGate}、运行中 {@code STEER} 纠偏队列与跨线程嵌套深度传递）。
+     */
+    @NonNull
+    public RunResult execute(
+            @NonNull String runId,
+            @NonNull RunRequest request,
+            @NonNull CancellationScope scope,
+            @NonNull ApprovalBridge approvalBridge,
+            @NonNull RunSink sink,
+            @Nullable PauseGate pauseGate,
+            @Nullable Queue<String> pendingSteering,
+            int callDepth) {
         Objects.requireNonNull(runId, "runId");
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(scope, "scope");
@@ -281,6 +347,42 @@ public final class ReasoningLoop {
         HandoffRouter handoffRouter = new HandoffRouter(agentRegistry, clock);
         StateTracker state = new StateTracker(runId, sessionId, clock, sink);
 
+        ActiveRunContextRegistry.register(new ActiveRunContextRegistry.Entry(
+                runId, sessionId, Math.max(0, callDepth), budget, scope, sink));
+        try {
+            return executeInternal(
+                    runId,
+                    request,
+                    sessionId,
+                    scope,
+                    approvalBridge,
+                    sink,
+                    pauseGate,
+                    pendingSteering,
+                    budget,
+                    loopDetector,
+                    handoffRouter,
+                    state);
+        } finally {
+            ActiveRunContextRegistry.unregister(runId);
+            deleteCheckpointIfPresent(runId);
+        }
+    }
+
+    @NonNull
+    private RunResult executeInternal(
+            @NonNull String runId,
+            @NonNull RunRequest request,
+            @NonNull String sessionId,
+            @NonNull CancellationScope scope,
+            @NonNull ApprovalBridge approvalBridge,
+            @NonNull RunSink sink,
+            @Nullable PauseGate pauseGate,
+            @Nullable Queue<String> pendingSteering,
+            @NonNull BudgetGovernor budget,
+            @NonNull LoopDetector loopDetector,
+            @NonNull HandoffRouter handoffRouter,
+            @NonNull StateTracker state) {
         if (scope.isCancelled()) {
             return finishCancelled(runId, sessionId, request.agentId(), budget, state, scope.cancellationReason());
         }
@@ -296,26 +398,43 @@ public final class ReasoningLoop {
         }
         String activeAgentId = activePlugin.spec().descriptor().id();
 
-        // 输入护栏校验（读取真实全局开关与网络可达性，绝不硬编码 true）
-        RuntimeFlags inputFlags = runtimeFlagsSupplier.get();
+        // 输入策略 / 护栏校验（优先走统一 PolicyPort，缺省退化至 GuardrailEvaluator + 真实运行时标志）
         AgentMessage incomingUserMsg = request.userMessage();
         String userText = incomingUserMsg.plainText();
-        Guardrail.Result inputCheck = guardrailEvaluator.evaluate(
-                activePlugin.spec().guardrailIds(),
-                new Guardrail.Context(
-                        Guardrail.Phase.INPUT,
-                        activeAgentId,
-                        sessionId,
-                        userText,
-                        inputFlags.globalEnabled(),
-                        inputFlags.networkAvailable()));
-        if (inputCheck instanceof Guardrail.Result.Block block) {
-            AgentError err = new AgentError(
-                    AgentError.Kind.GUARDRAIL_BLOCKED, block.code(), block.reason(), false);
-            return finishFailed(runId, sessionId, activeAgentId, budget, state, err);
-        }
-        if (inputCheck instanceof Guardrail.Result.Allow allow && allow.sanitizedText() != null) {
-            incomingUserMsg = replaceUserText(incomingUserMsg, allow.sanitizedText(), clock.nowMs());
+        if (policyPort != null) {
+            PolicyVerdict verdict = policyPort.evaluateInput(
+                    new PolicyPort.PolicyContext(runId, runId, sessionId, activeAgentId),
+                    userText,
+                    activePlugin.spec().guardrailIds());
+            if (verdict instanceof PolicyVerdict.Deny deny) {
+                AgentError.Kind kind = "NETWORK_OFFLINE".equals(deny.ruleId())
+                        ? AgentError.Kind.NETWORK_OFFLINE
+                        : AgentError.Kind.GUARDRAIL_BLOCKED;
+                AgentError err = new AgentError(kind, deny.ruleId(), deny.reason(), false);
+                return finishFailed(runId, sessionId, activeAgentId, budget, state, err);
+            }
+            if (verdict instanceof PolicyVerdict.Allow allow && allow.sanitizedPayload() != null) {
+                incomingUserMsg = replaceUserText(incomingUserMsg, allow.sanitizedPayload(), clock.nowMs());
+            }
+        } else {
+            RuntimeFlags inputFlags = runtimeFlagsSupplier.get();
+            Guardrail.Result inputCheck = guardrailEvaluator.evaluate(
+                    activePlugin.spec().guardrailIds(),
+                    new Guardrail.Context(
+                            Guardrail.Phase.INPUT,
+                            activeAgentId,
+                            sessionId,
+                            userText,
+                            inputFlags.globalEnabled(),
+                            inputFlags.networkAvailable()));
+            if (inputCheck instanceof Guardrail.Result.Block block) {
+                AgentError err = new AgentError(
+                        AgentError.Kind.GUARDRAIL_BLOCKED, block.code(), block.reason(), false);
+                return finishFailed(runId, sessionId, activeAgentId, budget, state, err);
+            }
+            if (inputCheck instanceof Guardrail.Result.Allow allow && allow.sanitizedText() != null) {
+                incomingUserMsg = replaceUserText(incomingUserMsg, allow.sanitizedText(), clock.nowMs());
+            }
         }
 
         if (scope.isCancelled()) {
@@ -345,12 +464,27 @@ public final class ReasoningLoop {
         String baseDynamicNote = request.dynamicContextNote();
         String pendingCorrectionNote = null;
         String latestHandoffNote = null;
+        StringBuilder steeringNotes = new StringBuilder();
+        int toolRoundsThisTurn = 0;
 
         // ReAct + Extended Thinking 主循环
         while (true) {
             if (scope.isCancelled()) {
                 return finishCancelled(runId, sessionId, activeAgentId, budget, state, scope.cancellationReason());
             }
+
+            // 协作式暂停检查点（步间边界）：落盘检查点、冻结墙钟、挂起等待恢复或取消
+            String previewNote = combineDynamicNotes(
+                    baseDynamicNote, latestHandoffNote, pendingCorrectionNote,
+                    steeringNotes.length() > 0 ? steeringNotes.toString() : null);
+            if (!awaitPauseIfRequested(
+                    runId, sessionId, activeAgentId, budget, state, scope, pauseGate,
+                    previewNote, steeringNotes, AgentRunState.PREPARING)) {
+                return finishCancelled(runId, sessionId, activeAgentId, budget, state, scope.cancellationReason());
+            }
+
+            // 排空 STEER 运行期纠偏指令并注入当前推理步动态上下文
+            drainPendingSteering(pendingSteering, steeringNotes);
 
             BudgetGovernor.CheckResult stepBudget = budget.checkBeforeReasoningStep();
             if (stepBudget instanceof BudgetGovernor.CheckResult.Exceeded exceeded) {
@@ -361,67 +495,152 @@ public final class ReasoningLoop {
             int stepIndex = budget.recordReasoningStep();
 
             AgentSpec activeSpec = activePlugin.spec();
-            ModelRequirement primaryReq = activeSpec.primaryModelRequirement();
+            ModelRequirement primaryReq = activeSpec.textChannelModelRequirement();
+            ModelRef modelOverride = request.modelOverride();
             List<ResolvedModelEndpoint> candidates =
-                    modelRouter.resolveCandidates(activeAgentId, ModelRole.PRIMARY, primaryReq, null);
+                    modelRouter.resolveCandidates(activeAgentId, ModelRole.PRIMARY, primaryReq, modelOverride);
 
             if (candidates.isEmpty()) {
-                AgentError routeError = resolveNoHealthyEndpointError(activeAgentId, primaryReq);
+                AgentError routeError = resolveNoHealthyEndpointError(activeAgentId, primaryReq, modelOverride);
                 return finishFailed(runId, sessionId, activeAgentId, budget, state, routeError);
             }
 
-            // 首字前自动 Failover 备选健康端点
+            // 首字前自动 Failover + 抖动指数退避重试（RETRY_BACKOFF）+ CONTEXT_LENGTH 紧急压缩自愈
             ResolvedModelEndpoint selectedEndpoint = null;
             ModelStreamOutcome streamOutcome = null;
-            String combinedNote = combineDynamicNotes(baseDynamicNote, latestHandoffNote, pendingCorrectionNote);
+            String combinedNote = combineDynamicNotes(
+                    baseDynamicNote, latestHandoffNote, pendingCorrectionNote,
+                    steeringNotes.length() > 0 ? steeringNotes.toString() : null);
             pendingCorrectionNote = null;
 
-            for (int i = 0; i < candidates.size(); i++) {
-                if (scope.isCancelled()) {
-                    return finishCancelled(runId, sessionId, activeAgentId, budget, state, scope.cancellationReason());
-                }
-                ResolvedModelEndpoint candidate = candidates.get(i);
-                selectedEndpoint = candidate;
-                streamOutcome = invokeModelEndpoint(
-                        runId,
-                        sessionId,
-                        activeAgentId,
-                        activeSpec,
-                        candidate,
-                        committedMessages,
-                        combinedNote,
-                        request.reasoningConfig(),
-                        request.responseSchema(),
-                        scope,
-                        budget,
-                        sink);
+            int maxRetryRounds = budget.budget().maxModelRetries();
+            boolean emergencyCompactApplied = false;
+            List<ResolvedModelEndpoint> roundCandidates = candidates;
 
-                if (scope.isCancelled()) {
-                    return finishCancelled(runId, sessionId, activeAgentId, budget, state, scope.cancellationReason());
+            outerRetryLoop:
+            for (int retryRound = 0; retryRound <= maxRetryRounds; retryRound++) {
+                AgentError lastRetryableError = null;
+                boolean anyVisibleTokenEmitted = false;
+
+                for (int i = 0; i < roundCandidates.size(); i++) {
+                    if (scope.isCancelled()) {
+                        return finishCancelled(runId, sessionId, activeAgentId, budget, state, scope.cancellationReason());
+                    }
+                    ResolvedModelEndpoint candidate = roundCandidates.get(i);
+                    selectedEndpoint = candidate;
+                    List<AgentMessage> effectiveHistory = emergencyCompactApplied
+                            ? emergencyTrimHistory(committedMessages)
+                            : committedMessages;
+                    double contextWindowScale = emergencyCompactApplied ? 0.5 : 1.0;
+
+                    streamOutcome = invokeModelEndpoint(
+                            runId,
+                            sessionId,
+                            activeAgentId,
+                            activeSpec,
+                            candidate,
+                            effectiveHistory,
+                            combinedNote,
+                            request.reasoningConfig(),
+                            request.responseSchema(),
+                            contextWindowScale,
+                            scope,
+                            budget,
+                            sink);
+
+                    if (scope.isCancelled()) {
+                        return finishCancelled(runId, sessionId, activeAgentId, budget, state, scope.cancellationReason());
+                    }
+                    if (streamOutcome.success()) {
+                        modelRouter.recordSuccess(candidate.descriptor().ref());
+                        break outerRetryLoop;
+                    }
+
+                    anyVisibleTokenEmitted = streamOutcome.visibleTokenEmitted();
+                    AgentError err = streamOutcome.error();
+                    if (err == null) {
+                        break outerRetryLoop;
+                    }
+
+                    // 首字前 CONTEXT_LENGTH 错误：本步强制执行一次紧急压缩并立刻重试当前端点
+                    if (!anyVisibleTokenEmitted
+                            && err.kind() == AgentError.Kind.CONTEXT_LENGTH
+                            && !emergencyCompactApplied) {
+                        emergencyCompactApplied = true;
+                        logger.w(TAG, "Pre-first-token CONTEXT_LENGTH on "
+                                + candidate.descriptor().ref().key()
+                                + "; forcing emergency context compaction and retrying once");
+                        i--;
+                        continue;
+                    }
+
+                    if (err.kind() == AgentError.Kind.RATE_LIMITED) {
+                        modelRouter.recordRateLimit(candidate.descriptor().ref(), err.retryAfterMs());
+                    } else if (err.retryable() || err.kind() == AgentError.Kind.TOOL_TIMEOUT) {
+                        modelRouter.recordFailure(candidate.descriptor().ref());
+                    }
+
+                    if (!anyVisibleTokenEmitted && isPreFirstTokenRetryable(err)) {
+                        lastRetryableError = err;
+                        if ((i + 1) < roundCandidates.size()) {
+                            logger.w(TAG, "Pre-first-token failover from "
+                                    + candidate.descriptor().ref().key()
+                                    + " due to " + err.kind() + ", trying next healthy endpoint");
+                            continue;
+                        }
+                    } else {
+                        break outerRetryLoop;
+                    }
                 }
-                if (streamOutcome.success()) {
-                    modelRouter.recordSuccess(candidate.descriptor().ref());
+
+                if (anyVisibleTokenEmitted || lastRetryableError == null || retryRound >= maxRetryRounds) {
                     break;
                 }
 
-                AgentError err = streamOutcome.error();
-                if (err != null) {
-                    if (err.kind() == AgentError.Kind.RATE_LIMITED) {
-                        modelRouter.recordRateLimit(candidate.descriptor().ref(), err.retryAfterMs());
-                    } else if (err.retryable()) {
-                        modelRouter.recordFailure(candidate.descriptor().ref());
-                    }
-                    boolean canFailover = !streamOutcome.visibleTokenEmitted()
-                            && err.retryable()
-                            && (i + 1) < candidates.size();
-                    if (canFailover) {
-                        logger.w(TAG, "Pre-first-token failover from "
-                                + candidate.descriptor().ref().key()
-                                + " due to " + err.kind() + ", trying next healthy endpoint");
-                        continue;
-                    }
+                long backoffMs = computeBackoffDelayMs(lastRetryableError, retryRound, budget);
+                if (backoffMs < 0L) {
+                    streamOutcome = new ModelStreamOutcome(
+                            false, "", "", List.of(), List.of(), List.of(), Map.of(),
+                            null, AgentUsage.EMPTY,
+                            AgentError.of(AgentError.Kind.BUDGET_EXCEEDED,
+                                    "Wall-time budget exhausted before retry backoff"),
+                            false);
+                    break;
                 }
-                break;
+
+                state.transitionTo(
+                        AgentRunState.RETRY_BACKOFF,
+                        "Retrying after " + lastRetryableError.kind()
+                                + " (attempt " + (retryRound + 1) + "/" + maxRetryRounds
+                                + ", delay=" + backoffMs + "ms)");
+
+                BackoffWaitResult waitRes = sleepBackoffInterruptibly(backoffMs, scope, pauseGate);
+                if (waitRes == BackoffWaitResult.CANCELLED || scope.isCancelled()) {
+                    return finishCancelled(runId, sessionId, activeAgentId, budget, state, scope.cancellationReason());
+                }
+                if (waitRes == BackoffWaitResult.PAUSED) {
+                    if (!awaitPauseIfRequested(
+                            runId, sessionId, activeAgentId, budget, state, scope, pauseGate,
+                            combinedNote, steeringNotes, AgentRunState.PREPARING)) {
+                        return finishCancelled(runId, sessionId, activeAgentId, budget, state, scope.cancellationReason());
+                    }
+                    drainPendingSteering(pendingSteering, steeringNotes);
+                    combinedNote = combineDynamicNotes(
+                            baseDynamicNote, latestHandoffNote, pendingCorrectionNote,
+                            steeringNotes.length() > 0 ? steeringNotes.toString() : null);
+                }
+
+                if (budget.remainingWallTimeMs() <= 0L) {
+                    return finishFailed(
+                            runId, sessionId, activeAgentId, budget, state,
+                            AgentError.of(AgentError.Kind.BUDGET_EXCEEDED,
+                                    "Wall-time budget exceeded during retry backoff"));
+                }
+
+                state.transitionTo(AgentRunState.REASONING, "Retry reasoning step " + stepIndex + " round " + (retryRound + 1));
+                List<ResolvedModelEndpoint> refreshed =
+                        modelRouter.resolveCandidates(activeAgentId, ModelRole.PRIMARY, primaryReq, modelOverride);
+                roundCandidates = refreshed.isEmpty() ? candidates : refreshed;
             }
 
             if (scope.isCancelled()) {
@@ -440,29 +659,50 @@ public final class ReasoningLoop {
             // 分支 A：无工具调用 -> FINALIZING -> COMPLETED
             if (toolCalls.isEmpty()) {
                 state.transitionTo(AgentRunState.FINALIZING, "Evaluating output guardrails and committing response");
-                String redactedText = textRedactor.apply(streamOutcome.text());
-                RuntimeFlags outputFlags = runtimeFlagsSupplier.get();
-                Guardrail.Result outCheck = guardrailEvaluator.evaluate(
-                        activeSpec.guardrailIds(),
-                        new Guardrail.Context(
-                                Guardrail.Phase.OUTPUT,
-                                activeAgentId,
-                                sessionId,
-                                redactedText,
-                                outputFlags.globalEnabled(),
-                                outputFlags.networkAvailable()));
-                if (outCheck instanceof Guardrail.Result.Block block) {
-                    AgentError err = new AgentError(
-                            AgentError.Kind.GUARDRAIL_BLOCKED, block.code(), block.reason(), false);
-                    return finishFailed(runId, sessionId, activeAgentId, budget, state, err);
-                }
-                if (outCheck instanceof Guardrail.Result.Allow allow && allow.sanitizedText() != null) {
-                    redactedText = allow.sanitizedText();
+                String finalText;
+                if (policyPort != null) {
+                    PolicyVerdict outVerdict = policyPort.evaluateModelOutput(
+                            new PolicyPort.PolicyContext(runId, runId, sessionId, activeAgentId),
+                            streamOutcome.text(),
+                            activeSpec.guardrailIds());
+                    if (outVerdict instanceof PolicyVerdict.Deny deny) {
+                        AgentError.Kind kind = "NETWORK_OFFLINE".equals(deny.ruleId())
+                                ? AgentError.Kind.NETWORK_OFFLINE
+                                : AgentError.Kind.GUARDRAIL_BLOCKED;
+                        AgentError err = new AgentError(kind, deny.ruleId(), deny.reason(), false);
+                        return finishFailed(runId, sessionId, activeAgentId, budget, state, err);
+                    }
+                    if (outVerdict instanceof PolicyVerdict.Allow allow && allow.sanitizedPayload() != null) {
+                        finalText = allow.sanitizedPayload();
+                    } else {
+                        finalText = redactText(streamOutcome.text());
+                    }
+                } else {
+                    String redactedText = redactText(streamOutcome.text());
+                    RuntimeFlags outputFlags = runtimeFlagsSupplier.get();
+                    Guardrail.Result outCheck = guardrailEvaluator.evaluate(
+                            activeSpec.guardrailIds(),
+                            new Guardrail.Context(
+                                    Guardrail.Phase.OUTPUT,
+                                    activeAgentId,
+                                    sessionId,
+                                    redactedText,
+                                    outputFlags.globalEnabled(),
+                                    outputFlags.networkAvailable()));
+                    if (outCheck instanceof Guardrail.Result.Block block) {
+                        AgentError err = new AgentError(
+                                AgentError.Kind.GUARDRAIL_BLOCKED, block.code(), block.reason(), false);
+                        return finishFailed(runId, sessionId, activeAgentId, budget, state, err);
+                    }
+                    if (outCheck instanceof Guardrail.Result.Allow allow && allow.sanitizedText() != null) {
+                        redactedText = allow.sanitizedText();
+                    }
+                    finalText = redactedText;
                 }
 
                 List<ContentPart> finalParts = new ArrayList<>();
                 appendReasoningParts(finalParts, streamOutcome);
-                finalParts.add(new ContentPart.Text(redactedText));
+                finalParts.add(new ContentPart.Text(finalText));
                 long completeNow = clock.nowMs();
                 AgentMessage finalMsg = new AgentMessage(
                         newMessageId(),
@@ -483,7 +723,18 @@ public final class ReasoningLoop {
                 return finishCompleted(runId, sessionId, activeAgentId, finalMsg, budget, state);
             }
 
-            // 分支 B：存在工具调用 -> 校验预算 & LoopDetector -> EXECUTING_TOOLS
+            // 分支 B：存在工具调用 -> 校验 maxToolRoundsPerTurn、预算 & LoopDetector -> EXECUTING_TOOLS
+            int maxToolRounds = activeSpec.toolPolicy().maxToolRoundsPerTurn();
+            if (toolRoundsThisTurn >= maxToolRounds) {
+                return finishFailed(
+                        runId, sessionId, activeAgentId, budget, state,
+                        AgentError.of(
+                                AgentError.Kind.BUDGET_EXCEEDED,
+                                "Max tool rounds per turn exceeded: used=" + toolRoundsThisTurn
+                                        + ", max=" + maxToolRounds));
+            }
+            toolRoundsThisTurn++;
+
             BudgetGovernor.CheckResult toolBudget = budget.checkBeforeToolCalls(toolCalls.size());
             if (toolBudget instanceof BudgetGovernor.CheckResult.Exceeded exceeded) {
                 return finishFailed(runId, sessionId, activeAgentId, budget, state, exceeded.toAgentError());
@@ -502,6 +753,13 @@ public final class ReasoningLoop {
                 }
             }
 
+            // 工具批次启动前响应暂停请求（暂停于安全边界）
+            if (!awaitPauseIfRequested(
+                    runId, sessionId, activeAgentId, budget, state, scope, pauseGate,
+                    combinedNote, steeringNotes, AgentRunState.EXECUTING_TOOLS)) {
+                return finishCancelled(runId, sessionId, activeAgentId, budget, state, scope.cancellationReason());
+            }
+
             budget.recordToolCalls(toolCalls.size());
             state.transitionTo(AgentRunState.EXECUTING_TOOLS, "Executing " + toolCalls.size() + " tool call(s)");
             sink.onEvent(new RunEvent.ToolBatchStarted(
@@ -512,7 +770,7 @@ public final class ReasoningLoop {
                     activeAgentId,
                     selectedEndpoint.descriptor().displayName(),
                     streamOutcome,
-                    textRedactor.apply(streamOutcome.text()),
+                    redactText(streamOutcome.text()),
                     toolCalls,
                     streamOutcome.usage(),
                     clock.nowMs());
@@ -584,24 +842,26 @@ public final class ReasoningLoop {
                                 ticketFutures.add(approvalBridge.registerTicket(ticket.approvalId()));
                             }
 
-                            state.transitionTo(
-                                    AgentRunState.AWAITING_APPROVAL,
-                                    "Awaiting human approval for " + tickets.size() + " tool call(s)");
-                            sink.onEvent(new RunEvent.ApprovalRequested(
-                                    runId, sessionId, tickets, clock.nowMs()));
-
-                            CompletableFuture<Void> allTickets = CompletableFuture.allOf(
-                                    ticketFutures.toArray(new CompletableFuture[0]));
+                            // HITL 等待期间冻结墙钟，避免人类审批等待消耗 maxWallTimeMs
+                            budget.pauseWallClock();
                             try {
-                                awaitFuture(allTickets, batchScope, budget);
-                            } catch (RunCancelledException ex) {
-                                approvalBridge.clearTickets(tickets);
-                                cancelledMidBatch = true;
-                                break;
-                            } catch (WallTimeExceededException ex) {
-                                approvalBridge.clearTickets(tickets);
-                                batchFatalError = AgentError.of(AgentError.Kind.BUDGET_EXCEEDED, ex.getMessage());
-                                break;
+                                state.transitionTo(
+                                        AgentRunState.AWAITING_APPROVAL,
+                                        "Awaiting human approval for " + tickets.size() + " tool call(s)");
+                                sink.onEvent(new RunEvent.ApprovalRequested(
+                                        runId, sessionId, tickets, clock.nowMs()));
+
+                                CompletableFuture<Void> allTickets = CompletableFuture.allOf(
+                                        ticketFutures.toArray(new CompletableFuture[0]));
+                                try {
+                                    awaitApprovalTickets(allTickets, batchScope);
+                                } catch (RunCancelledException ex) {
+                                    approvalBridge.clearTickets(tickets);
+                                    cancelledMidBatch = true;
+                                    break;
+                                }
+                            } finally {
+                                budget.resumeWallClock();
                             }
 
                             for (CompletableFuture<ToolCallOutput> tf : ticketFutures) {
@@ -803,15 +1063,19 @@ public final class ReasoningLoop {
             @Nullable String dynamicContextNote,
             @NonNull ReasoningConfig reasoningConfig,
             @Nullable ResponseSchema responseSchema,
+            double contextWindowScale,
             @NonNull CancellationScope scope,
             @NonNull BudgetGovernor budget,
             @NonNull RunSink sink) {
         List<ToolSpec> visibleTools = endpoint.descriptor().supports(ModelCapability.TOOL_CALLING)
                 ? toolPort.listVisibleTools(spec.toolPolicy(), spec.privateTools(), endpoint.descriptor().capabilities())
                 : List.of();
-        int contextWindow = endpoint.descriptor().contextWindow() != null
+        int rawContextWindow = endpoint.descriptor().contextWindow() != null
                 ? endpoint.descriptor().contextWindow()
                 : DEFAULT_CONTEXT_WINDOW_TOKENS;
+        int contextWindow = contextWindowScale < 1.0
+                ? Math.max(1_024, (int) Math.round(rawContextWindow * contextWindowScale))
+                : rawContextWindow;
         int reservedOutput = endpoint.descriptor().maxOutputTokens() != null
                 ? endpoint.descriptor().maxOutputTokens()
                 : DEFAULT_RESERVED_OUTPUT_TOKENS;
@@ -874,10 +1138,11 @@ public final class ReasoningLoop {
                             return;
                         }
                         if (!delta.isEmpty()) {
+                            String safeDelta = redactText(delta);
                             synchronized (reasoningBuf) {
                                 reasoningBuf.append(delta);
                             }
-                            sink.onEvent(new RunEvent.ReasoningDelta(runId, sessionId, agentId, delta, clock.nowMs()));
+                            sink.onEvent(new RunEvent.ReasoningDelta(runId, sessionId, agentId, safeDelta, clock.nowMs()));
                         }
                     }
 
@@ -886,7 +1151,7 @@ public final class ReasoningLoop {
                         if (scope.isCancelled() || turnFuture.isDone()) {
                             return;
                         }
-                        thinkingBlocks.add(new ThinkingBlockData(text, signature));
+                        thinkingBlocks.add(new ThinkingBlockData(redactText(text), signature));
                     }
 
                     @Override
@@ -931,7 +1196,7 @@ public final class ReasoningLoop {
                             finalText = textBuf.toString();
                         }
                         synchronized (reasoningBuf) {
-                            finalReasoning = reasoningBuf.toString();
+                            finalReasoning = redactText(reasoningBuf.toString());
                         }
                         List<ThinkingBlockData> tbCopy;
                         synchronized (thinkingBlocks) {
@@ -967,7 +1232,7 @@ public final class ReasoningLoop {
                             partialText = textBuf.toString();
                         }
                         synchronized (reasoningBuf) {
-                            partialReasoning = reasoningBuf.toString();
+                            partialReasoning = redactText(reasoningBuf.toString());
                         }
                         turnFuture.complete(new ModelStreamOutcome(
                                 false,
@@ -989,7 +1254,16 @@ public final class ReasoningLoop {
             turnFuture.cancel(true);
         });
         try {
-            ModelStreamOutcome outcome = awaitFuture(turnFuture, scope, budget);
+            long remainingWallMs = budget.remainingWallTimeMs();
+            if (remainingWallMs <= 0L) {
+                streamSub.cancel();
+                throw new WallTimeExceededException(
+                        "Wall-time budget exceeded: max=" + budget.budget().maxWallTimeMs() + "ms");
+            }
+            long stepTimeoutMs = Math.min(budget.budget().stepTimeoutMs(), remainingWallMs);
+            boolean cappedByStepTimeout = budget.budget().stepTimeoutMs() < remainingWallMs;
+            ModelStreamOutcome outcome = awaitFutureWithTimeout(
+                    turnFuture, scope, stepTimeoutMs, cappedByStepTimeout);
             if (outcome.success() && !outcome.usage().isEmpty()) {
                 contextPort.recordActualUsage(assembled.budgetReport().estimatedTotalTokens(), outcome.usage());
             }
@@ -999,6 +1273,17 @@ public final class ReasoningLoop {
             return new ModelStreamOutcome(
                     false, "", "", List.of(), List.of(), List.of(), Map.of(),
                     AgentMessage.FinishReason.CANCELLED, AgentUsage.EMPTY, null, visibleEmitted.get());
+        } catch (StepTimeoutException ex) {
+            streamSub.cancel();
+            AgentError timeoutErr = new AgentError(
+                    AgentError.Kind.TOOL_TIMEOUT,
+                    AgentError.Kind.TOOL_TIMEOUT.name(),
+                    ex.getMessage(),
+                    true,
+                    -1L);
+            return new ModelStreamOutcome(
+                    false, "", "", List.of(), List.of(), List.of(), Map.of(),
+                    null, AgentUsage.EMPTY, timeoutErr, visibleEmitted.get());
         } catch (WallTimeExceededException ex) {
             streamSub.cancel();
             return new ModelStreamOutcome(
@@ -1070,7 +1355,7 @@ public final class ReasoningLoop {
                 budget.recordUsage(result.usage());
             }
             if (result != null && result.ok()) {
-                String cleanAnalysis = textRedactor.apply(result.analysisText());
+                String cleanAnalysis = redactText(result.analysisText());
                 String json = encodeEscalationResultJson(escalation.goal(), cleanAnalysis);
                 return replaceOutputPayload(
                         originalOutput,
@@ -1138,23 +1423,221 @@ public final class ReasoningLoop {
     @NonNull
     private AgentError resolveNoHealthyEndpointError(
             @NonNull String agentId,
-            @NonNull ModelRequirement requirement) {
-        ModelResolution diag = modelRouter.resolve(agentId, requirement, null);
+            @NonNull ModelRequirement requirement,
+            @Nullable ModelRef modelOverride) {
+        ModelResolution diag = modelRouter.resolve(agentId, requirement, modelOverride);
         if (diag instanceof ModelResolution.NotConfigured nc) {
             return AgentError.of(AgentError.Kind.MODEL_NOT_CONFIGURED, nc.reason());
         }
         if (diag instanceof ModelResolution.MissingCapability mc) {
             return AgentError.of(AgentError.Kind.MODEL_INCOMPATIBLE, mc.reason());
         }
-        if (diag instanceof ModelResolution.Resolved resolved) {
-            long rem = modelRouter.circuitBreaker().remainingCooldownMs(resolved.endpoint().descriptor().ref());
-            if (modelRouter.circuitBreaker().isRateLimited(resolved.endpoint().descriptor().ref())) {
+        if (diag instanceof ModelResolution.Resolved resolved && modelRouter instanceof ModelRouter router) {
+            long rem = router.circuitBreaker().remainingCooldownMs(resolved.endpoint().descriptor().ref());
+            if (router.circuitBreaker().isRateLimited(resolved.endpoint().descriptor().ref())) {
                 return AgentError.rateLimited("All compatible model endpoints are rate-limited", rem);
             }
             return AgentError.of(AgentError.Kind.UPSTREAM_UNAVAILABLE,
                     "All compatible model endpoints are currently circuit-open (remainingMs=" + rem + ")");
         }
         return AgentError.of(AgentError.Kind.UPSTREAM_UNAVAILABLE, "No healthy model endpoint available");
+    }
+
+    @NonNull
+    private String redactText(@NonNull String text) {
+        if (policyPort != null) {
+            return policyPort.redactText(text);
+        }
+        return textRedactor.apply(text);
+    }
+
+    private void deleteCheckpointIfPresent(@NonNull String runId) {
+        if (checkpointStore != null) {
+            try {
+                checkpointStore.delete(runId);
+            } catch (RuntimeException ex) {
+                logger.w(TAG, "Failed to delete checkpoint for run=" + runId + ": " + ex.getMessage());
+            }
+        }
+    }
+
+    /**
+     * 检查并响应协作式暂停请求：原子持久化 {@link RunCheckpoint}、冻结 {@link BudgetGovernor} 墙钟、
+     * 迁移至 {@link AgentRunState#PAUSED} 挂起等待，恢复后解冻墙钟并回到 {@code resumeTargetState}。
+     *
+     * @return {@code true} 表示正常继续执行（未暂停或已成功恢复）；{@code false} 表示等待期间被取消
+     */
+    private boolean awaitPauseIfRequested(
+            @NonNull String runId,
+            @NonNull String sessionId,
+            @NonNull String activeAgentId,
+            @NonNull BudgetGovernor budget,
+            @NonNull StateTracker state,
+            @NonNull CancellationScope scope,
+            @Nullable PauseGate pauseGate,
+            @Nullable String dynamicContextNote,
+            @NonNull StringBuilder steeringNotes,
+            @NonNull AgentRunState resumeTargetState) {
+        if (pauseGate == null || !pauseGate.isPauseRequested()) {
+            return true;
+        }
+        String pauseReason = pauseGate.pauseReason();
+        if (checkpointStore != null) {
+            RunCheckpoint checkpoint = new RunCheckpoint(
+                    runId,
+                    sessionId,
+                    activeAgentId,
+                    AgentRunState.PAUSED,
+                    budget.reasoningSteps(),
+                    budget.toolCallCount(),
+                    budget.handoffCount(),
+                    pauseReason,
+                    dynamicContextNote,
+                    clock.nowMs());
+            checkpointStore.save(checkpoint);
+        }
+        budget.pauseWallClock();
+        try {
+            state.transitionTo(AgentRunState.PAUSED, pauseReason != null ? pauseReason : "Paused");
+            String resumeNote = pauseGate.awaitResume(scope);
+            if (scope.isCancelled()) {
+                return false;
+            }
+            if (resumeNote != null && !resumeNote.isBlank()) {
+                appendSteeringInstruction(steeringNotes, resumeNote);
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return false;
+        } finally {
+            budget.resumeWallClock();
+        }
+        if (scope.isCancelled()) {
+            return false;
+        }
+        state.transitionTo(resumeTargetState, "Resumed from checkpoint");
+        return true;
+    }
+
+    private static void drainPendingSteering(
+            @Nullable Queue<String> pendingSteering,
+            @NonNull StringBuilder steeringNotes) {
+        if (pendingSteering == null) {
+            return;
+        }
+        String next;
+        while ((next = pendingSteering.poll()) != null) {
+            if (!next.isBlank()) {
+                appendSteeringInstruction(steeringNotes, next.trim());
+            }
+        }
+    }
+
+    private static void appendSteeringInstruction(
+            @NonNull StringBuilder steeringNotes,
+            @NonNull String instruction) {
+        if (steeringNotes.length() == 0) {
+            steeringNotes.append("[Steering Instructions]");
+        }
+        steeringNotes.append("\n- ").append(instruction);
+    }
+
+    private static boolean isPreFirstTokenRetryable(@NonNull AgentError error) {
+        return switch (error.kind()) {
+            case RATE_LIMITED, UPSTREAM_UNAVAILABLE, TRANSPORT_DROPPED, TOOL_TIMEOUT -> true;
+            default -> error.retryable();
+        };
+    }
+
+    private static long computeBackoffDelayMs(
+            @NonNull AgentError error,
+            int retryRound,
+            @NonNull BudgetGovernor budget) {
+        long remaining = budget.remainingWallTimeMs();
+        if (remaining <= 0L) {
+            return -1L;
+        }
+        long initialMs = budget.budget().retryInitialBackoffMs();
+        long maxMs = budget.budget().retryMaxBackoffMs();
+        long delayMs;
+        if (error.retryAfterMs() > 0L) {
+            delayMs = Math.min(error.retryAfterMs(), maxMs);
+        } else {
+            long exp = initialMs;
+            int shift = Math.min(retryRound, 10);
+            for (int i = 0; i < shift; i++) {
+                if (exp >= maxMs) {
+                    exp = maxMs;
+                    break;
+                }
+                exp = Math.min(maxMs, exp * 2L);
+            }
+            long jitterBound = Math.max(1L, exp / 4L);
+            long jitter = jitterBound > 1L ? ThreadLocalRandom.current().nextLong(jitterBound) : 0L;
+            delayMs = Math.min(maxMs, exp + jitter);
+        }
+        return Math.min(delayMs, remaining);
+    }
+
+    private enum BackoffWaitResult {
+        COMPLETED,
+        CANCELLED,
+        PAUSED
+    }
+
+    @NonNull
+    private static BackoffWaitResult sleepBackoffInterruptibly(
+            long delayMs,
+            @NonNull CancellationScope scope,
+            @Nullable PauseGate pauseGate) {
+        long remaining = Math.max(0L, delayMs);
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(remaining);
+        while (remaining > 0L) {
+            if (scope.isCancelled()) {
+                return BackoffWaitResult.CANCELLED;
+            }
+            if (pauseGate != null && pauseGate.isPauseRequested()) {
+                return BackoffWaitResult.PAUSED;
+            }
+            long slice = Math.min(BACKOFF_POLL_SLICE_MS, remaining);
+            try {
+                Thread.sleep(slice);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return BackoffWaitResult.CANCELLED;
+            }
+            long leftNanos = deadlineNanos - System.nanoTime();
+            remaining = leftNanos <= 0L ? 0L : TimeUnit.NANOSECONDS.toMillis(leftNanos);
+        }
+        if (scope.isCancelled()) {
+            return BackoffWaitResult.CANCELLED;
+        }
+        if (pauseGate != null && pauseGate.isPauseRequested()) {
+            return BackoffWaitResult.PAUSED;
+        }
+        return BackoffWaitResult.COMPLETED;
+    }
+
+    /**
+     * 命中 {@link AgentError.Kind#CONTEXT_LENGTH} 时的紧急历史裁剪：
+     * 保留最近一轮安全配对消息（绝不切断 {@code assistant(tool_calls)} 与配对 {@code tool} 边界）。
+     */
+    @NonNull
+    private static List<AgentMessage> emergencyTrimHistory(@NonNull List<AgentMessage> fullHistory) {
+        if (fullHistory.size() <= 2) {
+            return fullHistory;
+        }
+        int keepFrom = Math.max(0, fullHistory.size() / 2);
+        // 避免从孤立的 TOOL 结果开始，向前寻找安全的 USER 或非 TOOL 起点
+        while (keepFrom < fullHistory.size() - 1
+                && fullHistory.get(keepFrom).role() == AgentMessage.Role.TOOL) {
+            keepFrom++;
+        }
+        List<AgentMessage> trimmed = new ArrayList<>(fullHistory.subList(keepFrom, fullHistory.size()));
+        if (trimmed.isEmpty()) {
+            return List.of(fullHistory.get(fullHistory.size() - 1));
+        }
+        return trimmed;
     }
 
     @NonNull
@@ -1246,9 +1729,30 @@ public final class ReasoningLoop {
             future.cancel(true);
             throw new WallTimeExceededException("Wall-time budget exceeded: max=" + budget.budget().maxWallTimeMs() + "ms");
         }
+        try {
+            return awaitFutureWithTimeout(future, scope, remainingMs, false);
+        } catch (StepTimeoutException impossible) {
+            throw new WallTimeExceededException(impossible.getMessage());
+        }
+    }
+
+    private <T> T awaitFutureWithTimeout(
+            @NonNull CompletableFuture<T> future,
+            @NonNull CancellationScope scope,
+            long timeoutMs,
+            boolean isStepTimeout)
+            throws RunCancelledException, WallTimeExceededException, StepTimeoutException {
+        if (scope.isCancelled()) {
+            future.cancel(true);
+            throw new RunCancelledException();
+        }
+        if (timeoutMs <= 0L) {
+            future.cancel(true);
+            throw new WallTimeExceededException("Wall-time budget exceeded");
+        }
         AgentSubscription cancelHook = scope.registerCancelable(() -> future.cancel(true));
         try {
-            return future.get(remainingMs, TimeUnit.MILLISECONDS);
+            return future.get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (CancellationException ex) {
             throw new RunCancelledException();
         } catch (InterruptedException ex) {
@@ -1256,6 +1760,9 @@ public final class ReasoningLoop {
             throw new RunCancelledException();
         } catch (TimeoutException ex) {
             future.cancel(true);
+            if (isStepTimeout) {
+                throw new StepTimeoutException("Model reasoning step timed out after " + timeoutMs + "ms");
+            }
             throw new WallTimeExceededException("Wall-time budget exceeded while awaiting async operation");
         } catch (ExecutionException ex) {
             if (scope.isCancelled()) {
@@ -1264,6 +1771,35 @@ public final class ReasoningLoop {
             Throwable cause = ex.getCause();
             throw new IllegalStateException(
                     cause != null ? cause.getMessage() : "Async operation failed",
+                    cause != null ? cause : ex);
+        } finally {
+            cancelHook.cancel();
+        }
+    }
+
+    private void awaitApprovalTickets(
+            @NonNull CompletableFuture<Void> allTickets,
+            @NonNull CancellationScope scope)
+            throws RunCancelledException {
+        if (scope.isCancelled()) {
+            allTickets.cancel(true);
+            throw new RunCancelledException();
+        }
+        AgentSubscription cancelHook = scope.registerCancelable(() -> allTickets.cancel(true));
+        try {
+            allTickets.get();
+        } catch (CancellationException ex) {
+            throw new RunCancelledException();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new RunCancelledException();
+        } catch (ExecutionException ex) {
+            if (scope.isCancelled()) {
+                throw new RunCancelledException();
+            }
+            Throwable cause = ex.getCause();
+            throw new IllegalStateException(
+                    cause != null ? cause.getMessage() : "Approval wait failed",
                     cause != null ? cause : ex);
         } finally {
             cancelHook.cancel();
@@ -1433,11 +1969,13 @@ public final class ReasoningLoop {
     private static String combineDynamicNotes(
             @Nullable String baseNote,
             @Nullable String handoffNote,
-            @Nullable String correctionNote) {
+            @Nullable String correctionNote,
+            @Nullable String steeringNote) {
         StringBuilder sb = new StringBuilder();
         appendNote(sb, baseNote);
         appendNote(sb, handoffNote);
         appendNote(sb, correctionNote);
+        appendNote(sb, steeringNote);
         return sb.length() == 0 ? null : sb.toString();
     }
 
@@ -1561,6 +2099,12 @@ public final class ReasoningLoop {
 
     private static final class WallTimeExceededException extends Exception {
         WallTimeExceededException(@NonNull String message) {
+            super(message);
+        }
+    }
+
+    private static final class StepTimeoutException extends Exception {
+        StepTimeoutException(@NonNull String message) {
             super(message);
         }
     }

@@ -19,8 +19,10 @@ import com.yovo.biz_agent.model.session.ContentPart;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -223,12 +225,26 @@ public final class ConversationCompactor {
             if (currentTokens <= budget) {
                 return new IncrementalCompactionResult(activeMessages, existingCheckpoint, 0, false, false);
             }
-            List<AgentMessage> offloaded = offloadSingleGroupToolOutputs(sessionId, activeMessages, budget);
+            Map<String, String> persistedOffloads = existingCheckpoint != null
+                    ? new LinkedHashMap<>(existingCheckpoint.offloadedToolArtifacts())
+                    : new LinkedHashMap<>();
+            Map<String, String> newlyOffloaded = new LinkedHashMap<>();
+            List<AgentMessage> offloaded = offloadSingleGroupToolOutputs(
+                    sessionId, activeMessages, budget, persistedOffloads, newlyOffloaded);
             int nextTokens = tokenMeter.estimateMessages(offloaded);
             boolean reduced = nextTokens < currentTokens;
+            CompactionCheckpoint updatedCheckpoint = existingCheckpoint;
+            if (!newlyOffloaded.isEmpty()) {
+                persistedOffloads.putAll(newlyOffloaded);
+                long now = clock.nowMs();
+                updatedCheckpoint = existingCheckpoint != null
+                        ? existingCheckpoint.withOffloadedToolArtifacts(persistedOffloads, now)
+                        : new CompactionCheckpoint(sessionId, "", 0, "", now, null, persistedOffloads);
+                checkpointStore.save(updatedCheckpoint);
+            }
             return new IncrementalCompactionResult(
                     reduced ? offloaded : activeMessages,
-                    existingCheckpoint,
+                    updatedCheckpoint,
                     reduced ? 1 : 0,
                     reduced,
                     false);
@@ -287,13 +303,16 @@ public final class ConversationCompactor {
         int totalCompactedCount = (existingCheckpoint != null ? existingCheckpoint.compactedMessageCount() : 0)
                 + messagesToCompact.size();
         String retainedAnchor = resolveRetainedClearingAnchor(existingCheckpoint, messagesToCompact);
+        Map<String, String> retainedOffloads = resolveRetainedOffloadedArtifacts(
+                existingCheckpoint, remainingMessages);
         CompactionCheckpoint nextCheckpoint = new CompactionCheckpoint(
                 sessionId,
                 upToMessageId,
                 totalCompactedCount,
                 summary,
                 clock.nowMs(),
-                retainedAnchor);
+                retainedAnchor,
+                retainedOffloads);
         checkpointStore.save(nextCheckpoint);
 
         return new IncrementalCompactionResult(
@@ -306,13 +325,16 @@ public final class ConversationCompactor {
 
     /**
      * 单组溢出保护：从最老的工具输出开始，将大型载荷卸载至 {@link ArtifactSpillPort}（或安全压缩为摘要占位符），
+     * 优先复用持久化检查点中的 {@code callId -> artifactUri} 映射以保持跨轮幂等（绝不重复落盘），
      * 严格保留 {@code callId}、{@code toolName} 与 {@code error} 标志，直至低于目标预算或无更多大块可卸载。
      */
     @NonNull
     private List<AgentMessage> offloadSingleGroupToolOutputs(
             @NonNull String sessionId,
             @NonNull List<AgentMessage> messages,
-            int targetBudgetTokens) {
+            int targetBudgetTokens,
+            @NonNull Map<String, String> persistedOffloads,
+            @NonNull Map<String, String> newlyOffloaded) {
         List<AgentMessage> working = new ArrayList<>(messages);
         int currentTokens = tokenMeter.estimateMessages(working);
         if (currentTokens <= targetBudgetTokens) {
@@ -340,6 +362,9 @@ public final class ConversationCompactor {
                 if (uri == null) {
                     uri = messageArtifactUri;
                 }
+                if (uri == null) {
+                    uri = persistedOffloads.get(out.callId());
+                }
                 if (uri == null && spillPort != null) {
                     byte[] rawBytes = out.resultJson().getBytes(StandardCharsets.UTF_8);
                     ArtifactSpillPort.SpilledArtifact spilled = spillPort.spill(
@@ -349,6 +374,10 @@ public final class ConversationCompactor {
                             "application/json",
                             rawBytes);
                     uri = spilled.uri();
+                    if (!uri.isBlank()) {
+                        persistedOffloads.put(out.callId(), uri);
+                        newlyOffloaded.put(out.callId(), uri);
+                    }
                 }
                 String placeholder = ToolResultCleaner.buildPlaceholder(
                         out.toolName(),
@@ -382,6 +411,35 @@ public final class ConversationCompactor {
             }
         }
         return List.copyOf(working);
+    }
+
+    @NonNull
+    private static Map<String, String> resolveRetainedOffloadedArtifacts(
+            @Nullable CompactionCheckpoint existing,
+            @NonNull List<AgentMessage> remainingMessages) {
+        if (existing == null || existing.offloadedToolArtifacts().isEmpty()) {
+            return Map.of();
+        }
+        Set<String> remainingCallIds = new LinkedHashSet<>();
+        for (AgentMessage msg : remainingMessages) {
+            for (ContentPart part : msg.parts()) {
+                if (part instanceof ContentPart.ToolOutput out) {
+                    remainingCallIds.add(out.callId());
+                } else if (part instanceof ContentPart.ToolInvocation inv) {
+                    remainingCallIds.add(inv.callId());
+                }
+            }
+        }
+        if (remainingCallIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> retained = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : existing.offloadedToolArtifacts().entrySet()) {
+            if (remainingCallIds.contains(entry.getKey())) {
+                retained.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return retained;
     }
 
     @Nullable
@@ -592,22 +650,29 @@ public final class ConversationCompactor {
 
     /**
      * 高质量离线/降级结构化启发式压缩：提炼 {@code Goal / Decisions / OpenTasks / KeyFacts / Artifacts}，
-     * 并与旧检查点增量融合，严控总长度上限。
+     * 并与旧检查点增量融合，按近因优先淘汰（recency-biased eviction）保留最新决策/待办/事实，避免多轮压缩后内容冻结。
      */
     @NonNull
     public static String buildStructuredHeuristicSummary(
             @Nullable String previousSummary,
             @NonNull List<AtomicTurnGroup> compactedGroups,
             int maxChars) {
+        final int maxGoals = 4;
+        final int maxDecisions = 5;
+        final int maxOpenTasks = 5;
+        final int maxKeyFacts = 8;
+        final int maxArtifacts = 8;
+
         Set<String> goals = new LinkedHashSet<>();
         Set<String> decisions = new LinkedHashSet<>();
         Set<String> openTasks = new LinkedHashSet<>();
         Set<String> keyFacts = new LinkedHashSet<>();
         Set<String> artifacts = new LinkedHashSet<>();
 
-        // 若存在前序检查点，先提取已有结构化条目以实现单调累积
+        // 若存在前序检查点，先提取已有结构化条目（后续新条目按近因覆盖最老条目，不冻结）
         if (previousSummary != null && !previousSummary.isBlank()) {
-            mergePreviousSections(previousSummary, goals, decisions, openTasks, keyFacts, artifacts);
+            mergePreviousSections(previousSummary, goals, decisions, openTasks, keyFacts, artifacts,
+                    maxGoals, maxDecisions, maxOpenTasks, maxKeyFacts, maxArtifacts);
         }
 
         for (AtomicTurnGroup group : compactedGroups) {
@@ -619,33 +684,31 @@ public final class ConversationCompactor {
                     if (firstUser.isEmpty()) {
                         firstUser = text;
                     }
-                    if (goals.size() < 4) {
-                        goals.add(clip(text, 120));
-                    }
-                    if (looksLikeOpenTask(text) && openTasks.size() < 5) {
-                        openTasks.add(clip(text, 120));
+                    addRecencyBiased(goals, clip(text, 120), maxGoals);
+                    if (looksLikeOpenTask(text)) {
+                        addRecencyBiased(openTasks, clip(text, 120), maxOpenTasks);
                     }
                 } else if (msg.role() == AgentMessage.Role.ASSISTANT && !text.isEmpty()) {
                     lastAssistant = text;
-                    if (looksLikeDecision(text) && decisions.size() < 5) {
-                        decisions.add(clip(text, 130));
+                    if (looksLikeDecision(text)) {
+                        addRecencyBiased(decisions, clip(text, 130), maxDecisions);
                     }
-                    if (looksLikeOpenTask(text) && openTasks.size() < 5) {
-                        openTasks.add(clip(text, 120));
+                    if (looksLikeOpenTask(text)) {
+                        addRecencyBiased(openTasks, clip(text, 120), maxOpenTasks);
                     }
                 }
 
                 for (ContentPart part : msg.parts()) {
                     if (part instanceof ContentPart.DataRef ref && !ref.uri().isBlank()) {
-                        artifacts.add(ref.uri());
+                        addRecencyBiased(artifacts, ref.uri(), maxArtifacts);
                     } else if (part instanceof ContentPart.ToolOutput out) {
                         String uri = ToolResultCleaner.extractArtifactUri(out.resultJson());
                         if (uri != null) {
-                            artifacts.add(uri);
+                            addRecencyBiased(artifacts, uri, maxArtifacts);
                         }
-                        if (out.error() && openTasks.size() < 5) {
-                            openTasks.add("Tool error (" + out.toolName() + "): "
-                                    + clip(normalizeInline(out.resultJson()), 90));
+                        if (out.error()) {
+                            addRecencyBiased(openTasks, "Tool error (" + out.toolName() + "): "
+                                    + clip(normalizeInline(out.resultJson()), 90), maxOpenTasks);
                         }
                     }
                 }
@@ -654,9 +717,7 @@ public final class ConversationCompactor {
                 String fact = !lastAssistant.isEmpty()
                         ? "U: " + clip(firstUser, 75) + " -> A: " + clip(lastAssistant, 100)
                         : "U: " + clip(firstUser, 110);
-                if (keyFacts.size() < 8) {
-                    keyFacts.add(fact);
-                }
+                addRecencyBiased(keyFacts, fact, maxKeyFacts);
             }
         }
 
@@ -664,8 +725,9 @@ public final class ConversationCompactor {
         appendSection(sb, "Goal", goals, maxChars);
         appendSection(sb, "Decisions", decisions, maxChars);
         appendSection(sb, "OpenTasks", openTasks, maxChars);
-        appendSection(sb, "KeyFacts", keyFacts, maxChars);
+        // 优先于冗长的 KeyFacts 写出 Artifacts，避免高价值产物 URI 被尾部字符上限截断
         appendSection(sb, "Artifacts", artifacts, maxChars);
+        appendSection(sb, "KeyFacts", keyFacts, maxChars);
         String result = sb.toString().trim();
         return result.length() <= maxChars ? result : clip(result, maxChars);
     }
@@ -676,7 +738,12 @@ public final class ConversationCompactor {
             @NonNull Set<String> decisions,
             @NonNull Set<String> openTasks,
             @NonNull Set<String> keyFacts,
-            @NonNull Set<String> artifacts) {
+            @NonNull Set<String> artifacts,
+            int maxGoals,
+            int maxDecisions,
+            int maxOpenTasks,
+            int maxKeyFacts,
+            int maxArtifacts) {
         String currentSection = "";
         for (String rawLine : previousSummary.split("\\r?\\n")) {
             String line = rawLine.trim();
@@ -685,34 +752,34 @@ public final class ConversationCompactor {
             }
             if (line.startsWith("Goal:")) {
                 currentSection = "Goal";
-                addInlineRemainder(line, "Goal:", goals, 3);
+                addInlineRemainder(line, "Goal:", goals, maxGoals);
             } else if (line.startsWith("Decisions:")) {
                 currentSection = "Decisions";
-                addInlineRemainder(line, "Decisions:", decisions, 4);
+                addInlineRemainder(line, "Decisions:", decisions, maxDecisions);
             } else if (line.startsWith("OpenTasks:")) {
                 currentSection = "OpenTasks";
-                addInlineRemainder(line, "OpenTasks:", openTasks, 4);
+                addInlineRemainder(line, "OpenTasks:", openTasks, maxOpenTasks);
             } else if (line.startsWith("KeyFacts:")) {
                 currentSection = "KeyFacts";
-                addInlineRemainder(line, "KeyFacts:", keyFacts, 5);
+                addInlineRemainder(line, "KeyFacts:", keyFacts, maxKeyFacts);
             } else if (line.startsWith("Artifacts:")) {
                 currentSection = "Artifacts";
-                addInlineRemainder(line, "Artifacts:", artifacts, 6);
+                addInlineRemainder(line, "Artifacts:", artifacts, maxArtifacts);
             } else if (line.startsWith("- ")) {
                 String item = line.substring(2).trim();
                 if (item.isEmpty() || "none".equalsIgnoreCase(item)) {
                     continue;
                 }
                 switch (currentSection) {
-                    case "Goal" -> addBounded(goals, item, 3);
-                    case "Decisions" -> addBounded(decisions, item, 4);
-                    case "OpenTasks" -> addBounded(openTasks, item, 4);
-                    case "KeyFacts" -> addBounded(keyFacts, item, 5);
-                    case "Artifacts" -> addBounded(artifacts, item, 6);
-                    default -> addBounded(keyFacts, item, 5);
+                    case "Goal" -> addRecencyBiased(goals, item, maxGoals);
+                    case "Decisions" -> addRecencyBiased(decisions, item, maxDecisions);
+                    case "OpenTasks" -> addRecencyBiased(openTasks, item, maxOpenTasks);
+                    case "KeyFacts" -> addRecencyBiased(keyFacts, item, maxKeyFacts);
+                    case "Artifacts" -> addRecencyBiased(artifacts, item, maxArtifacts);
+                    default -> addRecencyBiased(keyFacts, item, maxKeyFacts);
                 }
             } else {
-                addBounded(keyFacts, clip(line, 120), 5);
+                addRecencyBiased(keyFacts, clip(line, 120), maxKeyFacts);
             }
         }
     }
@@ -724,14 +791,21 @@ public final class ConversationCompactor {
             int limit) {
         String rem = line.substring(prefix.length()).trim();
         if (!rem.isEmpty() && !"none".equalsIgnoreCase(rem)) {
-            addBounded(target, rem, limit);
+            addRecencyBiased(target, rem, limit);
         }
     }
 
-    private static void addBounded(@NonNull Set<String> target, @NonNull String item, int limit) {
-        if (target.size() < limit) {
-            target.add(item);
+    /** 近因优先插入：若条目已存在则刷新至末尾；超出上限时淘汰最老的头部条目，避免长会话摘要僵化。 */
+    private static void addRecencyBiased(@NonNull Set<String> target, @NonNull String item, int limit) {
+        if (limit <= 0 || item.isBlank()) {
+            return;
         }
+        target.remove(item);
+        while (target.size() >= limit) {
+            String oldest = target.iterator().next();
+            target.remove(oldest);
+        }
+        target.add(item);
     }
 
     private static void appendSection(

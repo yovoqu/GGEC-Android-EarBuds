@@ -23,6 +23,7 @@ public record AgentError(
         MODEL_INCOMPATIBLE,
         AUDIO_FOCUS_LOST,
         TURN_REJECTED,
+        CONTEXT_LENGTH,
         TOOL_FAILED,
         TOOL_TIMEOUT,
         GUARDRAIL_BLOCKED,

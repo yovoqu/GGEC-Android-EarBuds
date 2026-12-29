@@ -184,14 +184,20 @@ public final class StreamableHttpMcpTransportTest {
     }
 
     @Test
-    public void sseParserParsesRetryAndClearsLastEventIdOnEmptyId() {
+    public void sseParserParsesRetryPrimingEventIdAndClearsLastEventIdOnEmptyId() {
         List<String> observedIds = new CopyOnWriteArrayList<>();
+        List<String> primingIds = new CopyOnWriteArrayList<>();
         AtomicReference<Long> retryMs = new AtomicReference<>(0L);
         StreamableHttpMcpTransport.SseFrameParser parser = new StreamableHttpMcpTransport.SseFrameParser(
                 (eventId, eventType, data) -> observedIds.add(eventId == null ? "<null>" : eventId),
-                retryMs::set);
+                retryMs::set,
+                primingIds::add);
 
+        // Priming frame: id + retry with no data: line
         parser.onLine("retry: 2500");
+        parser.onLine("id: evt-prime");
+        parser.onLine("");
+
         parser.onLine("id: evt-10");
         parser.onLine("data: {\"a\":1}");
         parser.onLine("");
@@ -201,6 +207,7 @@ public final class StreamableHttpMcpTransportTest {
         parser.onLine("");
 
         assertEquals(Long.valueOf(2500L), retryMs.get());
+        assertEquals(List.of("evt-prime"), primingIds);
         assertEquals(List.of("evt-10", ""), observedIds);
     }
 

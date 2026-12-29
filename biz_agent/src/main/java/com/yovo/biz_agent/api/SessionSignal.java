@@ -126,6 +126,23 @@ public sealed interface SessionSignal {
         }
     }
 
+    /**
+     * System 2（慢脑深思 / 后台异步任务）成果回注信号：
+     * 仅以系统级指令引导 System 1 平滑口播，绝不伪造 {@code Role.USER} 对话气泡；
+     * 若当前 System 1 正忙、静音或暂停，则自动挂入待投递队列，待回合回落 {@code IDLE} 后顺序播报并消费洞见。
+     */
+    record DeliverSystem2Insight(
+            @NonNull String taskId,
+            @NonNull String source,
+            @NonNull String summary,
+            int urgency) implements SessionSignal {
+        public DeliverSystem2Insight {
+            Objects.requireNonNull(taskId, "taskId");
+            Objects.requireNonNull(source, "source");
+            Objects.requireNonNull(summary, "summary");
+        }
+    }
+
     // ---- Plane C: Preemption & Suspension Control ----
 
     /** 独立一等原子打断原语：取消当前云端生成、截断播放项并清空本地硬件播报队列，不强制开启新录音。 */

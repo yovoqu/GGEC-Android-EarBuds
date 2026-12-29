@@ -34,6 +34,24 @@ public interface WorkflowApi {
     default void resumeGraph(@NonNull String runId, @NonNull WorkflowCommand.Resume command) {
     }
 
+    /** 在下一个 Superstep 边界安全暂停运行中的状态图工作流实例（不触发 Saga 补偿）。 */
+    default void pause(@NonNull String runId, @NonNull String reason) {
+    }
+
+    default void pause(@NonNull String runId) {
+        pause(runId, "paused");
+    }
+
+    /** 恢复处于 {@code PAUSED} 状态的状态图工作流实例。 */
+    default void resumePaused(@NonNull String runId) {
+    }
+
+    /** 扫描崩溃遗留的 {@code RUNNING} 检查点并自动续跑，返回已恢复的 runId 列表。 */
+    @NonNull
+    default List<String> recoverRunningInstances() {
+        return List.of();
+    }
+
     /** 级联取消运行中的状态图工作流实例。 */
     default void cancelGraph(@NonNull String runId, @NonNull String reason) {
     }
@@ -42,6 +60,26 @@ public interface WorkflowApi {
     @Nullable
     default WorkflowStateSnapshot getGraphSnapshot(@NonNull String runId) {
         return null;
+    }
+
+    /** 列出所有已持久化的工作流实例最新快照。 */
+    @NonNull
+    default List<WorkflowStateSnapshot> listRuns() {
+        return List.of();
+    }
+
+    /** 时间旅行重放：从指定历史 Superstep 分叉出独立运行实例并可选注入状态覆盖。 */
+    @NonNull
+    default String forkFromSuperstep(
+            @NonNull String sourceRunId,
+            int superstep,
+            @Nullable Map<String, Object> stateOverrides) {
+        throw new UnsupportedOperationException("Superstep workflow fork not available");
+    }
+
+    @NonNull
+    default String forkFromSuperstep(@NonNull String sourceRunId, int superstep) {
+        return forkFromSuperstep(sourceRunId, superstep, null);
     }
 
     @NonNull

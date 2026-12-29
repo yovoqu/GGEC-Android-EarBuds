@@ -1,6 +1,7 @@
 package com.yovo.biz_agent.internal.kernel.mcp;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.ToolRegistry;
@@ -25,8 +26,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
@@ -58,6 +61,9 @@ public final class McpToolBridge {
     private final AgentLogger logger;
     /** 记录每个 ownerId 当前活跃的会话 instanceId，防止旧会话异步清理误删新会话桥接工具。 */
     private final ConcurrentHashMap<String, String> ownerInstances = new ConcurrentHashMap<>();
+    /** 追踪在途 MCP 工具调用，支持外部按 callId 主动取消并向对端传播 {@code notifications/cancelled}。 */
+    private final ConcurrentHashMap<String, CompletableFuture<McpProtocolCodec.ToolCallResult>> inFlightCalls =
+            new ConcurrentHashMap<>();
 
     public McpToolBridge(@NonNull ToolRegistry toolRegistry, @NonNull AgentLogger logger) {
         this(McpToolSink.forRegistry(toolRegistry), logger);
@@ -134,7 +140,7 @@ public final class McpToolBridge {
         for (McpToolDefinition def : definitions) {
             ToolSpec spec = toToolSpec(config, def);
             specs.add(spec);
-            executors.add(new ThinMcpToolExecutor(spec, def.name(), invoker));
+            executors.add(new ThinMcpToolExecutor(spec, def.name(), invoker, inFlightCalls));
         }
 
         String ownerId = ownerIdFor(config.serverId());
@@ -172,6 +178,21 @@ public final class McpToolBridge {
         return true;
     }
 
+    /**
+     * 按 {@link ToolInvocationContext#callId()} 取消指定在途 MCP 工具调用，
+     * 触发底层 {@link JsonRpc20Dispatcher} 自动发送 {@code notifications/cancelled}。
+     */
+    public boolean cancelInFlightCall(@NonNull String callId) {
+        Objects.requireNonNull(callId, "callId");
+        CompletableFuture<McpProtocolCodec.ToolCallResult> inFlight = inFlightCalls.remove(callId);
+        return inFlight != null && inFlight.cancel(true);
+    }
+
+    /** 返回当前追踪的在途 MCP 工具调用数（供观测与测试使用）。 */
+    public int inFlightCallCount() {
+        return inFlightCalls.size();
+    }
+
     @NonNull
     public static ToolSpec toToolSpec(
             @NonNull McpServerConfig config,
@@ -198,14 +219,17 @@ public final class McpToolBridge {
         private final ToolSpec spec;
         private final String remoteToolName;
         private final RemoteToolInvoker invoker;
+        private final ConcurrentHashMap<String, CompletableFuture<McpProtocolCodec.ToolCallResult>> inFlightCalls;
 
         ThinMcpToolExecutor(
                 @NonNull ToolSpec spec,
                 @NonNull String remoteToolName,
-                @NonNull RemoteToolInvoker invoker) {
+                @NonNull RemoteToolInvoker invoker,
+                @NonNull ConcurrentHashMap<String, CompletableFuture<McpProtocolCodec.ToolCallResult>> inFlightCalls) {
             this.spec = spec;
             this.remoteToolName = remoteToolName;
             this.invoker = invoker;
+            this.inFlightCalls = inFlightCalls;
         }
 
         @NonNull
@@ -219,7 +243,37 @@ public final class McpToolBridge {
                 @NonNull ToolInvocationContext context,
                 @NonNull String argumentsJson,
                 @NonNull Consumer<ToolOutcome> callback) {
-            invoker.invoke(remoteToolName, argumentsJson).whenComplete((result, error) -> {
+            executeWithCancel(context, argumentsJson, null, callback);
+        }
+
+        /**
+         * 支持显式取消注册器的执行入口：注册的 {@link Runnable} 被调用时会取消底层 RPC Future，
+         * 进而自动发送 MCP {@code notifications/cancelled}。
+         */
+        void executeWithCancel(
+                @NonNull ToolInvocationContext context,
+                @NonNull String argumentsJson,
+                @Nullable Consumer<Runnable> onCancelRegistrar,
+                @NonNull Consumer<ToolOutcome> callback) {
+            if (Thread.currentThread().isInterrupted()) {
+                callback.accept(new ToolOutcome.Failure("MCP_CANCELLED", "MCP tool call cancelled before dispatch"));
+                return;
+            }
+            CompletableFuture<McpProtocolCodec.ToolCallResult> rpcFuture =
+                    invoker.invoke(remoteToolName, argumentsJson);
+            String callId = context.callId();
+            inFlightCalls.put(callId, rpcFuture);
+            AtomicBoolean delivered = new AtomicBoolean(false);
+
+            if (onCancelRegistrar != null) {
+                onCancelRegistrar.accept(() -> rpcFuture.cancel(true));
+            }
+
+            rpcFuture.whenComplete((result, error) -> {
+                inFlightCalls.remove(callId, rpcFuture);
+                if (!delivered.compareAndSet(false, true)) {
+                    return;
+                }
                 if (error != null) {
                     Throwable cause = unwrap(error);
                     String code = mapErrorCode(cause);
@@ -290,6 +344,9 @@ public final class McpToolBridge {
 
     @NonNull
     private static String mapErrorCode(@NonNull Throwable cause) {
+        if (cause instanceof CancellationException) {
+            return "MCP_CANCELLED";
+        }
         if (cause instanceof java.util.concurrent.TimeoutException) {
             return "MCP_TIMEOUT";
         }

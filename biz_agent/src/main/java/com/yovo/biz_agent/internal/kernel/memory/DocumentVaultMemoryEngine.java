@@ -104,6 +104,7 @@ public final class DocumentVaultMemoryEngine implements MemoryStore, BiTemporalF
     private final File relationsFile;
     private final File vectorsBinFile;
     private final File episodesStateFile;
+    private final File watermarkStateFile;
     private final File vaultLockFile;
     private final String canonicalVaultKey;
     private final VaultWal wal;
@@ -142,6 +143,7 @@ public final class DocumentVaultMemoryEngine implements MemoryStore, BiTemporalF
         this.relationsFile = new File(indexDir, "backlink_graph.json");
         this.vectorsBinFile = new File(indexDir, "vectors.bin");
         this.episodesStateFile = new File(indexDir, "episodes_consolidated.json");
+        this.watermarkStateFile = new File(indexDir, "consolidation_watermark.json");
         this.vaultLockFile = new File(indexDir, ".vault.lock");
         this.canonicalVaultKey = resolveCanonicalKey(vaultDir);
         this.wal = new VaultWal(indexDir, logger);
@@ -186,6 +188,8 @@ public final class DocumentVaultMemoryEngine implements MemoryStore, BiTemporalF
         acquireVaultLock();
         try {
             initialized = true;
+            graph.clear();
+            loadRelations();
             loadVectorBinaryStore();
             loadFactsFromMarkdownTruth();
             saveManifest();
@@ -197,6 +201,7 @@ public final class DocumentVaultMemoryEngine implements MemoryStore, BiTemporalF
     private void loadFactsFromMarkdownTruth() {
         activeBm25.clear();
         historicalBm25.clear();
+        graph.clearDocumentLinks();
         factsById.clear();
         docHashes.clear();
         dirtyAccessFactIds.clear();
@@ -726,7 +731,55 @@ public final class DocumentVaultMemoryEngine implements MemoryStore, BiTemporalF
     @Override
     public synchronized List<KnowledgeRelation> findNeighbors(@NonNull String entityName) {
         ensureInitialized();
-        return graph.relationsFor(entityName);
+        return graph.relationsFor(entityName, null);
+    }
+
+    @NonNull
+    @Override
+    public synchronized List<KnowledgeRelation> findNeighborsAsOf(
+            @NonNull String entityName,
+            @Nullable Long asOfTimestampMs) {
+        ensureInitialized();
+        return graph.relationsFor(entityName, asOfTimestampMs);
+    }
+
+    @Override
+    public synchronized long loadConsolidationWatermarkMs() {
+        ensureInitialized();
+        try {
+            String raw = AtomicFileCodec.readUtf8OrNull(watermarkStateFile);
+            if (raw == null || raw.isBlank()) {
+                return 0L;
+            }
+            JSONObject obj = new JSONObject(raw);
+            return Math.max(0L, obj.optLong("watermarkMs", 0L));
+        } catch (IOException | JSONException ex) {
+            logger.w(TAG, "Failed to read consolidation watermark: " + ex.getMessage());
+            return 0L;
+        }
+    }
+
+    @Override
+    public synchronized void saveConsolidationWatermarkMs(long watermarkTimestampMs) {
+        if (watermarkTimestampMs <= 0L) {
+            return;
+        }
+        ensureInitialized();
+        acquireVaultLock();
+        try {
+            long current = loadConsolidationWatermarkMs();
+            if (watermarkTimestampMs <= current) {
+                return;
+            }
+            JSONObject obj = new JSONObject()
+                    .put("watermarkMs", watermarkTimestampMs)
+                    .put("updatedAtMs", clock.nowMs());
+            AtomicFileCodec.writeUtf8Atomic(watermarkStateFile, obj.toString());
+        } catch (IOException | JSONException ex) {
+            logger.w(TAG, "Failed to save consolidation watermark: " + ex.getMessage());
+        } finally {
+            releaseVaultLock();
+        }
     }
 
     @NonNull
@@ -740,14 +793,23 @@ public final class DocumentVaultMemoryEngine implements MemoryStore, BiTemporalF
     @Override
     public synchronized List<MemoryHit> searchLexical(@NonNull MemoryQuery query, int limit) {
         ensureInitialized();
+        if (limit <= 0) {
+            return List.of();
+        }
         Long asOf = query.asOfTimestampMs();
         Map<String, Double> candidateScores = new LinkedHashMap<>();
-        int scanLimit = Math.max(limit * 3, 20);
-        for (Bm25InvertedIndex.ScoredDoc h : activeBm25.search(query.queryText(), scanLimit)) {
+        boolean scopeFiltered = !query.scopes().isEmpty();
+        int activeScanLimit = scopeFiltered
+                ? Math.max(activeBm25.documentCount(), Math.max(limit * 3, 20))
+                : Math.max(limit * 3, 20);
+        for (Bm25InvertedIndex.ScoredDoc h : activeBm25.search(query.queryText(), activeScanLimit)) {
             candidateScores.merge(h.docId(), h.score(), Math::max);
         }
         if (asOf != null) {
-            for (Bm25InvertedIndex.ScoredDoc h : historicalBm25.search(query.queryText(), scanLimit)) {
+            int histScanLimit = scopeFiltered
+                    ? Math.max(historicalBm25.documentCount(), Math.max(limit * 3, 20))
+                    : Math.max(limit * 3, 20);
+            for (Bm25InvertedIndex.ScoredDoc h : historicalBm25.search(query.queryText(), histScanLimit)) {
                 candidateScores.merge(h.docId(), h.score(), Math::max);
             }
         }
@@ -757,7 +819,7 @@ public final class DocumentVaultMemoryEngine implements MemoryStore, BiTemporalF
             if (fact == null || !matchesTemporalFilter(fact, asOf)) {
                 continue;
             }
-            if (!query.scopes().isEmpty() && !query.scopes().contains(fact.scope())) {
+            if (scopeFiltered && !query.scopes().contains(fact.scope())) {
                 continue;
             }
             out.add(new MemoryHit(fact, entry.getValue(), "vault_bm25"));
@@ -804,7 +866,7 @@ public final class DocumentVaultMemoryEngine implements MemoryStore, BiTemporalF
     @Override
     public synchronized List<MemoryHit> searchGraph(@NonNull MemoryQuery query, int limit) {
         ensureInitialized();
-        if (!query.includeGraphNeighbors()) {
+        if (!query.includeGraphNeighbors() || limit <= 0) {
             return List.of();
         }
         Long asOf = query.asOfTimestampMs();
@@ -823,10 +885,10 @@ public final class DocumentVaultMemoryEngine implements MemoryStore, BiTemporalF
         }
         Set<String> neighborKeys = new HashSet<>();
         for (String title : seedTitles) {
-            neighborKeys.addAll(graph.oneHopNeighbors(title));
+            neighborKeys.addAll(graph.oneHopNeighbors(title, asOf));
         }
         for (String tok : HybridTokenizer.tokenize(query.queryText())) {
-            neighborKeys.addAll(graph.oneHopNeighbors(tok));
+            neighborKeys.addAll(graph.oneHopNeighbors(tok, asOf));
         }
         if (neighborKeys.isEmpty()) {
             return List.of();
@@ -846,12 +908,10 @@ public final class DocumentVaultMemoryEngine implements MemoryStore, BiTemporalF
                     || (!normSubject.isEmpty() && neighborKeys.contains(normSubject))
                     || (!normObj.isEmpty() && neighborKeys.contains(normObj))) {
                 out.add(new MemoryHit(fact, 0.8 * fact.importance(), "vault_backlink_graph"));
-                if (out.size() >= limit) {
-                    break;
-                }
             }
         }
-        return List.copyOf(out);
+        out.sort(Comparator.comparingDouble(MemoryHit::score).reversed());
+        return out.size() > limit ? List.copyOf(out.subList(0, limit)) : List.copyOf(out);
     }
 
     @Override
@@ -1685,9 +1745,12 @@ public final class DocumentVaultMemoryEngine implements MemoryStore, BiTemporalF
                 JSONArray arr = new JSONArray(raw);
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject o = arr.getJSONObject(i);
-                    graph.upsertRelation(new KnowledgeRelation(
+                    Long invalidatedAt = o.has("invalidatedAtMs") && !o.isNull("invalidatedAtMs")
+                            ? o.optLong("invalidatedAtMs")
+                            : null;
+                    graph.upsertRelationEntry(new KnowledgeRelation(
                             o.getString("src"), o.getString("rel"), o.getString("dst"),
-                            o.optDouble("conf", 0.8), o.optLong("ts", 0L)));
+                            o.optDouble("conf", 0.8), o.optLong("ts", 0L)), invalidatedAt);
                 }
             }
         } catch (IOException | JSONException ex) {
@@ -1698,13 +1761,17 @@ public final class DocumentVaultMemoryEngine implements MemoryStore, BiTemporalF
     private void saveRelations() {
         try {
             JSONArray arr = new JSONArray();
-            for (KnowledgeRelation r : graph.allRelations()) {
+            for (BacklinkGraph.RelationEntry entry : graph.allRelationEntries()) {
+                KnowledgeRelation r = entry.relation();
                 JSONObject o = new JSONObject();
                 o.put("src", r.sourceEntity());
                 o.put("rel", r.relationType());
                 o.put("dst", r.targetEntity());
                 o.put("conf", r.confidence());
                 o.put("ts", r.updatedAtMs());
+                if (entry.invalidatedAtMs() != null) {
+                    o.put("invalidatedAtMs", entry.invalidatedAtMs());
+                }
                 arr.put(o);
             }
             AtomicFileCodec.writeUtf8Atomic(relationsFile, arr.toString());

@@ -132,6 +132,104 @@ public final class ToolResultCleaner {
     }
 
     /**
+     * 仅确定性重放已持久化锚点（{@code <= persistedAnchorMessageId}）的历史清理状态：
+     * 绝不推进锚点、绝不触碰锚点之后的新增工具输出，确保绿区（HEALTHY_GREEN）评估与渲染零提前清理副作用。
+     */
+    @NonNull
+    public CleaningResult replayAnchoredOnly(
+            @NonNull List<AgentMessage> messages,
+            @Nullable String persistedAnchorMessageId) {
+        Objects.requireNonNull(messages, "messages");
+        String currentAnchor = (persistedAnchorMessageId != null && !persistedAnchorMessageId.isBlank())
+                ? persistedAnchorMessageId
+                : null;
+        if (messages.isEmpty() || currentAnchor == null) {
+            return new CleaningResult(messages, 0, 0, false, currentAnchor, false);
+        }
+
+        List<AtomicTurnGroup> groups = AtomicTurnGroup.split(messages);
+        List<ToolOutputSlot> allSlots = new ArrayList<>();
+        int anchorGroupIndex = -1;
+        int anchorMsgIndex = -1;
+
+        for (int gIdx = 0; gIdx < groups.size(); gIdx++) {
+            List<AgentMessage> groupMsgs = groups.get(gIdx).messages();
+            for (int mIdx = 0; mIdx < groupMsgs.size(); mIdx++) {
+                AgentMessage msg = groupMsgs.get(mIdx);
+                if (currentAnchor.equals(msg.id())) {
+                    anchorGroupIndex = gIdx;
+                    anchorMsgIndex = mIdx;
+                }
+                if (msg.role() != AgentMessage.Role.TOOL) {
+                    continue;
+                }
+                List<ContentPart> parts = msg.parts();
+                for (int pIdx = 0; pIdx < parts.size(); pIdx++) {
+                    if (parts.get(pIdx) instanceof ContentPart.ToolOutput out) {
+                        allSlots.add(new ToolOutputSlot(gIdx, mIdx, pIdx, msg.id(), out));
+                    }
+                }
+            }
+        }
+
+        if (anchorGroupIndex < 0) {
+            return new CleaningResult(messages, 0, 0, false, currentAnchor, false);
+        }
+
+        Map<String, List<Integer>> anchoredPartsByMsgKey = new LinkedHashMap<>();
+        for (ToolOutputSlot slot : allSlots) {
+            if (!isAtOrBefore(slot.groupIndex(), slot.messageIndexInGroup(), anchorGroupIndex, anchorMsgIndex)) {
+                continue;
+            }
+            ContentPart.ToolOutput out = slot.output();
+            if (config.excludeTools().contains(out.toolName()) || isAlreadyCleared(out.resultJson())) {
+                continue;
+            }
+            String key = slot.groupIndex() + ":" + slot.messageIndexInGroup();
+            anchoredPartsByMsgKey.computeIfAbsent(key, ignored -> new ArrayList<>())
+                    .add(slot.partIndexInMessage());
+        }
+
+        if (anchoredPartsByMsgKey.isEmpty()) {
+            return new CleaningResult(messages, 0, 0, false, currentAnchor, false);
+        }
+
+        Map<String, AgentMessage> replacementsByMsgKey = new LinkedHashMap<>();
+        int totalEstimatedSaved = 0;
+        int effectiveClearedOutputs = 0;
+
+        for (Map.Entry<String, List<Integer>> entry : anchoredPartsByMsgKey.entrySet()) {
+            String[] coords = entry.getKey().split(":");
+            int gIdx = Integer.parseInt(coords[0]);
+            int mIdx = Integer.parseInt(coords[1]);
+            AgentMessage original = groups.get(gIdx).messages().get(mIdx);
+            AgentMessage replaced = buildClearedToolMessage(original, entry.getValue());
+            int saved = Math.max(0, tokenMeter.estimateMessage(original) - tokenMeter.estimateMessage(replaced));
+            if (saved > 0) {
+                replacementsByMsgKey.put(entry.getKey(), replaced);
+                totalEstimatedSaved += saved;
+                effectiveClearedOutputs += entry.getValue().size();
+            }
+        }
+
+        if (replacementsByMsgKey.isEmpty()) {
+            return new CleaningResult(messages, 0, 0, false, currentAnchor, false);
+        }
+
+        List<AgentMessage> updated = new ArrayList<>(messages.size());
+        for (int gIdx = 0; gIdx < groups.size(); gIdx++) {
+            List<AgentMessage> groupMsgs = groups.get(gIdx).messages();
+            for (int mIdx = 0; mIdx < groupMsgs.size(); mIdx++) {
+                String key = gIdx + ":" + mIdx;
+                AgentMessage replacement = replacementsByMsgKey.get(key);
+                updated.add(replacement != null ? replacement : groupMsgs.get(mIdx));
+            }
+        }
+        return new CleaningResult(
+                updated, effectiveClearedOutputs, totalEstimatedSaved, true, currentAnchor, false);
+    }
+
+    /**
      * 缓存安全锚点式清理：
      * <ul>
      *   <li>若 {@code clearingAnchorMessageId} 存在于当前消息列表，锚点及之前的非白名单工具输出维持已清理状态；</li>

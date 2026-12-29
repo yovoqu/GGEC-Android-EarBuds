@@ -4,13 +4,16 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.api.AgentSubscription;
-import com.yovo.biz_agent.internal.kernel.model.ModelRouter;
+import com.yovo.biz_agent.internal.kernel.security.SecretRedactor;
 import com.yovo.biz_agent.internal.port.AgentClock;
+import com.yovo.biz_agent.internal.port.AgentEventBus;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.AgentRegistry;
 import com.yovo.biz_agent.internal.port.AgentSessionRecord;
 import com.yovo.biz_agent.internal.port.ContextPort;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
+import com.yovo.biz_agent.internal.port.ModelRoutingPort;
+import com.yovo.biz_agent.internal.port.PolicyPort;
 import com.yovo.biz_agent.internal.port.SessionStore;
 import com.yovo.biz_agent.internal.port.SubAgentPort;
 import com.yovo.biz_agent.internal.port.ToolPort;
@@ -26,6 +29,8 @@ import com.yovo.biz_agent.model.run.RunResult;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentSessionSummary;
 import com.yovo.biz_agent.model.session.AgentUsage;
+import com.yovo.biz_agent.model.telemetry.EventEnvelope;
+import com.yovo.biz_agent.model.telemetry.TopicId;
 import com.yovo.biz_agent.spi.SubAgentSpec;
 
 import java.util.List;
@@ -37,16 +42,17 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 /**
  * 隔离上下文 Sub-Agent 执行器（实现 {@link SubAgentPort}）：
  * <ul>
  *   <li>经 {@link ContextPort#forkForSubAgent} 构造隔离上下文，杜绝子任务工具中间轨迹污染父会话；</li>
  *   <li>派生绑定父节点的子 {@link CancellationScope} 与受控子预算（经 {@link BudgetGovernor#deriveChildBudget}）；</li>
- *   <li>严格限制最大嵌套深度 {@code maxSubAgentDepth}（默认 3），杜绝无限递归派发；</li>
+ *   <li>通过显式跨线程深度参数严格限制最大嵌套深度 {@code maxSubAgentDepth}（默认 3），杜绝跨线程池无限递归派发；</li>
+ *   <li>注入真实运行期标志与 {@link PolicyPort}，并将子任务关键 {@link RunEvent} 转发至父槽位或 {@link AgentEventBus}；</li>
  *   <li>将子 {@link ReasoningLoop.ApprovalBridge} 注册到 {@link ApprovalBridgeRegistrar}（{@link RunCoordinator}），
- *       确保子代理 HITL 审批可被路由与终态唤醒而不死锁；</li>
- *   <li>使用独立临时内存会话存储运行子 {@link ReasoningLoop}，收敛返回紧凑 {@link SubAgentResult}。</li>
+ *       确保子代理 HITL 审批可被路由与终态唤醒而不死锁。</li>
  * </ul>
  */
 public final class SubAgentRunner implements SubAgentPort {
@@ -63,7 +69,7 @@ public final class SubAgentRunner implements SubAgentPort {
     private final ContextPort contextPort;
     private final ToolPort toolPort;
     private final ModelGatewayPort modelGateway;
-    private final ModelRouter modelRouter;
+    private final ModelRoutingPort modelRouter;
     private final AgentRegistry agentRegistry;
     private final AgentClock clock;
     private final AgentLogger logger;
@@ -73,15 +79,19 @@ public final class SubAgentRunner implements SubAgentPort {
     private final HostPersonaOverride hostPersona;
     private final Executor executor;
     private final int maxSubAgentDepth;
+    private final Supplier<ReasoningLoop.RuntimeFlags> runtimeFlagsSupplier;
+    @Nullable
+    private final PolicyPort policyPort;
+    @Nullable
+    private final AgentEventBus eventBus;
     @Nullable
     private volatile ApprovalBridgeRegistrar approvalBridgeRegistrar;
-    private final ThreadLocal<Integer> currentDepth = ThreadLocal.withInitial(() -> 0);
 
     public SubAgentRunner(
             @NonNull ContextPort contextPort,
             @NonNull ToolPort toolPort,
             @NonNull ModelGatewayPort modelGateway,
-            @NonNull ModelRouter modelRouter,
+            @NonNull ModelRoutingPort modelRouter,
             @NonNull AgentRegistry agentRegistry,
             @NonNull AgentClock clock,
             @NonNull AgentLogger logger,
@@ -90,14 +100,15 @@ public final class SubAgentRunner implements SubAgentPort {
             @NonNull HostPersonaOverride hostPersona,
             @NonNull Executor executor) {
         this(contextPort, toolPort, modelGateway, modelRouter, agentRegistry, clock, logger,
-                guardrailEvaluator, reasonerEscalator, hostPersona, executor, DEFAULT_MAX_SUB_AGENT_DEPTH);
+                guardrailEvaluator, reasonerEscalator, hostPersona, executor, DEFAULT_MAX_SUB_AGENT_DEPTH,
+                () -> ReasoningLoop.RuntimeFlags.ALL_ONLINE, null, null);
     }
 
     public SubAgentRunner(
             @NonNull ContextPort contextPort,
             @NonNull ToolPort toolPort,
             @NonNull ModelGatewayPort modelGateway,
-            @NonNull ModelRouter modelRouter,
+            @NonNull ModelRoutingPort modelRouter,
             @NonNull AgentRegistry agentRegistry,
             @NonNull AgentClock clock,
             @NonNull AgentLogger logger,
@@ -106,6 +117,27 @@ public final class SubAgentRunner implements SubAgentPort {
             @NonNull HostPersonaOverride hostPersona,
             @NonNull Executor executor,
             int maxSubAgentDepth) {
+        this(contextPort, toolPort, modelGateway, modelRouter, agentRegistry, clock, logger,
+                guardrailEvaluator, reasonerEscalator, hostPersona, executor, maxSubAgentDepth,
+                () -> ReasoningLoop.RuntimeFlags.ALL_ONLINE, null, null);
+    }
+
+    public SubAgentRunner(
+            @NonNull ContextPort contextPort,
+            @NonNull ToolPort toolPort,
+            @NonNull ModelGatewayPort modelGateway,
+            @NonNull ModelRoutingPort modelRouter,
+            @NonNull AgentRegistry agentRegistry,
+            @NonNull AgentClock clock,
+            @NonNull AgentLogger logger,
+            @NonNull GuardrailEvaluator guardrailEvaluator,
+            @Nullable ReasonerEscalator reasonerEscalator,
+            @NonNull HostPersonaOverride hostPersona,
+            @NonNull Executor executor,
+            int maxSubAgentDepth,
+            @NonNull Supplier<ReasoningLoop.RuntimeFlags> runtimeFlagsSupplier,
+            @Nullable PolicyPort policyPort,
+            @Nullable AgentEventBus eventBus) {
         this.contextPort = Objects.requireNonNull(contextPort, "contextPort");
         this.toolPort = Objects.requireNonNull(toolPort, "toolPort");
         this.modelGateway = Objects.requireNonNull(modelGateway, "modelGateway");
@@ -118,6 +150,9 @@ public final class SubAgentRunner implements SubAgentPort {
         this.hostPersona = Objects.requireNonNull(hostPersona, "hostPersona");
         this.executor = Objects.requireNonNull(executor, "executor");
         this.maxSubAgentDepth = Math.max(1, maxSubAgentDepth);
+        this.runtimeFlagsSupplier = Objects.requireNonNull(runtimeFlagsSupplier, "runtimeFlagsSupplier");
+        this.policyPort = policyPort;
+        this.eventBus = eventBus;
     }
 
     /** 挂载 {@link ApprovalBridgeRegistrar}（通常为 {@link RunCoordinator}），保障子代理 HITL 审批可被正确路由。 */
@@ -133,7 +168,19 @@ public final class SubAgentRunner implements SubAgentPort {
             @NonNull SubAgentSpec spec,
             @NonNull String taskBrief,
             @Nullable String sharedExcerpt) {
-        return delegate(parentRunId, parentScope, null, spec, taskBrief, sharedExcerpt);
+        return delegate(parentRunId, parentScope, null, spec, taskBrief, sharedExcerpt, 0, null);
+    }
+
+    @NonNull
+    @Override
+    public CompletableFuture<SubAgentResult> delegate(
+            @NonNull String parentRunId,
+            @Nullable CancellationNode parentScope,
+            @NonNull SubAgentSpec spec,
+            @NonNull String taskBrief,
+            @Nullable String sharedExcerpt,
+            int depth) {
+        return delegate(parentRunId, parentScope, null, spec, taskBrief, sharedExcerpt, depth, null);
     }
 
     /** 带父级 {@link BudgetGovernor} 的子代理派发入口，确保子预算严格受限于父剩余预算。 */
@@ -145,11 +192,38 @@ public final class SubAgentRunner implements SubAgentPort {
             @NonNull SubAgentSpec spec,
             @NonNull String taskBrief,
             @Nullable String sharedExcerpt) {
+        return delegate(parentRunId, parentScope, parentBudget, spec, taskBrief, sharedExcerpt, 0, null);
+    }
+
+    /** 带父级预算与显式跨线程嵌套深度的子代理派发入口。 */
+    @NonNull
+    public CompletableFuture<SubAgentResult> delegate(
+            @NonNull String parentRunId,
+            @Nullable CancellationNode parentScope,
+            @Nullable BudgetGovernor parentBudget,
+            @NonNull SubAgentSpec spec,
+            @NonNull String taskBrief,
+            @Nullable String sharedExcerpt,
+            int depth) {
+        return delegate(parentRunId, parentScope, parentBudget, spec, taskBrief, sharedExcerpt, depth, null);
+    }
+
+    /** 完整子代理派发入口：显式跨线程深度守卫 + 父预算钳制 + 子事件转发。 */
+    @NonNull
+    public CompletableFuture<SubAgentResult> delegate(
+            @NonNull String parentRunId,
+            @Nullable CancellationNode parentScope,
+            @Nullable BudgetGovernor parentBudget,
+            @NonNull SubAgentSpec spec,
+            @NonNull String taskBrief,
+            @Nullable String sharedExcerpt,
+            int depth,
+            @Nullable ReasoningLoop.RunSink parentSink) {
         Objects.requireNonNull(parentRunId, "parentRunId");
         Objects.requireNonNull(spec, "spec");
         Objects.requireNonNull(taskBrief, "taskBrief");
 
-        int nextDepth = currentDepth.get() + 1;
+        int nextDepth = Math.max(0, depth) + 1;
         String childRunId = "subrun_" + UUID.randomUUID().toString().replace("-", "");
         if (nextDepth > maxSubAgentDepth) {
             AgentError err = AgentError.of(
@@ -205,6 +279,7 @@ public final class SubAgentRunner implements SubAgentPort {
 
         CompletableFuture<SubAgentResult> resultFuture = new CompletableFuture<>();
         long startedAtMs = clock.nowMs();
+        ReasoningLoop.RunSink childSink = buildForwardingSink(parentRunId, childSessionId, spec.targetAgentId(), parentSink);
 
         executor.execute(() -> {
             EphemeralSessionStore isolatedStore = new EphemeralSessionStore();
@@ -222,7 +297,11 @@ public final class SubAgentRunner implements SubAgentPort {
                     logger,
                     guardrailEvaluator,
                     reasonerEscalator,
-                    hostPersona);
+                    hostPersona,
+                    runtimeFlagsSupplier,
+                    SecretRedactor::redact,
+                    policyPort,
+                    null);
 
             ReasoningLoop.ApprovalBridge approvalBridge = new ReasoningLoop.ApprovalBridge(toolPort);
             ApprovalBridgeRegistrar registrar = this.approvalBridgeRegistrar;
@@ -236,15 +315,16 @@ public final class SubAgentRunner implements SubAgentPort {
                     childBudget,
                     clock.nowMs());
 
-            int previousDepth = currentDepth.get();
-            currentDepth.set(nextDepth);
             try {
                 RunResult runResult = childLoop.execute(
                         childRunId,
                         childRequest,
                         childScope,
                         approvalBridge,
-                        NO_OP_SINK);
+                        childSink,
+                        null,
+                        null,
+                        nextDepth);
                 String summary = runResult.finalAssistantMessage() != null
                         ? runResult.finalAssistantMessage().plainText()
                         : (runResult.error() != null && runResult.error().detail() != null
@@ -274,7 +354,6 @@ public final class SubAgentRunner implements SubAgentPort {
                         err,
                         dur));
             } finally {
-                currentDepth.set(previousDepth);
                 if (registrar != null) {
                     registrar.unregister(childRunId);
                 }
@@ -287,18 +366,57 @@ public final class SubAgentRunner implements SubAgentPort {
         return resultFuture;
     }
 
-    private static final ReasoningLoop.RunSink NO_OP_SINK = new ReasoningLoop.RunSink() {
-        @Override
-        public void onStateChanged(
-                @NonNull AgentRunState previous,
-                @NonNull AgentRunState current,
-                @Nullable String reason) {
-        }
+    @NonNull
+    private ReasoningLoop.RunSink buildForwardingSink(
+            @NonNull String parentRunId,
+            @NonNull String childSessionId,
+            @NonNull String targetAgentId,
+            @Nullable ReasoningLoop.RunSink parentSink) {
+        return new ReasoningLoop.RunSink() {
+            @Override
+            public void onStateChanged(
+                    @NonNull AgentRunState previous,
+                    @NonNull AgentRunState current,
+                    @Nullable String reason) {
+                // 不覆盖父 Run 的主状态，但状态事件经 onEvent 透传给观察者与事件总线
+            }
 
-        @Override
-        public void onEvent(@NonNull RunEvent event) {
-        }
-    };
+            @Override
+            public void onEvent(@NonNull RunEvent event) {
+                boolean forward = event instanceof RunEvent.ApprovalRequested
+                        || event instanceof RunEvent.ToolBatchStarted
+                        || event instanceof RunEvent.ToolCallFinished
+                        || event instanceof RunEvent.StateChanged
+                        || event instanceof RunEvent.DelegationStarted
+                        || event instanceof RunEvent.HandoffOccurred;
+                if (!forward) {
+                    return;
+                }
+                if (parentSink != null) {
+                    try {
+                        parentSink.onEvent(event);
+                    } catch (RuntimeException ex) {
+                        logger.w("SubAgentRunner", "Failed to forward child RunEvent to parent sink: " + ex.getMessage());
+                    }
+                }
+                if (eventBus != null) {
+                    TopicId topic = event instanceof RunEvent.ApprovalRequested
+                            || event instanceof RunEvent.ToolBatchStarted
+                            || event instanceof RunEvent.ToolCallFinished
+                            ? TopicId.TOOL
+                            : TopicId.AGENT;
+                    eventBus.publish(new EventEnvelope<>(
+                            UUID.randomUUID().toString(),
+                            parentRunId,
+                            topic,
+                            childSessionId,
+                            targetAgentId,
+                            clock.nowMs(),
+                            event));
+                }
+            }
+        };
+    }
 
     /**
      * 首次推理通过 {@link ContextPort#forkForSubAgent} 构造隔离 Prompt；

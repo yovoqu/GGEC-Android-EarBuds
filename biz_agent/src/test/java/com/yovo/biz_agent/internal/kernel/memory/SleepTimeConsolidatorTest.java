@@ -11,6 +11,7 @@ import com.yovo.biz_agent.internal.kernel.cognition.WorkingBeliefState;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.MemoryService;
 import com.yovo.biz_agent.model.agent.Modality;
+import com.yovo.biz_agent.model.cognition.SlowBrainTaskStatus;
 import com.yovo.biz_agent.model.cognition.WorkingBeliefSnapshot;
 import com.yovo.biz_agent.model.memory.CoreMemoryBlock;
 import com.yovo.biz_agent.model.memory.MemoryBackendMode;
@@ -289,7 +290,7 @@ public final class SleepTimeConsolidatorTest {
 
         // Persisted WorkingBeliefState writes atomically and redacts secrets
         WorkingBeliefState state1 = new WorkingBeliefState(clock::get, snapFile, AgentLogger.SILENT);
-        state1.upsertTask("task_1", "Draft CES keynote outline", "RUNNING");
+        state1.upsertTask("task_1", "Draft CES keynote outline", SlowBrainTaskStatus.REASONING);
         state1.addInsight("ins_1", "system2",
                 "Avoid leaking token sk-proj-99887766554433221100 in summary", 2);
         state1.recordPerceptionNote("User entered quiet office");

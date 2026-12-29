@@ -9,7 +9,7 @@ import com.yovo.biz_agent.model.mcp.McpResourceDefinition;
 import com.yovo.biz_agent.model.mcp.McpResourceTemplate;
 import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.tool.ResourceDescriptor;
-import com.yovo.biz_agent.spi.ResourceProvider;
+import com.yovo.biz_agent.spi.TemplateResourceProvider;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -21,14 +21,14 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * MCP Resources 桥接器（实现平台 {@link ResourceProvider}）：
+ * MCP Resources 桥接器（实现平台 {@link TemplateResourceProvider}）：
  * <ul>
- *   <li>整合精确 URI 资源清单与 RFC 6570 Level 1/2 模板匹配；</li>
+ *   <li>整合精确 URI 资源清单与 RFC 6570 Level 1–4 模板匹配及展开；</li>
  *   <li>内置 {@link McpResourceCache}（LRU + TTL）减少弱网重复拉取；</li>
  *   <li>服务端支持 {@code resources.subscribe} 时自动订阅变更，收到 {@code notifications/resources/updated} 立即失效缓存。</li>
  * </ul>
  */
-public final class McpResourceBridge implements ResourceProvider {
+public final class McpResourceBridge implements TemplateResourceProvider {
 
     private static final String TAG = "McpResourceBridge";
 
@@ -140,6 +140,7 @@ public final class McpResourceBridge implements ResourceProvider {
     }
 
     /** 检查该桥接器是否可处理指定 URI（精确命中或任意 RFC 6570 模板命中）。 */
+    @Override
     public boolean canHandle(@NonNull String uri) {
         Objects.requireNonNull(uri, "uri");
         synchronized (lock) {
@@ -157,6 +158,7 @@ public final class McpResourceBridge implements ResourceProvider {
 
     /** 若 URI 命中某 RFC 6570 模板，返回提取出的模板变量映射，否则返回 null。 */
     @Nullable
+    @Override
     public Map<String, String> matchTemplateVariables(@NonNull String uri) {
         Objects.requireNonNull(uri, "uri");
         synchronized (lock) {
@@ -164,6 +166,21 @@ public final class McpResourceBridge implements ResourceProvider {
                 Map<String, String> vars = tpl.matcher().match(uri);
                 if (vars != null) {
                     return vars;
+                }
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    @Override
+    public String expandTemplate(@NonNull String uriTemplate, @NonNull Map<String, String> variables) {
+        Objects.requireNonNull(uriTemplate, "uriTemplate");
+        Objects.requireNonNull(variables, "variables");
+        synchronized (lock) {
+            for (CompiledTemplate tpl : templates) {
+                if (tpl.definition().uriTemplate().equals(uriTemplate)) {
+                    return tpl.matcher().expand(variables);
                 }
             }
         }
@@ -178,6 +195,7 @@ public final class McpResourceBridge implements ResourceProvider {
     }
 
     @NonNull
+    @Override
     public List<McpResourceTemplate> listResourceTemplates() {
         synchronized (lock) {
             List<McpResourceTemplate> out = new ArrayList<>(templates.size());

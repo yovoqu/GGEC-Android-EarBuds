@@ -13,18 +13,24 @@ import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.AgentRegistry;
 import com.yovo.biz_agent.internal.port.AgentSessionRecord;
+import com.yovo.biz_agent.internal.port.ContextPort;
 import com.yovo.biz_agent.internal.port.MemoryService;
 import com.yovo.biz_agent.internal.port.SessionStore;
+import com.yovo.biz_agent.internal.port.SkillPort;
+import com.yovo.biz_agent.internal.port.ToolPort;
 import com.yovo.biz_agent.model.agent.AgentArchetype;
+import com.yovo.biz_agent.model.agent.AgentDescriptor;
 import com.yovo.biz_agent.model.agent.Modality;
 import com.yovo.biz_agent.model.media.MediaPerceptionSnapshot;
 import com.yovo.biz_agent.model.memory.MemoryEpisode;
 import com.yovo.biz_agent.model.model.ModelRef;
+import com.yovo.biz_agent.model.run.AgentRunState;
 import com.yovo.biz_agent.model.run.ReasoningConfig;
 import com.yovo.biz_agent.model.run.RunBudget;
 import com.yovo.biz_agent.model.run.RunEvent;
 import com.yovo.biz_agent.model.run.RunRequest;
 import com.yovo.biz_agent.model.run.RunResult;
+import com.yovo.biz_agent.model.session.ActiveToolExecution;
 import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
@@ -35,14 +41,26 @@ import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.AudioGateState;
 import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.ExecutionChannel;
+import com.yovo.biz_agent.model.session.MediaTransferState;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
+import com.yovo.biz_agent.model.session.SessionActivitySnapshot;
 import com.yovo.biz_agent.model.session.SessionPhase;
 import com.yovo.biz_agent.model.session.TransportState;
+import com.yovo.biz_agent.model.session.TurnActivityStage;
 import com.yovo.biz_agent.model.telemetry.TopicId;
+import com.yovo.biz_agent.model.tool.PendingApproval;
+import com.yovo.biz_agent.model.tool.ToolCallRequest;
+import com.yovo.biz_agent.model.tool.ToolCategory;
+import com.yovo.biz_agent.model.tool.ToolExecutionClass;
+import com.yovo.biz_agent.model.tool.ToolInvocationState;
+import com.yovo.biz_agent.model.tool.ToolOrigin;
+import com.yovo.biz_agent.model.tool.ToolSpec;
 import com.yovo.biz_agent.spi.AgentPlugin;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.Executor;
@@ -70,12 +88,17 @@ final class RuntimeConversationService implements ConversationApi {
     }
 
     private final AgentRegistry agentRegistry;
-    private final ModelPoolPort modelPool;
     private final SessionStore sessionStore;
     private final MemoryService memoryService;
     @Nullable
     private final SleepTimeConsolidator sleepTimeConsolidator;
     private final RunCoordinator runCoordinator;
+    @Nullable
+    private final ToolPort toolPort;
+    @Nullable
+    private final ContextPort contextPort;
+    @Nullable
+    private final SkillPort skillPort;
     private final AgentClock clock;
     private final AgentLogger logger;
     private final Executor actorExecutor;
@@ -87,6 +110,10 @@ final class RuntimeConversationService implements ConversationApi {
     @Nullable
     private String activeTextSessionId;
     private List<AgentSessionSummary> sessionHistory = List.of();
+    private final Map<String, ActiveToolExecution> activeTextTools = new LinkedHashMap<>();
+    private final StringBuilder liveReasoningBuffer = new StringBuilder();
+    @Nullable
+    private PendingApproval activeTextPendingApproval;
 
     RuntimeConversationService(
             @NonNull AgentRegistry agentRegistry,
@@ -95,16 +122,22 @@ final class RuntimeConversationService implements ConversationApi {
             @NonNull MemoryService memoryService,
             @Nullable SleepTimeConsolidator sleepTimeConsolidator,
             @NonNull RunCoordinator runCoordinator,
+            @Nullable ToolPort toolPort,
+            @Nullable ContextPort contextPort,
+            @Nullable SkillPort skillPort,
             @NonNull AgentClock clock,
             @NonNull AgentLogger logger,
             @NonNull Executor actorExecutor,
             @NonNull Host host) {
         this.agentRegistry = Objects.requireNonNull(agentRegistry, "agentRegistry");
-        this.modelPool = Objects.requireNonNull(modelPool, "modelPool");
+        Objects.requireNonNull(modelPool, "modelPool");
         this.sessionStore = Objects.requireNonNull(sessionStore, "sessionStore");
         this.memoryService = Objects.requireNonNull(memoryService, "memoryService");
         this.sleepTimeConsolidator = sleepTimeConsolidator;
         this.runCoordinator = Objects.requireNonNull(runCoordinator, "runCoordinator");
+        this.toolPort = toolPort;
+        this.contextPort = contextPort;
+        this.skillPort = skillPort;
         this.clock = Objects.requireNonNull(clock, "clock");
         this.logger = Objects.requireNonNull(logger, "logger");
         this.actorExecutor = Objects.requireNonNull(actorExecutor, "actorExecutor");
@@ -132,7 +165,11 @@ final class RuntimeConversationService implements ConversationApi {
             return found.spec().descriptor().id();
         }
         AgentPlugin pa = agentRegistry.findByCapability("personal_agent");
-        return pa != null ? pa.spec().descriptor().id() : "agent.yobot";
+        if (pa != null) {
+            return pa.spec().descriptor().id();
+        }
+        List<AgentDescriptor> registered = agentRegistry.listAll();
+        return registered.isEmpty() ? "" : registered.get(0).id();
     }
 
     @Override
@@ -174,9 +211,6 @@ final class RuntimeConversationService implements ConversationApi {
                 return;
             }
             String agentId = plugin.spec().descriptor().id();
-            if (modelOverride != null) {
-                modelPool.setPerAgentBinding(agentId, modelOverride);
-            }
             AgentSessionRecord record = loadOrCreateSession(sessionId, agentId);
             activeTextSessionId = sessionId;
             long now = clock.nowMs();
@@ -206,7 +240,8 @@ final class RuntimeConversationService implements ConversationApi {
                 defaultMem.recordActivity();
             }
             RunRequest runRequest = new RunRequest(
-                    sessionId, agentId, userMsg, RunBudget.DEFAULT, ReasoningConfig.DISABLED, null, null);
+                    sessionId, agentId, userMsg, RunBudget.DEFAULT, ReasoningConfig.DISABLED, null, null)
+                    .withModelOverride(modelOverride);
             runCoordinator.submitRun(runRequest, SessionLaneQueue.LanePolicy.FOLLOWUP);
         });
     }
@@ -332,6 +367,7 @@ final class RuntimeConversationService implements ConversationApi {
     public void delete(@NonNull String sessionId) {
         actorExecutor.execute(() -> {
             runCoordinator.cancelSession(sessionId, "Session deleted");
+            cleanupSessionResources(sessionId);
             sessionStore.delete(sessionId);
             if (sessionId.equals(activeTextSessionId)) {
                 activeTextSessionId = null;
@@ -347,6 +383,7 @@ final class RuntimeConversationService implements ConversationApi {
         actorExecutor.execute(() -> {
             for (AgentSessionSummary s : sessionStore.listSummaries()) {
                 runCoordinator.cancelSession(s.sessionId(), "All sessions cleared");
+                cleanupSessionResources(s.sessionId());
                 sessionStore.delete(s.sessionId());
             }
             String freshId = "sess_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
@@ -359,6 +396,18 @@ final class RuntimeConversationService implements ConversationApi {
         });
     }
 
+    private void cleanupSessionResources(@NonNull String sessionId) {
+        if (contextPort != null) {
+            contextPort.clearSession(sessionId);
+        }
+        if (skillPort != null) {
+            skillPort.clearSession(sessionId);
+        }
+        if (toolPort != null) {
+            toolPort.clearSessionPolicies(sessionId);
+        }
+    }
+
     @Override
     public void refreshHistory() {
         actorExecutor.execute(() -> {
@@ -369,25 +418,86 @@ final class RuntimeConversationService implements ConversationApi {
 
     void onCoreRunEvent(@NonNull RunEvent event) {
         actorExecutor.execute(() -> {
-            if (event instanceof RunEvent.TextDelta td) {
-                if (!td.sessionId().equals(activeTextSessionId)) {
+            if (event instanceof RunEvent.StateChanged sc) {
+                if (!sc.sessionId().equals(activeTextSessionId) || textSnapshot == null) {
                     return;
                 }
-                AgentSessionSnapshot cur = textSnapshot;
-                if (cur != null) {
-                    String nextLive = (cur.liveAssistantText() != null ? cur.liveAssistantText() : "") + td.delta();
-                    textSnapshot = new AgentSessionSnapshot(
-                            cur.sessionId(), cur.activeAgentId(), cur.archetype(), cur.channel(),
-                            cur.mode(), cur.sessionPhase(), cur.transportState(), AgentTurnState.SPEAKING,
-                            cur.audioGate(), cur.activeModelLabel(), cur.activeModelRef(), cur.duplex(),
-                            cur.muted(), cur.mediaPerception(), false, 0f, cur.liveUserText(), nextLive,
-                            cur.messages(), cur.pendingApproval(), null, cur.startedAtMs(), clock.nowMs(),
-                            cur.activeToolName(), null);
-                    host.onStateChanged();
+                TurnActivityStage nextStage = mapRunStateToStage(sc.currentState());
+                AgentTurnState nextTurn = sc.currentState() == AgentRunState.COMPLETED
+                        || sc.currentState() == AgentRunState.FAILED
+                        || sc.currentState() == AgentRunState.CANCELLED
+                        ? AgentTurnState.IDLE : AgentTurnState.THINKING;
+                if (sc.currentState() != AgentRunState.AWAITING_APPROVAL) {
+                    activeTextPendingApproval = null;
                 }
+                if (sc.currentState() == AgentRunState.PREPARING) {
+                    activeTextTools.clear();
+                    liveReasoningBuffer.setLength(0);
+                }
+                updateActiveTextActivity(nextTurn, nextStage, sc.reason(), null);
+            } else if (event instanceof RunEvent.ReasoningDelta rd) {
+                if (!rd.sessionId().equals(activeTextSessionId) || textSnapshot == null) {
+                    return;
+                }
+                liveReasoningBuffer.append(rd.delta());
+                updateActiveTextActivity(AgentTurnState.THINKING, TurnActivityStage.REASONING_DEEP, null, null);
+            } else if (event instanceof RunEvent.ToolBatchStarted tb) {
+                if (!tb.sessionId().equals(activeTextSessionId) || textSnapshot == null) {
+                    return;
+                }
+                long now = clock.nowMs();
+                AgentPlugin plugin = agentRegistry.find(tb.agentId());
+                List<ToolSpec> visible = (toolPort != null && plugin != null)
+                        ? toolPort.listVisibleTools(plugin.spec().toolPolicy(), plugin.spec().privateTools(), null)
+                        : List.of();
+                for (ToolCallRequest call : tb.calls()) {
+                    ToolSpec spec = findToolSpec(visible, call.toolName());
+                    activeTextTools.put(call.callId(), new ActiveToolExecution(
+                            call.callId(),
+                            call.toolName(),
+                            spec != null ? spec.category() : ToolCategory.EXTERNAL_SERVICE,
+                            spec != null ? spec.executionClass() : ToolExecutionClass.INTERACTIVE_TURN,
+                            spec != null ? spec.origin() : ToolOrigin.BUILTIN_CORE,
+                            ToolInvocationState.EXECUTING,
+                            spec == null || spec.annotations().readOnly(),
+                            spec != null && spec.asyncBackground(),
+                            null,
+                            0,
+                            now));
+                }
+                updateActiveTextActivity(AgentTurnState.THINKING, TurnActivityStage.EXECUTING_TOOL, null, null);
+            } else if (event instanceof RunEvent.ToolCallFinished tf) {
+                if (!tf.sessionId().equals(activeTextSessionId) || textSnapshot == null) {
+                    return;
+                }
+                activeTextTools.remove(tf.output().callId());
+                TurnActivityStage stage = activeTextTools.isEmpty()
+                        ? TurnActivityStage.THINKING_FAST
+                        : TurnActivityStage.EXECUTING_TOOL;
+                updateActiveTextActivity(AgentTurnState.THINKING, stage, null, null);
+            } else if (event instanceof RunEvent.DelegationStarted ds) {
+                if (!ds.sessionId().equals(activeTextSessionId) || textSnapshot == null) {
+                    return;
+                }
+                updateActiveTextActivity(AgentTurnState.THINKING, TurnActivityStage.DELEGATING, ds.brief(), null);
+            } else if (event instanceof RunEvent.HandoffOccurred ho) {
+                if (!ho.sessionId().equals(activeTextSessionId) || textSnapshot == null) {
+                    return;
+                }
+                updateActiveTextActivity(AgentTurnState.THINKING, TurnActivityStage.HANDING_OFF, ho.summary(), null);
+            } else if (event instanceof RunEvent.TextDelta td) {
+                if (!td.sessionId().equals(activeTextSessionId) || textSnapshot == null) {
+                    return;
+                }
+                String nextLive = (textSnapshot.liveAssistantText() != null ? textSnapshot.liveAssistantText() : "")
+                        + td.delta();
+                updateActiveTextActivity(AgentTurnState.THINKING, TurnActivityStage.STREAMING_TEXT, null, nextLive);
             } else if (event instanceof RunEvent.RunCompleted rc) {
                 RunResult res = rc.result();
                 if (rc.sessionId().equals(activeTextSessionId)) {
+                    activeTextTools.clear();
+                    liveReasoningBuffer.setLength(0);
+                    activeTextPendingApproval = null;
                     AgentSessionRecord loaded = sessionStore.load(rc.sessionId());
                     if (loaded != null) {
                         textSnapshot = toTextSnapshot(loaded, AgentTurnState.IDLE, null, res.error());
@@ -416,10 +526,127 @@ final class RuntimeConversationService implements ConversationApi {
                     sleepTimeConsolidator.onActivityRecorded();
                 }
             } else if (event instanceof RunEvent.ApprovalRequested ar) {
+                if (ar.sessionId().equals(activeTextSessionId) && textSnapshot != null && !ar.approvals().isEmpty()) {
+                    activeTextPendingApproval = ar.approvals().get(0);
+                    for (PendingApproval approval : ar.approvals()) {
+                        ActiveToolExecution existing = activeTextTools.get(approval.callId());
+                        if (existing != null) {
+                            activeTextTools.put(approval.callId(),
+                                    existing.withState(ToolInvocationState.AWAITING_HUMAN, null));
+                        }
+                    }
+                    updateActiveTextActivity(
+                            AgentTurnState.THINKING, TurnActivityStage.AWAITING_APPROVAL,
+                            activeTextPendingApproval.toolName(), null);
+                }
                 host.onPublishEvent(TopicId.TOOL, ar.sessionId(), null, ar.approvals());
                 host.onStateChanged();
             }
         });
+    }
+
+    /** 当无活跃实时语音通道时，将 System 2 异步推理洞见平滑写入活跃文本会话。 */
+    boolean appendSystem2Insight(@NonNull String taskId, @NonNull String source, @NonNull String summary) {
+        if (activeTextSessionId == null || summary.isBlank()) {
+            return false;
+        }
+        AgentSessionRecord existing = sessionStore.load(activeTextSessionId);
+        if (existing == null) {
+            return false;
+        }
+        long now = clock.nowMs();
+        AgentMessage insightMsg = new AgentMessage(
+                "s2_msg_" + taskId,
+                AgentMessage.Role.ASSISTANT,
+                List.of(new ContentPart.Text(summary.trim())),
+                AgentMessage.Status.COMPLETE,
+                existing.primaryAgentId(),
+                "System 2 Reasoner",
+                AgentUsage.EMPTY,
+                null,
+                AgentMessage.FinishReason.STOP,
+                now,
+                now);
+        List<AgentMessage> merged = new ArrayList<>(existing.messages());
+        merged.add(insightMsg);
+        AgentSessionRecord updated = new AgentSessionRecord(
+                existing.sessionId(), existing.primaryAgentId(), existing.title(),
+                merged, existing.metadata(), existing.createdAtMs(), now, existing.pinned());
+        sessionStore.save(updated);
+        textSnapshot = toTextSnapshot(updated, AgentTurnState.IDLE, null, null);
+        sessionHistory = sessionStore.listSummaries();
+        host.onStateChanged();
+        return true;
+    }
+
+    private void updateActiveTextActivity(
+            @NonNull AgentTurnState turnState,
+            @NonNull TurnActivityStage stage,
+            @Nullable String detail,
+            @Nullable String liveAssistantOverride) {
+        AgentSessionSnapshot cur = textSnapshot;
+        if (cur == null) {
+            return;
+        }
+        long now = clock.nowMs();
+        String reasoning = liveReasoningBuffer.length() > 0 ? liveReasoningBuffer.toString() : null;
+        SessionActivitySnapshot activity = new SessionActivitySnapshot(
+                stage,
+                List.copyOf(activeTextTools.values()),
+                MediaTransferState.IDLE,
+                reasoning,
+                detail,
+                now);
+        textSnapshot = new AgentSessionSnapshot(
+                cur.sessionId(),
+                cur.activeAgentId(),
+                cur.archetype(),
+                cur.channel(),
+                cur.mode(),
+                turnState == AgentTurnState.IDLE ? SessionPhase.STANDBY : SessionPhase.RUNNING,
+                cur.transportState(),
+                turnState,
+                cur.audioGate(),
+                cur.activeModelLabel(),
+                cur.activeModelRef(),
+                cur.duplex(),
+                cur.muted(),
+                cur.mediaPerception(),
+                false,
+                0f,
+                cur.liveUserText(),
+                liveAssistantOverride != null ? liveAssistantOverride : cur.liveAssistantText(),
+                cur.messages(),
+                activeTextPendingApproval,
+                null,
+                cur.startedAtMs(),
+                now,
+                activity,
+                null);
+        host.onStateChanged();
+    }
+
+    @NonNull
+    private static TurnActivityStage mapRunStateToStage(@NonNull AgentRunState state) {
+        return switch (state) {
+            case QUEUED, PREPARING -> TurnActivityStage.PREPARING_CONTEXT;
+            case REASONING, RETRY_BACKOFF -> TurnActivityStage.REASONING_DEEP;
+            case EXECUTING_TOOLS -> TurnActivityStage.EXECUTING_TOOL;
+            case AWAITING_APPROVAL -> TurnActivityStage.AWAITING_APPROVAL;
+            case DELEGATING -> TurnActivityStage.DELEGATING;
+            case FINALIZING -> TurnActivityStage.STREAMING_TEXT;
+            case PAUSED, COMPLETED, FAILED, CANCELLED -> TurnActivityStage.IDLE;
+        };
+    }
+
+    @Nullable
+    private static ToolSpec findToolSpec(@NonNull List<ToolSpec> specs, @NonNull String name) {
+        for (ToolSpec spec : specs) {
+            if (name.equals(spec.name())) {
+                return spec;
+            }
+        }
+        return null;
     }
 
     void appendExternalTurns(@NonNull String agentId, @NonNull List<AgentMessage> messages) {
@@ -479,7 +706,12 @@ final class RuntimeConversationService implements ConversationApi {
         if (byCap != null) {
             return byCap;
         }
-        return agentRegistry.findByCapability("personal_agent");
+        AgentPlugin personal = agentRegistry.findByCapability("personal_agent");
+        if (personal != null) {
+            return personal;
+        }
+        List<AgentDescriptor> registered = agentRegistry.listAll();
+        return registered.isEmpty() ? null : agentRegistry.find(registered.get(0).id());
     }
 
     @NonNull
@@ -513,7 +745,9 @@ final class RuntimeConversationService implements ConversationApi {
                 error,
                 record.createdAtMs(),
                 now,
-                null,
+                turnState == AgentTurnState.IDLE
+                        ? SessionActivitySnapshot.IDLE
+                        : SessionActivitySnapshot.ofStage(TurnActivityStage.PREPARING_CONTEXT, now),
                 null);
     }
 

@@ -6,6 +6,8 @@ public enum WorkflowRunState {
     CREATED,
     /** 正在逐 Superstep 调度执行活跃节点集合。 */
     RUNNING,
+    /** 被外部 pause(runId) 主动暂停，已原子落盘且未触发 Saga 补偿，等待 resumePaused(runId) 续跑。 */
+    PAUSED,
     /** 节点触发一等 interrupt()，已原子落盘并等待外部 Command.Resume。 */
     SUSPENDED_FOR_INPUT,
     /** 节点重试耗尽或取消且开启 Saga 回滚，正在逆序执行补偿栈。 */

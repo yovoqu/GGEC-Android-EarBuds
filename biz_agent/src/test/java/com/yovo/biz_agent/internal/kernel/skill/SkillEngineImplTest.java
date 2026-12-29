@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import com.yovo.biz_agent.internal.kernel.runtime.DefaultAgentEventBus;
 import com.yovo.biz_agent.internal.kernel.runtime.DefaultToolRegistry;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.model.agent.Modality;
@@ -16,6 +17,7 @@ import com.yovo.biz_agent.model.skill.SkillInspectionRecord;
 import com.yovo.biz_agent.model.skill.SkillLifecycleState;
 import com.yovo.biz_agent.model.skill.SkillManifest;
 import com.yovo.biz_agent.model.skill.SkillSourcePriority;
+import com.yovo.biz_agent.model.telemetry.TopicId;
 import com.yovo.biz_agent.model.tool.SkillDescriptor;
 import com.yovo.biz_agent.model.tool.ToolCategory;
 import com.yovo.biz_agent.model.tool.ToolInvocationContext;
@@ -34,6 +36,7 @@ import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -197,19 +200,27 @@ public final class SkillEngineImplTest {
         assertEquals("SKILL_NOT_ACTIVATED", ((ToolOutcome.Failure) earlyRes).errorCode());
 
         // Level 2: activate beta first, then alpha -> order MUST be [beta-skill, alpha-skill]
+        // Tool output MUST NOT duplicate full Level 2 body_markdown (ContextAssembler Zone B injects it)
         clock.set(10_100L);
         ToolOutcome actBeta = executeTool(activateTool, ctx, "{\"skill_name\":\"beta-skill\"}");
         assertTrue(actBeta instanceof ToolOutcome.Respond);
         JSONObject betaJson = new JSONObject(((ToolOutcome.Respond) actBeta).resultJson());
+        assertTrue(betaJson.getBoolean("activated"));
         assertEquals("ACTIVATED", betaJson.getString("status"));
         assertFalse(betaJson.getBoolean("already_active"));
-        assertEquals("Beta instructions.", betaJson.getString("body_markdown"));
+        assertTrue(betaJson.getBoolean("instructions_loaded_in_system_context"));
+        assertFalse("Tool output must not permanently duplicate body_markdown", betaJson.has("body_markdown"));
+        assertEquals("Beta instructions.", betaJson.getString("summary"));
 
         clock.set(10_200L);
         ToolOutcome actAlpha = executeTool(activateTool, ctx, "{\"skill_name\":\"alpha-skill\"}");
         assertTrue(actAlpha instanceof ToolOutcome.Respond);
         JSONObject alphaJson = new JSONObject(((ToolOutcome.Respond) actAlpha).resultJson());
+        assertTrue(alphaJson.getBoolean("activated"));
         assertEquals("ACTIVATED", alphaJson.getString("status"));
+        assertTrue(alphaJson.getBoolean("instructions_loaded_in_system_context"));
+        assertFalse(alphaJson.has("body_markdown"));
+        assertEquals(2, alphaJson.getJSONArray("references").length());
         assertEquals(2, alphaJson.getJSONArray("resource_paths").length());
 
         // Duplicate activation of beta-skill -> ALREADY_ACTIVE, preserves original order & timestamp
@@ -413,6 +424,109 @@ public final class SkillEngineImplTest {
         dynamicNode.clear();
         assertEquals(0, dynamicNode.size());
         assertEquals("workspace:local", engine.listAvailable().get(0).sourceId());
+    }
+
+    @Test
+    public void disableEvictsSessionsUnregisterFallsBackToShadowedAndEmitsCatalogEvents() throws Exception {
+        AtomicLong clock = new AtomicLong(200_000L);
+        DefaultAgentEventBus eventBus = new DefaultAgentEventBus(AgentLogger.SILENT);
+        List<SkillEngineImpl.CatalogChangedEvent> catalogEvents = new CopyOnWriteArrayList<>();
+        eventBus.subscribe(TopicId.SYSTEM, env -> {
+            if (env.payload() instanceof SkillEngineImpl.CatalogChangedEvent evt) {
+                catalogEvents.add(evt);
+            }
+        });
+
+        SkillEngineImpl engine = new SkillEngineImpl(
+                clock::get,
+                AgentLogger.SILENT,
+                eventBus,
+                SkillResourceSandbox.DEFAULT_MAX_RESOURCE_BYTES);
+
+        InMemorySkillSource builtin = new InMemorySkillSource("builtin:base", SkillSourcePriority.BUILTIN_ASSETS)
+                .putSkill("summary-helper", skillMd(
+                        "summary-helper", "Builtin summary helper.", "1.0.0", List.of(), "Builtin fallback body."))
+                .putSkill("voice-only", skillMd(
+                        "voice-only", "Voice summary helper.", "1.0.0", List.of(), "Voice instructions."));
+        InMemorySkillSource workspace = new InMemorySkillSource("workspace:override", SkillSourcePriority.HOST_WORKSPACE)
+                .putSkill("summary-helper", skillMd(
+                        "summary-helper", "Workspace override summary helper.", "2.0.0", List.of(), "Workspace body."));
+
+        engine.registerSource(builtin);
+        engine.registerSource(workspace);
+        assertEquals(2, catalogEvents.size());
+        assertEquals("workspace:override", engine.listAvailable().stream()
+                .filter(m -> "summary-helper".equals(m.name())).findFirst().orElseThrow().sourceId());
+
+        // Activate in two sessions, then unregister workspace -> shadowed builtin takes over in-place!
+        engine.activate("sess-1", "summary-helper");
+        engine.activate("sess-2", "summary-helper");
+        assertEquals("Workspace body.", engine.listActivatedInSession("sess-1").get(0).bodyMarkdown());
+
+        engine.unregisterSource("workspace:override");
+        assertEquals("builtin:base", engine.listAvailable().stream()
+                .filter(m -> "summary-helper".equals(m.name())).findFirst().orElseThrow().sourceId());
+        assertEquals("Builtin fallback body.", engine.listActivatedInSession("sess-1").get(0).bodyMarkdown());
+        assertEquals("1.0.0", engine.listActivatedInSession("sess-1").get(0).version());
+
+        // disableSkill evicts from ALL sessions and emits catalog event
+        int beforeDisableEvents = catalogEvents.size();
+        engine.disableSkill("summary-helper");
+        assertTrue(engine.listActivatedInSession("sess-1").isEmpty());
+        assertTrue(engine.listActivatedInSession("sess-2").isEmpty());
+        assertEquals(beforeDisableEvents + 1, catalogEvents.size());
+        assertTrue(catalogEvents.get(catalogEvents.size() - 1).reason().contains("disable_skill:summary-helper"));
+
+        // enableSkill restores availability and emits catalog event
+        engine.enableSkill("summary-helper");
+        assertEquals(beforeDisableEvents + 2, catalogEvents.size());
+
+        // Per-agent allowed/blocked filtering works consistently across listAvailableForAgent & activate
+        engine.setAgentSkillPolicy("agent.restricted", Set.of("summary-helper"), Set.of());
+        List<SkillManifest> restrictedList = engine.listAvailableForAgent("agent.restricted", Set.of());
+        assertEquals(1, restrictedList.size());
+        assertEquals("summary-helper", restrictedList.get(0).name());
+        try {
+            engine.activateForAgent("sess-3", "agent.restricted", "voice-only");
+            fail("Expected restricted agent to be blocked from activating voice-only");
+        } catch (SkillException ex) {
+            assertEquals(SkillErrorCode.SKILL_UNAVAILABLE, ex.errorCode());
+        }
+        assertEquals("summary-helper",
+                engine.activateForAgent("sess-3", "agent.restricted", "summary-helper").skillName());
+    }
+
+    @Test
+    public void activationToolReturnsConciseConfirmationWithoutFullBodyDuplication() throws Exception {
+        AtomicLong clock = new AtomicLong(300_000L);
+        SkillEngineImpl engine = new SkillEngineImpl(clock::get, AgentLogger.SILENT);
+        String largeBody = "# Long Guide\n\n" + "Detailed step instruction line.\n".repeat(40);
+        engine.registerSource(new InMemorySkillSource("builtin:concise", SkillSourcePriority.BUILTIN_ASSETS)
+                .putTextSkill(
+                        "long-workflow",
+                        skillMd("long-workflow", "Multi-step workflow.", "1.0.0", List.of(), largeBody),
+                        Map.of("references/checklist.md", "- Check A\n- Check B")));
+
+        ToolExecutor activateTool = SkillActivationTools.activateSkillTool(engine);
+        ToolInvocationContext ctx = new ToolInvocationContext("tr", "sess-concise", "agent.main", "call-1", null);
+        ToolOutcome outcome = executeTool(activateTool, ctx, "{\"skill_name\":\"long-workflow\"}");
+        assertTrue(outcome instanceof ToolOutcome.Respond);
+
+        String resultJson = ((ToolOutcome.Respond) outcome).resultJson();
+        JSONObject json = new JSONObject(resultJson);
+        assertTrue(json.getBoolean("activated"));
+        assertEquals("long-workflow", json.getString("skill_name"));
+        assertTrue(json.getBoolean("instructions_loaded_in_system_context"));
+        assertFalse(json.has("body_markdown"));
+        assertEquals(1, json.getJSONArray("references").length());
+        assertEquals("references/checklist.md", json.getJSONArray("references").getString(0));
+        assertTrue("Tool output should stay concise instead of duplicating full Level 2 markdown",
+                resultJson.length() < largeBody.length() / 2);
+
+        // Full Level 2 body is still stored in session for Zone B injection
+        List<ActivatedSkillPayload> active = engine.listActivatedInSession("sess-concise");
+        assertEquals(1, active.size());
+        assertTrue(active.get(0).bodyMarkdown().contains("Detailed step instruction line."));
     }
 
     private static String skillMd(

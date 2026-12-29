@@ -6,6 +6,7 @@ import androidx.annotation.Nullable;
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.api.SkillApi;
 import com.yovo.biz_agent.internal.port.AgentClock;
+import com.yovo.biz_agent.internal.port.AgentEventBus;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.SkillPort;
 import com.yovo.biz_agent.model.agent.Modality;
@@ -16,6 +17,8 @@ import com.yovo.biz_agent.model.skill.SkillInspectionRecord;
 import com.yovo.biz_agent.model.skill.SkillLifecycleState;
 import com.yovo.biz_agent.model.skill.SkillManifest;
 import com.yovo.biz_agent.model.skill.SkillResourcePayload;
+import com.yovo.biz_agent.model.telemetry.EventEnvelope;
+import com.yovo.biz_agent.model.telemetry.TopicId;
 import com.yovo.biz_agent.spi.SkillSource;
 
 import java.util.ArrayList;
@@ -29,6 +32,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.UUID;
 
 /**
  * 生产级 Skill Engine 核心实现（同时实现 {@link SkillPort} 与 {@link SkillApi}）：
@@ -44,6 +48,40 @@ import java.util.TreeMap;
 public final class SkillEngineImpl implements SkillPort, SkillApi {
 
     private static final String TAG = "SkillEngine";
+
+    /** 结构化技能目录变更事件载荷（发布至 {@link TopicId#SYSTEM}）。 */
+    public record CatalogChangedEvent(
+            @NonNull String reason,
+            int availableCount,
+            int totalWinnerCount,
+            @NonNull List<String> availableSkillNames,
+            long timestampMs) {
+
+        public CatalogChangedEvent {
+            Objects.requireNonNull(reason, "reason");
+            availableSkillNames = List.copyOf(Objects.requireNonNull(availableSkillNames, "availableSkillNames"));
+        }
+    }
+
+    /** 单个 Agent 的技能可见性策略（允许白名单 + 显式禁用黑名单）。 */
+    public record AgentSkillPolicy(
+            @NonNull Set<String> allowedSkillNames,
+            @NonNull Set<String> blockedSkillNames) {
+
+        public static final AgentSkillPolicy ALLOW_ALL = new AgentSkillPolicy(Set.of(), Set.of());
+
+        public AgentSkillPolicy {
+            allowedSkillNames = Set.copyOf(Objects.requireNonNull(allowedSkillNames, "allowedSkillNames"));
+            blockedSkillNames = Set.copyOf(Objects.requireNonNull(blockedSkillNames, "blockedSkillNames"));
+        }
+
+        public boolean isSkillPermitted(@NonNull String skillName) {
+            if (blockedSkillNames.contains(skillName)) {
+                return false;
+            }
+            return allowedSkillNames.isEmpty() || allowedSkillNames.contains(skillName);
+        }
+    }
 
     private record RegisteredSource(
             SkillSource source,
@@ -103,35 +141,69 @@ public final class SkillEngineImpl implements SkillPort, SkillApi {
 
     private final AgentClock clock;
     private final AgentLogger logger;
+    @Nullable
+    private final AgentEventBus eventBus;
     private final int maxResourceBytes;
 
     private final Map<String, RegisteredSource> sources = new LinkedHashMap<>();
     private long nextRegistrationSeq = 0L;
 
     private final Set<String> disabledSkills = new HashSet<>();
+    private final Map<String, AgentSkillPolicy> agentSkillPolicies = new HashMap<>();
     private Set<String> currentAvailableTools = Set.of();
+    private Map<String, String> lastPublishedCatalogFingerprint = Map.of();
 
     private final Map<String, WinnerEntry> winnersByName = new TreeMap<>();
     private final List<SkillInspectionRecord> staticNonWinnerRecords = new ArrayList<>();
     private final Map<String, LinkedHashMap<String, SessionSkillState>> sessionActivations = new HashMap<>();
 
     public SkillEngineImpl() {
-        this(System::currentTimeMillis, AgentLogger.SILENT, SkillResourceSandbox.DEFAULT_MAX_RESOURCE_BYTES);
+        this(System::currentTimeMillis, AgentLogger.SILENT, null, SkillResourceSandbox.DEFAULT_MAX_RESOURCE_BYTES);
     }
 
     public SkillEngineImpl(@NonNull AgentClock clock, @NonNull AgentLogger logger) {
-        this(clock, logger, SkillResourceSandbox.DEFAULT_MAX_RESOURCE_BYTES);
+        this(clock, logger, null, SkillResourceSandbox.DEFAULT_MAX_RESOURCE_BYTES);
     }
 
     public SkillEngineImpl(
             @NonNull AgentClock clock,
             @NonNull AgentLogger logger,
             int maxResourceBytes) {
+        this(clock, logger, null, maxResourceBytes);
+    }
+
+    public SkillEngineImpl(
+            @NonNull AgentClock clock,
+            @NonNull AgentLogger logger,
+            @Nullable AgentEventBus eventBus,
+            int maxResourceBytes) {
         this.clock = Objects.requireNonNull(clock, "clock");
         this.logger = Objects.requireNonNull(logger, "logger");
+        this.eventBus = eventBus;
         this.maxResourceBytes = maxResourceBytes > 0
                 ? maxResourceBytes
                 : SkillResourceSandbox.DEFAULT_MAX_RESOURCE_BYTES;
+    }
+
+    /** 配置指定 Agent 的允许/禁用技能集合（空 {@code allowedSkillNames} 表示放行除黑名单外的全部技能）。 */
+    public synchronized void setAgentSkillPolicy(
+            @NonNull String agentId,
+            @NonNull Set<String> allowedSkillNames,
+            @NonNull Set<String> blockedSkillNames) {
+        validateNonBlank(agentId, "agentId");
+        Objects.requireNonNull(allowedSkillNames, "allowedSkillNames");
+        Objects.requireNonNull(blockedSkillNames, "blockedSkillNames");
+        if (allowedSkillNames.isEmpty() && blockedSkillNames.isEmpty()) {
+            agentSkillPolicies.remove(agentId);
+        } else {
+            agentSkillPolicies.put(agentId, new AgentSkillPolicy(allowedSkillNames, blockedSkillNames));
+        }
+    }
+
+    /** 清除指定 Agent 的技能策略限制。 */
+    public synchronized void clearAgentSkillPolicy(@NonNull String agentId) {
+        Objects.requireNonNull(agentId, "agentId");
+        agentSkillPolicies.remove(agentId);
     }
 
     // -------------------------------------------------------------------------
@@ -143,27 +215,31 @@ public final class SkillEngineImpl implements SkillPort, SkillApi {
     public AgentSubscription registerSource(@NonNull SkillSource source) {
         Objects.requireNonNull(source, "source");
         String sourceId = source.sourceId();
-        AgentSubscription changeSub = source.onChanged(this::reloadAll);
+        AgentSubscription changeSub = source.onChanged(() -> reloadAllWithReason("source_changed:" + sourceId));
         RegisteredSource prev;
+        CatalogChangedEvent pendingEvent;
         synchronized (this) {
             long seq = ++nextRegistrationSeq;
             prev = sources.put(sourceId, new RegisteredSource(source, seq, changeSub));
-            reloadAll();
+            pendingEvent = reloadAllLocked("register_source:" + sourceId);
         }
         if (prev != null) {
             prev.changeSubscription().cancel();
         }
+        publishCatalogEventIfNeeded(pendingEvent);
         return () -> {
             RegisteredSource removed = null;
+            CatalogChangedEvent unregisterEvent = null;
             synchronized (SkillEngineImpl.this) {
                 RegisteredSource current = sources.get(sourceId);
                 if (current != null && current.source() == source) {
                     removed = sources.remove(sourceId);
-                    reloadAll();
+                    unregisterEvent = reloadAllLocked("unregister_source:" + sourceId);
                 }
             }
             if (removed != null) {
                 removed.changeSubscription().cancel();
+                publishCatalogEventIfNeeded(unregisterEvent);
             } else {
                 changeSub.cancel();
             }
@@ -174,19 +250,34 @@ public final class SkillEngineImpl implements SkillPort, SkillApi {
     public void unregisterSource(@NonNull String sourceId) {
         Objects.requireNonNull(sourceId, "sourceId");
         RegisteredSource removed;
+        CatalogChangedEvent pendingEvent = null;
         synchronized (this) {
             removed = sources.remove(sourceId);
             if (removed != null) {
-                reloadAll();
+                pendingEvent = reloadAllLocked("unregister_source:" + sourceId);
             }
         }
         if (removed != null) {
             removed.changeSubscription().cancel();
+            publishCatalogEventIfNeeded(pendingEvent);
         }
     }
 
     @Override
-    public synchronized void reloadAll() {
+    public void reloadAll() {
+        reloadAllWithReason("reload_all");
+    }
+
+    private void reloadAllWithReason(@NonNull String reason) {
+        CatalogChangedEvent event;
+        synchronized (this) {
+            event = reloadAllLocked(reason);
+        }
+        publishCatalogEventIfNeeded(event);
+    }
+
+    @Nullable
+    private CatalogChangedEvent reloadAllLocked(@NonNull String reason) {
         Map<String, String> previousHashes = new HashMap<>(winnersByName.size());
         for (Map.Entry<String, WinnerEntry> entry : winnersByName.entrySet()) {
             previousHashes.put(entry.getKey(), entry.getValue().manifest.contentHash());
@@ -324,6 +415,7 @@ public final class SkillEngineImpl implements SkillPort, SkillApi {
         if (hotReloadedCount > 0) {
             logger.i(TAG, "Hot-reloaded " + hotReloadedCount + " modified skill(s)");
         }
+        return buildCatalogChangedEventIfChangedLocked(reason);
     }
 
     @NonNull
@@ -360,20 +452,30 @@ public final class SkillEngineImpl implements SkillPort, SkillApi {
     }
 
     @Override
-    public synchronized void enableSkill(@NonNull String skillName) {
+    public void enableSkill(@NonNull String skillName) {
         Objects.requireNonNull(skillName, "skillName");
-        if (disabledSkills.remove(skillName)) {
-            reevaluateAllWinners();
+        CatalogChangedEvent event = null;
+        synchronized (this) {
+            if (disabledSkills.remove(skillName)) {
+                reevaluateAllWinners();
+                event = buildCatalogChangedEventIfChangedLocked("enable_skill:" + skillName);
+            }
         }
+        publishCatalogEventIfNeeded(event);
     }
 
     @Override
-    public synchronized void disableSkill(@NonNull String skillName) {
+    public void disableSkill(@NonNull String skillName) {
         Objects.requireNonNull(skillName, "skillName");
-        if (disabledSkills.add(skillName)) {
-            reevaluateAllWinners();
-            evictSkillFromAllSessions(skillName);
+        CatalogChangedEvent event = null;
+        synchronized (this) {
+            if (disabledSkills.add(skillName)) {
+                reevaluateAllWinners();
+                evictSkillFromAllSessions(skillName);
+                event = buildCatalogChangedEventIfChangedLocked("disable_skill:" + skillName);
+            }
         }
+        publishCatalogEventIfNeeded(event);
     }
 
     // -------------------------------------------------------------------------
@@ -397,10 +499,11 @@ public final class SkillEngineImpl implements SkillPort, SkillApi {
         Objects.requireNonNull(agentId, "agentId");
         Objects.requireNonNull(availableTools, "availableTools");
         Objects.requireNonNull(supportedModalities, "supportedModalities");
+        AgentSkillPolicy policy = agentSkillPolicies.getOrDefault(agentId, AgentSkillPolicy.ALLOW_ALL);
         List<SkillManifest> out = new ArrayList<>();
         for (WinnerEntry winner : winnersByName.values()) {
             String name = winner.manifest.name();
-            if (disabledSkills.contains(name)) {
+            if (disabledSkills.contains(name) || !policy.isSkillPermitted(name)) {
                 continue;
             }
             if (SkillCompatibilityGuard.evaluate(winner.manifest, availableTools, supportedModalities).compatible()) {
@@ -439,7 +542,17 @@ public final class SkillEngineImpl implements SkillPort, SkillApi {
     public synchronized ActivatedSkillPayload activate(
             @NonNull String sessionId,
             @NonNull String skillName) {
-        return activateInternal(sessionId, skillName, currentAvailableTools, Set.of(), false);
+        return activateInternal(sessionId, null, skillName, currentAvailableTools, Set.of(), false);
+    }
+
+    @NonNull
+    @Override
+    public synchronized ActivatedSkillPayload activateForAgent(
+            @NonNull String sessionId,
+            @NonNull String agentId,
+            @NonNull String skillName) {
+        Objects.requireNonNull(agentId, "agentId");
+        return activateInternal(sessionId, agentId, skillName, currentAvailableTools, Set.of(), false);
     }
 
     @NonNull
@@ -451,12 +564,27 @@ public final class SkillEngineImpl implements SkillPort, SkillApi {
             @NonNull Set<Modality> activeModalities) {
         Objects.requireNonNull(availableTools, "availableTools");
         Objects.requireNonNull(activeModalities, "activeModalities");
-        return activateInternal(sessionId, skillName, availableTools, activeModalities, true);
+        return activateInternal(sessionId, null, skillName, availableTools, activeModalities, true);
+    }
+
+    @NonNull
+    @Override
+    public synchronized ActivatedSkillPayload activate(
+            @NonNull String sessionId,
+            @NonNull String agentId,
+            @NonNull String skillName,
+            @NonNull Set<String> availableTools,
+            @NonNull Set<Modality> activeModalities) {
+        Objects.requireNonNull(agentId, "agentId");
+        Objects.requireNonNull(availableTools, "availableTools");
+        Objects.requireNonNull(activeModalities, "activeModalities");
+        return activateInternal(sessionId, agentId, skillName, availableTools, activeModalities, true);
     }
 
     @NonNull
     private ActivatedSkillPayload activateInternal(
             @NonNull String sessionId,
+            @Nullable String agentId,
             @NonNull String skillName,
             @NonNull Set<String> visibleToolsForAgent,
             @NonNull Set<Modality> activeModalities,
@@ -474,6 +602,14 @@ public final class SkillEngineImpl implements SkillPort, SkillApi {
             throw new SkillException(
                     SkillErrorCode.SKILL_DISABLED,
                     "Skill is disabled: " + skillName);
+        }
+        if (agentId != null && !agentId.isBlank()) {
+            AgentSkillPolicy policy = agentSkillPolicies.getOrDefault(agentId, AgentSkillPolicy.ALLOW_ALL);
+            if (!policy.isSkillPermitted(skillName)) {
+                throw new SkillException(
+                        SkillErrorCode.SKILL_UNAVAILABLE,
+                        "Skill '" + skillName + "' is not permitted for agent '" + agentId + "'");
+            }
         }
         if (enforceAgentGuard) {
             SkillCompatibilityGuard.CompatibilityResult compat =
@@ -629,11 +765,16 @@ public final class SkillEngineImpl implements SkillPort, SkillApi {
     }
 
     @Override
-    public synchronized void onAvailableToolsChanged(@NonNull Set<String> availableToolNames) {
+    public void onAvailableToolsChanged(@NonNull Set<String> availableToolNames) {
         Objects.requireNonNull(availableToolNames, "availableToolNames");
-        this.currentAvailableTools = Set.copyOf(availableToolNames);
-        reevaluateAllWinners();
-        reconcileActiveSessionsAfterCatalogChange();
+        CatalogChangedEvent event;
+        synchronized (this) {
+            this.currentAvailableTools = Set.copyOf(availableToolNames);
+            reevaluateAllWinners();
+            reconcileActiveSessionsAfterCatalogChange();
+            event = buildCatalogChangedEventIfChangedLocked("available_tools_changed");
+        }
+        publishCatalogEventIfNeeded(event);
     }
 
     // -------------------------------------------------------------------------
@@ -774,6 +915,47 @@ public final class SkillEngineImpl implements SkillPort, SkillApi {
             }
         }
         return activeInAnySession ? SkillLifecycleState.ACTIVATED : SkillLifecycleState.AVAILABLE;
+    }
+
+    @Nullable
+    private CatalogChangedEvent buildCatalogChangedEventIfChangedLocked(@NonNull String reason) {
+        Map<String, String> currentFingerprint = new TreeMap<>();
+        List<String> availableNames = new ArrayList<>();
+        for (WinnerEntry winner : winnersByName.values()) {
+            String name = winner.manifest.name();
+            currentFingerprint.put(
+                    name,
+                    winner.catalogState.name()
+                            + "|" + winner.manifest.sourceId()
+                            + "|" + winner.manifest.contentHash());
+            if (winner.catalogState.isDiscoverable()) {
+                availableNames.add(name);
+            }
+        }
+        if (currentFingerprint.equals(lastPublishedCatalogFingerprint)) {
+            return null;
+        }
+        lastPublishedCatalogFingerprint = currentFingerprint;
+        return new CatalogChangedEvent(
+                reason,
+                availableNames.size(),
+                winnersByName.size(),
+                availableNames,
+                clock.nowMs());
+    }
+
+    private void publishCatalogEventIfNeeded(@Nullable CatalogChangedEvent event) {
+        if (event == null || eventBus == null) {
+            return;
+        }
+        eventBus.publish(new EventEnvelope<>(
+                UUID.randomUUID().toString(),
+                "skill-catalog",
+                TopicId.SYSTEM,
+                null,
+                "skill.engine",
+                event.timestampMs(),
+                event));
     }
 
     @NonNull

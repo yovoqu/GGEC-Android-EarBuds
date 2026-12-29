@@ -59,6 +59,24 @@ public interface ModelGatewayPort {
         onError.accept(AgentError.of(AgentError.Kind.MODEL_INCOMPATIBLE, "Token counting not supported"));
     }
 
+    default void rerank(
+            @NonNull ResolvedModelEndpoint endpoint,
+            @NonNull String query,
+            @NonNull List<String> documents,
+            int topN,
+            @NonNull Consumer<List<RerankHit>> onResult,
+            @NonNull Consumer<AgentError> onError) {
+        onError.accept(AgentError.of(AgentError.Kind.MODEL_INCOMPATIBLE, "Rerank not supported"));
+    }
+
+    record RerankHit(int index, double score) {
+        public RerankHit {
+            if (index < 0) {
+                throw new IllegalArgumentException("index must be >= 0");
+            }
+        }
+    }
+
     enum ReasoningEffort {
         MINIMAL,
         LOW,
@@ -314,6 +332,21 @@ public interface ModelGatewayPort {
         }
 
         void onToolCall(@NonNull String callId, @NonNull String name, @NonNull String argumentsJson);
+
+        /**
+         * 当服务端发起客户端委派（如 OpenAI Live {@code session.delegation.created}）时回调。
+         * 默认按 {@code target}（为空时退回中性名称 {@code "delegation"}）桥接至 {@link #onToolCall}，
+         * 避免网关层绑定具体 Agent 的私有工具名。
+         */
+        default void onDelegationCreated(
+                @NonNull String delegationId,
+                @NonNull String delegationType,
+                @Nullable String target,
+                @Nullable String payloadJson) {
+            String resolvedName = (target != null && !target.isBlank()) ? target.trim() : "delegation";
+            String argsJson = (payloadJson != null && !payloadJson.isBlank()) ? payloadJson : "{}";
+            onToolCall(delegationId, resolvedName, argsJson);
+        }
 
         void onResponseDone(@NonNull AgentUsage usage);
 

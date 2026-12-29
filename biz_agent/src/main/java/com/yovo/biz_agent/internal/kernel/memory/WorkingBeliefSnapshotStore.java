@@ -6,6 +6,7 @@ import androidx.annotation.Nullable;
 import com.yovo.biz_agent.internal.kernel.security.SecretRedactor;
 import com.yovo.biz_agent.internal.kernel.storage.AtomicFileCodec;
 import com.yovo.biz_agent.internal.port.AgentLogger;
+import com.yovo.biz_agent.model.cognition.SlowBrainTaskStatus;
 import com.yovo.biz_agent.model.cognition.WorkingBeliefSnapshot;
 
 import org.json.JSONArray;
@@ -53,8 +54,19 @@ public final class WorkingBeliefSnapshotStore {
             for (WorkingBeliefSnapshot.ActiveTaskBrief t : snapshot.runningTasks()) {
                 JSONObject o = new JSONObject();
                 o.put("taskId", t.taskId());
+                if (t.sessionId() != null) {
+                    o.put("sessionId", t.sessionId());
+                }
                 o.put("goal", SecretRedactor.redact(t.goal()));
-                o.put("status", t.status());
+                o.put("status", t.status().name());
+                if (t.activeToolName() != null) {
+                    o.put("activeToolName", t.activeToolName());
+                }
+                if (t.progressSummary() != null) {
+                    o.put("progressSummary", SecretRedactor.redact(t.progressSummary()));
+                }
+                o.put("stepCount", t.stepCount());
+                o.put("startedAtMs", t.startedAtMs());
                 o.put("updatedAtMs", t.updatedAtMs());
                 tasksArr.put(o);
             }
@@ -100,11 +112,23 @@ public final class WorkingBeliefSnapshotStore {
             if (tasksArr != null) {
                 for (int i = 0; i < tasksArr.length(); i++) {
                     JSONObject o = tasksArr.getJSONObject(i);
+                    long taskUpdated = o.optLong("updatedAtMs", updatedAtMs);
+                    long taskStarted = o.optLong("startedAtMs", taskUpdated);
+                    String sid = o.has("sessionId") && !o.isNull("sessionId") ? o.optString("sessionId", null) : null;
+                    String tool = o.has("activeToolName") && !o.isNull("activeToolName")
+                            ? o.optString("activeToolName", null) : null;
+                    String progress = o.has("progressSummary") && !o.isNull("progressSummary")
+                            ? o.optString("progressSummary", null) : null;
                     tasks.add(new WorkingBeliefSnapshot.ActiveTaskBrief(
                             o.getString("taskId"),
+                            sid,
                             o.getString("goal"),
-                            o.getString("status"),
-                            o.optLong("updatedAtMs", updatedAtMs)));
+                            SlowBrainTaskStatus.fromWireValue(o.optString("status", "QUEUED")),
+                            tool,
+                            progress,
+                            o.optInt("stepCount", 0),
+                            taskStarted,
+                            taskUpdated));
                 }
             }
 

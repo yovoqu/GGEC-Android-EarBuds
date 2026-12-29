@@ -53,11 +53,38 @@ public final class BudgetGovernor {
     private int toolCallCount;
     private int handoffCount;
     private AgentUsage totalUsage = AgentUsage.EMPTY;
+    private int wallClockPauseDepth;
+    private long wallClockPausedAtMs = -1L;
+    private long totalPausedWallTimeMs;
 
     public BudgetGovernor(@NonNull RunBudget budget, @NonNull AgentClock clock) {
         this.budget = Objects.requireNonNull(budget, "budget");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.startedAtMs = clock.nowMs();
+    }
+
+    /** 冻结墙钟计时（用于 {@code AWAITING_APPROVAL} / {@code PAUSED} 等等待外部响应阶段，不消耗 {@code maxWallTimeMs}）。 */
+    public synchronized void pauseWallClock() {
+        if (wallClockPauseDepth == 0) {
+            wallClockPausedAtMs = clock.nowMs();
+        }
+        wallClockPauseDepth++;
+    }
+
+    /** 恢复墙钟计时（与 {@link #pauseWallClock()} 配对使用）。 */
+    public synchronized void resumeWallClock() {
+        if (wallClockPauseDepth <= 0) {
+            return;
+        }
+        wallClockPauseDepth--;
+        if (wallClockPauseDepth == 0 && wallClockPausedAtMs >= 0L) {
+            totalPausedWallTimeMs += Math.max(0L, clock.nowMs() - wallClockPausedAtMs);
+            wallClockPausedAtMs = -1L;
+        }
+    }
+
+    public synchronized boolean isWallClockPaused() {
+        return wallClockPauseDepth > 0;
     }
 
     /** 每次进入模型推理步前校验墙钟、推理步数与累计输入 Token 上限。 */
@@ -170,11 +197,15 @@ public final class BudgetGovernor {
         return totalUsage;
     }
 
-    public long elapsedMs() {
-        return Math.max(0L, clock.nowMs() - startedAtMs);
+    public synchronized long elapsedMs() {
+        long now = clock.nowMs();
+        long currentPause = wallClockPauseDepth > 0 && wallClockPausedAtMs >= 0L
+                ? Math.max(0L, now - wallClockPausedAtMs)
+                : 0L;
+        return Math.max(0L, (now - startedAtMs) - totalPausedWallTimeMs - currentPause);
     }
 
-    public long remainingWallTimeMs() {
+    public synchronized long remainingWallTimeMs() {
         return Math.max(0L, budget.maxWallTimeMs() - elapsedMs());
     }
 
@@ -186,7 +217,16 @@ public final class BudgetGovernor {
         int remSteps = Math.max(1, budget.maxReasoningSteps() - reasoningSteps);
         int remTools = Math.max(0, budget.maxToolCallsPerRun() - toolCallCount);
         int remHandoffs = Math.max(0, budget.maxHandoffDepth() - handoffCount);
-        RunBudget remainingCeiling = new RunBudget(remSteps, remTools, remHandoffs, remInputTokens, remWall);
+        RunBudget remainingCeiling = new RunBudget(
+                remSteps,
+                remTools,
+                remHandoffs,
+                remInputTokens,
+                remWall,
+                Math.min(budget.stepTimeoutMs(), remWall),
+                budget.maxModelRetries(),
+                budget.retryInitialBackoffMs(),
+                budget.retryMaxBackoffMs());
         return override == null ? remainingCeiling : override.clampTo(remainingCeiling);
     }
 }

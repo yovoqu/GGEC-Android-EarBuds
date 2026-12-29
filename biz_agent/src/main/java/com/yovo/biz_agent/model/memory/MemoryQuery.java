@@ -7,7 +7,7 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * 混合记忆检索查询（支持双时态时间点回溯 {@code asOfTimestampMs} 与向量模型空间隔离）。
+ * 混合记忆检索查询（支持双时态时间点回溯 {@code asOfTimestampMs}、向量模型空间隔离与实时查询向量化策略控制）。
  */
 public record MemoryQuery(
         @NonNull String queryText,
@@ -16,7 +16,9 @@ public record MemoryQuery(
         int topK,
         boolean includeGraphNeighbors,
         @Nullable Long asOfTimestampMs,
-        @Nullable String embeddingModelId) {
+        @Nullable String embeddingModelId,
+        boolean allowLiveEmbedding,
+        @Nullable Long liveEmbeddingTimeoutMs) {
 
     public MemoryQuery {
         Objects.requireNonNull(queryText, "queryText");
@@ -26,16 +28,19 @@ public record MemoryQuery(
         if (embeddingModelId != null && embeddingModelId.isBlank()) {
             embeddingModelId = null;
         }
+        if (liveEmbeddingTimeoutMs != null && liveEmbeddingTimeoutMs <= 0L) {
+            liveEmbeddingTimeoutMs = null;
+        }
     }
 
-    /** 向后兼容的 5 参数构造器（默认仅检索当前有效事实 {@code asOfTimestampMs == null}）。 */
+    /** 5 参数构造器（默认仅检索当前有效事实 {@code asOfTimestampMs == null} 且允许实时向量化）。 */
     public MemoryQuery(
             @NonNull String queryText,
             @Nullable float[] queryEmbedding,
             @NonNull Set<MemoryScope> scopes,
             int topK,
             boolean includeGraphNeighbors) {
-        this(queryText, queryEmbedding, scopes, topK, includeGraphNeighbors, null, null);
+        this(queryText, queryEmbedding, scopes, topK, includeGraphNeighbors, null, null, true, null);
     }
 
     /** 支持双时态时间点回溯的 6 参数构造器。 */
@@ -46,7 +51,20 @@ public record MemoryQuery(
             int topK,
             boolean includeGraphNeighbors,
             @Nullable Long asOfTimestampMs) {
-        this(queryText, queryEmbedding, scopes, topK, includeGraphNeighbors, asOfTimestampMs, null);
+        this(queryText, queryEmbedding, scopes, topK, includeGraphNeighbors, asOfTimestampMs, null, true, null);
+    }
+
+    /** 支持双时态时间点回溯与向量模型空间隔离的 7 参数构造器。 */
+    public MemoryQuery(
+            @NonNull String queryText,
+            @Nullable float[] queryEmbedding,
+            @NonNull Set<MemoryScope> scopes,
+            int topK,
+            boolean includeGraphNeighbors,
+            @Nullable Long asOfTimestampMs,
+            @Nullable String embeddingModelId) {
+        this(queryText, queryEmbedding, scopes, topK, includeGraphNeighbors,
+                asOfTimestampMs, embeddingModelId, true, null);
     }
 
     @Nullable
@@ -67,7 +85,9 @@ public record MemoryQuery(
                 topK,
                 includeGraphNeighbors,
                 asOfTimestampMs,
-                modelId);
+                modelId,
+                allowLiveEmbedding,
+                liveEmbeddingTimeoutMs);
     }
 
     @NonNull
@@ -79,6 +99,22 @@ public record MemoryQuery(
                 topK,
                 includeGraphNeighbors,
                 targetAsOfTimestampMs,
-                embeddingModelId);
+                embeddingModelId,
+                allowLiveEmbedding,
+                liveEmbeddingTimeoutMs);
+    }
+
+    @NonNull
+    public MemoryQuery withLiveEmbeddingPolicy(boolean allowLive, @Nullable Long timeoutMs) {
+        return new MemoryQuery(
+                queryText,
+                queryEmbedding,
+                scopes,
+                topK,
+                includeGraphNeighbors,
+                asOfTimestampMs,
+                embeddingModelId,
+                allowLive,
+                timeoutMs);
     }
 }

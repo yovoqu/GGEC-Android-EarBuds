@@ -79,6 +79,16 @@ public final class McpSamplingBridge {
         this.modelInvoker = modelInvoker;
     }
 
+    /** 是否同时配置了审批闸门与模型调用器（Fail-Closed 能力声明真实性校验）。 */
+    public boolean isConfigured() {
+        return gate != null && modelInvoker != null;
+    }
+
+    /** 等价于 {@link #isConfigured()}。 */
+    public boolean isEnabled() {
+        return isConfigured();
+    }
+
     @NonNull
     public CompletableFuture<McpSamplingResponse> handleSampling(
             @NonNull McpServerConfig config,

@@ -13,11 +13,12 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * 单条会话的不可变内核运行事实快照（零 UI/产品展示概念，由三层正交运行态构成）：
+ * 单条会话的不可变内核运行事实快照（零 UI/产品展示概念，由三层正交运行态 + 细粒度过程活动构成）：
  * <ul>
  *   <li>层 1 逻辑会话：{@link SessionPhase}（{@code STANDBY / RUNNING / PAUSED}）+ {@link RealtimeSessionMode}；</li>
  *   <li>层 2 物理通道：{@link TransportState}（{@code DISCONNECTED / CONNECTING / CONNECTED / RECONNECTING}）；</li>
- *   <li>层 3 实时回合：{@link AgentTurnState}（{@code IDLE / THINKING / SPEAKING}）× {@link AudioGateState}（{@code OPEN / HOLDING / GATED / MUTED}）。</li>
+ *   <li>层 3 实时回合：{@link AgentTurnState}（{@code IDLE / THINKING / SPEAKING}）× {@link AudioGateState}（{@code OPEN / HOLDING / GATED / MUTED}）；</li>
+ *   <li>细粒度过程态：{@link SessionActivitySnapshot}（覆盖上传媒体、转写、仲裁、快慢脑思考、工具结构化进度、人工审批与播报排空）。</li>
  * </ul>
  */
 public record AgentSessionSnapshot(
@@ -44,7 +45,7 @@ public record AgentSessionSnapshot(
         @Nullable AgentError error,
         long startedAtMs,
         long updatedAtMs,
-        @Nullable String activeToolName,
+        @NonNull SessionActivitySnapshot activity,
         @Nullable String resumptionHandle) {
 
     public AgentSessionSnapshot {
@@ -61,6 +62,13 @@ public record AgentSessionSnapshot(
         Objects.requireNonNull(mediaPerception, "mediaPerception");
         inputAudioLevel = Math.max(0f, Math.min(1f, inputAudioLevel));
         messages = List.copyOf(Objects.requireNonNull(messages, "messages"));
+        Objects.requireNonNull(activity, "activity");
+    }
+
+    /** 便捷派生主在途工具名（单真相源来自 {@link SessionActivitySnapshot#primaryToolName()}）。 */
+    @Nullable
+    public String activeToolName() {
+        return activity.primaryToolName();
     }
 
     public boolean hasActiveModality(@NonNull MediaModality modality) {

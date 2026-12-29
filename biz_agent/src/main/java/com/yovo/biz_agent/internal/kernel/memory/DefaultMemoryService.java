@@ -250,6 +250,66 @@ public final class DefaultMemoryService implements MemoryService, AutoCloseable 
         }
     }
 
+    /** 显式返回冲突消解结果的保存入口（供记忆工具精确区分提交与策略拦截）。 */
+    @NonNull
+    public BiTemporalConflictResolver.ResolutionResult saveFactChecked(
+            @NonNull MemoryScope scope,
+            @NonNull MemoryCategory category,
+            @NonNull String title,
+            @NonNull String content,
+            @NonNull List<String> tags,
+            @NonNull List<String> links,
+            double importance,
+            @Nullable String sourceEpisodeId) {
+        return saveFactChecked(scope, category, title, content, tags, links, importance, sourceEpisodeId, "", "", "");
+    }
+
+    /** 显式返回冲突消解结果的保存入口（支持可选三元组字段）。 */
+    @NonNull
+    public BiTemporalConflictResolver.ResolutionResult saveFactChecked(
+            @NonNull MemoryScope scope,
+            @NonNull MemoryCategory category,
+            @NonNull String title,
+            @NonNull String content,
+            @NonNull List<String> tags,
+            @NonNull List<String> links,
+            double importance,
+            @Nullable String sourceEpisodeId,
+            @NonNull String subject,
+            @NonNull String predicate,
+            @NonNull String objectValue) {
+        long now = clock.nowMs();
+        boolean hasTriple = !subject.isBlank() && !predicate.isBlank();
+        MemoryFact candidate = new MemoryFact(
+                "fact_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
+                scope,
+                category,
+                title,
+                content,
+                tags,
+                links,
+                hasTriple ? 0.88 : 0.85,
+                importance,
+                0,
+                now,
+                sourceEpisodeId,
+                null,
+                null,
+                MemoryStatus.ACTIVE,
+                now,
+                now,
+                subject,
+                predicate,
+                objectValue,
+                1,
+                BiTemporalSpan.activeAt(now),
+                FactLifecycleState.CANDIDATE,
+                null,
+                0,
+                sourceEpisodeId != null && !sourceEpisodeId.isBlank() ? List.of(sourceEpisodeId) : List.of());
+        return saveFactWithResolution(candidate);
+    }
+
     @NonNull
     @Override
     public MemoryFact saveFact(
@@ -262,7 +322,7 @@ public final class DefaultMemoryService implements MemoryService, AutoCloseable 
             double importance,
             @Nullable String sourceEpisodeId) {
         long now = clock.nowMs();
-        MemoryFact candidate = new MemoryFact(
+        MemoryFact fallbackCandidate = new MemoryFact(
                 "fact_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
                 scope,
                 category,
@@ -290,10 +350,11 @@ public final class DefaultMemoryService implements MemoryService, AutoCloseable 
                 0,
                 sourceEpisodeId != null && !sourceEpisodeId.isBlank() ? List.of(sourceEpisodeId) : List.of());
         if (!isEnabled()) {
-            return candidate;
+            return fallbackCandidate;
         }
-        BiTemporalConflictResolver.ResolutionResult result = saveFactWithResolution(candidate);
-        return result.committedFact() != null ? result.committedFact() : candidate;
+        BiTemporalConflictResolver.ResolutionResult result = saveFactChecked(
+                scope, category, title, content, tags, links, importance, sourceEpisodeId);
+        return result.committedFact() != null ? result.committedFact() : fallbackCandidate;
     }
 
     /** 通过双时态冲突消解管线提交候选事实，并在落盘后异步投递向量化队列。 */
@@ -468,6 +529,9 @@ public final class DefaultMemoryService implements MemoryService, AutoCloseable 
 
     @NonNull
     private MemoryQuery enrichQueryWithLiveEmbedding(@NonNull MemoryQuery query) {
+        if (!query.allowLiveEmbedding()) {
+            return query;
+        }
         EmbeddingPort port = this.embeddingPort;
         if (port == null || !port.isConfigured()) {
             return query;
@@ -478,9 +542,12 @@ public final class DefaultMemoryService implements MemoryService, AutoCloseable 
         if (query.queryText().isBlank()) {
             return query;
         }
+        long timeoutMs = query.liveEmbeddingTimeoutMs() != null
+                ? query.liveEmbeddingTimeoutMs()
+                : QUERY_EMBED_TIMEOUT_MS;
         try {
             List<float[]> vectors = port.embedBatch(List.of(query.queryText()))
-                    .get(QUERY_EMBED_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                    .get(timeoutMs, TimeUnit.MILLISECONDS);
             if (vectors != null && !vectors.isEmpty()) {
                 float[] qVec = vectors.get(0);
                 int expectedDims = port.dimensions();

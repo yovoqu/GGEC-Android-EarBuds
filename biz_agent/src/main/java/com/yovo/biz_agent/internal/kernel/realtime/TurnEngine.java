@@ -3,11 +3,18 @@ package com.yovo.biz_agent.internal.kernel.realtime;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.internal.port.AgentLogger;
+import com.yovo.biz_agent.model.session.ActiveToolExecution;
 import com.yovo.biz_agent.model.session.AgentTurnState;
 import com.yovo.biz_agent.model.session.AudioGateState;
+import com.yovo.biz_agent.model.session.MediaTransferState;
+import com.yovo.biz_agent.model.session.SessionActivitySnapshot;
 import com.yovo.biz_agent.model.session.SessionPhase;
+import com.yovo.biz_agent.model.session.TurnActivityStage;
+import com.yovo.biz_agent.model.tool.PendingApproval;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
@@ -15,11 +22,11 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 极简实时回合引擎（内核层 3 · LiveKit v1 双正交范式）：
+ * 实时回合引擎（内核层 3 · 粗粒度 {@link AgentTurnState} × 细粒度 {@link TurnActivityStage} × {@link AudioGateState}）：
  * <ul>
- *   <li>对外仅暴露 3 态 {@link AgentTurnState}（{@code IDLE / THINKING / SPEAKING}）与 4 态派生 {@link AudioGateState}；</li>
- *   <li>将建连预缓冲提交、空缓冲保护、播报硬件排空、打断清理、在途工具计数全部内聚为私有工程机制，彻底消灭 16 态过渡膨胀；</li>
- *   <li>保留单调递增 {@code turnSeq}、{@code turnToken} 防乱序与三类代际围栏 Watchdog。</li>
+ *   <li>对外保留 3 态粗粒度回合主轴与 4 态派生音频门控，同时通过 {@link SessionActivitySnapshot} 暴露强类型过程态；</li>
+ *   <li>将上行提交竞态收拢为 {@link UplinkCommitState}，取代散落在会话容器中的提交布尔汤；</li>
+ *   <li>工具执行与 HITL 人工审批期间支持挂起生成看门狗，杜绝 25s 看门狗误杀长工具或 60s 审批窗口。</li>
  * </ul>
  */
 final class TurnEngine {
@@ -33,30 +40,41 @@ final class TurnEngine {
         NONE,
         SERVER_VAD,
         EXPLICIT_AUDIO,
-        EXPLICIT_TEXT
+        EXPLICIT_TEXT,
+        SYSTEM2_INSIGHT
+    }
+
+    enum UplinkCommitState {
+        EMPTY,
+        SERVER_COMMITTED,
+        CLIENT_COMMITTED_AWAITING_RESPONSE,
+        RESPONDING
     }
 
     private final AgentLogger logger;
     private final Executor actorExecutor;
     private final ScheduledExecutorService timerExecutor;
+    private AgentClock clock;
 
     private AgentTurnState turnState = AgentTurnState.IDLE;
+    private TurnActivityStage activityStage = TurnActivityStage.IDLE;
+    @Nullable
+    private String activityDetail;
+    private long stageEnteredAtMs;
+    private MediaTransferState mediaTransfer = MediaTransferState.IDLE;
+
     private TurnOrigin origin = TurnOrigin.NONE;
+    private UplinkCommitState uplinkCommitState = UplinkCommitState.EMPTY;
     private long turnSeq;
     @Nullable
     private String activeTurnSource;
     @Nullable
     private String activeTurnToken;
 
-    /** 显式按住/物理键语音活动采集是否正在进行（与 AgentTurnState 严格正交）。 */
     private boolean explicitHoldActive;
-    /** 建连期间用户已松手提交，等待 onTransportOpened 后自动 flush + commit。 */
     private boolean commitQueuedPreConnect;
-    /** 服务端 VAD 检测到用户开口说话。 */
     private boolean serverUserSpeaking;
-    /** 服务端回复流已结束但本地 AudioTrack 硬件队列仍在排空（期间保持 SPEAKING 态）。 */
     private boolean drainingPlayback;
-    /** 系统音频焦点丢失标志。 */
     private boolean audioFocusLost;
 
     private long watchdogGen;
@@ -75,9 +93,22 @@ final class TurnEngine {
             @NonNull AgentLogger logger,
             @NonNull Executor actorExecutor,
             @NonNull ScheduledExecutorService timerExecutor) {
+        this(logger, actorExecutor, timerExecutor, System::currentTimeMillis);
+    }
+
+    TurnEngine(
+            @NonNull AgentLogger logger,
+            @NonNull Executor actorExecutor,
+            @NonNull ScheduledExecutorService timerExecutor,
+            @NonNull AgentClock clock) {
         this.logger = Objects.requireNonNull(logger, "logger");
         this.actorExecutor = Objects.requireNonNull(actorExecutor, "actorExecutor");
         this.timerExecutor = Objects.requireNonNull(timerExecutor, "timerExecutor");
+        this.clock = Objects.requireNonNull(clock, "clock");
+    }
+
+    void setClock(@NonNull AgentClock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock");
     }
 
     void setWatchdogTimeoutsForTest(long commitMs, long generationMs, long liveAudioIdleMs) {
@@ -92,8 +123,18 @@ final class TurnEngine {
     }
 
     @NonNull
+    TurnActivityStage activityStage() {
+        return activityStage;
+    }
+
+    @NonNull
     TurnOrigin origin() {
         return origin;
+    }
+
+    @NonNull
+    UplinkCommitState uplinkCommitState() {
+        return uplinkCommitState;
     }
 
     long turnSeq() {
@@ -127,6 +168,32 @@ final class TurnEngine {
 
     boolean isExplicitOrigin() {
         return origin == TurnOrigin.EXPLICIT_AUDIO || origin == TurnOrigin.EXPLICIT_TEXT;
+    }
+
+    boolean hasTurnReceivedResponse() {
+        return uplinkCommitState == UplinkCommitState.RESPONDING;
+    }
+
+    boolean isServerCommitted() {
+        return uplinkCommitState == UplinkCommitState.SERVER_COMMITTED;
+    }
+
+    boolean isAwaitingPairedResponseAfterCommit() {
+        return uplinkCommitState == UplinkCommitState.CLIENT_COMMITTED_AWAITING_RESPONSE;
+    }
+
+    void markServerAudioCommitted() {
+        if (uplinkCommitState != UplinkCommitState.RESPONDING) {
+            uplinkCommitState = UplinkCommitState.SERVER_COMMITTED;
+        }
+    }
+
+    void markClientCommitSent() {
+        uplinkCommitState = UplinkCommitState.CLIENT_COMMITTED_AWAITING_RESPONSE;
+    }
+
+    void clearUplinkCommitState() {
+        uplinkCommitState = UplinkCommitState.EMPTY;
     }
 
     boolean isResponseActive() {
@@ -175,6 +242,25 @@ final class TurnEngine {
         return AudioGateState.OPEN;
     }
 
+    void updateMediaTransfer(@NonNull MediaTransferState transferState) {
+        this.mediaTransfer = Objects.requireNonNull(transferState, "transferState");
+        if (transferState.isActive() && turnState != AgentTurnState.SPEAKING) {
+            setActivityStage(TurnActivityStage.UPLOADING_MEDIA, transferState.label());
+        } else if (!transferState.isActive() && activityStage == TurnActivityStage.UPLOADING_MEDIA) {
+            setActivityStage(turnState == AgentTurnState.THINKING
+                    ? TurnActivityStage.TRANSCRIBING
+                    : (isUserSpeaking() ? TurnActivityStage.LISTENING : TurnActivityStage.IDLE), null);
+        }
+    }
+
+    void setActivityStage(@NonNull TurnActivityStage nextStage, @Nullable String detail) {
+        if (this.activityStage != nextStage || !Objects.equals(this.activityDetail, detail)) {
+            this.activityStage = nextStage;
+            this.activityDetail = detail;
+            this.stageEnteredAtMs = clock.nowMs();
+        }
+    }
+
     long beginExplicitHold(
             @NonNull String sourceId,
             @Nullable String turnToken,
@@ -182,12 +268,14 @@ final class TurnEngine {
         cancelAllWatchdogs();
         this.turnSeq++;
         this.origin = TurnOrigin.EXPLICIT_AUDIO;
+        this.uplinkCommitState = UplinkCommitState.EMPTY;
         this.activeTurnSource = sourceId;
         this.activeTurnToken = turnToken;
         this.explicitHoldActive = true;
         this.commitQueuedPreConnect = false;
         this.serverUserSpeaking = false;
         this.drainingPlayback = false;
+        setActivityStage(TurnActivityStage.LISTENING, sourceId);
         transitionTurn(AgentTurnState.IDLE, "activity_start",
                 "seq=" + turnSeq + ",src=" + sourceId + (detail.isEmpty() ? "" : "," + detail));
         return turnSeq;
@@ -197,12 +285,14 @@ final class TurnEngine {
         this.explicitHoldActive = false;
         this.commitQueuedPreConnect = false;
         this.serverUserSpeaking = false;
+        setActivityStage(TurnActivityStage.TRANSCRIBING, null);
         transitionTurn(AgentTurnState.THINKING, event, detail);
     }
 
     void queuePreConnectCommit(@NonNull String detail) {
         this.explicitHoldActive = false;
         this.commitQueuedPreConnect = true;
+        setActivityStage(TurnActivityStage.TRANSCRIBING, "pre_connect");
         transitionTurn(AgentTurnState.THINKING, "commit_queued_pre_connect", detail);
     }
 
@@ -213,6 +303,7 @@ final class TurnEngine {
             this.origin = TurnOrigin.NONE;
             this.activeTurnSource = null;
             this.activeTurnToken = null;
+            setActivityStage(TurnActivityStage.IDLE, null);
         }
         logger.i(TAG, "[TurnEngine] activity_cancel | turn=" + turnState
                 + (detail.isEmpty() ? "" : " | " + detail));
@@ -222,13 +313,31 @@ final class TurnEngine {
         cancelAllWatchdogs();
         this.turnSeq++;
         this.origin = TurnOrigin.EXPLICIT_TEXT;
+        this.uplinkCommitState = UplinkCommitState.EMPTY;
         this.activeTurnSource = sourceId;
         this.activeTurnToken = null;
         this.explicitHoldActive = false;
         this.commitQueuedPreConnect = false;
         this.serverUserSpeaking = false;
         this.drainingPlayback = false;
+        setActivityStage(TurnActivityStage.THINKING_FAST, sourceId);
         transitionTurn(AgentTurnState.THINKING, "send_content", "seq=" + turnSeq + ",src=" + sourceId);
+        return turnSeq;
+    }
+
+    long beginSystem2InsightDelivery(@NonNull String taskId) {
+        cancelAllWatchdogs();
+        this.turnSeq++;
+        this.origin = TurnOrigin.SYSTEM2_INSIGHT;
+        this.uplinkCommitState = UplinkCommitState.EMPTY;
+        this.activeTurnSource = "system2:" + taskId;
+        this.activeTurnToken = null;
+        this.explicitHoldActive = false;
+        this.commitQueuedPreConnect = false;
+        this.serverUserSpeaking = false;
+        this.drainingPlayback = false;
+        setActivityStage(TurnActivityStage.THINKING_FAST, taskId);
+        transitionTurn(AgentTurnState.THINKING, "system2_insight_delivery", "seq=" + turnSeq + ",taskId=" + taskId);
         return turnSeq;
     }
 
@@ -243,17 +352,25 @@ final class TurnEngine {
             this.activeTurnSource = "server_vad";
             this.activeTurnToken = null;
         }
+        if (turnState == AgentTurnState.IDLE) {
+            setActivityStage(TurnActivityStage.LISTENING, null);
+        }
         logger.i(TAG, "[TurnEngine] server_speech_started | seq=" + turnSeq);
     }
 
     void onServerSpeechStopped() {
         this.serverUserSpeaking = false;
         if (!explicitHoldActive && turnState == AgentTurnState.IDLE) {
+            setActivityStage(TurnActivityStage.TRANSCRIBING, null);
             transitionTurn(AgentTurnState.THINKING, "server_speech_stopped", "");
         }
     }
 
     void onGenerating(@NonNull String event, @NonNull String detail) {
+        onGenerating(event, detail, TurnActivityStage.THINKING_FAST);
+    }
+
+    void onGenerating(@NonNull String event, @NonNull String detail, @NonNull TurnActivityStage stage) {
         this.commitQueuedPreConnect = false;
         this.serverUserSpeaking = false;
         this.drainingPlayback = false;
@@ -263,23 +380,30 @@ final class TurnEngine {
             this.activeTurnSource = "server_response";
             this.activeTurnToken = null;
         }
+        if ("response_created".equals(event)) {
+            this.uplinkCommitState = UplinkCommitState.RESPONDING;
+        }
+        setActivityStage(stage, detail.isEmpty() ? null : detail);
         transitionTurn(AgentTurnState.THINKING, event, detail);
     }
 
     void onSpeaking(@NonNull String event, @NonNull String detail) {
         this.drainingPlayback = false;
+        this.uplinkCommitState = UplinkCommitState.RESPONDING;
         if (origin == TurnOrigin.NONE) {
             this.turnSeq++;
             this.origin = TurnOrigin.SERVER_VAD;
             this.activeTurnSource = "live_audio";
             this.activeTurnToken = null;
         }
+        setActivityStage(TurnActivityStage.SPEAKING, null);
         transitionTurn(AgentTurnState.SPEAKING, event, detail);
     }
 
     void onDrainingPlayback(@NonNull String detail) {
         cancelAllWatchdogs();
         this.drainingPlayback = true;
+        setActivityStage(TurnActivityStage.DRAINING_PLAYBACK, null);
         // 排空阶段对外仍保持 SPEAKING，确保半双工/无AEC不提前开麦，且前端不提前切离播报态。
         transitionTurn(AgentTurnState.SPEAKING, "draining_playback", detail);
     }
@@ -289,10 +413,15 @@ final class TurnEngine {
         this.drainingPlayback = false;
         this.commitQueuedPreConnect = false;
         this.serverUserSpeaking = false;
+        this.uplinkCommitState = UplinkCommitState.EMPTY;
+        this.mediaTransfer = MediaTransferState.IDLE;
         if (!explicitHoldActive) {
             this.origin = TurnOrigin.NONE;
             this.activeTurnSource = null;
             this.activeTurnToken = null;
+            setActivityStage(TurnActivityStage.IDLE, null);
+        } else {
+            setActivityStage(TurnActivityStage.LISTENING, activeTurnSource);
         }
         transitionTurn(AgentTurnState.IDLE, event, detail);
     }
@@ -302,16 +431,30 @@ final class TurnEngine {
         this.drainingPlayback = false;
         this.commitQueuedPreConnect = false;
         this.serverUserSpeaking = false;
+        this.uplinkCommitState = UplinkCommitState.EMPTY;
+        this.mediaTransfer = MediaTransferState.IDLE;
         if (!explicitHoldActive) {
             this.origin = TurnOrigin.NONE;
             this.activeTurnSource = null;
             this.activeTurnToken = null;
+            setActivityStage(TurnActivityStage.IDLE, null);
+        } else {
+            setActivityStage(TurnActivityStage.LISTENING, activeTurnSource);
         }
         transitionTurn(AgentTurnState.IDLE, event, detail);
     }
 
     void setAudioFocusLost(boolean lost) {
         this.audioFocusLost = lost;
+    }
+
+    /** 工具执行或 HITL 审批期间挂起生成看门狗，避免 25s 看门狗误杀长工具或 60s 审批窗口。 */
+    void suspendWatchdogsForTools() {
+        watchdogGen++;
+        cancelWatchdog(commitWatchdogTask);
+        commitWatchdogTask = null;
+        cancelWatchdog(generationWatchdogTask);
+        generationWatchdogTask = null;
     }
 
     void armCommitWatchdog(@NonNull Runnable onTimeout) {
@@ -364,10 +507,51 @@ final class TurnEngine {
         liveAudioIdleTask = null;
     }
 
+    /** 构建不可变细粒度活动快照（合并工具进度、审批态、环境仲裁与媒体传输状态）。 */
+    @NonNull
+    SessionActivitySnapshot buildActivitySnapshot(
+            @NonNull List<ActiveToolExecution> activeTools,
+            @Nullable PendingApproval pendingApproval,
+            boolean ambientArbitrating) {
+        TurnActivityStage effectiveStage;
+        if (pendingApproval != null) {
+            effectiveStage = TurnActivityStage.AWAITING_APPROVAL;
+        } else if (!activeTools.isEmpty()) {
+            effectiveStage = TurnActivityStage.EXECUTING_TOOL;
+        } else if (ambientArbitrating && turnState == AgentTurnState.IDLE) {
+            effectiveStage = TurnActivityStage.ARBITRATING;
+        } else if (mediaTransfer.isActive() && turnState != AgentTurnState.SPEAKING) {
+            effectiveStage = TurnActivityStage.UPLOADING_MEDIA;
+        } else if (drainingPlayback) {
+            effectiveStage = TurnActivityStage.DRAINING_PLAYBACK;
+        } else if (turnState == AgentTurnState.SPEAKING) {
+            effectiveStage = TurnActivityStage.SPEAKING;
+        } else if (turnState == AgentTurnState.THINKING) {
+            effectiveStage = activityStage.isProcessingStage()
+                    ? activityStage : TurnActivityStage.THINKING_FAST;
+        } else if (isUserSpeaking()) {
+            effectiveStage = TurnActivityStage.LISTENING;
+        } else {
+            effectiveStage = TurnActivityStage.IDLE;
+        }
+        return new SessionActivitySnapshot(
+                effectiveStage,
+                activeTools,
+                mediaTransfer,
+                null,
+                activityDetail,
+                stageEnteredAtMs);
+    }
+
     void reset() {
         cancelAllWatchdogs();
         turnState = AgentTurnState.IDLE;
+        activityStage = TurnActivityStage.IDLE;
+        activityDetail = null;
+        stageEnteredAtMs = 0L;
+        mediaTransfer = MediaTransferState.IDLE;
         origin = TurnOrigin.NONE;
+        uplinkCommitState = UplinkCommitState.EMPTY;
         activeTurnSource = null;
         activeTurnToken = null;
         explicitHoldActive = false;
@@ -382,6 +566,7 @@ final class TurnEngine {
         this.turnState = next;
         if (prev != next) {
             logger.i(TAG, "[TurnEngine] " + prev + " -> " + next
+                    + " | stage=" + activityStage
                     + " | event=" + event
                     + " | seq=" + turnSeq
                     + " | origin=" + origin

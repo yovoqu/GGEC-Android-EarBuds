@@ -9,6 +9,7 @@ import android.database.sqlite.SQLiteOpenHelper;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.biz_agent.internal.kernel.memory.BacklinkGraph;
 import com.yovo.biz_agent.internal.kernel.memory.BiTemporalFactStore;
 import com.yovo.biz_agent.internal.kernel.memory.HybridTokenizer;
 import com.yovo.biz_agent.internal.port.MemoryStore;
@@ -47,6 +48,7 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
 
     private static final String DB_NAME = "yo_agent_memory.db";
     private static final int DB_VERSION = 3;
+    private static final String META_KEY_CONSOLIDATION_WATERMARK = "consolidation_watermark_ms";
 
     private static final Set<String> FTS_RESERVED_OPERATORS = Set.of("and", "or", "not", "near");
 
@@ -206,6 +208,8 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
     public synchronized void upsertFact(@NonNull MemoryFact fact) {
         SQLiteDatabase db = helper.getWritableDatabase();
         String tagsCsv = String.join(",", fact.tags());
+        List<String> mergedLinks = collectAllLinks(fact);
+        String linksCsv = String.join(",", mergedLinks);
         String ftsCjk = buildCjkTokenField(
                 fact.title(), fact.content(), tagsCsv,
                 fact.subject(), fact.predicate(), fact.objectValue());
@@ -220,7 +224,7 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
         cv.put("predicate", fact.predicate());
         cv.put("object_value", fact.objectValue());
         cv.put("tags_csv", tagsCsv);
-        cv.put("links_csv", String.join(",", fact.links()));
+        cv.put("links_csv", linksCsv);
         cv.put("fts_cjk", ftsCjk);
         cv.put("confidence", fact.confidence());
         cv.put("importance", fact.importance());
@@ -257,20 +261,25 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
         cv.put("created_at", fact.createdAtMs());
         cv.put("updated_at", fact.updatedAtMs());
 
-        // 显式事务维护外部内容 FTS5（杜绝 CONFLICT_REPLACE 在 recursive_triggers=OFF 下留下孤儿索引行）
+        // 显式事务维护外部内容 FTS5（杜绝 CONFLICT_REPLACE 孤儿索引行，并排除 FORGOTTEN / CANDIDATE / DELETED）
+        boolean indexInFts = isFtsIndexable(fact);
         db.beginTransaction();
         try {
             FtsRow existing = readFtsRow(db, fact.id());
             long targetRowId;
             if (existing != null) {
-                deleteFtsEntry(db, existing);
+                if (existing.indexedInFts()) {
+                    deleteFtsEntry(db, existing);
+                }
                 db.update("memory_facts", cv, "fact_id=?", new String[]{fact.id()});
                 targetRowId = existing.rowid();
             } else {
                 targetRowId = db.insertOrThrow("memory_facts", null, cv);
             }
-            insertFtsEntry(db, targetRowId, fact.title(), fact.content(), tagsCsv,
-                    fact.subject(), fact.predicate(), fact.objectValue(), ftsCjk);
+            if (indexInFts) {
+                insertFtsEntry(db, targetRowId, fact.title(), fact.content(), tagsCsv,
+                        fact.subject(), fact.predicate(), fact.objectValue(), ftsCjk);
+            }
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
@@ -338,7 +347,7 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
         db.beginTransaction();
         try {
             FtsRow existing = readFtsRow(db, factId);
-            if (existing != null) {
+            if (existing != null && existing.indexedInFts()) {
                 deleteFtsEntry(db, existing);
             }
             db.delete("memory_facts", "fact_id=?", new String[]{factId});
@@ -406,16 +415,71 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
     @NonNull
     @Override
     public synchronized List<KnowledgeRelation> findNeighbors(@NonNull String entityName) {
+        return findNeighbors(entityName, null);
+    }
+
+    /** 支持双时态 {@code asOfTimestampMs} 的知识图谱邻域查询。 */
+    @NonNull
+    public synchronized List<KnowledgeRelation> findNeighbors(
+            @NonNull String entityName,
+            @Nullable Long asOfTimestampMs) {
         SQLiteDatabase db = helper.getReadableDatabase();
         List<KnowledgeRelation> out = new ArrayList<>();
-        try (Cursor c = db.query("kg_relations", null,
-                "invalidated_at_ms IS NULL AND (LOWER(source_entity)=LOWER(?) OR LOWER(target_entity)=LOWER(?))",
-                new String[]{entityName, entityName}, null, null, null)) {
+        String where;
+        String[] args;
+        if (asOfTimestampMs == null) {
+            where = "invalidated_at_ms IS NULL AND (LOWER(source_entity)=LOWER(?) OR LOWER(target_entity)=LOWER(?))";
+            args = new String[]{entityName, entityName};
+        } else {
+            where = "updated_at <= ? AND (invalidated_at_ms IS NULL OR invalidated_at_ms > ?) "
+                    + "AND (LOWER(source_entity)=LOWER(?) OR LOWER(target_entity)=LOWER(?))";
+            String ts = String.valueOf(asOfTimestampMs);
+            args = new String[]{ts, ts, entityName, entityName};
+        }
+        try (Cursor c = db.query("kg_relations", null, where, args, null, null, null)) {
             while (c.moveToNext()) {
                 out.add(readRelation(c));
             }
         }
         return List.copyOf(out);
+    }
+
+    @NonNull
+    @Override
+    public synchronized List<KnowledgeRelation> findNeighborsAsOf(
+            @NonNull String entityName,
+            @Nullable Long asOfTimestampMs) {
+        return findNeighbors(entityName, asOfTimestampMs);
+    }
+
+    @Override
+    public synchronized long loadConsolidationWatermarkMs() {
+        SQLiteDatabase db = helper.getReadableDatabase();
+        try (Cursor c = db.query("memory_meta", new String[]{"val"},
+                "k=?", new String[]{META_KEY_CONSOLIDATION_WATERMARK}, null, null, null)) {
+            if (!c.moveToFirst()) {
+                return 0L;
+            }
+            return Long.parseLong(c.getString(0).trim());
+        } catch (NumberFormatException ex) {
+            return 0L;
+        }
+    }
+
+    @Override
+    public synchronized void saveConsolidationWatermarkMs(long watermarkTimestampMs) {
+        if (watermarkTimestampMs <= 0L) {
+            return;
+        }
+        long current = loadConsolidationWatermarkMs();
+        if (watermarkTimestampMs <= current) {
+            return;
+        }
+        SQLiteDatabase db = helper.getWritableDatabase();
+        ContentValues cv = new ContentValues();
+        cv.put("k", META_KEY_CONSOLIDATION_WATERMARK);
+        cv.put("val", String.valueOf(watermarkTimestampMs));
+        db.insertWithOnConflict("memory_meta", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
     }
 
     @NonNull
@@ -444,16 +508,8 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
         SQLiteDatabase db = helper.getReadableDatabase();
         Long asOf = query.asOfTimestampMs();
         List<MemoryHit> out = new ArrayList<>();
-        String temporalWhere = asOf == null
-                ? "f.status = 'ACTIVE' AND f.lifecycle_state = 'ACTIVE' AND f.valid_until IS NULL"
-                : "f.lifecycle_state != 'FORGOTTEN' AND f.lifecycle_state != 'CANDIDATE' "
-                + "AND f.valid_from <= " + asOf + " AND (f.valid_until IS NULL OR f.valid_until > " + asOf + ")";
-        String sql = "SELECT f.*, bm25(memory_facts_fts) AS score "
-                + "FROM memory_facts_fts fts "
-                + "JOIN memory_facts f ON f.rowid = fts.rowid "
-                + "WHERE memory_facts_fts MATCH ? AND " + temporalWhere + " "
-                + "ORDER BY score LIMIT ?";
-        try (Cursor c = db.rawQuery(sql, new String[]{ftsQuery, String.valueOf(Math.max(1, limit * 3))})) {
+        LexicalSqlPlan plan = buildLexicalSqlPlan(ftsQuery, query.scopes(), asOf, limit);
+        try (Cursor c = db.rawQuery(plan.sql(), plan.args())) {
             while (c.moveToNext()) {
                 MemoryFact fact = readFact(c);
                 if (!matchesTemporalFilter(fact, asOf)) {
@@ -547,30 +603,38 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
         List<MemoryHit> seeds = searchLexical(query, 3);
         Set<String> seen = new HashSet<>();
         Set<String> seedEntities = new HashSet<>();
+        Set<String> neighborNames = new HashSet<>();
         for (MemoryHit h : seeds) {
-            seen.add(h.fact().id());
-            if (!h.fact().title().isBlank()) {
-                seedEntities.add(h.fact().title());
+            MemoryFact seedFact = h.fact();
+            seen.add(seedFact.id());
+            if (!seedFact.title().isBlank()) {
+                seedEntities.add(seedFact.title());
             }
-            if (!h.fact().subject().isBlank()) {
-                seedEntities.add(h.fact().subject());
+            if (!seedFact.subject().isBlank()) {
+                seedEntities.add(seedFact.subject());
             }
-            if (!h.fact().objectValue().isBlank()) {
-                seedEntities.add(h.fact().objectValue());
+            if (!seedFact.objectValue().isBlank()) {
+                seedEntities.add(seedFact.objectValue());
+            }
+            for (String link : collectAllLinks(seedFact)) {
+                neighborNames.add(link.toLowerCase(Locale.ROOT));
             }
         }
         for (String tok : HybridTokenizer.tokenize(query.queryText())) {
             seedEntities.add(tok);
         }
-        Set<String> neighborNames = new HashSet<>();
         for (String entity : seedEntities) {
-            for (KnowledgeRelation rel : findNeighbors(entity)) {
+            for (KnowledgeRelation rel : findNeighbors(entity, asOf)) {
                 neighborNames.add(rel.sourceEntity().toLowerCase(Locale.ROOT));
                 neighborNames.add(rel.targetEntity().toLowerCase(Locale.ROOT));
             }
         }
-        if (neighborNames.isEmpty()) {
-            return List.of();
+        Set<String> normalizedSeeds = new HashSet<>();
+        for (String s : seedEntities) {
+            String n = s.trim().toLowerCase(Locale.ROOT);
+            if (!n.isEmpty()) {
+                normalizedSeeds.add(n);
+            }
         }
         List<MemoryFact> pool = asOf == null ? listActiveFacts(null) : listAllFacts(null);
         List<MemoryHit> out = new ArrayList<>();
@@ -581,16 +645,22 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
             if (!query.scopes().isEmpty() && !query.scopes().contains(f.scope())) {
                 continue;
             }
-            if (neighborNames.contains(f.title().toLowerCase(Locale.ROOT))
+            boolean matchedNeighbor = neighborNames.contains(f.title().toLowerCase(Locale.ROOT))
                     || (!f.subject().isBlank() && neighborNames.contains(f.subject().toLowerCase(Locale.ROOT)))
-                    || (!f.objectValue().isBlank() && neighborNames.contains(f.objectValue().toLowerCase(Locale.ROOT)))) {
-                out.add(new MemoryHit(f, 0.8 * f.importance(), "sqlite_kg"));
-                if (out.size() >= limit) {
-                    break;
+                    || (!f.objectValue().isBlank() && neighborNames.contains(f.objectValue().toLowerCase(Locale.ROOT)));
+            if (!matchedNeighbor && !normalizedSeeds.isEmpty()) {
+                for (String link : collectAllLinks(f)) {
+                    if (normalizedSeeds.contains(link.toLowerCase(Locale.ROOT))) {
+                        matchedNeighbor = true;
+                        break;
+                    }
                 }
             }
+            if (matchedNeighbor) {
+                out.add(new MemoryHit(f, 0.8 * f.importance(), "sqlite_kg"));
+            }
         }
-        return List.copyOf(out);
+        return rankAndLimitGraphHits(out, limit);
     }
 
     @Override
@@ -621,7 +691,88 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
         helper.close();
     }
 
-    // ---- FTS5 Helpers ----
+    // ---- FTS5 & Query Plan Helpers (Pure JVM testable) ----
+
+    record LexicalSqlPlan(@NonNull String sql, @NonNull String[] args) {
+    }
+
+    @NonNull
+    static LexicalSqlPlan buildLexicalSqlPlan(
+            @NonNull String ftsQuery,
+            @NonNull Set<MemoryScope> scopes,
+            @Nullable Long asOfTimestampMs,
+            int limit) {
+        List<String> args = new ArrayList<>();
+        args.add(ftsQuery);
+        StringBuilder where = new StringBuilder();
+        where.append("memory_facts_fts MATCH ? AND ");
+        if (asOfTimestampMs == null) {
+            where.append("f.status = 'ACTIVE' AND f.lifecycle_state = 'ACTIVE' AND f.valid_until IS NULL");
+        } else {
+            where.append("f.lifecycle_state != 'FORGOTTEN' AND f.lifecycle_state != 'CANDIDATE' "
+                    + "AND f.status != 'DELETED' AND f.valid_from <= ? "
+                    + "AND (f.valid_until IS NULL OR f.valid_until > ?)");
+            String ts = String.valueOf(asOfTimestampMs);
+            args.add(ts);
+            args.add(ts);
+        }
+        if (!scopes.isEmpty()) {
+            List<String> sortedScopes = new ArrayList<>(scopes.size());
+            for (MemoryScope scope : scopes) {
+                sortedScopes.add(scope.wireValue());
+            }
+            sortedScopes.sort(String::compareTo);
+            where.append(" AND f.scope IN (");
+            for (int i = 0; i < sortedScopes.size(); i++) {
+                if (i > 0) {
+                    where.append(',');
+                }
+                where.append('?');
+                args.add(sortedScopes.get(i));
+            }
+            where.append(')');
+        }
+        int sqlLimit = Math.max(1, limit * 3);
+        args.add(String.valueOf(sqlLimit));
+        String sql = "SELECT f.*, bm25(memory_facts_fts) AS score "
+                + "FROM memory_facts_fts fts "
+                + "JOIN memory_facts f ON f.rowid = fts.rowid "
+                + "WHERE " + where + " "
+                + "ORDER BY score LIMIT ?";
+        return new LexicalSqlPlan(sql, args.toArray(new String[0]));
+    }
+
+    static boolean isFtsIndexable(@NonNull MemoryFact fact) {
+        return fact.lifecycleState() != FactLifecycleState.FORGOTTEN
+                && fact.lifecycleState() != FactLifecycleState.CANDIDATE
+                && fact.status() != MemoryStatus.DELETED;
+    }
+
+    @NonNull
+    static List<String> collectAllLinks(@NonNull MemoryFact fact) {
+        Set<String> merged = new LinkedHashSet<>();
+        for (String link : fact.links()) {
+            if (link != null && !link.isBlank()) {
+                merged.add(link.trim());
+            }
+        }
+        for (String wiki : BacklinkGraph.extractWikiLinks(fact.content())) {
+            if (!wiki.isBlank()) {
+                merged.add(wiki.trim());
+            }
+        }
+        return merged.isEmpty() ? List.of() : List.copyOf(merged);
+    }
+
+    @NonNull
+    static List<MemoryHit> rankAndLimitGraphHits(@NonNull List<MemoryHit> hits, int limit) {
+        if (hits.isEmpty() || limit <= 0) {
+            return List.of();
+        }
+        List<MemoryHit> sorted = new ArrayList<>(hits);
+        sorted.sort(Comparator.comparingDouble(MemoryHit::score).reversed());
+        return sorted.size() > limit ? List.copyOf(sorted.subList(0, limit)) : List.copyOf(sorted);
+    }
 
     private record FtsRow(
             long rowid,
@@ -631,20 +782,30 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
             @NonNull String subject,
             @NonNull String predicate,
             @NonNull String objectValue,
-            @NonNull String ftsCjk) {
+            @NonNull String ftsCjk,
+            boolean indexedInFts) {
     }
 
     @Nullable
     private static FtsRow readFtsRow(@NonNull SQLiteDatabase db, @NonNull String factId) {
         try (Cursor c = db.query(
                 "memory_facts",
-                new String[]{"rowid", "title", "content", "tags_csv", "subject", "predicate", "object_value", "fts_cjk"},
+                new String[]{
+                        "rowid", "title", "content", "tags_csv",
+                        "subject", "predicate", "object_value", "fts_cjk",
+                        "status", "lifecycle_state"
+                },
                 "fact_id=?",
                 new String[]{factId},
                 null, null, null)) {
             if (!c.moveToFirst()) {
                 return null;
             }
+            String statusRaw = c.isNull(8) ? MemoryStatus.ACTIVE.name() : c.getString(8);
+            String lifecycleRaw = c.isNull(9) ? FactLifecycleState.ACTIVE.name() : c.getString(9);
+            boolean indexed = !"DELETED".equals(statusRaw)
+                    && !"FORGOTTEN".equals(lifecycleRaw)
+                    && !"CANDIDATE".equals(lifecycleRaw);
             return new FtsRow(
                     c.getLong(0),
                     c.isNull(1) ? "" : c.getString(1),
@@ -653,7 +814,8 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
                     c.isNull(4) ? "" : c.getString(4),
                     c.isNull(5) ? "" : c.getString(5),
                     c.isNull(6) ? "" : c.getString(6),
-                    c.isNull(7) ? "" : c.getString(7));
+                    c.isNull(7) ? "" : c.getString(7),
+                    indexed);
         }
     }
 
@@ -940,7 +1102,11 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
             List<FtsRow> rows = new ArrayList<>();
             try (Cursor c = db.query(
                     "memory_facts",
-                    new String[]{"rowid", "title", "content", "tags_csv", "subject", "predicate", "object_value"},
+                    new String[]{
+                            "rowid", "title", "content", "tags_csv",
+                            "subject", "predicate", "object_value",
+                            "status", "lifecycle_state"
+                    },
                     null, null, null, null, null)) {
                 while (c.moveToNext()) {
                     long rowid = c.getLong(0);
@@ -950,16 +1116,23 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
                     String subject = c.isNull(4) ? "" : c.getString(4);
                     String predicate = c.isNull(5) ? "" : c.getString(5);
                     String objectValue = c.isNull(6) ? "" : c.getString(6);
+                    String statusRaw = c.isNull(7) ? MemoryStatus.ACTIVE.name() : c.getString(7);
+                    String lifecycleRaw = c.isNull(8) ? FactLifecycleState.ACTIVE.name() : c.getString(8);
+                    boolean indexed = !"DELETED".equals(statusRaw)
+                            && !"FORGOTTEN".equals(lifecycleRaw)
+                            && !"CANDIDATE".equals(lifecycleRaw);
                     String ftsCjk = buildCjkTokenField(title, content, tagsCsv, subject, predicate, objectValue);
-                    rows.add(new FtsRow(rowid, title, content, tagsCsv, subject, predicate, objectValue, ftsCjk));
+                    rows.add(new FtsRow(rowid, title, content, tagsCsv, subject, predicate, objectValue, ftsCjk, indexed));
                 }
             }
             for (FtsRow row : rows) {
                 ContentValues cv = new ContentValues();
                 cv.put("fts_cjk", row.ftsCjk());
                 db.update("memory_facts", cv, "rowid=?", new String[]{String.valueOf(row.rowid())});
-                insertFtsEntry(db, row.rowid(), row.title(), row.content(), row.tagsCsv(),
-                        row.subject(), row.predicate(), row.objectValue(), row.ftsCjk());
+                if (row.indexedInFts()) {
+                    insertFtsEntry(db, row.rowid(), row.title(), row.content(), row.tagsCsv(),
+                            row.subject(), row.predicate(), row.objectValue(), row.ftsCjk());
+                }
             }
         }
 

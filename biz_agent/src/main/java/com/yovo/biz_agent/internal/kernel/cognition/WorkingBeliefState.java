@@ -6,6 +6,7 @@ import androidx.annotation.Nullable;
 import com.yovo.biz_agent.internal.kernel.memory.WorkingBeliefSnapshotStore;
 import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.internal.port.AgentLogger;
+import com.yovo.biz_agent.model.cognition.SlowBrainTaskStatus;
 import com.yovo.biz_agent.model.cognition.WorkingBeliefSnapshot;
 
 import java.io.File;
@@ -44,6 +45,8 @@ public final class WorkingBeliefState implements AutoCloseable {
     private final long debounceMs;
     private final AtomicBoolean dirty = new AtomicBoolean(false);
     private final Object persistLock = new Object();
+    @Nullable
+    private volatile Runnable changeListener;
     @Nullable
     private ScheduledFuture<?> scheduledFlush;
     private long version;
@@ -163,20 +166,51 @@ public final class WorkingBeliefState implements AutoCloseable {
         flush();
     }
 
-    public synchronized void upsertTask(
-            @NonNull String taskId,
-            @NonNull String goal,
-            @NonNull String status) {
-        long now = clock.nowMs();
-        tasks.put(taskId, new WorkingBeliefSnapshot.ActiveTaskBrief(taskId, clip(goal, 140), status, now));
-        while (tasks.size() > MAX_TASKS) {
-            String oldest = tasks.keySet().iterator().next();
-            tasks.remove(oldest);
-        }
-        touchAndPersist(now);
+    /** 注册信念板变更通知回调（用于向 RuntimeSnapshot 实时发布 System 2 阶段推进）。 */
+    public void setChangeListener(@Nullable Runnable listener) {
+        this.changeListener = listener;
     }
 
-    public synchronized void addInsight(
+    public void upsertTask(
+            @NonNull String taskId,
+            @NonNull String goal,
+            @NonNull SlowBrainTaskStatus status) {
+        upsertTask(taskId, null, goal, status, null, null, 0);
+    }
+
+    public void upsertTask(
+            @NonNull String taskId,
+            @Nullable String sessionId,
+            @NonNull String goal,
+            @NonNull SlowBrainTaskStatus status,
+            @Nullable String activeToolName,
+            @Nullable String progressSummary,
+            int stepCount) {
+        synchronized (this) {
+            long now = clock.nowMs();
+            WorkingBeliefSnapshot.ActiveTaskBrief prev = tasks.get(taskId);
+            long startedAt = prev != null ? prev.startedAtMs() : now;
+            String effectiveSid = sessionId != null ? sessionId : (prev != null ? prev.sessionId() : null);
+            tasks.put(taskId, new WorkingBeliefSnapshot.ActiveTaskBrief(
+                    taskId,
+                    effectiveSid,
+                    clip(goal, 140),
+                    status,
+                    activeToolName,
+                    progressSummary != null && !progressSummary.isBlank() ? clip(progressSummary.trim(), 120) : null,
+                    Math.max(stepCount, prev != null ? prev.stepCount() : 0),
+                    startedAt,
+                    now));
+            while (tasks.size() > MAX_TASKS) {
+                String oldest = tasks.keySet().iterator().next();
+                tasks.remove(oldest);
+            }
+            touchAndPersist(now);
+        }
+        notifyChanged();
+    }
+
+    public void addInsight(
             @NonNull String insightId,
             @NonNull String source,
             @NonNull String summary,
@@ -184,39 +218,55 @@ public final class WorkingBeliefState implements AutoCloseable {
         if (summary.isBlank()) {
             return;
         }
-        long now = clock.nowMs();
-        insights.put(insightId, new WorkingBeliefSnapshot.InsightItem(
-                insightId, source, clip(summary.trim(), 240), urgency, now));
-        while (insights.size() > MAX_INSIGHTS) {
-            String oldest = insights.keySet().iterator().next();
-            insights.remove(oldest);
+        synchronized (this) {
+            long now = clock.nowMs();
+            insights.put(insightId, new WorkingBeliefSnapshot.InsightItem(
+                    insightId, source, clip(summary.trim(), 240), urgency, now));
+            while (insights.size() > MAX_INSIGHTS) {
+                String oldest = insights.keySet().iterator().next();
+                insights.remove(oldest);
+            }
+            touchAndPersist(now);
         }
-        touchAndPersist(now);
+        notifyChanged();
     }
 
-    public synchronized void consumeInsight(@NonNull String insightId) {
-        if (insights.remove(insightId) != null) {
-            touchAndPersist(clock.nowMs());
+    public void consumeInsight(@NonNull String insightId) {
+        boolean removed;
+        synchronized (this) {
+            removed = insights.remove(insightId) != null;
+            if (removed) {
+                touchAndPersist(clock.nowMs());
+            }
+        }
+        if (removed) {
+            notifyChanged();
         }
     }
 
-    public synchronized void recordPerceptionNote(@NonNull String note) {
+    public void recordPerceptionNote(@NonNull String note) {
         if (note.isBlank()) {
             return;
         }
-        String clipped = clip(note.trim(), 160);
-        if (perceptionNotes.size() >= MAX_PERCEPTION_NOTES) {
-            perceptionNotes.pollFirst();
+        synchronized (this) {
+            String clipped = clip(note.trim(), 160);
+            if (perceptionNotes.size() >= MAX_PERCEPTION_NOTES) {
+                perceptionNotes.pollFirst();
+            }
+            perceptionNotes.addLast(clipped);
+            touchAndPersist(clock.nowMs());
         }
-        perceptionNotes.addLast(clipped);
-        touchAndPersist(clock.nowMs());
+        notifyChanged();
     }
 
-    public synchronized void clear() {
-        tasks.clear();
-        insights.clear();
-        perceptionNotes.clear();
-        touchAndPersist(clock.nowMs());
+    public void clear() {
+        synchronized (this) {
+            tasks.clear();
+            insights.clear();
+            perceptionNotes.clear();
+            touchAndPersist(clock.nowMs());
+        }
+        notifyChanged();
     }
 
     @NonNull
@@ -238,7 +288,10 @@ public final class WorkingBeliefState implements AutoCloseable {
         if (!snap.runningTasks().isEmpty()) {
             sb.append("Active background tasks:");
             for (WorkingBeliefSnapshot.ActiveTaskBrief t : snap.runningTasks()) {
-                sb.append("\n- [").append(t.status()).append("] ").append(t.goal());
+                sb.append("\n- [").append(t.status().name()).append("] ").append(t.goal());
+                if (t.activeToolName() != null && !t.activeToolName().isBlank()) {
+                    sb.append(" (tool=").append(t.activeToolName()).append(')');
+                }
             }
         }
         if (!snap.pendingInsights().isEmpty()) {
@@ -293,6 +346,13 @@ public final class WorkingBeliefState implements AutoCloseable {
         }
         WorkingBeliefSnapshot toWrite = snapshot();
         snapshotStore.save(toWrite);
+    }
+
+    private void notifyChanged() {
+        Runnable listener = this.changeListener;
+        if (listener != null) {
+            listener.run();
+        }
     }
 
     @NonNull

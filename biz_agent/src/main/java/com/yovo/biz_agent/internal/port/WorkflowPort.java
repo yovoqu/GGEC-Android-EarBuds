@@ -40,6 +40,32 @@ public interface WorkflowPort {
 
     void resume(@NonNull String runId, @NonNull WorkflowCommand.Resume command);
 
+    /** 在下一个 Superstep 边界安全暂停工作流（落盘 PAUSED 且不触发 Saga 补偿）。 */
+    default void pause(@NonNull String runId, @NonNull String reason) {
+        throw new UnsupportedOperationException("Workflow pause not supported");
+    }
+
+    default void pause(@NonNull String runId) {
+        pause(runId, "paused");
+    }
+
+    /** 恢复因 {@link #pause(String, String)} 暂停的工作流实例。 */
+    default void resumePaused(@NonNull String runId) {
+        throw new UnsupportedOperationException("Workflow resumePaused not supported");
+    }
+
+    /** 扫描持久化检查点中处于 RUNNING 的崩溃遗留实例并从最后检查点续跑，返回恢复的 runId 列表。 */
+    @NonNull
+    default List<String> recoverRunningInstances() {
+        return List.of();
+    }
+
+    /** 列出持久化检查点中处于 SUSPENDED_FOR_INPUT 的待决审批票据，用于进程重启后重水化审批路由。 */
+    @NonNull
+    default List<PendingApproval> listSuspendedInterrupts() {
+        return List.of();
+    }
+
     void cancel(@NonNull String runId, @NonNull String reason);
 
     default void cancel(@NonNull String runId) {

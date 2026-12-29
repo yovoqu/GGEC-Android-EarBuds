@@ -62,6 +62,7 @@ public final class WorkflowInterruptBridge {
         return new PendingApproval(
                 interrupt.interruptId(),
                 runId,
+                runId,
                 graphId,
                 interrupt.nodeId() + "@step-" + superstep,
                 "workflow.interrupt." + interrupt.nodeId(),

@@ -5,11 +5,16 @@ import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.internal.kernel.background.BackgroundLoopRunner;
-import com.yovo.biz_agent.internal.kernel.model.ModelRouter;
+import com.yovo.biz_agent.internal.kernel.security.SecretRedactor;
+import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.MemoryService;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
+import com.yovo.biz_agent.internal.port.ModelRoutingPort;
+import com.yovo.biz_agent.internal.port.PolicyPort;
+import com.yovo.biz_agent.internal.port.ToolPort;
 import com.yovo.biz_agent.model.agent.Modality;
+import com.yovo.biz_agent.model.cognition.SlowBrainTaskStatus;
 import com.yovo.biz_agent.model.cognition.WorkingBeliefSnapshot;
 import com.yovo.biz_agent.model.context.PromptBlock;
 import com.yovo.biz_agent.model.context.PromptZone;
@@ -24,58 +29,120 @@ import com.yovo.biz_agent.model.model.ModelResolution;
 import com.yovo.biz_agent.model.model.ModelRole;
 import com.yovo.biz_agent.model.model.ModelTier;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
+import com.yovo.biz_agent.model.policy.PolicyVerdict;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.ContentPart;
+import com.yovo.biz_agent.model.tool.ToolCallOutput;
+import com.yovo.biz_agent.model.tool.ToolCallRequest;
+import com.yovo.biz_agent.model.tool.ToolOutcome;
+import com.yovo.biz_agent.model.tool.ToolPolicy;
+import com.yovo.biz_agent.model.tool.ToolSpec;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 大小脑双认知协调器（System 1 Talker ↔ System 2 Reasoner）：
  * <ul>
- *   <li>接收 System 1 的复杂任务升级请求，异步在独立隔离上下文中调用 {@code ModelRole.REASONER} 推理；</li>
- *   <li>将任务进度、结论与感知摘要写入 {@link WorkingBeliefState}；</li>
- *   <li>任务完成后同步沉淀至 Episodic Memory，并由 {@link BackgroundLoopRunner} 触发主动触达评估。</li>
+ *   <li>接收 System 1 的复杂任务升级请求，按强类型 {@link SlowBrainTaskStatus} 单调推进全过程状态；</li>
+ *   <li>优先绑定 {@link ModelCapabilitySlot#DEFAULT_REASONER}，支持多步推理 + 只读安全工具检索 + 任务取消；</li>
+ *   <li>同时提供非阻塞异步接口（实时语音快脑调用）与 {@link CompletableFuture} 句柄（文本主循环同步汇聚）；</li>
+ *   <li>为 {@link WorkingBeliefState} 的唯一任务状态写者，成果投递后通过 {@link #markInsightDelivered(String)} 消费闭环。</li>
  * </ul>
  */
 public final class DualBrainCoordinator {
 
     private static final String TAG = "DualBrainCoordinator";
-    private static final long REASONER_TIMEOUT_SEC = 45L;
+    private static final long REASONER_STEP_TIMEOUT_SEC = 45L;
+    private static final long TOOL_STEP_TIMEOUT_SEC = 20L;
+    private static final int MAX_SYSTEM2_STEPS = 4;
 
     private static final ModelRequirement DEFAULT_REASONER_REQUIREMENT = new ModelRequirement(
-            ModelCapabilitySlot.DEFAULT_CHAT,
+            ModelCapabilitySlot.DEFAULT_REASONER,
             Set.of(ModelCapability.TEXT_STREAM),
             Set.of(ModelCapability.REASONING, ModelCapability.TOOL_CALLING),
             ModelTier.REASONING,
             0);
 
+    private static final class TaskCancellationHandle {
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        final AtomicReference<AgentSubscription> activeSub = new AtomicReference<>();
+
+        void cancel() {
+            cancelled.set(true);
+            AgentSubscription sub = activeSub.getAndSet(null);
+            if (sub != null) {
+                sub.cancel();
+            }
+        }
+    }
+
     private final WorkingBeliefState beliefState;
     private final BackgroundLoopRunner backgroundLoop;
-    private final ModelRouter modelRouter;
+    private final ModelRoutingPort modelRouter;
     private final ModelGatewayPort modelGateway;
     private final MemoryService memoryService;
+    @Nullable
+    private final ToolPort toolPort;
+    private final AgentClock clock;
+    @Nullable
+    private final PolicyPort policyPort;
     private final AgentLogger logger;
+    private final Map<String, TaskCancellationHandle> activeTasks = new ConcurrentHashMap<>();
 
     public DualBrainCoordinator(
             @NonNull WorkingBeliefState beliefState,
             @NonNull BackgroundLoopRunner backgroundLoop,
-            @NonNull ModelRouter modelRouter,
+            @NonNull ModelRoutingPort modelRouter,
             @NonNull ModelGatewayPort modelGateway,
             @NonNull MemoryService memoryService,
+            @NonNull AgentLogger logger) {
+        this(beliefState, backgroundLoop, modelRouter, modelGateway, memoryService, null,
+                System::currentTimeMillis, null, logger);
+    }
+
+    public DualBrainCoordinator(
+            @NonNull WorkingBeliefState beliefState,
+            @NonNull BackgroundLoopRunner backgroundLoop,
+            @NonNull ModelRoutingPort modelRouter,
+            @NonNull ModelGatewayPort modelGateway,
+            @NonNull MemoryService memoryService,
+            @Nullable ToolPort toolPort,
+            @NonNull AgentLogger logger) {
+        this(beliefState, backgroundLoop, modelRouter, modelGateway, memoryService, toolPort,
+                System::currentTimeMillis, null, logger);
+    }
+
+    public DualBrainCoordinator(
+            @NonNull WorkingBeliefState beliefState,
+            @NonNull BackgroundLoopRunner backgroundLoop,
+            @NonNull ModelRoutingPort modelRouter,
+            @NonNull ModelGatewayPort modelGateway,
+            @NonNull MemoryService memoryService,
+            @Nullable ToolPort toolPort,
+            @NonNull AgentClock clock,
+            @Nullable PolicyPort policyPort,
             @NonNull AgentLogger logger) {
         this.beliefState = Objects.requireNonNull(beliefState, "beliefState");
         this.backgroundLoop = Objects.requireNonNull(backgroundLoop, "backgroundLoop");
         this.modelRouter = Objects.requireNonNull(modelRouter, "modelRouter");
         this.modelGateway = Objects.requireNonNull(modelGateway, "modelGateway");
         this.memoryService = Objects.requireNonNull(memoryService, "memoryService");
+        this.toolPort = toolPort;
+        this.clock = Objects.requireNonNull(clock, "clock");
+        this.policyPort = policyPort;
         this.logger = Objects.requireNonNull(logger, "logger");
     }
 
@@ -89,17 +156,95 @@ public final class DualBrainCoordinator {
         return beliefState;
     }
 
-    /** 洞见已成功投递至用户/主会话后调用，标记对应 {@code taskId} 已消费。 */
+    /** 洞见已成功投递至用户/主会话后调用，标记对应 {@code taskId} 已消费并收敛任务状态。 */
     public void consumeInsight(@NonNull String taskId) {
         beliefState.consumeInsight(taskId);
     }
 
+    /** 标记指定 System 2 任务的成果已送达语音或文本通道，同步更新任务状态并清理待播洞见。 */
+    public void markInsightDelivered(@NonNull String taskId) {
+        WorkingBeliefSnapshot snap = beliefState.snapshot();
+        for (WorkingBeliefSnapshot.ActiveTaskBrief brief : snap.runningTasks()) {
+            if (taskId.equals(brief.taskId())) {
+                beliefState.upsertTask(
+                        taskId,
+                        brief.sessionId(),
+                        brief.goal(),
+                        SlowBrainTaskStatus.COMPLETED,
+                        null,
+                        "已送达并同步",
+                        brief.stepCount());
+                break;
+            }
+        }
+        beliefState.consumeInsight(taskId);
+    }
+
+    /** 取消在途的 System 2 慢脑任务（如用户主动打断或关闭会话）。 */
+    public boolean cancelTask(@NonNull String taskId) {
+        TaskCancellationHandle handle = activeTasks.remove(taskId);
+        if (handle == null) {
+            return false;
+        }
+        handle.cancel();
+        WorkingBeliefSnapshot snap = beliefState.snapshot();
+        for (WorkingBeliefSnapshot.ActiveTaskBrief brief : snap.runningTasks()) {
+            if (taskId.equals(brief.taskId())) {
+                beliefState.upsertTask(
+                        taskId,
+                        brief.sessionId(),
+                        brief.goal(),
+                        SlowBrainTaskStatus.CANCELLED,
+                        null,
+                        "已取消",
+                        brief.stepCount());
+                break;
+            }
+        }
+        return true;
+    }
+
+    /** 将非推理类后台异步工具同步登记进共享信念板，确保 UI 与 System 1 可观测。 */
+    public void recordBackgroundToolState(
+            @NonNull String taskId,
+            @Nullable String sessionId,
+            @NonNull String toolName,
+            @NonNull SlowBrainTaskStatus status,
+            @Nullable String progressSummary) {
+        beliefState.upsertTask(taskId, sessionId, "工具执行: " + toolName, status, toolName, progressSummary, 1);
+    }
+
     /**
-     * 将复杂思考/总结/规划目标从 System 1 异步升级至 System 2 独立上下文执行。
-     * <p>本协调器为 {@link WorkingBeliefState} 的唯一任务状态写者，使用统一 {@code taskId} 消除双写。</p>
+     * 将复杂思考/总结/规划目标从 System 1 异步升级至 System 2 独立上下文执行（立即返回 {@code taskId}）。
      */
     @NonNull
     public String escalateGoal(
+            @Nullable String sessionId,
+            @NonNull String agentId,
+            @NonNull String goal,
+            @Nullable String extraContext,
+            @Nullable ModelRequirement customRequirement,
+            int urgency) {
+        EscalationHandle handle = escalateGoalWithHandle(
+                sessionId, agentId, goal, extraContext, customRequirement, urgency);
+        return handle.taskId();
+    }
+
+    /** 升级任务句柄（同时携带 {@code taskId} 与可等待结果的 {@link CompletableFuture}）。 */
+    public record EscalationHandle(
+            @NonNull String taskId,
+            @NonNull CompletableFuture<String> future) {
+        public EscalationHandle {
+            Objects.requireNonNull(taskId, "taskId");
+            Objects.requireNonNull(future, "future");
+        }
+    }
+
+    /**
+     * 升级至 System 2 并返回可等待句柄（供文本 {@code ReasoningLoop} 汇聚真实推理成果）。
+     */
+    @NonNull
+    public EscalationHandle escalateGoalWithHandle(
             @Nullable String sessionId,
             @NonNull String agentId,
             @NonNull String goal,
@@ -110,14 +255,28 @@ public final class DualBrainCoordinator {
         Objects.requireNonNull(goal, "goal");
         ModelRequirement req = customRequirement != null ? customRequirement : DEFAULT_REASONER_REQUIREMENT;
         String taskId = "s2_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
-        // 在提交后台任务之前先写入 QUEUED，确保无论同步或异步执行器均严格按 QUEUED -> RUNNING -> COMPLETED/FAILED 单调推进
-        beliefState.upsertTask(taskId, goal, "QUEUED");
+        TaskCancellationHandle cancelHandle = new TaskCancellationHandle();
+        activeTasks.put(taskId, cancelHandle);
+        CompletableFuture<String> resultFuture = new CompletableFuture<>();
 
-        return backgroundLoop.submitTask(taskId, sessionId, agentId, "System2: " + goal, urgency, () -> {
-            beliefState.upsertTask(taskId, goal, "RUNNING");
+        beliefState.upsertTask(taskId, sessionId, goal, SlowBrainTaskStatus.QUEUED, null, null, 0);
+
+        backgroundLoop.submitTask(taskId, sessionId, agentId, "System2: " + goal, urgency, () -> {
             try {
-                String answer = runIsolatedReasoner(agentId, goal, extraContext, req);
-                beliefState.upsertTask(taskId, goal, "COMPLETED");
+                if (cancelHandle.cancelled.get()) {
+                    beliefState.upsertTask(taskId, sessionId, goal, SlowBrainTaskStatus.CANCELLED, null, null, 0);
+                    resultFuture.cancel(false);
+                    return "";
+                }
+                String answer = runDeliberativeReasoner(
+                        taskId, sessionId, agentId, goal, extraContext, req, cancelHandle);
+                if (cancelHandle.cancelled.get()) {
+                    beliefState.upsertTask(taskId, sessionId, goal, SlowBrainTaskStatus.CANCELLED, null, null, 0);
+                    resultFuture.cancel(false);
+                    return "";
+                }
+                beliefState.upsertTask(
+                        taskId, sessionId, goal, SlowBrainTaskStatus.AWAITING_DELIVERY, null, answer, 1);
                 beliefState.addInsight(taskId, "reasoner", answer, urgency);
                 if (memoryService.isEnabled() && sessionId != null) {
                     memoryService.recordEpisode(new MemoryEpisode(
@@ -129,35 +288,83 @@ public final class DualBrainCoordinator {
                             goal + " -> " + answer,
                             0.75,
                             false,
-                            System.currentTimeMillis()));
+                            clock.nowMs()));
                 }
+                resultFuture.complete(answer);
                 return answer;
             } catch (Exception ex) {
-                String err = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
-                beliefState.upsertTask(taskId, goal, "FAILED");
-                logger.w(TAG, "System 2 reasoning failed id=" + taskId + " err=" + err);
+                if (cancelHandle.cancelled.get()) {
+                    beliefState.upsertTask(taskId, sessionId, goal, SlowBrainTaskStatus.CANCELLED, null, null, 0);
+                    resultFuture.cancel(false);
+                } else {
+                    String err = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+                    beliefState.upsertTask(taskId, sessionId, goal, SlowBrainTaskStatus.FAILED, null, err, 0);
+                    logger.w(TAG, "System 2 reasoning failed id=" + taskId + " err=" + err);
+                    resultFuture.completeExceptionally(ex);
+                }
                 throw ex;
+            } finally {
+                activeTasks.remove(taskId);
             }
         });
+        return new EscalationHandle(taskId, resultFuture);
     }
 
     @NonNull
-    private String runIsolatedReasoner(
+    private List<ResolvedModelEndpoint> resolveReasonerCandidates(
             @NonNull String agentId,
-            @NonNull String goal,
-            @Nullable String extraContext,
-            @NonNull ModelRequirement requirement) throws Exception {
+            @NonNull ModelRequirement requirement) {
+        List<ResolvedModelEndpoint> candidates =
+                modelRouter.resolveCandidates(agentId, ModelRole.REASONER, requirement, null);
+        if (!candidates.isEmpty()) {
+            return candidates;
+        }
+        candidates = modelRouter.resolveCandidates(agentId, ModelRole.PRIMARY, requirement, null);
+        if (!candidates.isEmpty()) {
+            return candidates;
+        }
+        ModelRequirement fallbackReq = new ModelRequirement(
+                ModelCapabilitySlot.DEFAULT_CHAT,
+                Set.of(ModelCapability.TEXT_STREAM),
+                Set.of(ModelCapability.REASONING),
+                ModelTier.BALANCED,
+                0);
+        candidates = modelRouter.resolveCandidates(agentId, ModelRole.PRIMARY, fallbackReq, null);
+        if (!candidates.isEmpty()) {
+            return candidates;
+        }
         ModelResolution resolution = modelRouter.resolveForRole(ModelRole.REASONER, requirement);
         if (!(resolution instanceof ModelResolution.Resolved)) {
             resolution = modelRouter.resolve(agentId, requirement, null);
         }
-        if (!(resolution instanceof ModelResolution.Resolved resolved)) {
+        if (!(resolution instanceof ModelResolution.Resolved)) {
+            resolution = modelRouter.resolve(agentId, fallbackReq, null);
+        }
+        return resolution instanceof ModelResolution.Resolved r ? List.of(r.endpoint()) : List.of();
+    }
+
+    @NonNull
+    private String runDeliberativeReasoner(
+            @NonNull String taskId,
+            @Nullable String sessionId,
+            @NonNull String agentId,
+            @NonNull String goal,
+            @Nullable String extraContext,
+            @NonNull ModelRequirement requirement,
+            @NonNull TaskCancellationHandle cancelHandle) throws Exception {
+        List<ResolvedModelEndpoint> candidates = resolveReasonerCandidates(agentId, requirement);
+        if (candidates.isEmpty()) {
             throw new IllegalStateException("Reasoner model unavailable for System 2 escalation");
         }
-        ResolvedModelEndpoint endpoint = resolved.endpoint();
+        ResolvedModelEndpoint primaryEndpoint = candidates.get(0);
+
+        // Phase 1: 记忆检索
+        beliefState.upsertTask(
+                taskId, sessionId, goal, SlowBrainTaskStatus.RETRIEVING_MEMORY, null, "检索相关长期记忆", 0);
         StringBuilder sysPrompt = new StringBuilder(
                 "You are the deliberate System 2 reasoning engine supporting a real-time personal assistant. "
-                        + "Synthesize a concise, structured, directly actionable answer (3-6 crisp sentences or bullets).");
+                        + "You may inspect read-only tools if needed, then synthesize a concise, structured, "
+                        + "directly actionable answer (3-6 crisp sentences or bullets).");
         if (memoryService.isEnabled()) {
             List<MemoryHit> hits = memoryService.retrieve(new MemoryQuery(
                     goal, null, Set.of(MemoryScope.GLOBAL, MemoryScope.agentPrivate(agentId)), 5, true));
@@ -169,11 +376,28 @@ public final class DualBrainCoordinator {
                 sysPrompt.append("\n</memory_context>");
             }
         }
+
+        // 收集只读安全工具（后台 System 2 严格遵循只读沙箱原则，绝不越权写设备或外发）
+        List<ToolSpec> readOnlyTools = List.of();
+        if (toolPort != null && primaryEndpoint.descriptor().supports(ModelCapability.TOOL_CALLING)) {
+            List<ToolSpec> allVisible = toolPort.listVisibleTools(
+                    ToolPolicy.READ_ONLY_SAFE, List.of(), primaryEndpoint.descriptor().capabilities());
+            List<ToolSpec> safe = new ArrayList<>();
+            for (ToolSpec spec : allVisible) {
+                if (spec.annotations().readOnly()
+                        && !"escalate_to_reasoner".equals(spec.name())) {
+                    safe.add(spec);
+                }
+            }
+            readOnlyTools = List.copyOf(safe);
+        }
+
         String userPrompt = extraContext != null && !extraContext.isBlank()
                 ? "Goal: " + goal + "\n\nContext:\n" + extraContext
                 : goal;
-        long now = System.currentTimeMillis();
-        AgentMessage msg = new AgentMessage(
+        long now = clock.nowMs();
+        List<AgentMessage> history = new ArrayList<>();
+        history.add(new AgentMessage(
                 "s2_u_" + UUID.randomUUID().toString().substring(0, 8),
                 AgentMessage.Role.USER,
                 List.of(new ContentPart.Text(userPrompt)),
@@ -184,68 +408,312 @@ public final class DualBrainCoordinator {
                 null,
                 null,
                 now,
-                now);
+                now));
 
+        String finalAnswer = "";
+        for (int step = 1; step <= MAX_SYSTEM2_STEPS; step++) {
+            if (cancelHandle.cancelled.get()) {
+                return "";
+            }
+            beliefState.upsertTask(
+                    taskId, sessionId, goal, SlowBrainTaskStatus.REASONING, null,
+                    step == 1 ? "深度分析与规划" : "综合工具结果继续推演 (步骤 " + step + ")", step);
+
+            List<ResolvedModelEndpoint> stepCandidates = step == 1
+                    ? candidates
+                    : resolveReasonerCandidates(agentId, requirement);
+            if (stepCandidates.isEmpty()) {
+                stepCandidates = candidates;
+            }
+            StepExecution stepExec = runReasonerStepWithFailover(
+                    stepCandidates, sysPrompt.toString(), history, readOnlyTools, cancelHandle,
+                    taskId, sessionId, goal, step);
+            ResolvedModelEndpoint usedEndpoint = stepExec.endpoint;
+            StepOutput stepOut = stepExec.output;
+
+            if (stepOut.toolCalls.isEmpty() || toolPort == null || step == MAX_SYSTEM2_STEPS) {
+                beliefState.upsertTask(
+                        taskId, sessionId, goal, SlowBrainTaskStatus.SYNTHESIZING, null, "整理最终结论", step);
+                finalAnswer = sanitizeSystem2Output(taskId, sessionId, agentId, stepOut.text.trim());
+                break;
+            }
+
+            // 记录本步模型发出的工具调用并按序执行只读工具
+            List<ContentPart> assistantParts = new ArrayList<>();
+            if (!stepOut.text.isBlank()) {
+                assistantParts.add(new ContentPart.Text(redactText(stepOut.text)));
+            }
+            for (ToolCallRequest call : stepOut.toolCalls) {
+                assistantParts.add(new ContentPart.ToolInvocation(call.callId(), call.toolName(), call.rawArgumentsJson()));
+            }
+            long ts = clock.nowMs();
+            history.add(new AgentMessage(
+                    "s2_a_" + step + "_" + UUID.randomUUID().toString().substring(0, 6),
+                    AgentMessage.Role.ASSISTANT,
+                    assistantParts,
+                    AgentMessage.Status.COMPLETE,
+                    agentId,
+                    usedEndpoint.descriptor().displayName(),
+                    AgentUsage.EMPTY,
+                    null,
+                    AgentMessage.FinishReason.TOOL_CALLS,
+                    ts,
+                    ts));
+
+            for (ToolCallRequest call : stepOut.toolCalls) {
+                if (cancelHandle.cancelled.get()) {
+                    return "";
+                }
+                beliefState.upsertTask(
+                        taskId, sessionId, goal, SlowBrainTaskStatus.EXECUTING_TOOL,
+                        call.toolName(), "调用工具: " + call.toolName(), step);
+                String toolResultJson = executeReadOnlyTool(
+                        taskId, sessionId != null ? sessionId : "s2_session",
+                        agentId, usedEndpoint, call, cancelHandle);
+                long toolTs = clock.nowMs();
+                history.add(new AgentMessage(
+                        "s2_t_" + call.callId(),
+                        AgentMessage.Role.TOOL,
+                        List.of(new ContentPart.ToolOutput(call.callId(), call.toolName(), toolResultJson, false)),
+                        AgentMessage.Status.COMPLETE,
+                        agentId,
+                        null,
+                        AgentUsage.EMPTY,
+                        null,
+                        null,
+                        toolTs,
+                        toolTs));
+            }
+        }
+        return finalAnswer.isEmpty() ? "(no output)" : finalAnswer;
+    }
+
+    private record StepOutput(
+            @NonNull String text,
+            @NonNull List<ToolCallRequest> toolCalls,
+            @Nullable AgentError error,
+            boolean visibleTokenEmitted) {
+    }
+
+    private record StepExecution(
+            @NonNull ResolvedModelEndpoint endpoint,
+            @NonNull StepOutput output) {
+    }
+
+    @NonNull
+    private StepExecution runReasonerStepWithFailover(
+            @NonNull List<ResolvedModelEndpoint> candidates,
+            @NonNull String systemPrompt,
+            @NonNull List<AgentMessage> history,
+            @NonNull List<ToolSpec> tools,
+            @NonNull TaskCancellationHandle cancelHandle,
+            @NonNull String taskId,
+            @Nullable String sessionId,
+            @NonNull String goal,
+            int step) throws Exception {
+        AgentError lastErr = null;
+        for (int i = 0; i < candidates.size(); i++) {
+            ResolvedModelEndpoint candidate = candidates.get(i);
+            StepOutput out = runSingleReasonerStep(
+                    candidate, systemPrompt, history, tools, cancelHandle, taskId, sessionId, goal, step);
+            if (out.error == null) {
+                modelRouter.recordSuccess(candidate.descriptor().ref());
+                return new StepExecution(candidate, out);
+            }
+            lastErr = out.error;
+            if (lastErr.kind() == AgentError.Kind.RATE_LIMITED) {
+                modelRouter.recordRateLimit(candidate.descriptor().ref(), lastErr.retryAfterMs());
+            } else if (lastErr.retryable()) {
+                modelRouter.recordFailure(candidate.descriptor().ref());
+            }
+            boolean canFailover = !out.visibleTokenEmitted
+                    && lastErr.retryable()
+                    && (i + 1) < candidates.size()
+                    && !cancelHandle.cancelled.get();
+            if (canFailover) {
+                logger.w(TAG, "System 2 pre-first-token failover from "
+                        + candidate.descriptor().ref().key()
+                        + " due to " + lastErr.kind());
+                continue;
+            }
+            break;
+        }
+        String detail = lastErr != null
+                ? (lastErr.detail() != null ? lastErr.detail() : lastErr.kind().name())
+                : "System 2 reasoning failed";
+        throw new IllegalStateException(detail);
+    }
+
+    @NonNull
+    private StepOutput runSingleReasonerStep(
+            @NonNull ResolvedModelEndpoint endpoint,
+            @NonNull String systemPrompt,
+            @NonNull List<AgentMessage> history,
+            @NonNull List<ToolSpec> tools,
+            @NonNull TaskCancellationHandle cancelHandle,
+            @NonNull String taskId,
+            @Nullable String sessionId,
+            @NonNull String goal,
+            int step) throws Exception {
         ModelGatewayPort.ReasoningConfig reasoningCfg =
                 ModelGatewayPort.ReasoningConfig.of(ModelGatewayPort.ReasoningEffort.MEDIUM);
         ModelGatewayPort.ChatRequest req = new ModelGatewayPort.ChatRequest(
-                List.of(new PromptBlock("system2.core", PromptZone.ZONE_A_STATIC, true, sysPrompt.toString())),
-                List.of(msg),
-                List.of(),
+                List.of(new PromptBlock("system2.core", PromptZone.ZONE_A_STATIC, true, systemPrompt)),
+                history,
+                tools,
                 0.3,
-                1_024,
+                1_536,
                 reasoningCfg,
                 null,
                 null);
         CountDownLatch latch = new CountDownLatch(1);
         StringBuilder out = new StringBuilder();
+        StringBuilder reasoningBuf = new StringBuilder();
+        List<ToolCallRequest> toolCalls = new ArrayList<>();
         AtomicReference<AgentError> errorRef = new AtomicReference<>();
+        AtomicBoolean visibleEmitted = new AtomicBoolean(false);
 
         AgentSubscription sub = modelGateway.streamChat(endpoint, req, new ModelGatewayPort.ChatListener() {
+            private long lastProgressUpdateMs;
+
             @Override
             public void onTextDelta(@NonNull String delta) {
-                out.append(delta);
+                if (!delta.isEmpty()) {
+                    visibleEmitted.set(true);
+                    out.append(delta);
+                }
             }
 
             @Override
             public void onReasoningDelta(@NonNull String delta) {
+                reasoningBuf.append(delta);
+                long now = clock.nowMs();
+                if (now - lastProgressUpdateMs >= 800L) {
+                    lastProgressUpdateMs = now;
+                    String snippet = redactText(reasoningBuf.toString().trim());
+                    if (!snippet.isEmpty()) {
+                        String tail = snippet.length() > 80
+                                ? snippet.substring(snippet.length() - 80) : snippet;
+                        beliefState.upsertTask(
+                                taskId, sessionId, goal, SlowBrainTaskStatus.REASONING, null, tail, step);
+                    }
+                }
             }
 
             @Override
             public void onToolCall(@NonNull String callId, @NonNull String name, @NonNull String argumentsJson) {
+                visibleEmitted.set(true);
+                synchronized (toolCalls) {
+                    toolCalls.add(new ToolCallRequest(callId, name, argumentsJson));
+                }
             }
 
             @Override
             public void onComplete(@NonNull AgentMessage.FinishReason finishReason, @NonNull AgentUsage usage) {
-                modelRouter.recordSuccess(endpoint.descriptor().ref());
                 latch.countDown();
             }
 
             @Override
             public void onError(@NonNull AgentError error) {
-                if (error.retryable()) {
-                    modelRouter.recordFailure(endpoint.descriptor().ref());
-                }
                 errorRef.set(error);
                 latch.countDown();
             }
         });
+        cancelHandle.activeSub.set(sub);
 
         try {
-            if (!latch.await(REASONER_TIMEOUT_SEC, TimeUnit.SECONDS)) {
+            if (!latch.await(REASONER_STEP_TIMEOUT_SEC, TimeUnit.SECONDS)) {
                 sub.cancel();
-                throw new IllegalStateException("System 2 reasoning timed out");
+                return new StepOutput(
+                        out.toString(),
+                        List.of(),
+                        new AgentError(AgentError.Kind.TOOL_TIMEOUT, "REASONER_TIMEOUT",
+                                "System 2 reasoning timed out", true, -1L),
+                        visibleEmitted.get());
             }
         } catch (InterruptedException ex) {
             sub.cancel();
             Thread.currentThread().interrupt();
             throw ex;
+        } finally {
+            cancelHandle.activeSub.compareAndSet(sub, null);
         }
-        AgentError err = errorRef.get();
-        if (err != null) {
-            throw new IllegalStateException(err.detail() != null ? err.detail() : err.kind().name());
+        return new StepOutput(out.toString(), List.copyOf(toolCalls), errorRef.get(), visibleEmitted.get());
+    }
+
+    @NonNull
+    private String sanitizeSystem2Output(
+            @NonNull String taskId,
+            @Nullable String sessionId,
+            @NonNull String agentId,
+            @NonNull String rawOutput) {
+        if (rawOutput.isEmpty()) {
+            return rawOutput;
         }
-        String result = out.toString().trim();
-        return result.isEmpty() ? "(no output)" : result;
+        if (policyPort != null) {
+            PolicyVerdict verdict = policyPort.evaluateModelOutput(
+                    new PolicyPort.PolicyContext("s2_trace_" + taskId, "s2_run_" + taskId, sessionId, agentId),
+                    rawOutput,
+                    List.of());
+            if (verdict instanceof PolicyVerdict.Deny deny) {
+                throw new IllegalStateException("System 2 output blocked by policy: " + deny.ruleId());
+            }
+            if (verdict instanceof PolicyVerdict.Allow allow && allow.sanitizedPayload() != null) {
+                return allow.sanitizedPayload();
+            }
+            return policyPort.redactText(rawOutput);
+        }
+        return SecretRedactor.redact(rawOutput);
+    }
+
+    @NonNull
+    private String redactText(@NonNull String raw) {
+        return policyPort != null ? policyPort.redactText(raw) : SecretRedactor.redact(raw);
+    }
+
+    @NonNull
+    private String executeReadOnlyTool(
+            @NonNull String taskId,
+            @NonNull String sessionId,
+            @NonNull String agentId,
+            @NonNull ResolvedModelEndpoint endpoint,
+            @NonNull ToolCallRequest call,
+            @NonNull TaskCancellationHandle cancelHandle) {
+        if (toolPort == null) {
+            return "{\"ok\":false,\"error\":\"TOOL_PORT_UNAVAILABLE\"}";
+        }
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<String> resultRef = new AtomicReference<>("{\"ok\":false,\"error\":\"TOOL_TIMEOUT\"}");
+        ToolPort.ExecutionContext ctx = new ToolPort.ExecutionContext(
+                "s2_trace_" + taskId,
+                "s2_run_" + taskId,
+                sessionId,
+                agentId,
+                endpoint.descriptor().ref().key(),
+                ToolPolicy.READ_ONLY_SAFE,
+                List.of(),
+                endpoint.descriptor().capabilities(),
+                List.of(),
+                cancelHandle.cancelled::get,
+                true);
+        toolPort.executeSingle(call, ctx, (ToolCallOutput output) -> {
+            ToolOutcome outcome = output.outcome();
+            if (outcome instanceof ToolOutcome.Respond respond) {
+                resultRef.set(respond.resultJson());
+            } else if (outcome instanceof ToolOutcome.Failure failure) {
+                resultRef.set("{\"ok\":false,\"error\":\"" + failure.errorCode() + "\"}");
+            } else if (outcome instanceof ToolOutcome.Silence silence) {
+                resultRef.set(silence.resultJson());
+            } else {
+                resultRef.set("{\"ok\":false,\"error\":\"UNSUPPORTED_OUTCOME\"}");
+            }
+            latch.countDown();
+        });
+        try {
+            latch.await(TOOL_STEP_TIMEOUT_SEC, TimeUnit.SECONDS);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
+        return resultRef.get();
     }
 }

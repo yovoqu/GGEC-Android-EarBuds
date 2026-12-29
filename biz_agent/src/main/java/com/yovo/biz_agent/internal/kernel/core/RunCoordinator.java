@@ -25,9 +25,11 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -67,6 +69,7 @@ public final class RunCoordinator implements RunApi, SubAgentRunner.ApprovalBrid
     private final Map<String, ToolCallOutput> unclaimedTicketOutputs = new ConcurrentHashMap<>();
     private final Deque<String> unclaimedTicketOrder = new ArrayDeque<>();
     private final Map<String, CancellationScope> activeSessionScopes = new ConcurrentHashMap<>();
+    private final Map<String, ManagedRun> activeSessionRuns = new ConcurrentHashMap<>();
     private final CopyOnWriteArrayList<Consumer<RunEvent>> globalListeners = new CopyOnWriteArrayList<>();
     private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
 
@@ -124,11 +127,22 @@ public final class RunCoordinator implements RunApi, SubAgentRunner.ApprovalBrid
             @NonNull PendingApproval approval,
             @NonNull ApprovalResolution resolution,
             @NonNull ToolCallOutput output) {
-        ReasoningLoop.ApprovalBridge direct = approvalBridges.get(approval.sessionId());
-        if (direct != null && direct.completeTicket(approval.approvalId(), output)) {
-            return;
+        String runId = approval.runId();
+        if (runId != null) {
+            ReasoningLoop.ApprovalBridge direct = approvalBridges.get(runId);
+            if (direct != null) {
+                if (direct.wasAlreadyResolved(approval.approvalId())) {
+                    return;
+                }
+                if (direct.completeTicket(approval.approvalId(), output)) {
+                    return;
+                }
+            }
         }
         for (ReasoningLoop.ApprovalBridge bridge : approvalBridges.values()) {
+            if (bridge.wasAlreadyResolved(approval.approvalId())) {
+                return;
+            }
             if (bridge.completeTicket(approval.approvalId(), output)) {
                 return;
             }
@@ -228,9 +242,38 @@ public final class RunCoordinator implements RunApi, SubAgentRunner.ApprovalBrid
             public void cancel(@NonNull String reason) {
                 managed.cancel(reason);
             }
+
+            @Override
+            public boolean steer(@NonNull String steeringInstruction) {
+                return managed.steer(steeringInstruction);
+            }
         };
-        laneQueue.enqueue(request.sessionId(), policy, task, null);
+        String steeringInstruction = policy == SessionLaneQueue.LanePolicy.STEER
+                ? request.userMessage().plainText()
+                : null;
+        boolean enqueued = laneQueue.enqueue(request.sessionId(), policy, task, steeringInstruction);
+        if (!enqueued) {
+            activeRuns.remove(runId);
+            approvalBridges.remove(runId);
+            managed.scope.close();
+            ManagedRun active = activeSessionRuns.get(request.sessionId());
+            if (active != null) {
+                return active;
+            }
+            managed.completeSteeredAbsorbed();
+            return managed;
+        }
         return managed;
+    }
+
+    /** 向指定会话当前活跃的 Run 投递纠偏指令。 */
+    public boolean steerSession(@NonNull String sessionId, @NonNull String instruction) {
+        Objects.requireNonNull(sessionId, "sessionId");
+        Objects.requireNonNull(instruction, "instruction");
+        if (instruction.isBlank()) {
+            return false;
+        }
+        return laneQueue.steerActive(sessionId, instruction.trim());
     }
 
     /** 取消指定会话下的全部在途与排队任务。 */
@@ -260,6 +303,28 @@ public final class RunCoordinator implements RunApi, SubAgentRunner.ApprovalBrid
         }
         managed.cancel(reason);
         return true;
+    }
+
+    @Override
+    public boolean pauseRun(@NonNull String runId, @Nullable String reason) {
+        Objects.requireNonNull(runId, "runId");
+        ManagedRun managed = activeRuns.get(runId);
+        return managed != null && managed.pause(reason);
+    }
+
+    @Override
+    public boolean resumeRun(@NonNull String runId, @Nullable String resumeNote) {
+        Objects.requireNonNull(runId, "runId");
+        ManagedRun managed = activeRuns.get(runId);
+        return managed != null && managed.resume(resumeNote);
+    }
+
+    @Override
+    public boolean steerRun(@NonNull String runId, @NonNull String instruction) {
+        Objects.requireNonNull(runId, "runId");
+        Objects.requireNonNull(instruction, "instruction");
+        ManagedRun managed = activeRuns.get(runId);
+        return managed != null && managed.steer(instruction);
     }
 
     @NonNull
@@ -309,6 +374,7 @@ public final class RunCoordinator implements RunApi, SubAgentRunner.ApprovalBrid
             return;
         }
         activeSessionScopes.put(sessionId, managed.scope);
+        activeSessionRuns.put(sessionId, managed);
         try {
             RunResult result = reasoningLoop.execute(
                     managed.runId(),
@@ -328,7 +394,10 @@ public final class RunCoordinator implements RunApi, SubAgentRunner.ApprovalBrid
                         public void onEvent(@NonNull RunEvent event) {
                             managed.dispatchEvent(event);
                         }
-                    });
+                    },
+                    managed.pauseGate,
+                    managed.pendingSteering,
+                    0);
             managed.complete(result);
         } catch (RuntimeException ex) {
             logger.e(TAG, "Unhandled exception in ReasoningLoop for run=" + managed.runId(), ex);
@@ -337,6 +406,7 @@ public final class RunCoordinator implements RunApi, SubAgentRunner.ApprovalBrid
                     ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName());
             managed.failUnexpected(err);
         } finally {
+            activeSessionRuns.remove(sessionId, managed);
             activeSessionScopes.remove(sessionId, managed.scope);
             activeRuns.remove(managed.runId());
             approvalBridges.remove(managed.runId());
@@ -387,6 +457,8 @@ public final class RunCoordinator implements RunApi, SubAgentRunner.ApprovalBrid
         private final RunRequest request;
         private final CancellationScope scope;
         private final ReasoningLoop.ApprovalBridge approvalBridge;
+        private final PauseGate pauseGate = new PauseGate();
+        private final Queue<String> pendingSteering = new ConcurrentLinkedQueue<>();
         private final AgentClock clock;
         private final Consumer<RunEvent> globalSink;
         private final CompletableFuture<RunResult> completion = new CompletableFuture<>();
@@ -450,10 +522,64 @@ public final class RunCoordinator implements RunApi, SubAgentRunner.ApprovalBrid
                     cancelledWhileQueued = true;
                 }
             }
+            pauseGate.cancel();
             scope.cancel(normalized);
             if (cancelledWhileQueued) {
                 emitQueuedCancellation(normalized);
             }
+        }
+
+        @Override
+        public boolean pause(@Nullable String reason) {
+            synchronized (lifecycleLock) {
+                if (state.isTerminal()) {
+                    return false;
+                }
+            }
+            return pauseGate.requestPause(reason);
+        }
+
+        @Override
+        public boolean resume(@Nullable String resumeNote) {
+            synchronized (lifecycleLock) {
+                if (state.isTerminal()) {
+                    return false;
+                }
+            }
+            return pauseGate.resume(resumeNote);
+        }
+
+        @Override
+        public boolean steer(@NonNull String instruction) {
+            Objects.requireNonNull(instruction, "instruction");
+            if (instruction.isBlank()) {
+                return false;
+            }
+            synchronized (lifecycleLock) {
+                if (state.isTerminal()) {
+                    return false;
+                }
+            }
+            pendingSteering.offer(instruction.trim());
+            return true;
+        }
+
+        void completeSteeredAbsorbed() {
+            synchronized (lifecycleLock) {
+                state = AgentRunState.COMPLETED;
+            }
+            completion.complete(new RunResult(
+                    runId,
+                    request.sessionId(),
+                    request.agentId(),
+                    AgentRunState.COMPLETED,
+                    null,
+                    AgentUsage.EMPTY,
+                    0,
+                    0,
+                    0,
+                    null,
+                    0L));
         }
 
         @NonNull

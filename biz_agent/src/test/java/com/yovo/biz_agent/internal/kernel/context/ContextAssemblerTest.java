@@ -20,6 +20,7 @@ import com.yovo.biz_agent.model.agent.AgentArchetype;
 import com.yovo.biz_agent.model.agent.AgentDescriptor;
 import com.yovo.biz_agent.model.agent.HostPersonaOverride;
 import com.yovo.biz_agent.model.agent.Modality;
+import com.yovo.biz_agent.model.cognition.SlowBrainTaskStatus;
 import com.yovo.biz_agent.model.cognition.WorkingBeliefSnapshot;
 import com.yovo.biz_agent.model.context.AssembledPrompt;
 import com.yovo.biz_agent.model.context.CompactionCheckpoint;
@@ -271,10 +272,118 @@ public final class ContextAssemblerTest {
         assertEquals(Integer.valueOf(4_321), meter.countTokensAsync(endpoint, chatReq).get());
         assertEquals(1, portCalls.get());
 
+        // 5. Segmented EMA by modelKey + RedactedReasoning accounting
+        meter.resetCalibration();
+        int redactedCost = meter.estimatePart(new ContentPart.RedactedReasoning("encrypted-thinking-payload-1234567890"));
+        assertTrue("RedactedReasoning must contribute positive token cost", redactedCost > 0);
+
+        String modelA = "openai:gpt-4o";
+        String modelB = "anthropic:claude-sonnet";
+        for (int i = 0; i < 15; i++) {
+            meter.recordActualUsage(modelA, 100, new AgentUsage(180, 10, 190, 0));
+            meter.recordActualUsage(modelB, 100, new AgentUsage(60, 10, 70, 0));
+        }
+        assertTrue("modelA EMA must converge upward", meter.calibrationFactor(modelA) > 1.65);
+        assertTrue("modelB EMA must converge downward independently", meter.calibrationFactor(modelB) < 0.70);
+        assertEquals("Default model key must remain uncorrupted at 1.0", 1.0, meter.calibrationFactor(null), 1e-9);
+
         CalibratedTokenMeter failingPortMeter = new CalibratedTokenMeter(
                 (ep, req) -> CompletableFuture.failedFuture(new RuntimeException("network down")));
         int fallbackTokens = failingPortMeter.countTokensAsync(endpoint, chatReq).get();
         assertEquals(failingPortMeter.estimateChatRequest(chatReq), fallbackTokens);
+    }
+
+    @Test
+    public void multiTurnGreenToYellowAnchorReplayNeverEagerlyClearsNewOutputsAndVoiceSkipsLiveEmbedding() {
+        FakeMemoryService memory = new FakeMemoryService();
+        CompactionCheckpointStore cpStore = CompactionCheckpointStore.inMemory();
+        ContextAssembler assembler = ContextAssembler.builder(memory, new EmptyResourceRegistry())
+                .cleanerConfig(new ToolResultCleaner.Config(
+                        0.65, 2, 400, ToolResultCleaner.Config.DEFAULT_EXCLUDE_TOOLS, 80))
+                .checkpointStore(cpStore)
+                .clock(() -> 50_000L)
+                .build();
+
+        AgentSpec spec = testAgentSpec("agent.anchor", "Assistant instructions.", MemoryPolicy.DEFAULT_CONVERSATIONAL);
+        ToolSpec toolA = tool("fetch_logs", "Fetch service logs");
+
+        // Turn 1 (YELLOW): t1 cleared and persisted as anchor
+        List<AgentMessage> history = new ArrayList<>();
+        history.add(userMsg("u1", "Dump logs 1"));
+        history.add(assistantCallMsg("a1", "c1", "fetch_logs"));
+        history.add(toolMsg("t1", "c1", "fetch_logs", "{\"body\":\"" + "A".repeat(4_800) + "\"}"));
+        history.add(assistantTextMsg("a1_f", "Analyzed 1."));
+        history.add(userMsg("u2", "Dump logs 2"));
+        history.add(assistantCallMsg("a2", "c2", "fetch_logs"));
+        history.add(toolMsg("t2", "c2", "fetch_logs", "{\"body\":\"" + "B".repeat(4_800) + "\"}"));
+        history.add(assistantTextMsg("a2_f", "Analyzed 2."));
+        history.add(userMsg("u3", "Check 3"));
+        history.add(assistantCallMsg("a3", "c3", "check_status"));
+        history.add(toolMsg("t3", "c3", "check_status", "{\"ok\":true}"));
+        history.add(assistantTextMsg("a3_f", "OK 3"));
+
+        // targetBudget = 4000 - 400 = 3600; total ~2600 (~72% -> YELLOW), clears t1, keeps t2/t3
+        AssembledPrompt turn1Yellow = assembler.assemble(new ContextPort.AssemblyRequest(
+                spec, HostPersonaOverride.NONE, "sess_multi_anchor", history, List.of(toolA),
+                null, "Check 3", null, null, null,
+                ContextPort.ChannelType.TEXT, 4_000, 400));
+        assertEquals(ContextBudgetReport.PressureZone.CLEARED_YELLOW, turn1Yellow.budgetReport().pressureZone());
+        assertNotNull(turn1Yellow.activeCheckpoint());
+        assertEquals("t1", turn1Yellow.activeCheckpoint().clearingAnchorMessageId());
+
+        // Turn 2 (GREEN with wider budget): add turn 4 so t2 is now outside keepRecent=2,
+        // but because Turn 2 is HEALTHY_GREEN, replayAnchoredOnly MUST ONLY replay t1 and NEVER eagerly clear t2!
+        history.add(userMsg("u4", "Check 4"));
+        history.add(assistantCallMsg("a4", "c4", "check_status"));
+        history.add(toolMsg("t4", "c4", "check_status", "{\"ok\":true}"));
+        history.add(assistantTextMsg("a4_f", "OK 4"));
+
+        AssembledPrompt turn2Green = assembler.assemble(new ContextPort.AssemblyRequest(
+                spec, HostPersonaOverride.NONE, "sess_multi_anchor", history, List.of(toolA),
+                null, "Check 4", null, null, null,
+                ContextPort.ChannelType.TEXT, 10_000, 400));
+        assertEquals(ContextBudgetReport.PressureZone.HEALTHY_GREEN, turn2Green.budgetReport().pressureZone());
+        assertEquals("Anchor must not advance during HEALTHY_GREEN turn",
+                "t1", turn2Green.activeCheckpoint().clearingAnchorMessageId());
+        ContentPart.ToolOutput t1Out = (ContentPart.ToolOutput) turn2Green.messages().stream()
+                .filter(m -> "t1".equals(m.id())).findFirst().orElseThrow().parts().get(0);
+        ContentPart.ToolOutput t2Out = (ContentPart.ToolOutput) turn2Green.messages().stream()
+                .filter(m -> "t2".equals(m.id())).findFirst().orElseThrow().parts().get(0);
+        assertTrue("Anchored t1 must stay deterministically cleared", t1Out.resultJson().startsWith("[tool_result cleared;"));
+        assertFalse("Newer t2 must NOT be eagerly cleared on a GREEN turn", t2Out.resultJson().startsWith("[tool_result cleared;"));
+
+        // Turn 3 (YELLOW again on tighter budget): now anchor properly advances from t1 -> t2 and persists!
+        AssembledPrompt turn3Yellow = assembler.assemble(new ContextPort.AssemblyRequest(
+                spec, HostPersonaOverride.NONE, "sess_multi_anchor", history, List.of(toolA),
+                null, "Check 4", null, null, null,
+                ContextPort.ChannelType.TEXT, 2_600, 400));
+        assertEquals(ContextBudgetReport.PressureZone.CLEARED_YELLOW, turn3Yellow.budgetReport().pressureZone());
+        assertEquals("t2", turn3Yellow.activeCheckpoint().clearingAnchorMessageId());
+        ContentPart.ToolOutput t2OutTurn3 = (ContentPart.ToolOutput) turn3Yellow.messages().stream()
+                .filter(m -> "t2".equals(m.id())).findFirst().orElseThrow().parts().get(0);
+        assertTrue("YELLOW turn must advance anchor and clear t2", t2OutTurn3.resultJson().startsWith("[tool_result cleared;"));
+
+        // Realtime channels (VOICE_REALTIME / AMBIENT_COMPANION) disable live query embedding
+        assembler.assemble(new ContextPort.AssemblyRequest(
+                spec, HostPersonaOverride.NONE, "sess_voice", List.of(userMsg("vu1", "What is my schedule?")),
+                List.of(), null, "What is my schedule?", null, null, null,
+                ContextPort.ChannelType.VOICE_REALTIME, 4_000, 400));
+        assertNotNull(memory.lastQuery);
+        assertFalse("VOICE_REALTIME must skip blocking live query embedding", memory.lastQuery.allowLiveEmbedding());
+
+        assembler.assemble(new ContextPort.AssemblyRequest(
+                spec, HostPersonaOverride.NONE, "sess_ambient", List.of(userMsg("au1", "Remind me")),
+                List.of(), null, "Remind me", null, null, null,
+                ContextPort.ChannelType.AMBIENT_COMPANION, 4_000, 400));
+        assertNotNull(memory.lastQuery);
+        assertFalse("AMBIENT_COMPANION must skip blocking live query embedding", memory.lastQuery.allowLiveEmbedding());
+
+        assembler.assemble(new ContextPort.AssemblyRequest(
+                spec, HostPersonaOverride.NONE, "sess_text_q", List.of(userMsg("tu1", "Remind me")),
+                List.of(), null, "Remind me", null, null, null,
+                ContextPort.ChannelType.TEXT, 8_000, 400));
+        assertNotNull(memory.lastQuery);
+        assertTrue("TEXT channel must keep live query embedding enabled", memory.lastQuery.allowLiveEmbedding());
     }
 
     @Test
@@ -367,7 +476,8 @@ public final class ContextAssemblerTest {
 
         WorkingBeliefSnapshot parentBelief = new WorkingBeliefSnapshot(
                 1L,
-                List.of(new WorkingBeliefSnapshot.ActiveTaskBrief("t1", "PARENT_BELIEF_TASK", "RUNNING", 1L)),
+                List.of(new WorkingBeliefSnapshot.ActiveTaskBrief(
+                        "t1", "PARENT_BELIEF_TASK", SlowBrainTaskStatus.REASONING, 1L)),
                 List.of(),
                 List.of(),
                 1L);
@@ -568,6 +678,8 @@ public final class ContextAssemblerTest {
     private static final class FakeMemoryService implements MemoryService {
         final List<CoreMemoryBlock> coreBlocks = new ArrayList<>();
         final List<MemoryHit> hits = new ArrayList<>();
+        @Nullable
+        MemoryQuery lastQuery;
         boolean enabled = true;
         String rules = "";
 
@@ -629,6 +741,7 @@ public final class ContextAssemblerTest {
         @NonNull
         @Override
         public List<MemoryHit> retrieve(@NonNull MemoryQuery query) {
+            this.lastQuery = query;
             return List.copyOf(hits);
         }
 

@@ -3,6 +3,7 @@ package com.yovo.biz_agent.model.run;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.biz_agent.model.model.ModelRef;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.ContentPart;
@@ -21,7 +22,19 @@ public record RunRequest(
         @NonNull RunBudget budget,
         @NonNull ReasoningConfig reasoningConfig,
         @Nullable ResponseSchema responseSchema,
-        @Nullable String dynamicContextNote) {
+        @Nullable String dynamicContextNote,
+        @Nullable ModelRef modelOverride) {
+
+    public RunRequest(
+            @NonNull String sessionId,
+            @NonNull String agentId,
+            @NonNull AgentMessage userMessage,
+            @NonNull RunBudget budget,
+            @NonNull ReasoningConfig reasoningConfig,
+            @Nullable ResponseSchema responseSchema,
+            @Nullable String dynamicContextNote) {
+        this(sessionId, agentId, userMessage, budget, reasoningConfig, responseSchema, dynamicContextNote, null);
+    }
 
     public RunRequest {
         Objects.requireNonNull(sessionId, "sessionId");
@@ -35,6 +48,19 @@ public record RunRequest(
         }
         budget = budget == null ? RunBudget.DEFAULT : budget;
         reasoningConfig = reasoningConfig == null ? ReasoningConfig.DISABLED : reasoningConfig;
+    }
+
+    @NonNull
+    public RunRequest withModelOverride(@Nullable ModelRef override) {
+        return new RunRequest(
+                sessionId,
+                agentId,
+                userMessage,
+                budget,
+                reasoningConfig,
+                responseSchema,
+                dynamicContextNote,
+                override);
     }
 
     @NonNull

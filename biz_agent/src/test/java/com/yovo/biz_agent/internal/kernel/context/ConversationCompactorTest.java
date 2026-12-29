@@ -21,6 +21,7 @@ import org.junit.rules.TemporaryFolder;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class ConversationCompactorTest {
@@ -192,8 +193,73 @@ public final class ConversationCompactorTest {
         assertFalse(res.usedLlm());
         assertEquals(List.of("dump_logs_call_big"), spilledLabels);
         assertTrue(AtomicTurnGroup.hasValidToolPairing(res.remainingMessages()));
+        assertNotNull(res.checkpoint());
+        assertEquals("artifact://mem/sess_single/dump_logs_call_big",
+                res.checkpoint().offloadedToolArtifacts().get("call_big"));
         ContentPart.ToolOutput offloaded = (ContentPart.ToolOutput) res.remainingMessages().get(2).parts().get(0);
         assertTrue(offloaded.resultJson().contains("artifact://mem/sess_single/dump_logs_call_big"));
+
+        // Re-running single-group offload on the original history with persisted checkpoint MUST be idempotent (zero duplicate spills)
+        ConversationCompactor.IncrementalCompactionResult resRepeat =
+                compactor.compactIncremental("sess_single", singleGroup, res.checkpoint(), 200);
+        assertTrue(resRepeat.compacted());
+        assertEquals("Persisted offloadedToolArtifacts must prevent duplicate spills on repeat turns",
+                1, spilledLabels.size());
+        ContentPart.ToolOutput offloadedRepeat = (ContentPart.ToolOutput) resRepeat.remainingMessages().get(2).parts().get(0);
+        assertTrue(offloadedRepeat.resultJson().contains("artifact://mem/sess_single/dump_logs_call_big"));
+    }
+
+    @Test
+    public void sequentialHeuristicCompactionsEvictOldestEntriesAndRetainRecentDecisionsTasksAndFacts() throws Exception {
+        File storageRoot = tempFolder.newFolder("cp_seq_heuristic");
+        CompactionCheckpointStore store = CompactionCheckpointStore.fileBacked(storageRoot, AgentLogger.SILENT);
+        ConversationCompactor compactor = new ConversationCompactor(
+                store,
+                new CalibratedTokenMeter(),
+                null,
+                () -> 15_000L,
+                2_400);
+
+        // Perform 4 sequential compactions with distinct decisions, open tasks, key facts, and artifacts
+        CompactionCheckpoint cp = null;
+        for (int round = 1; round <= 4; round++) {
+            List<AgentMessage> batch = new ArrayList<>();
+            for (int k = 1; k <= 3; k++) {
+                int idx = (round - 1) * 3 + k;
+                batch.add(userMsg("seq_u_" + idx,
+                        "Goal round " + idx + ": TODO finish milestone_" + idx + " and verify specs " + "Q".repeat(260)));
+                batch.add(assistantToolCallMsg("seq_ac_" + idx, "call_" + idx, "run_check"));
+                batch.add(toolResultMsg("seq_t_" + idx, "call_" + idx, "run_check",
+                        "{\"artifact\":\"artifact://file/s/r/art_" + idx + ".log\",\"ok\":true}", false));
+                batch.add(assistantTextMsg("seq_a_" + idx,
+                        "We decided to adopt strategy_" + idx + ". Next step: follow up task_" + idx + ". " + "A".repeat(260)));
+            }
+            ConversationCompactor.IncrementalCompactionResult res =
+                    compactor.compactIncremental("sess_seq", batch, cp, 120);
+            assertTrue("Round " + round + " must compact", res.compacted());
+            assertNotNull(res.checkpoint());
+            cp = res.checkpoint();
+        }
+
+        assertNotNull(cp);
+        String summary = cp.structuredSummary();
+        // Latest rounds' decisions, tasks, facts, and artifacts must be retained (not frozen after round 2!)
+        assertTrue("Most recent decision must be retained after 4 sequential compactions: " + summary,
+                summary.contains("strategy_10") || summary.contains("strategy_11"));
+        assertTrue("Most recent open task must be retained after 4 sequential compactions: " + summary,
+                summary.contains("milestone_10") || summary.contains("milestone_11")
+                        || summary.contains("task_10") || summary.contains("task_11"));
+        assertTrue("Most recent artifact URI must be retained: " + summary,
+                summary.contains("art_10.log") || summary.contains("art_11.log"));
+
+        // Verify FileCompactionCheckpointStore round-trips offloadedToolArtifacts cleanly
+        CompactionCheckpoint withOffloads = cp.withOffloadedToolArtifacts(
+                Map.of("call_x", "artifact://file/s/r/call_x.json"), 16_000L);
+        store.save(withOffloads);
+        CompactionCheckpointStore reloaded = CompactionCheckpointStore.fileBacked(storageRoot, AgentLogger.SILENT);
+        CompactionCheckpoint loaded = reloaded.load("sess_seq");
+        assertNotNull(loaded);
+        assertEquals("artifact://file/s/r/call_x.json", loaded.offloadedToolArtifacts().get("call_x"));
     }
 
     @Test

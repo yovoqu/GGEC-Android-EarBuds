@@ -191,7 +191,7 @@ public final class DualBrainAndToolGovernanceTest {
 
                         @Override
                         public void sendText(@NonNull String role, @NonNull String text) {
-                            proactiveTexts.add(text);
+                            proactiveTexts.add(role + ":" + text);
                         }
 
                         @Override
@@ -204,6 +204,9 @@ public final class DualBrainAndToolGovernanceTest {
 
                         @Override
                         public void createResponse(@Nullable String instructionsOverride) {
+                            if (instructionsOverride != null && !instructionsOverride.isBlank()) {
+                                proactiveTexts.add("instructions:" + instructionsOverride);
+                            }
                         }
 
                         @Override
@@ -265,11 +268,22 @@ public final class DualBrainAndToolGovernanceTest {
             assertEquals(1, reasonerCalls.get());
             assertEquals(1, toolOutputs.size());
             assertTrue(toolOutputs.get(0).contains("\"accepted\":true"));
-            WorkingBeliefSnapshot belief = core.governance().snapshot().workingBelief();
-            assertFalse("WorkingBeliefState must record System 2 insight", belief.pendingInsights().isEmpty());
-            assertTrue(belief.pendingInsights().get(0).summary().contains("Plan B saves 30% latency"));
-            assertTrue("High-urgency System 2 result must proactively notify System 1",
+            WorkingBeliefSnapshot beliefBeforeIdle = core.governance().snapshot().workingBelief();
+            assertFalse("WorkingBeliefState must record System 2 insight while System 1 ack is in flight",
+                    beliefBeforeIdle.pendingInsights().isEmpty());
+            assertTrue(beliefBeforeIdle.pendingInsights().get(0).summary().contains("Plan B saves 30% latency"));
+            assertTrue("System 2 insight must not interrupt in-flight System 1 verbal acknowledgment",
+                    proactiveTexts.isEmpty());
+
+            // 当 System 1 简短口头确认结束回到 IDLE 后，待播队列自动以系统级指令播报 System 2 结论并消费洞见
+            rtListenerRef.get().onResponseDone(AgentUsage.EMPTY);
+            assertTrue("System 2 result must smoothly deliver to System 1 once IDLE",
                     proactiveTexts.stream().anyMatch(t -> t.contains("Plan B saves 30% latency")));
+            assertTrue("Delivered System 2 insight must be consumed from WorkingBeliefState",
+                    core.governance().snapshot().workingBelief().pendingInsights().isEmpty());
+            assertTrue("System 2 delivery must never forge a fake Role.USER message",
+                    core.governance().snapshot().activeRealtimeSession().messages().stream()
+                            .noneMatch(m -> m.role() == AgentMessage.Role.USER));
 
             core.realtime().close(sid);
         } finally {

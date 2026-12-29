@@ -5,5 +5,6 @@ public enum ModelCapabilitySlot {
     DEFAULT_CHAT,
     DEFAULT_REALTIME,
     DEFAULT_FAST_UTILITY,
+    DEFAULT_REASONER,
     DEFAULT_EMBEDDING
 }

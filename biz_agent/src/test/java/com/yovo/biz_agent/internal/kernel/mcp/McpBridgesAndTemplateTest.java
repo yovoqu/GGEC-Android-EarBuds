@@ -200,16 +200,32 @@ public final class McpBridgesAndTemplateTest {
                 .get(2, TimeUnit.SECONDS);
         assertEquals("triage_bug:BUG-7", ((ContentPart.Text) ok.get(0).content().get(0)).text());
 
-        // SkillSource SPI 验证（优先级 MCP_PROMPT_BRIDGE）
+        // SkillSource SPI 验证（优先级 MCP_PROMPT_BRIDGE，自动规范化为 kebab-case 并触发变更通知）
         SkillSource source = promptBridge;
         assertEquals("mcp-prompt:kb", source.sourceId());
         assertEquals(SkillSourcePriority.MCP_PROMPT_BRIDGE, source.priority());
         List<SkillSource.SkillEntryHandle> entries = source.scan();
         assertEquals(1, entries.size());
-        assertTrue(entries.get(0).rawSkillMarkdown().contains("name: triage_bug"));
+        assertTrue(entries.get(0).rawSkillMarkdown().contains("name: triage-bug"));
+        assertNotNull(source.loadBody("triage-bug"));
         assertNotNull(source.loadBody("triage_bug"));
         assertNull(source.loadBody("unknown_prompt"));
-        assertNull(source.loadResource("triage_bug", "references/x.md"));
+        assertNull(source.loadResource("triage-bug", "references/x.md"));
+
+        AtomicInteger changeCount = new AtomicInteger(0);
+        var sub = source.onChanged(changeCount::incrementAndGet);
+        promptBridge.syncPrompts(
+                List.of(new McpPromptDefinition("code_review", "Review code changes", List.of())),
+                (name, args) -> CompletableFuture.completedFuture(List.of(
+                        new McpPromptMessage("user", List.of(new ContentPart.Text("raw:" + name))))));
+        assertEquals(1, changeCount.get());
+        String loadedBody = source.loadBody("code-review");
+        assertNotNull(loadedBody);
+        assertTrue("loadBody must call prompts/get with raw server prompt name",
+                loadedBody.contains("raw:code_review"));
+        promptBridge.clear();
+        assertEquals(2, changeCount.get());
+        sub.cancel();
     }
 
     @Test

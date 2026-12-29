@@ -70,6 +70,30 @@ public interface SkillPort {
         return activate(sessionId, skillName);
     }
 
+    /**
+     * Level 2 激活（带 Agent 维度允许/禁用策略过滤）。
+     */
+    @NonNull
+    default ActivatedSkillPayload activateForAgent(
+            @NonNull String sessionId,
+            @NonNull String agentId,
+            @NonNull String skillName) {
+        return activate(sessionId, skillName);
+    }
+
+    /**
+     * Level 2 激活（同时应用 Agent 策略过滤、工具依赖与模态兼容性守卫）。
+     */
+    @NonNull
+    default ActivatedSkillPayload activate(
+            @NonNull String sessionId,
+            @NonNull String agentId,
+            @NonNull String skillName,
+            @NonNull Set<String> availableTools,
+            @NonNull Set<Modality> activeModalities) {
+        return activate(sessionId, skillName, availableTools, activeModalities);
+    }
+
     /** 显式从指定会话卸载已激活技能，返回是否实际发生卸载。 */
     boolean deactivate(@NonNull String sessionId, @NonNull String skillName);
 

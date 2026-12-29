@@ -3,19 +3,20 @@ package com.yovo.biz_agent.internal.kernel.runtime;
 import androidx.annotation.NonNull;
 
 import com.yovo.biz_agent.api.AgentSubscription;
-import com.yovo.biz_agent.internal.kernel.mcp.McpResourceBridge;
 import com.yovo.biz_agent.internal.port.ResourceRegistry;
 import com.yovo.biz_agent.model.mcp.McpResourceTemplate;
 import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.tool.ResourceDescriptor;
 import com.yovo.biz_agent.spi.ResourceProvider;
+import com.yovo.biz_agent.spi.TemplateResourceProvider;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-/** MCP Resources 注册中心实现（按 URI 与 RFC 6570 模板动态分发读取，保留真实网络/鉴权错误）。 */
+/** 资源注册中心实现（按 URI 与 {@link TemplateResourceProvider} 模板动态分发读取，保留真实网络/鉴权错误）。 */
 public final class DefaultResourceRegistry implements ResourceRegistry {
 
     private final CopyOnWriteArrayList<ResourceProvider> providers = new CopyOnWriteArrayList<>();
@@ -34,8 +35,8 @@ public final class DefaultResourceRegistry implements ResourceRegistry {
         List<ResourceDescriptor> out = new ArrayList<>();
         for (ResourceProvider p : providers) {
             out.addAll(p.listResources());
-            if (p instanceof McpResourceBridge mcpBridge) {
-                for (McpResourceTemplate tpl : mcpBridge.listResourceTemplates()) {
+            if (p instanceof TemplateResourceProvider templateProvider) {
+                for (McpResourceTemplate tpl : templateProvider.listResourceTemplates()) {
                     out.add(new ResourceDescriptor(
                             tpl.uriTemplate(), tpl.name(), tpl.description(), tpl.mimeType()));
                 }
@@ -44,13 +45,13 @@ public final class DefaultResourceRegistry implements ResourceRegistry {
         return List.copyOf(out);
     }
 
-    /** 列出所有已注册 MCP 资源提供方声明的 RFC 6570 模板元数据。 */
+    /** 列出所有已注册模板资源提供方声明的 RFC 6570 模板元数据。 */
     @NonNull
     public List<McpResourceTemplate> listTemplates() {
         List<McpResourceTemplate> out = new ArrayList<>();
         for (ResourceProvider p : providers) {
-            if (p instanceof McpResourceBridge mcpBridge) {
-                out.addAll(mcpBridge.listResourceTemplates());
+            if (p instanceof TemplateResourceProvider templateProvider) {
+                out.addAll(templateProvider.listResourceTemplates());
             }
         }
         return List.copyOf(out);
@@ -69,17 +70,17 @@ public final class DefaultResourceRegistry implements ResourceRegistry {
                 }
             }
         }
-        // 2. 支持 RFC 6570 模板资源提供方（例如 McpResourceBridge）：一旦模板匹配，真实读取错误直接透传
+        // 2. 支持 RFC 6570 模板的资源提供方（SPI 契约解耦）：一旦模板匹配，真实读取错误直接透传
         for (ResourceProvider p : providers) {
-            if (p instanceof McpResourceBridge mcpBridge && mcpBridge.canHandle(uri)) {
-                mcpBridge.read(uri, callback);
+            if (p instanceof TemplateResourceProvider templateProvider && templateProvider.canHandle(uri)) {
+                templateProvider.read(uri, callback);
                 return;
             }
         }
         // 3. 其他未知模板实现按序探测：仅在 "not found / not matched" 时继续探测，网络/鉴权等真实错误立即透传
         List<ResourceProvider> snapshot = new ArrayList<>();
         for (ResourceProvider p : providers) {
-            if (!(p instanceof McpResourceBridge)) {
+            if (!(p instanceof TemplateResourceProvider)) {
                 snapshot.add(p);
             }
         }
@@ -113,7 +114,7 @@ public final class DefaultResourceRegistry implements ResourceRegistry {
     }
 
     private static boolean isNotFoundError(@NonNull String message) {
-        String lower = message.toLowerCase(java.util.Locale.ROOT);
+        String lower = message.toLowerCase(Locale.ROOT);
         return lower.contains("not found") || lower.contains("not matched") || lower.contains("unknown resource");
     }
 }

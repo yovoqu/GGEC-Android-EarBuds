@@ -8,6 +8,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.api.ModelPoolPort;
+import com.yovo.biz_agent.internal.port.ModelRoutingPort;
 import com.yovo.biz_agent.model.model.ModelCandidate;
 import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.model.ModelCapabilitySlot;
@@ -15,6 +16,7 @@ import com.yovo.biz_agent.model.model.ModelDescriptor;
 import com.yovo.biz_agent.model.model.ModelRef;
 import com.yovo.biz_agent.model.model.ModelRequirement;
 import com.yovo.biz_agent.model.model.ModelResolution;
+import com.yovo.biz_agent.model.model.ModelRole;
 import com.yovo.biz_agent.model.model.ModelTier;
 import com.yovo.biz_agent.model.model.ModelTransportKind;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
@@ -160,5 +162,224 @@ public final class ModelRouterAndCircuitBreakerTest {
         List<ResolvedModelEndpoint> fallbackCandidates = router.resolveCandidates(rtReq);
         assertEquals(1, fallbackCandidates.size());
         assertEquals(gptRealtime, fallbackCandidates.get(0).descriptor().ref());
+    }
+
+    @Test
+    public void allSixRolesDefaultReasonerAndResolveVsCandidatesParity() {
+        AtomicLong now = new AtomicLong(50_000L);
+        ModelRef primaryChat = new ModelRef("openai", "gpt-4.1");
+        ModelRef reasoner = new ModelRef("deepseek", "deepseek-reasoner");
+        ModelRef fastUtility = new ModelRef("gemini", "gemini-2.5-flash-lite");
+        ModelRef extractor = new ModelRef("anthropic", "claude-sonnet-4-5");
+        ModelRef embedder = new ModelRef("openai", "text-embedding-3-small");
+        ModelRef reranker = new ModelRef("qwen", "gte-rerank");
+
+        ModelDescriptor primaryDesc = new ModelDescriptor(
+                primaryChat, "OpenAI", "gpt-4.1",
+                ModelTransportKind.HTTP_CHAT, ModelTier.BALANCED,
+                Set.of(ModelCapability.TEXT_STREAM, ModelCapability.TOOL_CALLING),
+                128_000, 4096, true);
+        ModelDescriptor reasonerDesc = new ModelDescriptor(
+                reasoner, "DeepSeek", "deepseek-reasoner",
+                ModelTransportKind.HTTP_CHAT, ModelTier.REASONING,
+                Set.of(ModelCapability.TEXT_STREAM, ModelCapability.TOOL_CALLING, ModelCapability.REASONING),
+                128_000, 8192, true);
+        ModelDescriptor fastDesc = new ModelDescriptor(
+                fastUtility, "Gemini", "gemini-2.5-flash-lite",
+                ModelTransportKind.HTTP_CHAT, ModelTier.ULTRA_FAST,
+                Set.of(ModelCapability.TEXT_STREAM),
+                128_000, 4096, true);
+        ModelDescriptor extractorDesc = new ModelDescriptor(
+                extractor, "Anthropic", "claude-sonnet-4-5",
+                ModelTransportKind.HTTP_CHAT, ModelTier.FAST,
+                Set.of(ModelCapability.TEXT_STREAM, ModelCapability.JSON_SCHEMA),
+                200_000, 4096, true);
+        ModelDescriptor embedDesc = new ModelDescriptor(
+                embedder, "OpenAI", "text-embedding-3-small",
+                ModelTransportKind.HTTP_CHAT, ModelTier.FAST,
+                Set.of(ModelCapability.EMBEDDING),
+                8192, null, true);
+        ModelDescriptor rerankDesc = new ModelDescriptor(
+                reranker, "Qwen", "gte-rerank",
+                ModelTransportKind.HTTP_CHAT, ModelTier.FAST,
+                Set.of(ModelCapability.RERANK),
+                8192, null, true);
+
+        Map<ModelCapabilitySlot, ModelRef> defaults = new HashMap<>();
+        defaults.put(ModelCapabilitySlot.DEFAULT_CHAT, primaryChat);
+        defaults.put(ModelCapabilitySlot.DEFAULT_REASONER, reasoner);
+        defaults.put(ModelCapabilitySlot.DEFAULT_FAST_UTILITY, fastUtility);
+        defaults.put(ModelCapabilitySlot.DEFAULT_EMBEDDING, embedder);
+
+        List<ModelDescriptor> catalog = List.of(
+                primaryDesc, reasonerDesc, fastDesc, extractorDesc, embedDesc, rerankDesc);
+        ModelPoolPort pool = testPool(catalog, defaults, Map.of());
+        ModelRoutingPort router = new ModelRouter(pool, new EndpointCircuitBreaker(now::get, 3, 30_000L));
+
+        // 1. PRIMARY -> DEFAULT_CHAT
+        ModelRequirement primaryReq = new ModelRequirement(
+                ModelCapabilitySlot.DEFAULT_CHAT, Set.of(ModelCapability.TEXT_STREAM), Set.of(), ModelTier.BALANCED, 0);
+        assertRoleAndCandidatesAgree(router, ModelRole.PRIMARY, primaryReq, primaryChat,
+                ModelResolution.ResolutionSource.L3_GLOBAL_DEFAULT);
+
+        // 2. REASONER -> explicit DEFAULT_REASONER slot (even if requirement.defaultSlot is DEFAULT_CHAT)
+        ModelRequirement reasonerReqWithChatSlot = new ModelRequirement(
+                ModelCapabilitySlot.DEFAULT_CHAT, Set.of(ModelCapability.TEXT_STREAM),
+                Set.of(ModelCapability.REASONING), ModelTier.REASONING, 0);
+        assertRoleAndCandidatesAgree(router, ModelRole.REASONER, reasonerReqWithChatSlot, reasoner,
+                ModelResolution.ResolutionSource.L3_GLOBAL_DEFAULT);
+
+        // 3. UTILITY_FAST -> DEFAULT_FAST_UTILITY slot
+        ModelRequirement fastReq = new ModelRequirement(
+                ModelCapabilitySlot.DEFAULT_CHAT, Set.of(ModelCapability.TEXT_STREAM), Set.of(), ModelTier.ULTRA_FAST, 0);
+        assertRoleAndCandidatesAgree(router, ModelRole.UTILITY_FAST, fastReq, fastUtility,
+                ModelResolution.ResolutionSource.L3_GLOBAL_DEFAULT);
+
+        // 4. EXTRACTION -> skips DEFAULT_CHAT (no JSON_SCHEMA) and picks extractor via L4 in BOTH resolveForRole & resolveCandidates
+        ModelRequirement extractionReq = new ModelRequirement(
+                ModelCapabilitySlot.DEFAULT_CHAT, Set.of(ModelCapability.TEXT_STREAM),
+                Set.of(ModelCapability.JSON_SCHEMA), ModelTier.FAST, 0);
+        assertRoleAndCandidatesAgree(router, ModelRole.EXTRACTION, extractionReq, extractor,
+                ModelResolution.ResolutionSource.L4_AUTO_CAPABILITY_FALLBACK);
+
+        // 5. EMBEDDING -> DEFAULT_EMBEDDING slot
+        ModelRequirement embedReq = new ModelRequirement(
+                ModelCapabilitySlot.DEFAULT_EMBEDDING, Set.of(ModelCapability.EMBEDDING), Set.of(), ModelTier.FAST, 0);
+        assertRoleAndCandidatesAgree(router, ModelRole.EMBEDDING, embedReq, embedder,
+                ModelResolution.ResolutionSource.L3_GLOBAL_DEFAULT);
+
+        // 6. RERANK -> picks reranker in BOTH resolveForRole & resolveCandidates
+        ModelRequirement rerankReq = new ModelRequirement(
+                ModelCapabilitySlot.DEFAULT_CHAT, Set.of(ModelCapability.RERANK), Set.of(), ModelTier.FAST, 0);
+        assertRoleAndCandidatesAgree(router, ModelRole.RERANK, rerankReq, reranker,
+                ModelResolution.ResolutionSource.L4_AUTO_CAPABILITY_FALLBACK);
+
+        // 7. When DEFAULT_REASONER is unset and DEFAULT_CHAT does NOT match REASONER preference,
+        //    BOTH resolveForRole and resolveCandidates skip DEFAULT_CHAT at L3 and pick reasoner at L4!
+        defaults.remove(ModelCapabilitySlot.DEFAULT_REASONER);
+        assertRoleAndCandidatesAgree(router, ModelRole.REASONER, reasonerReqWithChatSlot, reasoner,
+                ModelResolution.ResolutionSource.L4_AUTO_CAPABILITY_FALLBACK);
+
+        // 8. When DEFAULT_REASONER is unset and DEFAULT_CHAT DOES support REASONING,
+        //    BOTH resolveForRole and resolveCandidates fall back to requirement.defaultSlot() at L3!
+        defaults.put(ModelCapabilitySlot.DEFAULT_CHAT, reasoner);
+        assertRoleAndCandidatesAgree(router, ModelRole.REASONER, reasonerReqWithChatSlot, reasoner,
+                ModelResolution.ResolutionSource.L3_GLOBAL_DEFAULT);
+    }
+
+    @Test
+    public void circuitBreakerIsolates429From5xxAndHalfOpenReTripsOnSingleFailure() {
+        AtomicLong now = new AtomicLong(100_000L);
+        ModelRef ref = new ModelRef("openai", "gpt-5");
+        EndpointCircuitBreaker breaker = new EndpointCircuitBreaker(now::get, 3, 30_000L);
+
+        // 429 rate limits must NEVER increment 5xx failure count or open the 5xx circuit breaker
+        breaker.recordRateLimit(ref, 5_000L);
+        breaker.recordRateLimit(ref, 10_000L);
+        breaker.recordRateLimit(ref, 12_000L);
+        assertTrue(breaker.isRateLimited(ref));
+        assertFalse(breaker.isOpen(ref));
+        assertTrue(breaker.isUnavailable(ref));
+        assertEquals(12_000L, breaker.remainingCooldownMs(ref));
+
+        // After 429 cooldown expires, endpoint is healthy and still requires full 3 failures to trip 5xx breaker
+        now.addAndGet(12_001L);
+        assertFalse(breaker.isRateLimited(ref));
+        assertFalse(breaker.isUnavailable(ref));
+
+        breaker.recordFailure(ref);
+        breaker.recordFailure(ref);
+        assertFalse(breaker.isOpen(ref));
+        assertFalse(breaker.isRateLimited(ref));
+
+        // 3rd failure trips circuit to OPEN for 30s
+        breaker.recordFailure(ref);
+        assertTrue(breaker.isOpen(ref));
+        assertFalse(breaker.isRateLimited(ref));
+        assertEquals(30_000L, breaker.remainingCooldownMs(ref));
+
+        // Advance past cooldown -> transitions to HALF_OPEN (allows single probe)
+        now.addAndGet(30_001L);
+        assertFalse(breaker.isOpen(ref));
+        assertFalse(breaker.isUnavailable(ref));
+
+        // A SINGLE failure in HALF_OPEN must immediately re-trip to OPEN
+        breaker.recordFailure(ref);
+        assertTrue(breaker.isOpen(ref));
+        assertEquals(30_000L, breaker.remainingCooldownMs(ref));
+
+        // Advance past cooldown again and recordSuccess -> resets consecutive failures to 0
+        now.addAndGet(30_001L);
+        assertFalse(breaker.isOpen(ref));
+        breaker.recordSuccess(ref);
+        breaker.recordFailure(ref);
+        assertFalse(breaker.isOpen(ref));
+    }
+
+    private static void assertRoleAndCandidatesAgree(
+            @NonNull ModelRoutingPort router,
+            @NonNull ModelRole role,
+            @NonNull ModelRequirement req,
+            @NonNull ModelRef expectedRef,
+            @NonNull ModelResolution.ResolutionSource expectedSource) {
+        ModelResolution res = router.resolveForRole(role, req);
+        assertTrue("Expected Resolved for role " + role, res instanceof ModelResolution.Resolved);
+        ModelResolution.Resolved resolved = (ModelResolution.Resolved) res;
+        assertEquals("resolveForRole ref mismatch for " + role, expectedRef, resolved.endpoint().descriptor().ref());
+        assertEquals("resolveForRole source mismatch for " + role, expectedSource, resolved.source());
+
+        List<ResolvedModelEndpoint> candidates = router.resolveCandidates(null, role, req, null);
+        assertFalse("Expected non-empty candidates for role " + role, candidates.isEmpty());
+        assertEquals("resolveCandidates primary disagrees with resolveForRole for " + role,
+                expectedRef, candidates.get(0).descriptor().ref());
+    }
+
+    @NonNull
+    private static ModelPoolPort testPool(
+            @NonNull List<ModelDescriptor> models,
+            @NonNull Map<ModelCapabilitySlot, ModelRef> defaults,
+            @NonNull Map<String, ModelRef> bindings) {
+        return new ModelPoolPort() {
+            @NonNull
+            @Override
+            public List<ModelDescriptor> listModels() {
+                return models;
+            }
+
+            @NonNull
+            @Override
+            public Map<ModelCapabilitySlot, ModelRef> globalDefaults() {
+                return defaults;
+            }
+
+            @NonNull
+            @Override
+            public Map<String, ModelRef> perAgentBindings() {
+                return bindings;
+            }
+
+            @Nullable
+            @Override
+            public ResolvedModelEndpoint resolveEndpoint(@NonNull ModelRef ref) {
+                for (ModelDescriptor d : models) {
+                    if (d.ref().equals(ref)) {
+                        return new ResolvedModelEndpoint(d, "https://example.com", "sk-test-secret",
+                                d.ref().providerId() + "|chat_completions", null);
+                    }
+                }
+                return null;
+            }
+
+            @Nullable
+            @Override
+            public String userCustomInstructions() {
+                return null;
+            }
+
+            @Override
+            public boolean isMemoryEnabled() {
+                return true;
+            }
+        };
     }
 }

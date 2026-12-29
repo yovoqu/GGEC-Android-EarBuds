@@ -42,7 +42,7 @@ public final class GuardrailChain {
             @NonNull
             @Override
             public Result evaluate(@NonNull Context ctx) {
-                if (ctx.phase() == Phase.INPUT && !ctx.globalEnabled()) {
+                if (!ctx.globalEnabled()) {
                     return new Result.Block("GLOBAL_DISABLED", "AI service is disabled");
                 }
                 return Result.Allow.PASS;
@@ -58,7 +58,7 @@ public final class GuardrailChain {
             @NonNull
             @Override
             public Result evaluate(@NonNull Context ctx) {
-                if (ctx.phase() == Phase.INPUT && !ctx.networkAvailable()) {
+                if (!ctx.networkAvailable()) {
                     return new Result.Block("NETWORK_OFFLINE", "Network unavailable");
                 }
                 return Result.Allow.PASS;
@@ -74,7 +74,8 @@ public final class GuardrailChain {
             @NonNull
             @Override
             public Result evaluate(@NonNull Context ctx) {
-                if (ctx.phase() == Phase.OUTPUT && !ctx.textContent().isEmpty()) {
+                if ((ctx.phase() == Phase.OUTPUT || ctx.phase() == Phase.TOOL_OUTPUT)
+                        && !ctx.textContent().isEmpty()) {
                     String clean = SecretRedactor.redact(ctx.textContent());
                     if (!clean.equals(ctx.textContent())) {
                         return new Result.Allow(clean);

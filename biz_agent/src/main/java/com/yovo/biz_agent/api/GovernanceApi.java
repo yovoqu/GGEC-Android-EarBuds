@@ -2,6 +2,7 @@ package com.yovo.biz_agent.api;
 
 import androidx.annotation.NonNull;
 
+import com.yovo.biz_agent.model.policy.PolicyAuditRecord;
 import com.yovo.biz_agent.model.session.AgentRuntimeSnapshot;
 import com.yovo.biz_agent.model.telemetry.AgentSpan;
 
@@ -30,4 +31,9 @@ public interface GovernanceApi {
 
     @NonNull
     List<AgentSpan> recentTraces();
+
+    @NonNull
+    default List<PolicyAuditRecord> recentPolicyAudits() {
+        return List.of();
+    }
 }

@@ -401,7 +401,7 @@ public final class PromptComposer {
                     .append(" (v").append(manifest.version()).append("): ")
                     .append(manifest.description().trim());
         }
-        sb.append("\nCall activate_skill(name) when a task matches one of the skills above.");
+        sb.append("\nCall activate_skill(skill_name) when a task matches one of the skills above.");
         sb.append("\n</available_skills>");
         return sb.toString();
     }

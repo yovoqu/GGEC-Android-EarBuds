@@ -55,8 +55,9 @@ import com.yovo.lib_ai.messages.YoThinkingConfig;
 import com.yovo.lib_ai.platform.anthropic.AnthropicPlatform;
 import com.yovo.lib_ai.platform.deepseek.DeepSeekPlatform;
 import com.yovo.lib_ai.platform.gemini.GeminiPlatform;
+import com.yovo.lib_ai.platform.openai.OpenAiPlatform;
 import com.yovo.lib_ai.platform.qwen.QwenPlatform;
-import com.yovo.lib_ai.realtime.YoChatGptRealtime;
+import com.yovo.lib_ai.realtime.YoLiveSessionOptions;
 import com.yovo.lib_ai.realtime.YoRealtime;
 import com.yovo.lib_ai.realtime.YoRealtimeCapabilities;
 import com.yovo.lib_ai.realtime.YoRealtimeConfig;
@@ -79,6 +80,9 @@ import com.yovo.lib_ai.responses.YoResponseUsage;
 import com.yovo.lib_ai.retrieval.YoEmbedding;
 import com.yovo.lib_ai.retrieval.YoEmbeddingRequest;
 import com.yovo.lib_ai.retrieval.YoEmbeddingResult;
+import com.yovo.lib_ai.retrieval.YoRerankItem;
+import com.yovo.lib_ai.retrieval.YoRerankRequest;
+import com.yovo.lib_ai.retrieval.YoRerankResult;
 import com.yovo.lib_ai.retrieval.YoTokenCountRequest;
 import com.yovo.lib_ai.retrieval.YoTokenCountResult;
 
@@ -97,7 +101,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /**
@@ -113,6 +119,7 @@ import java.util.function.Consumer;
 public final class LibAiModelGateway implements ModelGatewayPort {
 
     private static final int DEFAULT_MAX_OUTPUT_TOKENS = 4096;
+    private static final int MIN_ANTHROPIC_THINKING_BUDGET = 1024;
     private static final int ANTHROPIC_THINKING_HEADROOM_TOKENS = 1024;
     private static final int MAX_ANTHROPIC_CACHE_BREAKPOINTS = 4;
     private static final int MAX_CACHED_SIGNATURES = 512;
@@ -120,6 +127,7 @@ public final class LibAiModelGateway implements ModelGatewayPort {
 
     private final LibAiClientPool clientPool;
     private final Executor ioExecutor;
+    private final AtomicLong fallbackCallSeq = new AtomicLong();
     private final Map<String, String> geminiThoughtSignatures = boundedLruMap(MAX_CACHED_SIGNATURES);
     private final Map<String, String> anthropicThinkingSignatures = boundedLruMap(MAX_CACHED_SIGNATURES);
     private final Map<String, List<String>> anthropicRedactedByAnchor = boundedLruMap(MAX_CACHED_SIGNATURES);
@@ -247,6 +255,59 @@ public final class LibAiModelGateway implements ModelGatewayPort {
         });
     }
 
+    @Override
+    public void rerank(
+            @NonNull ResolvedModelEndpoint endpoint,
+            @NonNull String query,
+            @NonNull List<String> documents,
+            int topN,
+            @NonNull Consumer<List<RerankHit>> onResult,
+            @NonNull Consumer<AgentError> onError) {
+        Objects.requireNonNull(endpoint, "endpoint");
+        Objects.requireNonNull(query, "query");
+        Objects.requireNonNull(documents, "documents");
+        Objects.requireNonNull(onResult, "onResult");
+        Objects.requireNonNull(onError, "onError");
+        if (documents.isEmpty() || query.isBlank()) {
+            onResult.accept(List.of());
+            return;
+        }
+        ioExecutor.execute(() -> {
+            YoProtocol protocol = resolveProtocol(endpoint);
+            String templateId = resolveTemplateId(endpoint, protocol);
+            String providerId = endpoint.descriptor().ref().providerId();
+            try (LibAiClientPool.Lease lease = clientPool.acquire(
+                    providerId, templateId, endpoint.baseUrl(), endpoint.apiKey())) {
+                YoRerankRequest.Builder reqBuilder = YoRerankRequest.builder()
+                        .model(endpoint.descriptor().ref().modelId())
+                        .query(query)
+                        .documents(documents)
+                        .returnDocuments(false);
+                if (topN > 0) {
+                    reqBuilder.topN(Math.min(topN, documents.size()));
+                }
+                YoRerankResult result = lease.client().rerank(providerId).rerank(reqBuilder.build());
+                List<RerankHit> hits = new ArrayList<>(result.results().size());
+                for (YoRerankItem item : result.results()) {
+                    hits.add(new RerankHit(item.index(), item.score()));
+                }
+                onResult.accept(List.copyOf(hits));
+            } catch (IllegalStateException unsupported) {
+                onError.accept(AgentError.of(
+                        AgentError.Kind.MODEL_INCOMPATIBLE,
+                        LibAiErrorMapper.redact(unsupported.getMessage(), endpoint.apiKey())));
+            } catch (RuntimeException error) {
+                onError.accept(LibAiErrorMapper.toAgentError(error, endpoint.apiKey()));
+            }
+        });
+    }
+
+    @NonNull
+    String nextFallbackCallId(@NonNull String prefix) {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        return prefix + "_" + fallbackCallSeq.incrementAndGet() + "_" + suffix;
+    }
+
     // ---------------------------------------------------------------- Google Gemini
 
     @NonNull
@@ -286,16 +347,24 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                     @Override
                     public void onComplete(@NonNull YoGeminiResponse response) {
                         lease.close();
+                        for (YoGeminiPart part : response.parts()) {
+                            if (part.type() == YoGeminiPart.Type.THOUGHT
+                                    && part.thoughtSignature() != null
+                                    && !part.thoughtSignature().isBlank()) {
+                                listener.onThinkingBlock(
+                                        part.text() != null ? part.text() : "",
+                                        part.thoughtSignature());
+                            }
+                        }
                         List<YoGeminiPart> calls = response.functionCalls();
-                        for (int i = 0; i < calls.size(); i++) {
-                            YoGeminiPart part = calls.get(i);
+                        for (YoGeminiPart part : calls) {
                             String name = part.functionName();
                             if (name == null || name.isBlank()) {
                                 continue;
                             }
                             String callId = part.functionCallId();
                             if (callId == null || callId.isBlank()) {
-                                callId = "gemini_call_" + i;
+                                callId = nextFallbackCallId("gemini_call");
                             }
                             String thoughtSig = part.thoughtSignature();
                             if (thoughtSig != null && !thoughtSig.isBlank()) {
@@ -371,10 +440,15 @@ public final class LibAiModelGateway implements ModelGatewayPort {
 
         ReasoningConfig reasoning = request.reasoning();
         if (reasoning.enabled()) {
-            // thinkingBudget 与 thinkingLevel 严格互斥，绝不同时发送
-            YoGeminiThinkingConfig thinkingConfig = reasoning.budgetTokens() != null
-                    ? YoGeminiThinkingConfig.ofBudget(reasoning.budgetTokens(), true)
-                    : YoGeminiThinkingConfig.ofLevel(mapGeminiThinkingLevel(reasoning.effort()), true);
+            // thinkingBudget 与 thinkingLevel 严格互斥：仅 Gemini 3+ 支持 thinkingLevel，Gemini 2.5 统一映射为 thinkingBudget
+            YoGeminiThinkingConfig thinkingConfig;
+            if (reasoning.budgetTokens() != null) {
+                thinkingConfig = YoGeminiThinkingConfig.ofBudget(reasoning.budgetTokens(), true);
+            } else if (supportsGeminiThinkingLevel(modelId)) {
+                thinkingConfig = YoGeminiThinkingConfig.ofLevel(mapGeminiThinkingLevel(reasoning.effort()), true);
+            } else {
+                thinkingConfig = YoGeminiThinkingConfig.ofBudget(mapGeminiThinkingBudget(reasoning.effort()), true);
+            }
             builder.thinkingConfig(thinkingConfig);
         }
 
@@ -420,7 +494,8 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                         }
                         if ("response.output_text.delta".equals(event.type())) {
                             listener.onTextDelta(delta);
-                        } else if ("response.reasoning_summary_text.delta".equals(event.type())) {
+                        } else if ("response.reasoning_summary_text.delta".equals(event.type())
+                                || "response.reasoning_text.delta".equals(event.type())) {
                             listener.onReasoningDelta(delta);
                         } else if ("response.refusal.delta".equals(event.type())) {
                             listener.onRefusalDelta(delta);
@@ -431,7 +506,6 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                     public void onComplete(@NonNull YoResponseObject response) {
                         lease.close();
                         boolean hasToolCalls = false;
-                        int callIndex = 0;
                         for (YoResponseOutputItem item : response.output()) {
                             if (item.kind() == YoResponseOutputItem.Kind.FUNCTION_CALL
                                     && item.name() != null && !item.name().isBlank()) {
@@ -439,12 +513,11 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                                 if (callId == null || callId.isBlank()) {
                                     callId = item.id() != null && !item.id().isBlank()
                                             ? item.id()
-                                            : "response_call_" + callIndex;
+                                            : nextFallbackCallId("response_call");
                                 }
-                                String argsJson = item.arguments() != null ? item.arguments() : "{}";
+                                String argsJson = normalizeToolArguments(item.arguments());
                                 listener.onToolCall(callId, item.name(), argsJson);
                                 hasToolCalls = true;
-                                callIndex++;
                             }
                         }
                         listener.onComplete(
@@ -622,11 +695,20 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             @NonNull Map<String, String> thinkingSignatures,
             @NonNull Map<String, List<String>> redactedThinkingByAnchor) {
         ReasoningConfig reasoning = request.reasoning();
+        Integer effectiveThinkingBudget = null;
+        if (reasoning.enabled()) {
+            if (reasoning.budgetTokens() != null) {
+                effectiveThinkingBudget = Math.max(MIN_ANTHROPIC_THINKING_BUDGET, reasoning.budgetTokens());
+            } else if (!supportsAnthropicAdaptiveThinking(modelId)) {
+                effectiveThinkingBudget = mapAnthropicThinkingBudget(reasoning.effort());
+            }
+        }
+
         int maxTokens = request.maxOutputTokens() != null
                 ? request.maxOutputTokens()
                 : DEFAULT_MAX_OUTPUT_TOKENS;
-        if (reasoning.enabled() && reasoning.budgetTokens() != null && maxTokens <= reasoning.budgetTokens()) {
-            maxTokens = reasoning.budgetTokens() + ANTHROPIC_THINKING_HEADROOM_TOKENS;
+        if (effectiveThinkingBudget != null && maxTokens <= effectiveThinkingBudget) {
+            maxTokens = effectiveThinkingBudget + ANTHROPIC_THINKING_HEADROOM_TOKENS;
         }
 
         YoMessageRequest.Builder builder = YoMessageRequest.builder()
@@ -671,8 +753,8 @@ public final class LibAiModelGateway implements ModelGatewayPort {
         }
 
         if (reasoning.enabled()) {
-            if (reasoning.budgetTokens() != null) {
-                builder.thinking(YoThinkingConfig.enabled(reasoning.budgetTokens()));
+            if (effectiveThinkingBudget != null) {
+                builder.thinking(YoThinkingConfig.enabled(effectiveThinkingBudget));
             } else {
                 builder.thinking(YoThinkingConfig.adaptive(YoThinkingConfig.Display.SUMMARIZED));
             }
@@ -720,6 +802,9 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                         if (delta.reasoningContent() != null && !delta.reasoningContent().isEmpty()) {
                             listener.onReasoningDelta(delta.reasoningContent());
                         }
+                        if (delta.refusal() != null && !delta.refusal().isEmpty()) {
+                            listener.onRefusalDelta(delta.refusal());
+                        }
                         if (delta.content() != null && !delta.content().isEmpty()) {
                             listener.onTextDelta(delta.content());
                         }
@@ -735,7 +820,10 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                             YoChatMessage msg = choice.message();
                             if (msg != null) {
                                 for (YoChatToolCall tc : msg.toolCalls()) {
-                                    listener.onToolCall(tc.id(), tc.name(), tc.arguments());
+                                    String callId = (tc.id() != null && !tc.id().isBlank())
+                                            ? tc.id()
+                                            : nextFallbackCallId("chat_call");
+                                    listener.onToolCall(callId, tc.name(), normalizeToolArguments(tc.arguments()));
                                 }
                             }
                         }
@@ -778,14 +866,20 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             builder.temperature(DEFAULT_CHAT_TEMPERATURE);
         }
 
+        StructuredOutputSchema responseSchema = request.responseSchema();
+        boolean isDeepSeek = DeepSeekPlatform.ID.equals(templateId);
         String systemPrompt = request.systemPrompt();
+        if (isDeepSeek && responseSchema != null) {
+            String schemaNote = buildJsonSchemaGuidanceNote(responseSchema);
+            systemPrompt = systemPrompt.isBlank() ? schemaNote : systemPrompt + "\n\n" + schemaNote;
+        }
         if (!systemPrompt.isBlank()) {
             builder.addMessage(YoChatMessage.system(systemPrompt));
         }
-        for (AgentMessage msg : request.messages()) {
-            for (YoChatMessage mapped : toChatMessages(msg)) {
-                builder.addMessage(mapped);
-            }
+
+        boolean includeReasoningContent = supportsChatReasoningContentReplay(templateId, modelId);
+        for (YoChatMessage mapped : toChatMessages(request.messages(), includeReasoningContent)) {
+            builder.addMessage(mapped);
         }
         for (ToolSpec tool : request.tools()) {
             builder.addTool(YoChatTool.function(
@@ -798,14 +892,18 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             builder.reasoningEffort(mapOpenAiReasoningEffort(reasoning.effort()));
         }
 
-        StructuredOutputSchema responseSchema = request.responseSchema();
         if (responseSchema != null) {
-            JSONObject parsed = parseJsonObjectOrNull(responseSchema.jsonSchema());
-            if (parsed != null && parsed.length() > 0 && !responseSchema.name().isBlank()) {
-                builder.responseFormat(YoChatResponseFormat.jsonSchema(
-                        responseSchema.name(), parsed, responseSchema.strict()));
-            } else {
+            if (isDeepSeek) {
+                // DeepSeek Chat 不支持 response_format=json_schema，降级为 json_object 并在 system 中附加 Schema 约束
                 builder.responseFormat(YoChatResponseFormat.jsonObject());
+            } else {
+                JSONObject parsed = parseJsonObjectOrNull(responseSchema.jsonSchema());
+                if (parsed != null && parsed.length() > 0 && !responseSchema.name().isBlank()) {
+                    builder.responseFormat(YoChatResponseFormat.jsonSchema(
+                            responseSchema.name(), parsed, responseSchema.strict()));
+                } else {
+                    builder.responseFormat(YoChatResponseFormat.jsonObject());
+                }
             }
         }
 
@@ -985,28 +1083,30 @@ public final class LibAiModelGateway implements ModelGatewayPort {
     static YoRealtimeConfig buildRealtimeConfig(
             @NonNull ResolvedModelEndpoint endpoint,
             @NonNull RealtimeOpenRequest request) {
-        boolean requiresTools = !request.tools().isEmpty();
         String requestedModel = endpoint.descriptor().ref().modelId();
-        String effectiveModel = YoChatGptRealtime.resolveModelForCapabilities(
-                endpoint.baseUrl(), requestedModel, requiresTools);
-        YoRealtimeCapabilities effectiveCaps = YoRealtimeCapabilities.resolve(endpoint.baseUrl(), effectiveModel);
+        // 严格尊重调用方显式选定的 Live / Realtime 模型：
+        // gpt-live-* 走 /v1/live/sessions（启用 client 委派桥接 Agent 工具/System 2），绝不静默篡改为 gpt-realtime。
+        YoRealtimeCapabilities effectiveCaps = YoRealtimeCapabilities.resolve(endpoint.baseUrl(), requestedModel);
         YoRealtimeDialect dialect = effectiveCaps.dialect();
-        YoRealtimeTurnDetection td = mapTurnDetection(dialect, effectiveModel, request.turnDetection());
+        YoRealtimeTurnDetection td = mapTurnDetection(dialect, requestedModel, request.turnDetection());
 
         YoRealtimeConfig.Builder builder = YoRealtimeConfig.builder()
                 .baseUrl(endpoint.baseUrl())
                 .apiKey(endpoint.apiKey())
-                .model(effectiveModel)
+                .model(requestedModel)
                 .dialect(dialect)
                 .turnDetection(td)
                 .instructions(request.instructions());
+        if (dialect == YoRealtimeDialect.OPENAI_LIVE) {
+            builder.liveOptions(YoLiveSessionOptions.clientDelegation());
+        }
         if (request.voice() != null && !request.voice().isBlank()) {
             builder.voice(request.voice().trim());
         }
         if (request.resumptionHandle() != null && !request.resumptionHandle().isBlank()) {
             builder.resumptionHandle(request.resumptionHandle().trim());
         }
-        if (!request.tools().isEmpty()) {
+        if (!request.tools().isEmpty() && dialect.supportsTools()) {
             builder.tools(toSdkTools(request.tools()));
         }
         return builder.applyDialectDefaults().build();
@@ -1059,6 +1159,13 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             }
             case YoRealtimeOutput.ToolCall toolCall ->
                     listener.onToolCall(toolCall.callId(), toolCall.name(), toolCall.arguments());
+            case YoRealtimeOutput.DelegationCreated delegation -> listener.onDelegationCreated(
+                    delegation.delegationId(),
+                    delegation.delegationType(),
+                    normalizeDelegationTarget(delegation.target()),
+                    delegation.payloadJson());
+            case YoRealtimeOutput.DelegationCompleted ignored -> {
+            }
             case YoRealtimeOutput.ResponseDone done -> {
                 if (assistantBuf.length() > 0) {
                     listener.onAssistantTranscriptDone(assistantBuf.toString());
@@ -1132,14 +1239,14 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             return builder.build();
         }
 
+        // OpenAI / Responses: builder.system(systemPrompt) 已编码至 instructions，不再重复注入 developer 输入项
         int added = 0;
-        if (!systemPrompt.isBlank()) {
-            builder.addInputItem(encodeResponseInputForTokenCount(YoResponseInput.message("developer", systemPrompt)));
-            added++;
-        }
         for (YoResponseInput item : toResponsesInputs(request.messages())) {
             builder.addInputItem(encodeResponseInputForTokenCount(item));
             added++;
+        }
+        for (ToolSpec tool : request.tools()) {
+            builder.addTool(encodeOpenAiToolForTokenCount(tool));
         }
         if (added == 0) {
             builder.inputText("");
@@ -1189,6 +1296,9 @@ public final class LibAiModelGateway implements ModelGatewayPort {
         }
         if (lowerBase.contains("deepseek")) {
             return DeepSeekPlatform.ID;
+        }
+        if (lowerBase.contains("api.openai.com")) {
+            return OpenAiPlatform.ID;
         }
         return YoPlatformCatalog.OPENAI_COMPATIBLE;
     }
@@ -1259,12 +1369,18 @@ public final class LibAiModelGateway implements ModelGatewayPort {
         if (msg.role() == AgentMessage.Role.ASSISTANT) {
             List<YoGeminiPart> parts = new ArrayList<>();
             for (ContentPart part : msg.parts()) {
-                if (part instanceof ContentPart.Text t && !t.text().isBlank()) {
+                if (part instanceof ContentPart.Reasoning reasoning
+                        && reasoning.signature() != null
+                        && !reasoning.signature().isBlank()) {
+                    parts.add(YoGeminiPart.thought(reasoning.text(), reasoning.signature()));
+                } else if (part instanceof ContentPart.Text t && !t.text().isBlank()) {
                     parts.add(YoGeminiPart.text(t.text()));
                 } else if (part instanceof ContentPart.AudioTranscript tr && !tr.transcript().isBlank()) {
                     parts.add(YoGeminiPart.text(tr.transcript()));
                 } else if (part instanceof ContentPart.ToolInvocation inv) {
-                    String thoughtSig = thoughtSignaturesByCallId.get(inv.callId());
+                    String thoughtSig = (inv.thoughtSignature() != null && !inv.thoughtSignature().isBlank())
+                            ? inv.thoughtSignature()
+                            : thoughtSignaturesByCallId.get(inv.callId());
                     parts.add(YoGeminiPart.functionCall(
                             inv.callId(),
                             inv.toolName(),
@@ -1293,30 +1409,31 @@ public final class LibAiModelGateway implements ModelGatewayPort {
     @NonNull
     private static List<YoResponseInput> toResponsesInputs(@NonNull List<AgentMessage> messages) {
         List<YoResponseInput> items = new ArrayList<>();
+        List<YoResponseContentPart> pendingToolImages = new ArrayList<>();
+        String pendingToolName = null;
         for (AgentMessage msg : messages) {
             if (msg.role() == AgentMessage.Role.TOOL) {
-                List<YoResponseContentPart> imageParts = new ArrayList<>();
-                String toolName = null;
                 for (ContentPart part : msg.parts()) {
                     if (part instanceof ContentPart.ToolOutput out) {
-                        if (toolName == null) {
-                            toolName = out.toolName();
+                        if (pendingToolName == null) {
+                            pendingToolName = out.toolName();
                         }
                         items.add(YoResponseInput.functionCallOutput(out.callId(), out.resultJson()));
                     } else if (part instanceof ContentPart.Image img && img.data().length > 0) {
                         String mime = normalizeImageMime(img.mimeType());
                         String b64 = Base64.getEncoder().encodeToString(img.data());
-                        imageParts.add(YoResponseContentPart.imageUrl("data:" + mime + ";base64," + b64));
+                        pendingToolImages.add(YoResponseContentPart.imageUrl("data:" + mime + ";base64," + b64));
                     }
                 }
-                if (!imageParts.isEmpty()) {
-                    List<YoResponseContentPart> attachment = new ArrayList<>(imageParts.size() + 1);
-                    attachment.add(YoResponseContentPart.text(
-                            "Visual attachment returned by tool " + (toolName != null ? toolName : "external") + ":"));
-                    attachment.addAll(imageParts);
-                    items.add(YoResponseInput.message("user", attachment.toArray(new YoResponseContentPart[0])));
-                }
-            } else if (msg.role() == AgentMessage.Role.ASSISTANT) {
+                continue;
+            }
+            // 在连续 Role.TOOL 组完全结束后再统一发射多模态 user 附件帧，避免在并行 function_call_output 之间插队
+            if (!pendingToolImages.isEmpty()) {
+                items.add(buildResponsesToolImageMessage(pendingToolName, pendingToolImages));
+                pendingToolImages.clear();
+                pendingToolName = null;
+            }
+            if (msg.role() == AgentMessage.Role.ASSISTANT) {
                 String text = msg.plainText();
                 if (!text.isBlank()) {
                     items.add(YoResponseInput.message("assistant", text));
@@ -1351,51 +1468,81 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                 }
             }
         }
+        if (!pendingToolImages.isEmpty()) {
+            items.add(buildResponsesToolImageMessage(pendingToolName, pendingToolImages));
+        }
         return items;
     }
 
     @NonNull
-    private static List<YoChatMessage> toChatMessages(@NonNull AgentMessage msg) {
-        if (msg.role() == AgentMessage.Role.TOOL) {
-            List<YoChatMessage> toolMessages = new ArrayList<>();
-            List<YoChatContentPart> imageParts = new ArrayList<>();
-            String toolName = null;
-            for (ContentPart part : msg.parts()) {
-                if (part instanceof ContentPart.ToolOutput out) {
-                    if (toolName == null) {
-                        toolName = out.toolName();
+    private static YoResponseInput buildResponsesToolImageMessage(
+            @Nullable String toolName,
+            @NonNull List<YoResponseContentPart> imageParts) {
+        List<YoResponseContentPart> attachment = new ArrayList<>(imageParts.size() + 1);
+        attachment.add(YoResponseContentPart.text(
+                "Visual attachment returned by tool " + (toolName != null ? toolName : "external") + ":"));
+        attachment.addAll(imageParts);
+        return YoResponseInput.message("user", attachment.toArray(new YoResponseContentPart[0]));
+    }
+
+    @NonNull
+    private static List<YoChatMessage> toChatMessages(
+            @NonNull List<AgentMessage> messages,
+            boolean includeReasoningContent) {
+        List<YoChatMessage> result = new ArrayList<>();
+        List<YoChatContentPart> pendingToolImages = new ArrayList<>();
+        String pendingToolName = null;
+        for (AgentMessage msg : messages) {
+            if (msg.role() == AgentMessage.Role.TOOL) {
+                for (ContentPart part : msg.parts()) {
+                    if (part instanceof ContentPart.ToolOutput out) {
+                        if (pendingToolName == null) {
+                            pendingToolName = out.toolName();
+                        }
+                        result.add(YoChatMessage.tool(out.callId(), out.resultJson()));
+                    } else if (part instanceof ContentPart.Image img && img.data().length > 0) {
+                        String mime = normalizeImageMime(img.mimeType());
+                        String b64 = Base64.getEncoder().encodeToString(img.data());
+                        pendingToolImages.add(YoChatContentPart.imageUrl("data:" + mime + ";base64," + b64));
                     }
-                    toolMessages.add(YoChatMessage.tool(out.callId(), out.resultJson()));
-                } else if (part instanceof ContentPart.Image img && img.data().length > 0) {
-                    String mime = normalizeImageMime(img.mimeType());
-                    String b64 = Base64.getEncoder().encodeToString(img.data());
-                    imageParts.add(YoChatContentPart.imageUrl("data:" + mime + ";base64," + b64));
                 }
+                continue;
             }
-            if (toolMessages.isEmpty()) {
-                return List.of();
+            // OpenAI Chat Completions 严禁在连续 role=tool 之间插入 role=user；缓冲图像待整组工具结果结束后统一附带
+            if (!pendingToolImages.isEmpty()) {
+                result.add(buildChatToolImageMessage(pendingToolName, pendingToolImages));
+                pendingToolImages.clear();
+                pendingToolName = null;
             }
-            if (imageParts.isEmpty()) {
-                return List.copyOf(toolMessages);
+            YoChatMessage single = toChatMessage(msg, includeReasoningContent);
+            if (single != null) {
+                result.add(single);
             }
-            // OpenAI Chat Completions 的 role=tool 不支持内嵌 image_url，紧随一条多模态 user 附件帧供视觉模型识图
-            List<YoChatContentPart> attachmentParts = new ArrayList<>(imageParts.size() + 1);
-            attachmentParts.add(YoChatContentPart.text(
-                    "Visual attachment returned by tool " + (toolName != null ? toolName : "external") + ":"));
-            attachmentParts.addAll(imageParts);
-            YoChatMessage attachmentMsg = YoChatMessage.builder()
-                    .role("user")
-                    .parts(attachmentParts.toArray(new YoChatContentPart[0]))
-                    .build();
-            toolMessages.add(attachmentMsg);
-            return List.copyOf(toolMessages);
         }
-        YoChatMessage single = toChatMessage(msg);
-        return single == null ? List.of() : List.of(single);
+        if (!pendingToolImages.isEmpty()) {
+            result.add(buildChatToolImageMessage(pendingToolName, pendingToolImages));
+        }
+        return result;
+    }
+
+    @NonNull
+    private static YoChatMessage buildChatToolImageMessage(
+            @Nullable String toolName,
+            @NonNull List<YoChatContentPart> imageParts) {
+        List<YoChatContentPart> attachmentParts = new ArrayList<>(imageParts.size() + 1);
+        attachmentParts.add(YoChatContentPart.text(
+                "Visual attachment returned by tool " + (toolName != null ? toolName : "external") + ":"));
+        attachmentParts.addAll(imageParts);
+        return YoChatMessage.builder()
+                .role("user")
+                .parts(attachmentParts.toArray(new YoChatContentPart[0]))
+                .build();
     }
 
     @Nullable
-    private static YoChatMessage toChatMessage(@NonNull AgentMessage msg) {
+    private static YoChatMessage toChatMessage(
+            @NonNull AgentMessage msg,
+            boolean includeReasoningContent) {
         if (msg.role() == AgentMessage.Role.TOOL) {
             for (ContentPart part : msg.parts()) {
                 if (part instanceof ContentPart.ToolOutput out) {
@@ -1412,7 +1559,7 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                 }
             }
             String text = msg.plainText();
-            String reasoning = msg.reasoningText();
+            String reasoning = includeReasoningContent ? msg.reasoningText() : "";
             if (calls.isEmpty() && text.isBlank() && reasoning.isBlank()) {
                 return null;
             }
@@ -1421,7 +1568,7 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                 b.content(text);
             }
             if (!reasoning.isBlank()) {
-                // DeepSeek / Qwen 思考模式在多轮工具调用回放时要求保留 reasoning_content
+                // 仅向支持 reasoning_content 回放的平台（DeepSeek / Qwen 思考模式）透传，避免污染 OpenAI 官方 Chat 端点
                 b.reasoningContent(reasoning);
             }
             if (!calls.isEmpty()) {
@@ -1469,16 +1616,13 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             if (turn == null) {
                 continue;
             }
-            // Anthropic 禁止连续出现两个 role="user" turn（并行工具调用的多条 ROLE.TOOL 必须合并）
-            if (!turns.isEmpty()
-                    && "user".equals(turn.role())
-                    && "user".equals(turns.get(turns.size() - 1).role())
-                    && msg.role() == AgentMessage.Role.TOOL) {
+            // Anthropic 严格要求 user / assistant 交替：合并任意连续同角色 turn（user->user、tool->user、assistant->assistant 等）
+            if (!turns.isEmpty() && turns.get(turns.size() - 1).role().equals(turn.role())) {
                 YoMessageTurn prev = turns.remove(turns.size() - 1);
                 List<YoMessageContent> merged = new ArrayList<>(prev.blocks().size() + turn.blocks().size());
                 merged.addAll(prev.blocks());
                 merged.addAll(turn.blocks());
-                turns.add(YoMessageTurn.of("user", merged));
+                turns.add(YoMessageTurn.of(turn.role(), merged));
             } else {
                 turns.add(turn);
             }
@@ -1526,24 +1670,32 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                 }
             }
             String text = msg.plainText();
-            // 回放已捕获签名的 THINKING 与 REDACTED_THINKING 块（无签名思考块禁止下发避免 Anthropic 400）
+            // 优先使用持久化在 ContentPart 上的 signature / RedactedReasoning，缺省时再回退至进程内 LRU 缓存
+            boolean hasPersistedRedacted = false;
             for (ContentPart part : msg.parts()) {
                 if (part instanceof ContentPart.Reasoning reasoning && !reasoning.text().isEmpty()) {
-                    String sig = thinkingSignatures.get(reasoning.text());
+                    String sig = (reasoning.signature() != null && !reasoning.signature().isBlank())
+                            ? reasoning.signature()
+                            : thinkingSignatures.get(reasoning.text());
                     if (sig != null && !sig.isBlank()) {
                         blocks.add(YoMessageContent.thinking(reasoning.text(), sig));
                     }
+                } else if (part instanceof ContentPart.RedactedReasoning redacted && !redacted.data().isBlank()) {
+                    blocks.add(YoMessageContent.redactedThinking(redacted.data()));
+                    hasPersistedRedacted = true;
                 }
             }
-            String redactedAnchor = firstCallId != null
-                    ? "call:" + firstCallId
-                    : (!text.isBlank() ? "text:" + text : null);
-            if (redactedAnchor != null) {
-                List<String> redactedList = redactedThinkingByAnchor.get(redactedAnchor);
-                if (redactedList != null) {
-                    for (String data : redactedList) {
-                        if (data != null && !data.isBlank()) {
-                            blocks.add(YoMessageContent.redactedThinking(data));
+            if (!hasPersistedRedacted) {
+                String redactedAnchor = firstCallId != null
+                        ? "call:" + firstCallId
+                        : (!text.isBlank() ? "text:" + text : null);
+                if (redactedAnchor != null) {
+                    List<String> redactedList = redactedThinkingByAnchor.get(redactedAnchor);
+                    if (redactedList != null) {
+                        for (String data : redactedList) {
+                            if (data != null && !data.isBlank()) {
+                                blocks.add(YoMessageContent.redactedThinking(data));
+                            }
                         }
                     }
                 }
@@ -1578,6 +1730,111 @@ public final class LibAiModelGateway implements ModelGatewayPort {
     }
 
     // ---------------------------------------------------------------- Mapping Helpers
+
+    static boolean supportsGeminiThinkingLevel(@NonNull String modelId) {
+        String normalized = modelId.trim().toLowerCase(Locale.ROOT);
+        if (normalized.startsWith("models/")) {
+            normalized = normalized.substring("models/".length());
+        }
+        if (!normalized.startsWith("gemini-")) {
+            return false;
+        }
+        String rest = normalized.substring("gemini-".length());
+        int idx = 0;
+        while (idx < rest.length() && Character.isDigit(rest.charAt(idx))) {
+            idx++;
+        }
+        if (idx == 0) {
+            return false;
+        }
+        try {
+            int major = Integer.parseInt(rest.substring(0, idx));
+            return major >= 3;
+        } catch (NumberFormatException ignored) {
+            return false;
+        }
+    }
+
+    private static int mapGeminiThinkingBudget(@NonNull ReasoningEffort effort) {
+        return switch (effort) {
+            case MINIMAL, LOW -> 1024;
+            case MEDIUM -> 4096;
+            case HIGH -> 8192;
+        };
+    }
+
+    static boolean supportsAnthropicAdaptiveThinking(@NonNull String modelId) {
+        String normalized = modelId.trim().toLowerCase(Locale.ROOT);
+        if (normalized.isEmpty()) {
+            return false;
+        }
+        String[] tokens = normalized.split("[-_./\\s]+");
+        for (int i = 0; i < tokens.length; i++) {
+            String token = tokens[i];
+            if (isShortDigits(token)) {
+                int major = Integer.parseInt(token);
+                int minor = (i + 1 < tokens.length && isShortDigits(tokens[i + 1]))
+                        ? Integer.parseInt(tokens[i + 1])
+                        : 0;
+                return major > 4 || (major == 4 && minor >= 6);
+            }
+        }
+        return false;
+    }
+
+    private static boolean isShortDigits(@NonNull String token) {
+        if (token.isEmpty() || token.length() > 2) {
+            return false;
+        }
+        for (int i = 0; i < token.length(); i++) {
+            if (!Character.isDigit(token.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static int mapAnthropicThinkingBudget(@NonNull ReasoningEffort effort) {
+        return switch (effort) {
+            case MINIMAL -> MIN_ANTHROPIC_THINKING_BUDGET;
+            case LOW -> 2048;
+            case MEDIUM -> 4096;
+            case HIGH -> 8192;
+        };
+    }
+
+    static boolean supportsChatReasoningContentReplay(@NonNull String templateId, @NonNull String modelId) {
+        if (DeepSeekPlatform.ID.equals(templateId) || QwenPlatform.ID.equals(templateId)) {
+            return true;
+        }
+        if (OpenAiPlatform.ID.equals(templateId)) {
+            return false;
+        }
+        String lowerModel = modelId.trim().toLowerCase(Locale.ROOT);
+        return lowerModel.contains("deepseek")
+                || lowerModel.contains("qwen")
+                || lowerModel.contains("qwq");
+    }
+
+    @NonNull
+    private static String buildJsonSchemaGuidanceNote(@NonNull StructuredOutputSchema schema) {
+        String name = schema.name().isBlank() ? "response" : schema.name().trim();
+        return "Output strictly valid JSON conforming to the \"" + name + "\" JSON schema:\n"
+                + schema.jsonSchema().trim();
+    }
+
+    @NonNull
+    static String normalizeToolArguments(@Nullable String rawArgs) {
+        return (rawArgs == null || rawArgs.isBlank()) ? "{}" : rawArgs;
+    }
+
+    @Nullable
+    private static String normalizeDelegationTarget(@Nullable String target) {
+        if (target == null || target.isBlank()) {
+            return null;
+        }
+        return target.trim();
+    }
 
     @NonNull
     private static YoGeminiThinkingConfig.ThinkingLevel mapGeminiThinkingLevel(@NonNull ReasoningEffort effort) {
@@ -2011,6 +2268,22 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                 decl.put("parameters", params);
             }
             return decl;
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    @NonNull
+    private static JSONObject encodeOpenAiToolForTokenCount(@NonNull ToolSpec tool) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("type", "function");
+            obj.put("name", tool.name());
+            if (!tool.description().isBlank()) {
+                obj.put("description", tool.description());
+            }
+            obj.put("parameters", parseJsonObjectOrEmpty(tool.parametersJsonSchema()));
+            return obj;
         } catch (JSONException impossible) {
             throw new IllegalStateException(impossible);
         }
