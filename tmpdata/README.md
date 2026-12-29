@@ -1,6 +1,7 @@
-# `tmpdata` — 个人数据与架构文档目录
+# `tmpdata` — 个人数据与架构蓝图目录
 
-> **定位**：本目录用于存放个人整理的技术调研、架构设计文档、实验记录与个人数据资料。
+> **定位**：本目录用于存放个人整理的目标架构设计蓝图、技术调研与实验记录。  
+> **纪律**：`yoagent-architecture/` 下仅保留纯净的最终目标架构设计蓝图，不含复审检查记录；复审报告统一归档于 `docs/architecture/`。
 
 ---
 
@@ -8,19 +9,18 @@
 
 | 目录 / 文件 | 说明 |
 |---|---|
-| [yoagent-architecture/README.md](./yoagent-architecture/README.md) | **YoAgent SDK (`:biz_agent`) & AI SDK (`:lib_ai`) 全模块架构设计总纲（v3.0）** |
-| [yoagent-architecture/00-sdk-audit-and-8-engine-blueprint.md](./yoagent-architecture/00-sdk-audit-and-8-engine-blueprint.md) | **总纲 00**：全量源码审查报告、八大引擎成熟度评分矩阵、封装全景图与 P0/P1/P2 演进路线图 |
-| [yoagent-architecture/01-agent-core.md](./yoagent-architecture/01-agent-core.md) | **引擎 01**：Agent Core（统一任务生命周期 FSM、推理循环、取消树、预算治理、大小脑与 Sub-Agent） |
-| [yoagent-architecture/02-context-engine.md](./yoagent-architecture/02-context-engine.md) | **引擎 02**：Context Engine（三区 Prompt Cache 块、精确 Token 计量、Tool Clearing、增量摘要压缩与产物溢出） |
-| [yoagent-architecture/03-memory-engine.md](./yoagent-architecture/03-memory-engine.md) | **引擎 03**：Memory Engine（四层记忆、双时态事实冲突消解 FSM、实时 Embedding、混合 RRF 与 Sleep-Time 巩固） |
-| [yoagent-architecture/04-skill-engine.md](./yoagent-architecture/04-skill-engine.md) | **引擎 04**：Skill Engine（`agentskills.io` `SKILL.md`、多根发现、三阶渐进式披露 FSM、`activate_skill` 与路径沙箱） |
-| [yoagent-architecture/05-tool-engine.md](./yoagent-architecture/05-tool-engine.md) | **引擎 05**：Tool Engine（四维治理、JSON Schema 校验、读并发/写保序调度、熔断限流、HITL 策略缓存与产物溢出） |
-| [yoagent-architecture/06-mcp-adapter.md](./yoagent-architecture/06-mcp-adapter.md) | **引擎 06**：MCP Adapter（MCP 2025 协议栈、Streamable HTTP/SSE、握手与重连 FSM、五大原语桥接与 OAuth 2.1） |
-| [yoagent-architecture/07-workflow-engine.md](./yoagent-architecture/07-workflow-engine.md) | **引擎 07**：Workflow Engine（DAG+循环+并行扇出扇入、强类型 Checkpoint、重试/Saga 补偿与一等 `interrupt()` HITL） |
-| [yoagent-architecture/08-model-provider-lib-ai.md](./yoagent-architecture/08-model-provider-lib-ai.md) | **引擎 08**：Model Provider（`:lib_ai` 适配 GPT / Claude / Gemini + Gemini Live `GoAway`/续传 + Gateway 断点修复） |
-| [yoagent-architecture/09-media-perception-pipeline.md](./yoagent-architecture/09-media-perception-pipeline.md) | **伴生 09**：统一媒体感知管线（彻底解耦多模态输入源与自适应处理器） |
-| [yoagent-architecture/10-realtime-and-wakeup-fsm.md](./yoagent-architecture/10-realtime-and-wakeup-fsm.md) | **伴生 10**：三层解耦实时状态机、离线唤醒路由与 GGEC Bot 7 态前端表现层 |
-| [yoagent-architecture/11-yobot-personal-agent-and-host-integration.md](./yoagent-architecture/11-yobot-personal-agent-and-host-integration.md) | **伴生 11**：`YoBot` Personal Agent 插件设计与宿主/设备边界收敛规范 |
+| [yoagent-architecture/README.md](./yoagent-architecture/README.md) | **总纲**：YoAgent Harness & YoBot Personal Agent 四层全景架构图、职责边界矩阵、十大不变量与 12 项门禁规范 |
+| [yoagent-architecture/01-execution-and-orchestration-core.md](./yoagent-architecture/01-execution-and-orchestration-core.md) | **模块 01**：统一执行与编排核心（`RunCoordinator` + `ReasoningLoop`、`SessionLaneQueue`、隔离线程池、`CancellationScope`、`BudgetGovernor`、`SubAgentRunner`、`DualBrainCoordinator`） |
+| [yoagent-architecture/02-context-and-artifact-engine.md](./yoagent-architecture/02-context-and-artifact-engine.md) | **模块 02**：上下文与产物引擎（三区存储隔离、前缀稳定 `PromptBlock`、多厂商缓存断点、校准计量、锚定清理、增量压缩、`ArtifactSpillStore`） |
+| [yoagent-architecture/03-memory-engine-and-storage.md](./yoagent-architecture/03-memory-engine-and-storage.md) | **模块 03**：记忆引擎与解耦双存储后端（四层认知记忆、`MemoryStorageBackend` SPI：默认 `MarkdownVaultStorageBackend` + 可选 `SqliteHybridStorageBackend`、双时态图谱、`AsyncEmbeddingWorker`、`SleepTimeConsolidator`） |
+| [yoagent-architecture/04-skill-engine.md](./yoagent-architecture/04-skill-engine.md) | **模块 04**：技能引擎（`agentskills.io` `SKILL.md`、6 级多根发现、三阶渐进披露、`activate_skill` 与统一符号链接沙箱） |
+| [yoagent-architecture/05-tool-governance-and-sentinel.md](./yoagent-architecture/05-tool-governance-and-sentinel.md) | **模块 05**：工具治理与 Sentinel 安全引擎（全通道唯一 `ToolPort`、4D 模型、严格 JSON Schema、读写屏障、熔断限流、Sentinel HITL 闭环、`GuardrailChain` 与 `SecretRedactor`） |
+| [yoagent-architecture/06-mcp-protocol-adapter.md](./yoagent-architecture/06-mcp-protocol-adapter.md) | **模块 06**：MCP 协议适配器（MCP `2025-11-25`、独立 `McpSsePool`、SSE 软重连、五大原语桥接、OAuth 2.1 与代际安全 `McpServerSessionFsm`） |
+| [yoagent-architecture/07-workflow-and-proactivity-engine.md](./yoagent-architecture/07-workflow-and-proactivity-engine.md) | **模块 07**：工作流与双轨主动性引擎（唯一 `SuperstepWorkflowEngine`、并行中断无损恢复、双路径 Saga 补偿、`HeartbeatScheduler` + `CronScheduler`） |
+| [yoagent-architecture/08-realtime-media-and-wakeup.md](./yoagent-architecture/08-realtime-media-and-wakeup.md) | **模块 08**：实时媒体、感知与唤醒引擎（快慢平面隔离、三层正交 FSM、`turnEpoch` 原子打断、四平面 `SessionSignal`、`MediaPerceptionHub`、环境语义仲裁 SPI 与 `WakeupEngine`） |
+| [yoagent-architecture/09-model-provider-and-gateway.md](./yoagent-architecture/09-model-provider-and-gateway.md) | **模块 09**：模型提供方与协议网关（`:lib_ai` OpenAI/Anthropic/Gemini/DeepSeek/Qwen 协议规范、5 类模型角色槽与 `ModelInvocationFsm`） |
+| [yoagent-architecture/10-yobot-personal-agent.md](./yoagent-architecture/10-yobot-personal-agent.md) | **模块 10**：`YoBot` Personal Agent 插件架构（统一单一 PA、跨通道连续性、分层人格与四大原生 PA 能力域） |
+| [yoagent-architecture/11-device-nodes-host-and-acp-boundary.md](./yoagent-architecture/11-device-nodes-host-and-acp-boundary.md) | **模块 11**：热插拔 Device Node 联邦、宿主分层与 ACP 协议边界（`lib_device_skill` 正交重构、多节点仲裁 FSM、单所有权音频焦点与 GGEC Bot 7 态视觉） |
 
 ---
 
