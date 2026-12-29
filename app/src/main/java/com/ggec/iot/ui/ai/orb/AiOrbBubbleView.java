@@ -279,7 +279,7 @@ final class AiOrbBubbleView extends LinearLayout {
             case SUSPENDED -> theme.warning;
             case ERROR -> 0xFFE5534B;
             case LISTENING_ACTIVE, SPEAKING, CONNECTING, WAKING -> theme.brand;
-            case MUTED, IDLE_READY, WAKEUP_STANDBY, ENDED, HIDDEN -> theme.text3;
+            case MUTED, PAUSED, IDLE_READY, WAKEUP_STANDBY, ENDED, HIDDEN -> theme.text3;
         };
     }
 
@@ -298,6 +298,7 @@ final class AiOrbBubbleView extends LinearLayout {
             case CONNECTING -> c.getString(R.string.ai_orb_state_connecting);
             case SUSPENDED -> c.getString(R.string.ai_orb_state_reconnecting);
             case MUTED -> c.getString(R.string.ai_orb_state_muted);
+            case PAUSED -> c.getString(R.string.ai_call_phase_paused);
             case ENDED -> c.getString(R.string.ai_orb_state_ended);
             case ERROR -> c.getString(R.string.ai_orb_state_error);
             default -> c.getString(R.string.ai_orb_state_listening);

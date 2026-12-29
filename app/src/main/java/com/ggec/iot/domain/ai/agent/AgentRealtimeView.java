@@ -14,7 +14,7 @@ import java.util.Objects;
 /**
  * 活跃实时会话的唯一规范领域只读快照（悬浮球与全屏通话页共享同一真源）。
  * {@code botState} 与 {@code activity} 统一由边界投影器 {@code BotPresentationMapper} 单点计算，
- * 本值对象不重复推导表现状态。
+ * 细粒度过程状态由 {@link AgentActivityView} 强类型透传，彻底杜绝表现层重复推导与工具名硬匹配。
  */
 public record AgentRealtimeView(
         @NonNull String sessionId,
@@ -39,7 +39,8 @@ public record AgentRealtimeView(
         @Nullable AiFailureKind errorKind,
         @Nullable String errorDetail,
         long startedAtMs,
-        @Nullable String activeToolName) {
+        @Nullable String activeToolName,
+        @NonNull AgentActivityView activityView) {
 
     public AgentRealtimeView {
         Objects.requireNonNull(sessionId, "sessionId");
@@ -49,5 +50,36 @@ public record AgentRealtimeView(
         Objects.requireNonNull(botState, "botState");
         Objects.requireNonNull(duplex, "duplex");
         turns = List.copyOf(Objects.requireNonNull(turns, "turns"));
+        Objects.requireNonNull(activityView, "activityView");
+    }
+
+    public AgentRealtimeView(
+            @NonNull String sessionId,
+            @NonNull String activeAgentId,
+            @NonNull AgentRealtimeMode mode,
+            @NonNull AgentUiActivity activity,
+            @NonNull BotVisualState botState,
+            boolean running,
+            boolean cloudConnected,
+            boolean paused,
+            @Nullable String activeModelLabel,
+            @Nullable AiVoiceModel activeVoiceModel,
+            @NonNull VoiceDuplex duplex,
+            boolean muted,
+            boolean visualStreamActive,
+            boolean explicitTurnActive,
+            boolean ambientCompanionAgent,
+            float audioLevel,
+            @Nullable String liveUserText,
+            @Nullable String liveAssistantText,
+            @NonNull List<AgentTurnView> turns,
+            @Nullable AiFailureKind errorKind,
+            @Nullable String errorDetail,
+            long startedAtMs,
+            @Nullable String activeToolName) {
+        this(sessionId, activeAgentId, mode, activity, botState, running, cloudConnected, paused,
+                activeModelLabel, activeVoiceModel, duplex, muted, visualStreamActive, explicitTurnActive,
+                ambientCompanionAgent, audioLevel, liveUserText, liveAssistantText, turns, errorKind,
+                errorDetail, startedAtMs, activeToolName, AgentActivityView.IDLE);
     }
 }

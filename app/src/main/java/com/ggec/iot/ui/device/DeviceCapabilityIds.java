@@ -29,6 +29,7 @@ public final class DeviceCapabilityIds {
     /** 佩戴设置（WEAR）里的通用开关能力。 */
     public static final String WEAR_DETECT = "WEAR_DETECT";
     public static final String HALL_DETECTION = "HALL_DETECTION";
+    public static final String TOUCH_DETECTION = "TOUCH_DETECTION";
     public static final String VOICE_WAKEUP = "VOICE_WAKEUP";
     public static final String VOLUME_REMIND = "VOLUME_REMIND";
     public static final String FALL_ALERT = "FALL_ALERT";

@@ -153,7 +153,7 @@ public final class VoiceModelPolicy {
         if (!model.features().isEmpty()) {
             return model.features();
         }
-        if (model.category() != AiModelCategory.REALTIME) {
+        if (model.category() != AiModelCategory.REALTIME && model.category() != AiModelCategory.LIVE) {
             return Set.of();
         }
         String normalized = stripNamespace(model.id());
@@ -179,7 +179,8 @@ public final class VoiceModelPolicy {
 
     /** 判断模型是否为可用于双向对话的实时语音模型。 */
     public static boolean isConversationalVoiceModel(@Nullable AiModel model) {
-        if (model == null || model.category() != AiModelCategory.REALTIME) {
+        if (model == null
+                || (model.category() != AiModelCategory.REALTIME && model.category() != AiModelCategory.LIVE)) {
             return false;
         }
         String lower = model.id().toLowerCase(Locale.ROOT);

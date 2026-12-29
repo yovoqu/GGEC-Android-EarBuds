@@ -15,6 +15,7 @@ public enum AiModelCategory {
     SPEECH_SYNTHESIS("speech_synthesis", false),
     EMBEDDING("embedding", false),
     REALTIME("realtime", false),
+    LIVE("live", false),
     IMAGE_GENERATION("image_generation", false),
     VIDEO_GENERATION("video_generation", false),
     RERANK("rerank", false),

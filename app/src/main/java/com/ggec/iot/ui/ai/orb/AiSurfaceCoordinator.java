@@ -17,6 +17,8 @@ import com.ggec.iot.domain.ai.agent.AgentUiActivity;
 import com.ggec.iot.domain.ai.port.Subscription;
 import com.ggec.iot.domain.ai.usecase.ObserveAiSettings;
 import com.ggec.iot.ui.ai.call.AiCallActivity;
+import com.ggec.iot.ui.ai.call.AiCallUiState;
+import com.ggec.iot.ui.ai.common.AiMessages;
 import com.ggec.iot.ui.splash.SplashActivity;
 
 import java.util.Objects;
@@ -225,6 +227,13 @@ public final class AiSurfaceCoordinator {
         boolean hideForScreen = current == null
                 || current instanceof AiCallActivity
                 || current instanceof SplashActivity;
+        AgentRealtimeView activeRt = latestSnapshot.activeRealtime();
+        int thinkingRes = activeRt != null
+                ? AiCallUiState.titleResForActivity(activeRt.activityView())
+                : R.string.ai_call_phase_thinking;
+        int errorRes = (activeRt != null && activeRt.errorKind() != null)
+                ? AiMessages.failure(activeRt.errorKind())
+                : R.string.ai_call_phase_failed;
         OrbUiState uiState = OrbUiMapper.map(
                 latestSnapshot,
                 hideForScreen,
@@ -234,8 +243,8 @@ public final class AiSurfaceCoordinator {
                 holdAssistantText,
                 application.getString(R.string.ai_call_phase_connecting),
                 application.getString(R.string.ai_call_phase_listening),
-                application.getString(R.string.ai_call_phase_thinking),
-                application.getString(R.string.ai_call_phase_failed));
+                application.getString(thinkingRes),
+                application.getString(errorRes));
 
         if (!uiState.isVisible() || current == null || current.isFinishing() || current.isDestroyed()) {
             detachOverlay();

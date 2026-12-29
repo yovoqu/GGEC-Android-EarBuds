@@ -290,6 +290,11 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
     @Override
     public void openOrAttachVoiceCall(@NonNull VoiceDuplex duplex) {
         Objects.requireNonNull(duplex, "duplex");
+        String switchExistingSid = null;
+        AgentRealtimeMode switchMode = null;
+        AgentEndpointPort endpointToStartStream = null;
+        OpenCommand openCommand = null;
+
         synchronized (stateLock) {
             fullScreenCallAttached = true;
             AgentEndpointPort primary = resolvePrimaryNodeLocked();
@@ -309,38 +314,53 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                             wearableProfile ? SessionOwnership.DEVICE_AMBIENT : SessionOwnership.HOST_CALL,
                             "voice_call_attached");
                 }
-                gateway.sendSwitchMode(existingSid, configuredMode, duplex);
-                gateway.dispatchSessionStartTrigger(LOCAL_UI_ENDPOINT_ID, false, true);
-                return;
-            }
-
-            AgentEndpointPort privateEndpoint = federation.findConnectedPrivateStreamNode();
-            boolean usePrivateStream = privateEndpoint != null
-                    && selectedInputSource == AiAudioInputSource.BLUETOOTH_DEVICE;
-            boolean attachVisual = privateEndpoint != null && privateEndpoint.isVisualStreamActive();
-
-            if (wearableProfile && primary != null) {
-                activeAmbientEndpoint = primary;
-                setOwnershipLocked(SessionOwnership.DEVICE_AMBIENT, "open_voice_call_wearable");
+                switchExistingSid = existingSid;
+                switchMode = configuredMode;
             } else {
-                activeAmbientEndpoint = null;
-                setOwnershipLocked(SessionOwnership.HOST_CALL, "open_voice_call_host");
+                AgentEndpointPort privateEndpoint = federation.findConnectedPrivateStreamNode();
+                boolean usePrivateStream = privateEndpoint != null
+                        && selectedInputSource == AiAudioInputSource.BLUETOOTH_DEVICE;
+                boolean attachVisual = privateEndpoint != null && privateEndpoint.isVisualStreamActive();
+
+                if (wearableProfile && primary != null) {
+                    activeAmbientEndpoint = primary;
+                    setOwnershipLocked(SessionOwnership.DEVICE_AMBIENT, "open_voice_call_wearable");
+                } else {
+                    activeAmbientEndpoint = null;
+                    setOwnershipLocked(SessionOwnership.HOST_CALL, "open_voice_call_host");
+                }
+                sessionObservedActive = false;
+                if (usePrivateStream && privateEndpoint != null) {
+                    activePrivateStreamEndpoint = privateEndpoint;
+                    if (!privateEndpoint.isAmbientStreamActive()) {
+                        endpointToStartStream = privateEndpoint;
+                    }
+                }
+                openCommand = new OpenCommand(
+                        usePrivateStream ? privateEndpoint : null,
+                        usePrivateStream,
+                        attachVisual,
+                        duplex,
+                        configuredMode,
+                        null,
+                        16_000);
             }
-            sessionObservedActive = false;
-            if (usePrivateStream && privateEndpoint != null) {
-                activePrivateStreamEndpoint = privateEndpoint;
-                if (!privateEndpoint.isAmbientStreamActive()) {
-                    privateEndpoint.startMediaStream();
+        }
+        if (switchExistingSid != null && switchMode != null) {
+            gateway.sendSwitchMode(switchExistingSid, switchMode, duplex);
+            gateway.dispatchSessionStartTrigger(LOCAL_UI_ENDPOINT_ID, false, true);
+            return;
+        }
+        if (endpointToStartStream != null) {
+            endpointToStartStream.startMediaStream();
+        }
+        if (openCommand != null) {
+            String openedSid = gateway.openSession(openCommand);
+            synchronized (stateLock) {
+                if (trackedSessionId == null) {
+                    trackedSessionId = openedSid;
                 }
             }
-            trackedSessionId = gateway.openSession(new OpenCommand(
-                    usePrivateStream ? privateEndpoint : null,
-                    usePrivateStream,
-                    attachVisual,
-                    duplex,
-                    configuredMode,
-                    null,
-                    16_000));
         }
         gateway.dispatchSessionStartTrigger(LOCAL_UI_ENDPOINT_ID, false, true);
     }
@@ -529,9 +549,6 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                     streamToStop = activePrivateStreamEndpoint;
                 }
                 activePrivateStreamEndpoint = privateEndpoint;
-                if (ownership == SessionOwnership.NONE) {
-                    ownership = SessionOwnership.HOST_CALL;
-                }
             } else {
                 // 切回 PHONE_MIC 时必须主动停止此前开启的外设私有媒体流，消除 BLE 流泄漏。
                 federation.selectUserNode(LOCAL_UI_ENDPOINT_ID);
@@ -750,12 +767,12 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                     }
                     return;
                 }
-                activeAmbientEndpoint = endpoint;
-                activePrivateStreamEndpoint = endpoint;
-                setOwnershipLocked(SessionOwnership.DEVICE_AMBIENT, "ambient_stream_open");
                 if (!gateway.isGlobalEnabled()) {
                     return;
                 }
+                activeAmbientEndpoint = endpoint;
+                activePrivateStreamEndpoint = endpoint;
+                setOwnershipLocked(SessionOwnership.DEVICE_AMBIENT, "ambient_stream_open");
                 sessionObservedActive = false;
                 trackedSessionId = gateway.openSession(new OpenCommand(
                         endpoint,

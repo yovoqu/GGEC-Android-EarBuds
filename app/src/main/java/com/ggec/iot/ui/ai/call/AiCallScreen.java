@@ -385,9 +385,14 @@ public final class AiCallScreen {
             slideCancelling = false;
             v.animate().scaleX(1f).scaleY(1f).setDuration(160L).start();
             hintView.setTextColor(theme.text3);
-            if (shouldCancel || heldMs < MIN_INSTANT_HOLD_MS) {
-                // 上滑取消或短按（<200ms，已由 BeginAudio 完成强制打断）：取消录音不提交空音频
+            if (shouldCancel) {
                 listener.onCancelInstantMessage();
+            } else if (heldMs < MIN_INSTANT_HOLD_MS) {
+                // 短按（<200ms）：取消按住录音并显式调用一等打断原语（若正在播报/思考）
+                listener.onCancelInstantMessage();
+                if (latestState != null && latestState.interruptible()) {
+                    listener.onInterrupt();
+                }
             } else {
                 listener.onCommitInstantMessage();
             }
@@ -448,7 +453,8 @@ public final class AiCallScreen {
             case LISTENING -> OrbVisualState.LISTENING_ACTIVE;
             case THINKING -> OrbVisualState.THINKING;
             case SPEAKING -> OrbVisualState.SPEAKING;
-            case MUTED, PAUSED -> OrbVisualState.MUTED;
+            case MUTED -> OrbVisualState.MUTED;
+            case PAUSED -> OrbVisualState.PAUSED;
             case ENDED -> OrbVisualState.ENDED;
             case ERROR, PERMISSION_DENIED -> OrbVisualState.ERROR;
         };

@@ -32,6 +32,7 @@ public enum OrbVisualState {
     THINKING,
     SPEAKING,
     MUTED,
+    PAUSED,
     SUSPENDED,
     ENDED,
     ERROR

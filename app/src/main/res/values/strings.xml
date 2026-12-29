@@ -266,6 +266,8 @@
 <string name="wear_detect_subtitle">摘下耳机自动暂停，戴上继续播放</string>
 <string name="hall_detect_title">Hall 检测</string>
 <string name="hall_detect_subtitle">开启后通过 Hall 传感器检测设备佩戴状态</string>
+<string name="touch_detect_title">Touch 检测</string>
+<string name="touch_detect_subtitle">开启后长按触控可触发 AI 功能</string>
     <string name="device_value_unknown">未上报</string>
     <string name="device_value_on">开</string>
     <string name="device_value_off">关</string>

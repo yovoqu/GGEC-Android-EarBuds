@@ -170,6 +170,7 @@ public final class AlignedSettingsView implements SettingsSectionView {
         List<String> wearIds = List.of(
                 DeviceCapabilityIds.WEAR_DETECT,
                 DeviceCapabilityIds.HALL_DETECTION,
+                DeviceCapabilityIds.TOUCH_DETECTION,
                 DeviceCapabilityIds.VOICE_WAKEUP,
                 DeviceCapabilityIds.VOLUME_REMIND,
                 DeviceCapabilityIds.FALL_ALERT);
@@ -275,12 +276,13 @@ public final class AlignedSettingsView implements SettingsSectionView {
         DeviceSettingsUiState.WriteSlot slot = state.writeOf(row.capabilityId());
         TogglePresentation presentation = TogglePresentation.of(slot.state(), row.checked(),
                 slot.toggleValue(), state.interactive());
+        String title = titleFor(row);
         String subtitle = subtitleFor(row.capabilityId());
         ListSuffixSpec suffix = ListSuffixSpec.switch_(presentation.position(),
                 presentation.enabled()
                         ? next -> listener.onToggle(row.capabilityId(), next)
                         : null);
-        list.addItem(ListPrefixSpec.none(), ListTextSpec.of(row.title(), subtitle), suffix);
+        list.addItem(ListPrefixSpec.none(), ListTextSpec.of(title, subtitle), suffix);
     }
 
     // ---- 兜底：未被命中的行仍可见 ----
@@ -455,6 +457,17 @@ public final class AlignedSettingsView implements SettingsSectionView {
         };
     }
 
+    @NonNull
+    private String titleFor(@NonNull DeviceSettingRow.Toggle row) {
+        return switch (row.capabilityId()) {
+            case DeviceCapabilityIds.HALL_DETECTION ->
+                    activity.getString(R.string.hall_detect_title);
+            case DeviceCapabilityIds.TOUCH_DETECTION ->
+                    activity.getString(R.string.touch_detect_title);
+            default -> row.title();
+        };
+    }
+
     @Nullable
     private String subtitleFor(@NonNull String capabilityId) {
         return switch (capabilityId) {
@@ -462,6 +475,8 @@ public final class AlignedSettingsView implements SettingsSectionView {
                     activity.getString(R.string.wear_detect_subtitle);
             case DeviceCapabilityIds.HALL_DETECTION ->
                     activity.getString(R.string.hall_detect_subtitle);
+            case DeviceCapabilityIds.TOUCH_DETECTION ->
+                    activity.getString(R.string.touch_detect_subtitle);
             case DeviceCapabilityIds.VOICE_WAKEUP ->
                     activity.getString(R.string.device_settings_subtitle_voice_wakeup);
             case DeviceCapabilityIds.VOLUME_REMIND ->

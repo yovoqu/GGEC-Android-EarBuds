@@ -3,17 +3,19 @@ package com.ggec.iot.ui.ai.orb;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.ggec.iot.domain.ai.agent.AgentDualBrainView;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeSnapshot;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
 import com.ggec.iot.domain.ai.agent.AgentUiActivity;
 
 /**
  * 纯函数悬浮球投影器：将领域 {@link AgentRealtimeSnapshot} + 设置开关 + UI 显隐标记
- * 归约为 9 态 {@link OrbUiState}（含上下双气泡：用户消息 + 助手回复）。
+ * 按与 {@code BotPresentationMapper} 与 {@code AiCallUiState} 完全一致的唯一优先级归约为 {@link OrbUiState}：
+ * {@code ERROR > CONNECTING/SUSPENDED > PAUSED > SPEAKING > THINKING > LISTENING > MUTED > OBSERVING}。
  * <ul>
- *   <li>静默感知态（OBSERVING）且无有效回复时，绝不弹出任何气泡；</li>
- *   <li>当 {@code showUserBubbleWithReply=true} 时同时上下展示用户消息与助手回复气泡；</li>
- *   <li>关闭时仅展示助手回复气泡。</li>
+ *   <li>{@link OrbVisualState#PAUSED} 与 {@link OrbVisualState#MUTED} 严格正交分离；</li>
+ *   <li>闭麦（{@code muted=true}）绝不覆盖正在 {@code SPEAKING} 或 {@code THINKING} 的悬浮球态；</li>
+ *   <li>静默观察态无有效回复时不弹气泡，但若 System 2 慢脑存在进行中任务或未消费洞见则可清晰呈现。</li>
  * </ul>
  */
 public final class OrbUiMapper {
@@ -59,29 +61,67 @@ public final class OrbUiMapper {
         String liveAssistant = clean(rt.liveAssistantText());
         String heldUser = clean(holdUserText);
         String heldAssistant = clean(holdAssistantText);
+        AgentDualBrainView dualBrain = snapshot.dualBrain();
+        AgentDualBrainView.TaskItem activeSlowTask = dualBrain.primaryActiveTask();
 
-        if (rt.paused() || rt.activity() == AgentUiActivity.PAUSED) {
-            visual = OrbVisualState.MUTED;
-        } else if (rt.muted() || rt.activity() == AgentUiActivity.MUTED) {
+        AgentUiActivity act = rt.activity();
+        // 严格统一优先级：ERROR > CONNECTING/SUSPENDED > PAUSED > SPEAKING > THINKING > LISTENING > MUTED > OBSERVING
+        if (act == AgentUiActivity.ERROR) {
+            visual = OrbVisualState.ERROR;
+            String detail = clean(rt.errorDetail());
+            assistantText = detail != null ? detail : clean(errorHint);
+            showAssistant = !bubbleDismissed && assistantText != null;
+        } else if (act == AgentUiActivity.CONNECTING) {
+            visual = OrbVisualState.CONNECTING;
+            assistantText = clean(connectingHint);
+            showAssistant = !bubbleDismissed && assistantText != null;
+        } else if (act == AgentUiActivity.SUSPENDED) {
+            visual = OrbVisualState.SUSPENDED;
+        } else if (rt.paused() || act == AgentUiActivity.PAUSED) {
+            visual = OrbVisualState.PAUSED;
+        } else if (act == AgentUiActivity.SPEAKING) {
+            visual = OrbVisualState.SPEAKING;
+            if (!bubbleDismissed) {
+                String effectiveUser = liveUser != null ? liveUser : heldUser;
+                if (showUserBubbleWithReply && effectiveUser != null) {
+                    userText = effectiveUser;
+                    showUser = true;
+                }
+                assistantText = liveAssistant != null ? liveAssistant : heldAssistant;
+                showAssistant = assistantText != null;
+            }
+        } else if (act == AgentUiActivity.THINKING) {
+            visual = OrbVisualState.THINKING;
+            if (!bubbleDismissed) {
+                String effectiveUser = liveUser != null ? liveUser : heldUser;
+                if (showUserBubbleWithReply && effectiveUser != null) {
+                    userText = effectiveUser;
+                    showUser = true;
+                }
+                assistantText = clean(thinkingHint);
+                showAssistant = assistantText != null;
+            }
+        } else if (rt.muted() || act == AgentUiActivity.MUTED) {
             visual = OrbVisualState.MUTED;
         } else {
-            switch (rt.activity()) {
+            switch (act) {
                 case STANDBY -> visual = OrbVisualState.WAKEUP_STANDBY;
                 case WAKING -> visual = OrbVisualState.WAKING;
-                case CONNECTING -> {
-                    visual = OrbVisualState.CONNECTING;
-                    assistantText = clean(connectingHint);
-                    showAssistant = !bubbleDismissed && assistantText != null;
-                }
                 case CONNECTED_READY -> {
                     visual = OrbVisualState.CONNECTED_READY;
-                    // 触摸触发待命态默认不弹气泡；仅在播报完成后的停留窗口内保留刚刚播放完的回复气泡。
-                    if (!bubbleDismissed && heldAssistant != null) {
-                        assistantText = heldAssistant;
-                        showAssistant = true;
-                        if (showUserBubbleWithReply && heldUser != null) {
-                            userText = heldUser;
-                            showUser = true;
+                    if (!bubbleDismissed) {
+                        if (heldAssistant != null) {
+                            assistantText = heldAssistant;
+                            showAssistant = true;
+                            if (showUserBubbleWithReply && heldUser != null) {
+                                userText = heldUser;
+                                showUser = true;
+                            }
+                        } else if (activeSlowTask != null) {
+                            assistantText = clean(activeSlowTask.progressSummary() != null
+                                    ? activeSlowTask.progressSummary()
+                                    : activeSlowTask.goal());
+                            showAssistant = assistantText != null;
                         }
                     }
                 }
@@ -89,13 +129,19 @@ public final class OrbUiMapper {
                     visual = rt.visualStreamActive()
                             ? OrbVisualState.VISUAL_OBSERVING
                             : OrbVisualState.SILENT_LISTENING;
-                    // 静默聆听默认不弹出气泡；仅在语音播报完成后的停留窗口内保留刚刚播放完的回复气泡。
-                    if (!bubbleDismissed && heldAssistant != null) {
-                        assistantText = heldAssistant;
-                        showAssistant = true;
-                        if (showUserBubbleWithReply && heldUser != null) {
-                            userText = heldUser;
-                            showUser = true;
+                    if (!bubbleDismissed) {
+                        if (heldAssistant != null) {
+                            assistantText = heldAssistant;
+                            showAssistant = true;
+                            if (showUserBubbleWithReply && heldUser != null) {
+                                userText = heldUser;
+                                showUser = true;
+                            }
+                        } else if (activeSlowTask != null) {
+                            assistantText = clean(activeSlowTask.progressSummary() != null
+                                    ? activeSlowTask.progressSummary()
+                                    : activeSlowTask.goal());
+                            showAssistant = assistantText != null;
                         }
                     }
                 }
@@ -112,38 +158,8 @@ public final class OrbUiMapper {
                         }
                     }
                 }
-                case THINKING -> {
-                    visual = OrbVisualState.THINKING;
-                    if (!bubbleDismissed) {
-                        String effectiveUser = liveUser != null ? liveUser : heldUser;
-                        if (showUserBubbleWithReply && effectiveUser != null) {
-                            userText = effectiveUser;
-                            showUser = true;
-                        }
-                        assistantText = clean(thinkingHint);
-                        showAssistant = assistantText != null;
-                    }
-                }
-                case SPEAKING -> {
-                    visual = OrbVisualState.SPEAKING;
-                    if (!bubbleDismissed) {
-                        String effectiveUser = liveUser != null ? liveUser : heldUser;
-                        if (showUserBubbleWithReply && effectiveUser != null) {
-                            userText = effectiveUser;
-                            showUser = true;
-                        }
-                        assistantText = liveAssistant != null ? liveAssistant : heldAssistant;
-                        showAssistant = assistantText != null;
-                    }
-                }
-                case SUSPENDED -> visual = OrbVisualState.SUSPENDED;
-                case ERROR -> {
-                    visual = OrbVisualState.ERROR;
-                    String detail = clean(rt.errorDetail());
-                    assistantText = detail != null ? detail : clean(errorHint);
-                    showAssistant = !bubbleDismissed && assistantText != null;
-                }
-                case IDLE, ENDED, MUTED, PAUSED -> visual = OrbVisualState.HIDDEN;
+                case IDLE, ENDED, MUTED, PAUSED, ERROR, CONNECTING, SUSPENDED, SPEAKING, THINKING ->
+                        visual = OrbVisualState.HIDDEN;
             }
         }
 

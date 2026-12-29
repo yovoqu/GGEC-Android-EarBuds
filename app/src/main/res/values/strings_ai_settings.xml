@@ -167,6 +167,7 @@
     <string name="ai_model_category_speech_synthesis">语音合成</string>
     <string name="ai_model_category_embedding">向量</string>
     <string name="ai_model_category_realtime">实时</string>
+    <string name="ai_model_category_live">原生全双工</string>
     <string name="ai_model_category_image_generation">图像生成</string>
     <string name="ai_model_category_video_generation">视频生成</string>
     <string name="ai_model_category_rerank">重排序</string>

@@ -13,6 +13,7 @@ import com.yovo.biz_agent.model.session.AgentTurnState;
 import com.yovo.biz_agent.model.session.AudioGateState;
 import com.yovo.biz_agent.model.session.ExecutionChannel;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
+import com.yovo.biz_agent.model.session.SessionActivitySnapshot;
 import com.yovo.biz_agent.model.session.SessionPhase;
 import com.yovo.biz_agent.model.session.TransportState;
 import com.yovo.biz_agent.model.wakeup.WakeupStandbyStatus;
@@ -119,6 +120,6 @@ public final class BotPresentationMapperTest {
                 mode, phase, transport, turn, gate,
                 "TestModel", null, AgentDuplex.FULL_DUPLEX, muted,
                 MediaPerceptionSnapshot.EMPTY, userSpeaking, 0f,
-                null, null, List.of(), null, error, 100L, 200L, null, null);
+                null, null, List.of(), null, error, 100L, 200L, SessionActivitySnapshot.IDLE, null);
     }
 }

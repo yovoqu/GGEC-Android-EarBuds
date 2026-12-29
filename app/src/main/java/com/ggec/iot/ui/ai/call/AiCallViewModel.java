@@ -70,6 +70,9 @@ public final class AiCallViewModel extends ViewModel {
 
     private AttachState attachState = AttachState.IDLE;
     private AiAudioInputSource selectedInputSource;
+    private long activeSessionStartedAtMs;
+    private long pausedSinceMs;
+    private long accumulatedPausedMs;
 
     private final Runnable timerRunnable = new Runnable() {
         @Override
@@ -78,10 +81,20 @@ public final class AiCallViewModel extends ViewModel {
             if (!current.live() || current.phase() == AiCallUiState.Phase.PAUSED) {
                 return;
             }
-            uiState.setValue(current.withDurationSeconds(current.durationSeconds() + 1));
+            int elapsed = computeDurationSeconds(current.durationSeconds() + 1);
+            uiState.setValue(current.withDurationSeconds(elapsed));
             ticker.postDelayed(this, 1000L);
         }
     };
+
+    private int computeDurationSeconds(int fallbackSeconds) {
+        if (activeSessionStartedAtMs <= 0L) {
+            return Math.max(0, fallbackSeconds);
+        }
+        long now = System.currentTimeMillis();
+        long activeMs = Math.max(0L, now - activeSessionStartedAtMs - accumulatedPausedMs);
+        return (int) (activeMs / 1000L);
+    }
 
     public AiCallViewModel(@NonNull AgentRealtimePort realtimePort,
                            @NonNull Ticker ticker,
@@ -413,10 +426,14 @@ public final class AiCallViewModel extends ViewModel {
         float level = (rt.activity() == AgentUiActivity.LISTENING
                 || rt.activity() == AgentUiActivity.SILENT_LISTENING)
                 ? rt.audioLevel() : 0f;
-        int duration = previous.durationSeconds();
-        if (duration == 0 && rt.startedAtMs() > 0L) {
-            duration = (int) Math.max(0L, (System.currentTimeMillis() - rt.startedAtMs()) / 1000L);
+        if (rt.startedAtMs() > 0L && rt.startedAtMs() != activeSessionStartedAtMs) {
+            activeSessionStartedAtMs = rt.startedAtMs();
+            pausedSinceMs = 0L;
+            accumulatedPausedMs = 0L;
         }
+        int duration = rt.paused()
+                ? previous.durationSeconds()
+                : computeDurationSeconds(previous.durationSeconds());
         AiVoiceModel resolvedModel = rt.activeVoiceModel() != null
                 ? rt.activeVoiceModel()
                 : previous.activeVoiceModel();
@@ -432,9 +449,19 @@ public final class AiCallViewModel extends ViewModel {
         if (!mapped.live()) {
             stopTimer();
             attachState = AttachState.IDLE;
+            activeSessionStartedAtMs = 0L;
+            pausedSinceMs = 0L;
+            accumulatedPausedMs = 0L;
         } else if (mapped.phase() == AiCallUiState.Phase.PAUSED) {
+            if (pausedSinceMs == 0L) {
+                pausedSinceMs = System.currentTimeMillis();
+            }
             stopTimer();
         } else if (!previous.live() || previous.phase() == AiCallUiState.Phase.PAUSED) {
+            if (pausedSinceMs > 0L) {
+                accumulatedPausedMs += Math.max(0L, System.currentTimeMillis() - pausedSinceMs);
+                pausedSinceMs = 0L;
+            }
             startTimer();
         }
         if (!Objects.equals(previous, mapped)) {

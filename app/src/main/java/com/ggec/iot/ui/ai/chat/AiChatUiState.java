@@ -3,13 +3,15 @@ package com.ggec.iot.ui.ai.chat;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.ggec.iot.domain.ai.agent.AgentActivityView;
+import com.ggec.iot.domain.ai.agent.AgentDualBrainView;
 import com.ggec.iot.domain.ai.agent.AgentPendingApproval;
 
 import java.util.List;
 import java.util.Objects;
 
 /**
- * 对话页的整体不可变界面状态（含输入框草稿 {@code draft} 与 HITL 待审批队列 {@code pendingApprovals}）。
+ * 对话页的整体不可变界面状态（含草稿、HITL 待审批队列、结构化中间活动态与双脑状态）。
  */
 public record AiChatUiState(
         boolean loaded,
@@ -19,7 +21,9 @@ public record AiChatUiState(
         @NonNull String draft,
         @NonNull List<AgentPendingApproval> pendingApprovals,
         boolean storageFailed,
-        boolean voiceReady) {
+        boolean voiceReady,
+        @NonNull AgentActivityView activityView,
+        @NonNull AgentDualBrainView dualBrain) {
 
     public enum Welcome {
         NONE,
@@ -40,16 +44,32 @@ public record AiChatUiState(
         Objects.requireNonNull(composer, "composer");
         draft = draft == null ? "" : draft;
         pendingApprovals = List.copyOf(Objects.requireNonNull(pendingApprovals, "pendingApprovals"));
+        Objects.requireNonNull(activityView, "activityView");
+        Objects.requireNonNull(dualBrain, "dualBrain");
+    }
+
+    public AiChatUiState(
+            boolean loaded,
+            @NonNull List<AiMessageUi> messages,
+            @NonNull Welcome welcome,
+            @NonNull Composer composer,
+            @NonNull String draft,
+            @NonNull List<AgentPendingApproval> pendingApprovals,
+            boolean storageFailed,
+            boolean voiceReady) {
+        this(loaded, messages, welcome, composer, draft, pendingApprovals, storageFailed, voiceReady,
+                AgentActivityView.IDLE, AgentDualBrainView.EMPTY);
     }
 
     @NonNull
     public AiChatUiState withDraft(@NonNull String nextDraft) {
         return new AiChatUiState(loaded, messages, welcome, composer, nextDraft,
-                pendingApprovals, storageFailed, voiceReady);
+                pendingApprovals, storageFailed, voiceReady, activityView, dualBrain);
     }
 
     public static AiChatUiState empty() {
         return new AiChatUiState(false, List.of(), Welcome.NONE,
-                new Composer(false, false, null), "", List.of(), false, false);
+                new Composer(false, false, null), "", List.of(), false, false,
+                AgentActivityView.IDLE, AgentDualBrainView.EMPTY);
     }
 }

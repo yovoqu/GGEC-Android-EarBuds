@@ -194,9 +194,8 @@ public final class AgentMediaAdapter {
     @NonNull
     private static AgentError.Kind mapCaptureErrorKind(@NonNull AiFailureKind kind) {
         return switch (kind) {
-            case PERMISSION -> AgentError.Kind.AUTH_INVALID;
-            case CANCELLED -> AgentError.Kind.AUDIO_FOCUS_LOST;
-            case TIMEOUT -> AgentError.Kind.TOOL_TIMEOUT;
+            case PERMISSION, CANCELLED -> AgentError.Kind.AUDIO_FOCUS_LOST;
+            case TIMEOUT -> AgentError.Kind.UPSTREAM_UNAVAILABLE;
             case NETWORK -> AgentError.Kind.NETWORK_OFFLINE;
             default -> AgentError.Kind.INTERNAL;
         };

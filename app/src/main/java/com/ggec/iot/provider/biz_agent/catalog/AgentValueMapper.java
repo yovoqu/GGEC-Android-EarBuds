@@ -3,12 +3,18 @@ package com.ggec.iot.provider.biz_agent.catalog;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.ggec.iot.domain.ai.agent.AgentActiveToolView;
+import com.ggec.iot.domain.ai.agent.AgentActivityStage;
+import com.ggec.iot.domain.ai.agent.AgentActivityView;
+import com.ggec.iot.domain.ai.agent.AgentDualBrainView;
 import com.ggec.iot.domain.ai.agent.AgentModelOption;
+import com.ggec.iot.domain.ai.agent.AgentPendingApproval;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeMode;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeSnapshot;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
 import com.ggec.iot.domain.ai.agent.AgentTextChatSnapshot;
 import com.ggec.iot.domain.ai.agent.AgentTextView;
+import com.ggec.iot.domain.ai.agent.AgentToolCategory;
 import com.ggec.iot.domain.ai.agent.AgentTurnView;
 import com.ggec.iot.domain.ai.model.AiActiveModel;
 import com.ggec.iot.domain.ai.model.AiConversation;
@@ -24,9 +30,12 @@ import com.ggec.iot.domain.ai.model.AiUsage;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.voice.VoiceDuplex;
 import com.ggec.iot.provider.biz_agent.BotPresentationMapper;
+import com.yovo.biz_agent.model.cognition.SlowBrainTaskStatus;
+import com.yovo.biz_agent.model.cognition.WorkingBeliefSnapshot;
 import com.yovo.biz_agent.model.media.MediaModality;
 import com.yovo.biz_agent.model.model.ModelCandidate;
 import com.yovo.biz_agent.model.model.ModelCapability;
+import com.yovo.biz_agent.model.session.ActiveToolExecution;
 import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
@@ -36,6 +45,11 @@ import com.yovo.biz_agent.model.session.AgentSessionSummary;
 import com.yovo.biz_agent.model.session.AgentTurnState;
 import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
+import com.yovo.biz_agent.model.session.SessionActivitySnapshot;
+import com.yovo.biz_agent.model.session.TurnActivityStage;
+import com.yovo.biz_agent.model.tool.PendingApproval;
+import com.yovo.biz_agent.model.tool.ToolCategory;
+import com.yovo.biz_agent.model.tool.ToolInvocationState;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -62,6 +76,7 @@ public final class AgentValueMapper {
                 raw.networkAvailable(),
                 BotPresentationMapper.projectStandbyActivity(raw.wakeupStandbyStatus()),
                 realtime,
+                mapDualBrain(raw.workingBelief()),
                 raw.revision());
     }
 
@@ -70,7 +85,8 @@ public final class AgentValueMapper {
             @NonNull AgentRuntimeSnapshot raw,
             @NonNull AiSettings settings,
             int historyRevision) {
-        AgentTextView text = mapText(raw.activeTextSession(), raw.sessionHistory(), settings, historyRevision);
+        AgentTextView text = mapText(
+                raw.activeTextSession(), raw.sessionHistory(), raw.workingBelief(), settings, historyRevision);
         List<AiConversationSummary> history = new ArrayList<>(raw.sessionHistory().size());
         for (AgentSessionSummary s : raw.sessionHistory()) {
             history.add(new AiConversationSummary(
@@ -88,24 +104,90 @@ public final class AgentValueMapper {
     }
 
     @NonNull
-    public static List<com.ggec.iot.domain.ai.agent.AgentPendingApproval> mapPendingApprovals(
-            @NonNull List<com.yovo.biz_agent.model.tool.PendingApproval> rawList) {
+    public static List<AgentPendingApproval> mapPendingApprovals(@NonNull List<PendingApproval> rawList) {
         if (rawList.isEmpty()) {
             return List.of();
         }
-        List<com.ggec.iot.domain.ai.agent.AgentPendingApproval> out = new ArrayList<>(rawList.size());
-        for (com.yovo.biz_agent.model.tool.PendingApproval p : rawList) {
-            out.add(new com.ggec.iot.domain.ai.agent.AgentPendingApproval(
-                    p.approvalId(),
-                    p.sessionId(),
-                    p.agentId(),
-                    p.callId(),
-                    p.toolName(),
-                    p.argumentsJson(),
-                    p.riskTier().name(),
-                    p.createdAtMs()));
+        List<AgentPendingApproval> out = new ArrayList<>(rawList.size());
+        for (PendingApproval p : rawList) {
+            out.add(mapPendingApproval(p));
         }
         return List.copyOf(out);
+    }
+
+    @NonNull
+    public static AgentPendingApproval mapPendingApproval(@NonNull PendingApproval p) {
+        return new AgentPendingApproval(
+                p.approvalId(),
+                p.runId(),
+                p.sessionId(),
+                p.agentId(),
+                p.callId(),
+                p.toolName(),
+                p.argumentsJson(),
+                p.riskTier().name(),
+                p.createdAtMs());
+    }
+
+    @NonNull
+    public static AgentDualBrainView mapDualBrain(@Nullable WorkingBeliefSnapshot belief) {
+        if (belief == null || belief.isEmpty()) {
+            return AgentDualBrainView.EMPTY;
+        }
+        List<AgentDualBrainView.TaskItem> tasks = new ArrayList<>(belief.runningTasks().size());
+        for (WorkingBeliefSnapshot.ActiveTaskBrief t : belief.runningTasks()) {
+            tasks.add(new AgentDualBrainView.TaskItem(
+                    t.taskId(),
+                    t.goal(),
+                    mapSlowBrainPhase(t.status()),
+                    t.activeToolName(),
+                    t.progressSummary(),
+                    t.stepCount(),
+                    t.updatedAtMs()));
+        }
+        List<AgentDualBrainView.InsightItem> insights = new ArrayList<>(belief.pendingInsights().size());
+        for (WorkingBeliefSnapshot.InsightItem item : belief.pendingInsights()) {
+            insights.add(new AgentDualBrainView.InsightItem(
+                    item.insightId(),
+                    item.source(),
+                    item.summary(),
+                    item.urgency(),
+                    item.createdAtMs()));
+        }
+        return new AgentDualBrainView(tasks, insights);
+    }
+
+    @NonNull
+    public static AgentActivityView mapActivity(
+            @Nullable SessionActivitySnapshot raw,
+            @Nullable PendingApproval pendingApproval) {
+        if (raw == null && pendingApproval == null) {
+            return AgentActivityView.IDLE;
+        }
+        AgentPendingApproval mappedApproval = pendingApproval != null ? mapPendingApproval(pendingApproval) : null;
+        if (raw == null) {
+            return new AgentActivityView(
+                    AgentActivityStage.AWAITING_APPROVAL, List.of(), false, null, null, mappedApproval);
+        }
+        List<AgentActiveToolView> tools = new ArrayList<>(raw.activeTools().size());
+        for (ActiveToolExecution t : raw.activeTools()) {
+            tools.add(new AgentActiveToolView(
+                    t.callId(),
+                    t.toolName(),
+                    mapToolCategory(t.category()),
+                    t.readOnly(),
+                    t.asyncBackground(),
+                    t.state() == ToolInvocationState.AWAITING_HUMAN,
+                    t.progressMessage(),
+                    t.startedAtMs()));
+        }
+        return new AgentActivityView(
+                mapActivityStage(raw.stage()),
+                tools,
+                raw.mediaTransfer().isActive(),
+                raw.liveReasoningText(),
+                raw.detail(),
+                mappedApproval);
     }
 
     @NonNull
@@ -150,6 +232,7 @@ public final class AgentValueMapper {
                 : null;
         AgentRealtimeMode mode = mapMode(s.mode());
         boolean ambientCompanion = mode == AgentRealtimeMode.AMBIENT_COMPANION;
+        AgentActivityView activityView = mapActivity(s.activity(), s.pendingApproval());
         // 绝不透传原始英文 error().detail() 给界面，文案统一由 UI 层依据结构化 errorKind 本地化渲染。
         return new AgentRealtimeView(
                 s.sessionId(),
@@ -174,13 +257,24 @@ public final class AgentValueMapper {
                 s.error() != null ? mapFailureKind(s.error().kind()) : null,
                 null,
                 s.startedAtMs(),
-                s.activeToolName());
+                s.activeToolName(),
+                activityView);
     }
 
     @NonNull
     public static AgentTextView mapText(
             @Nullable AgentSessionSnapshot raw,
             @NonNull List<AgentSessionSummary> history,
+            @NonNull AiSettings settings,
+            int historyRevision) {
+        return mapText(raw, history, WorkingBeliefSnapshot.EMPTY, settings, historyRevision);
+    }
+
+    @NonNull
+    public static AgentTextView mapText(
+            @Nullable AgentSessionSnapshot raw,
+            @NonNull List<AgentSessionSummary> history,
+            @Nullable WorkingBeliefSnapshot belief,
             @NonNull AiSettings settings,
             int historyRevision) {
         AiActiveModel activeModel = settings.textModel().orElse(null);
@@ -192,10 +286,12 @@ public final class AgentValueMapper {
         } else {
             readiness = AgentTextView.Readiness.READY;
         }
+        AgentDualBrainView dualBrain = mapDualBrain(belief);
         if (raw == null) {
             return new AgentTextView(
                     true, AiConversation.empty("", 0L), activeModel, readiness,
-                    false, false, settings.voiceReady(), settings.preferences(), historyRevision);
+                    false, false, settings.voiceReady(), settings.preferences(), historyRevision,
+                    AgentActivityView.IDLE, dualBrain);
         }
         List<AiMessage> messages = new ArrayList<>(raw.messages().size());
         for (AgentMessage m : raw.messages()) {
@@ -264,10 +360,65 @@ public final class AgentValueMapper {
                 raw.updatedAtMs(),
                 messages);
         boolean generating = raw.turnState() == AgentTurnState.THINKING
+                || raw.turnState() == AgentTurnState.SPEAKING
                 || raw.messages().stream().anyMatch(m -> m.status() == AgentMessage.Status.STREAMING);
+        AgentActivityView activityView = mapActivity(raw.activity(), raw.pendingApproval());
         return new AgentTextView(
                 true, conv, activeModel, readiness, generating, false,
-                settings.voiceReady(), settings.preferences(), historyRevision);
+                settings.voiceReady(), settings.preferences(), historyRevision,
+                activityView, dualBrain);
+    }
+
+    @NonNull
+    private static AgentActivityStage mapActivityStage(@NonNull TurnActivityStage stage) {
+        return switch (stage) {
+            case IDLE -> AgentActivityStage.IDLE;
+            case LISTENING -> AgentActivityStage.LISTENING;
+            case UPLOADING_MEDIA -> AgentActivityStage.UPLOADING_MEDIA;
+            case TRANSCRIBING -> AgentActivityStage.TRANSCRIBING;
+            case ARBITRATING -> AgentActivityStage.ARBITRATING;
+            case PREPARING_CONTEXT -> AgentActivityStage.PREPARING_CONTEXT;
+            case THINKING_FAST -> AgentActivityStage.THINKING_FAST;
+            case REASONING_DEEP -> AgentActivityStage.REASONING_DEEP;
+            case EXECUTING_TOOL -> AgentActivityStage.EXECUTING_TOOL;
+            case AWAITING_APPROVAL -> AgentActivityStage.AWAITING_APPROVAL;
+            case READING_RESOURCE -> AgentActivityStage.READING_RESOURCE;
+            case DELEGATING -> AgentActivityStage.DELEGATING;
+            case HANDING_OFF -> AgentActivityStage.HANDING_OFF;
+            case STREAMING_TEXT -> AgentActivityStage.STREAMING_TEXT;
+            case SPEAKING -> AgentActivityStage.SPEAKING;
+            case DRAINING_PLAYBACK -> AgentActivityStage.DRAINING_PLAYBACK;
+        };
+    }
+
+    @NonNull
+    private static AgentToolCategory mapToolCategory(@NonNull ToolCategory category) {
+        return switch (category) {
+            case COGNITION_MEMORY -> AgentToolCategory.COGNITION_MEMORY;
+            case MEDIA_PERCEPTION -> AgentToolCategory.MEDIA_PERCEPTION;
+            case ENDPOINT_TELEMETRY -> AgentToolCategory.ENDPOINT_TELEMETRY;
+            case ENDPOINT_CONTROL -> AgentToolCategory.ENDPOINT_CONTROL;
+            case PERSONAL_DATA -> AgentToolCategory.PERSONAL_DATA;
+            case EXTERNAL_SERVICE -> AgentToolCategory.EXTERNAL_SERVICE;
+            case AGENT_ORCHESTRATION -> AgentToolCategory.AGENT_ORCHESTRATION;
+        };
+    }
+
+    @NonNull
+    private static AgentDualBrainView.TaskPhase mapSlowBrainPhase(@NonNull SlowBrainTaskStatus status) {
+        return switch (status) {
+            case QUEUED -> AgentDualBrainView.TaskPhase.QUEUED;
+            case RETRIEVING_MEMORY -> AgentDualBrainView.TaskPhase.RETRIEVING_MEMORY;
+            case REASONING -> AgentDualBrainView.TaskPhase.REASONING;
+            case EXECUTING_TOOL -> AgentDualBrainView.TaskPhase.EXECUTING_TOOL;
+            case AWAITING_APPROVAL -> AgentDualBrainView.TaskPhase.AWAITING_APPROVAL;
+            case SYNTHESIZING -> AgentDualBrainView.TaskPhase.SYNTHESIZING;
+            case AWAITING_DELIVERY -> AgentDualBrainView.TaskPhase.AWAITING_DELIVERY;
+            case DELIVERED -> AgentDualBrainView.TaskPhase.DELIVERED;
+            case COMPLETED -> AgentDualBrainView.TaskPhase.COMPLETED;
+            case FAILED -> AgentDualBrainView.TaskPhase.FAILED;
+            case CANCELLED -> AgentDualBrainView.TaskPhase.CANCELLED;
+        };
     }
 
     @NonNull
@@ -355,6 +506,7 @@ public final class AgentValueMapper {
             case MODEL_INCOMPATIBLE -> AiFailureKind.UNSUPPORTED_CAPABILITY;
             case STORAGE_CORRUPT -> AiFailureKind.STORAGE;
             case AUDIO_FOCUS_LOST -> AiFailureKind.CANCELLED;
+            case CONTEXT_LENGTH -> AiFailureKind.CONTEXT_LENGTH;
             case TURN_REJECTED -> AiFailureKind.BAD_REQUEST;
             case TOOL_FAILED -> AiFailureKind.PROTOCOL;
             case TOOL_TIMEOUT -> AiFailureKind.TIMEOUT;

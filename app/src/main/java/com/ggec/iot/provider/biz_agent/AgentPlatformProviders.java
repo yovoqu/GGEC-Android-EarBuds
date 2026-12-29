@@ -3,6 +3,7 @@ package com.ggec.iot.provider.biz_agent;
 import android.content.Context;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.ggec.iot.domain.ai.agent.AgentControlPort;
 import com.ggec.iot.domain.ai.agent.AgentRealtimePort;
@@ -74,7 +75,32 @@ public final class AgentPlatformProviders {
     private final AgentSubscription runtimeSub;
     private final Subscription settingsSub;
 
+    private final AgentPlatformProviders.TextPublishSignature lastTextPublishSignature = new TextPublishSignature();
     private volatile AiSettings latestSettings = AiSettings.EMPTY;
+
+    private static final class TextPublishSignature {
+        @Nullable
+        com.yovo.biz_agent.model.session.AgentSessionSnapshot lastTextSession;
+        @Nullable
+        java.util.List<com.yovo.biz_agent.model.session.AgentSessionSummary> lastHistory;
+        @Nullable
+        java.util.List<com.yovo.biz_agent.model.tool.PendingApproval> lastApprovals;
+        long lastBeliefVersion = -1L;
+
+        synchronized boolean shouldPublish(@NonNull com.yovo.biz_agent.model.session.AgentRuntimeSnapshot raw) {
+            boolean changed = lastTextSession != raw.activeTextSession()
+                    || !java.util.Objects.equals(lastHistory, raw.sessionHistory())
+                    || !java.util.Objects.equals(lastApprovals, raw.pendingApprovals())
+                    || lastBeliefVersion != raw.workingBelief().version();
+            if (changed) {
+                lastTextSession = raw.activeTextSession();
+                lastHistory = raw.sessionHistory();
+                lastApprovals = raw.pendingApprovals();
+                lastBeliefVersion = raw.workingBelief().version();
+            }
+            return changed;
+        }
+    }
 
     public AgentPlatformProviders(
             @NonNull Context context,
@@ -169,7 +195,9 @@ public final class AgentPlatformProviders {
         this.runtimeSub = platform.governance().observe(raw -> {
             controlAdapter.onRuntimeSnapshot(raw);
             orchestrator.onRuntimeSnapshot(AgentValueMapper.mapRealtimeSnapshot(raw));
-            textChatAdapter.publish(raw, latestSettings);
+            if (lastTextPublishSignature.shouldPublish(raw)) {
+                textChatAdapter.publish(raw, latestSettings);
+            }
         });
     }
 

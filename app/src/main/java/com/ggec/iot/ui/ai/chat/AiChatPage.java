@@ -14,6 +14,8 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.ai.agent.AgentApprovalDecision;
+import com.ggec.iot.domain.ai.agent.AgentPendingApproval;
 import com.ggec.iot.ui.ai.AiDialogs;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.call.AiVoiceModelSelectActivity;
@@ -46,6 +48,7 @@ public final class AiChatPage implements AiMessageActions {
     private final AiChatInsets insets;
     private final AiChatMenus menus;
     private final Runnable onHistory;
+    private String shownApprovalId;
 
     public AiChatPage(@NonNull AppCompatActivity activity, @NonNull AiChatViewModel viewModel,
                       @NonNull Runnable onBack, @NonNull Runnable onHistory) {
@@ -209,6 +212,29 @@ public final class AiChatPage implements AiMessageActions {
         }
         composer.setState(state.composer());
         composer.setDraft(state.draft());
+        renderPendingApprovalIfNeeded(state);
+    }
+
+    private void renderPendingApprovalIfNeeded(@NonNull AiChatUiState state) {
+        if (state.pendingApprovals().isEmpty()) {
+            shownApprovalId = null;
+            return;
+        }
+        AgentPendingApproval approval = state.pendingApprovals().get(0);
+        if (approval.approvalId().equals(shownApprovalId)) {
+            return;
+        }
+        shownApprovalId = approval.approvalId();
+        String runId = approval.runId() != null ? approval.runId() : approval.sessionId();
+        String detail = "工具：" + approval.toolName() + "\n风险级别：" + approval.riskTier();
+        AiDialogs.confirm(
+                activity,
+                activity.getString(R.string.ai_call_phase_awaiting_approval),
+                detail,
+                "允许本次执行",
+                false,
+                () -> viewModel.resolveApproval(
+                        runId, approval.approvalId(), AgentApprovalDecision.ALLOW_ONCE, null, "user_approved"));
     }
 
     // ---- 消息操作 ----

@@ -5,8 +5,12 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.ai.agent.AgentActiveToolView;
+import com.ggec.iot.domain.ai.agent.AgentActivityStage;
+import com.ggec.iot.domain.ai.agent.AgentActivityView;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeMode;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
+import com.ggec.iot.domain.ai.agent.AgentToolCategory;
 import com.ggec.iot.domain.ai.agent.AgentUiActivity;
 import com.ggec.iot.domain.ai.bot.BotVisualState;
 import com.ggec.iot.domain.ai.model.AiAudioInputSource;
@@ -123,14 +127,37 @@ public final class AiCallUiStateTest {
         assertEquals(R.string.ai_call_phase_paused, uiPaused.title());
         assertTrue(uiPaused.live());
 
+        AgentActivityView photoActivity = new AgentActivityView(
+                AgentActivityStage.EXECUTING_TOOL,
+                List.of(new AgentActiveToolView(
+                        "call_1", "custom_cam_action", AgentToolCategory.MEDIA_PERCEPTION,
+                        true, false, false, null, 1000L)),
+                false, null, null, null);
         AgentRealtimeView photoToolView = new AgentRealtimeView(
                 "s1", "agent.yobot", AgentRealtimeMode.AMBIENT_COMPANION,
                 AgentUiActivity.THINKING, BotVisualState.THINKING,
                 true, true, false, "gpt-realtime", null, VoiceDuplex.FULL_DUPLEX,
-                false, true, false, true, 0f, null, null, List.of(), null, null, 1000L, "take_photo");
+                false, true, false, true, 0f, null, null, List.of(), null, null, 1000L,
+                "custom_cam_action", photoActivity);
         AiCallUiState uiPhotoTool = AiCallUiState.fromRealtime(
                 photoToolView, AiAudioRouteSnapshot.speaker(), true, AiAudioInputSource.BLUETOOTH_DEVICE);
         assertEquals(AiCallUiState.Phase.THINKING, uiPhotoTool.phase());
         assertEquals(R.string.ai_call_phase_tool_photo, uiPhotoTool.title());
+
+        AgentActivityView memoryActivity = new AgentActivityView(
+                AgentActivityStage.EXECUTING_TOOL,
+                List.of(new AgentActiveToolView(
+                        "call_2", "recall_facts", AgentToolCategory.COGNITION_MEMORY,
+                        true, false, false, null, 1000L)),
+                false, null, null, null);
+        assertEquals(R.string.ai_call_phase_tool_memory, AiCallUiState.titleResForActivity(memoryActivity));
+
+        AgentActivityView uploadActivity = new AgentActivityView(
+                AgentActivityStage.UPLOADING_MEDIA, List.of(), true, null, null, null);
+        assertEquals(R.string.ai_call_phase_uploading_media, AiCallUiState.titleResForActivity(uploadActivity));
+
+        AgentActivityView approvalActivity = new AgentActivityView(
+                AgentActivityStage.AWAITING_APPROVAL, List.of(), false, null, null, null);
+        assertEquals(R.string.ai_call_phase_awaiting_approval, AiCallUiState.titleResForActivity(approvalActivity));
     }
 }

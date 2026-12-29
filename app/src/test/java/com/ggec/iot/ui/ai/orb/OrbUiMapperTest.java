@@ -86,6 +86,38 @@ public final class OrbUiMapperTest {
         assertEquals(OrbVisualState.WAKEUP_STANDBY, wakeupStandby.visualState());
     }
 
+    @Test
+    public void separatesPausedFromMutedAndNeverLetsMutedOverrideSpeakingOrThinking() {
+        AgentRealtimeView pausedView = new AgentRealtimeView(
+                "rt_1", "agent.yobot",
+                com.ggec.iot.domain.ai.agent.AgentRealtimeMode.AMBIENT_COMPANION,
+                AgentUiActivity.PAUSED,
+                com.ggec.iot.domain.ai.bot.BotVisualState.PAUSED,
+                true, true, true, "gpt-realtime", null,
+                VoiceDuplex.FULL_DUPLEX, false, false, false, true, 0f,
+                null, null, List.of(), null, null, 1_000L, null);
+        OrbUiState pausedUi = OrbUiMapper.map(
+                new AgentRealtimeSnapshot(true, true, pausedView, 1L),
+                false, false, true, null, null, "connecting", "listening", "thinking", "error");
+        assertEquals(OrbVisualState.PAUSED, pausedUi.visualState());
+        assertTrue(pausedUi.paused());
+
+        AgentRealtimeView mutedSpeakingView = new AgentRealtimeView(
+                "rt_1", "agent.yobot",
+                com.ggec.iot.domain.ai.agent.AgentRealtimeMode.INTERACTIVE_CALL,
+                AgentUiActivity.SPEAKING,
+                com.ggec.iot.domain.ai.bot.BotVisualState.SPEAKING,
+                true, true, false, "gpt-realtime", null,
+                VoiceDuplex.FULL_DUPLEX, true, false, false, false, 0f,
+                null, "正在为您回答", List.of(), null, null, 1_000L, null);
+        OrbUiState mutedSpeakingUi = OrbUiMapper.map(
+                new AgentRealtimeSnapshot(true, true, mutedSpeakingView, 1L),
+                false, false, true, null, null, "connecting", "listening", "thinking", "error");
+        assertEquals(OrbVisualState.SPEAKING, mutedSpeakingUi.visualState());
+        assertTrue(mutedSpeakingUi.muted());
+        assertTrue(mutedSpeakingUi.assistantBubbleVisible());
+    }
+
     private static AgentRealtimeSnapshot snapshot(
             AgentUiActivity activity, boolean hasVideo, String userText, String assistantText) {
         AgentRealtimeView view = new AgentRealtimeView(

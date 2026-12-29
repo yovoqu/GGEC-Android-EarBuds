@@ -200,6 +200,7 @@ public final class AgentCatalogAdapter implements
             case SPEECH_SYNTHESIS -> AiModelCategory.SPEECH_SYNTHESIS;
             case EMBEDDING -> AiModelCategory.EMBEDDING;
             case REALTIME -> AiModelCategory.REALTIME;
+            case LIVE -> AiModelCategory.LIVE;
             case IMAGE_GENERATION -> AiModelCategory.IMAGE_GENERATION;
             case VIDEO_GENERATION -> AiModelCategory.VIDEO_GENERATION;
             case RERANK -> AiModelCategory.RERANK;

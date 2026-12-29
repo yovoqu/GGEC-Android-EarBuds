@@ -305,6 +305,10 @@ public final class RecordDeviceDriver implements DeviceDriverPort {
             values.put(RecordDevice.Capability.HALL_DETECTION.name(),
                     new ControlValue.Toggle(info.hallDetection() == 1));
         }
+        if (info.touchDetection() >= 0) {
+            values.put(RecordDevice.Capability.TOUCH_DETECTION.name(),
+                    new ControlValue.Toggle(info.touchDetection() == 1));
+        }
         List<DeviceInfoItem> attributes = new ArrayList<>();
         for (RecordDeviceInfo.AttributeField field : info.attributes()) {
             DeviceInfoKey key = switch (field.key()) {

@@ -87,13 +87,12 @@ public final class AppModelPoolAdapter implements ModelPoolPort {
                 realtimeRef(selectedVoice, voice.resolvedRealtimeModel()));
 
         AiSelection textSel = settings.textSelection();
-        if (textSel != null) {
-            ModelRef textRef = new ModelRef(textSel.platformId(), textSel.modelId());
+        ModelRef textRef = textSel != null ? new ModelRef(textSel.platformId(), textSel.modelId()) : null;
+        if (textRef != null) {
             defaults.put(ModelCapabilitySlot.DEFAULT_CHAT, textRef);
-            defaults.put(ModelCapabilitySlot.DEFAULT_FAST_UTILITY, textRef);
         }
 
-        // 从已配置模型中自动匹配推理与向量嵌入槽位（不回写设置仓库）。
+        // 从已配置模型中自动匹配推理、高速轻量工具与向量嵌入槽位（不回写设置仓库）。
         List<ModelDescriptor> all = refreshDescriptorCache();
         for (ModelDescriptor d : all) {
             if (!d.configured()) {
@@ -103,10 +102,21 @@ public final class AppModelPoolAdapter implements ModelPoolPort {
                     && d.supports(ModelCapability.EMBEDDING)) {
                 defaults.put(ModelCapabilitySlot.DEFAULT_EMBEDDING, d.ref());
             }
-            if (d.supports(ModelCapability.JSON_SCHEMA)
-                    && d.transportKind() == ModelTransportKind.HTTP_CHAT) {
-                defaults.putIfAbsent(ModelCapabilitySlot.DEFAULT_FAST_UTILITY, d.ref());
+            if (!defaults.containsKey(ModelCapabilitySlot.DEFAULT_REASONER)
+                    && d.transportKind() == ModelTransportKind.HTTP_CHAT
+                    && d.supports(ModelCapability.REASONING)) {
+                defaults.put(ModelCapabilitySlot.DEFAULT_REASONER, d.ref());
             }
+            if (!defaults.containsKey(ModelCapabilitySlot.DEFAULT_FAST_UTILITY)
+                    && d.transportKind() == ModelTransportKind.HTTP_CHAT
+                    && d.supports(ModelCapability.JSON_SCHEMA)
+                    && !d.supports(ModelCapability.REASONING)) {
+                defaults.put(ModelCapabilitySlot.DEFAULT_FAST_UTILITY, d.ref());
+            }
+        }
+        if (textRef != null) {
+            defaults.putIfAbsent(ModelCapabilitySlot.DEFAULT_REASONER, textRef);
+            defaults.putIfAbsent(ModelCapabilitySlot.DEFAULT_FAST_UTILITY, textRef);
         }
         return Map.copyOf(defaults);
     }
@@ -249,8 +259,6 @@ public final class AppModelPoolAdapter implements ModelPoolPort {
                             ModelCapability.TEXT_STREAM,
                             ModelCapability.JSON_SCHEMA);
                     if (model.features().contains(AiModelFeature.TOOLS)) {
-                        caps.add(ModelCapability.TOOL_CALLING);
-                    } else {
                         caps.add(ModelCapability.TOOL_CALLING);
                     }
                     if (model.features().contains(AiModelFeature.REASONING)) {

@@ -9,6 +9,7 @@ import com.ggec.iot.domain.ai.model.AiFinishReason;
 import com.ggec.iot.domain.ai.model.AiMessage;
 import com.ggec.iot.domain.ai.model.AiMessageFailure;
 import com.ggec.iot.domain.ai.model.AiMessageStatus;
+import com.ggec.iot.domain.ai.model.AiRole;
 import com.ggec.iot.ui.ai.common.AiFormat;
 
 import java.util.ArrayList;
@@ -45,7 +46,9 @@ public final class AiChatUiMapper {
                 draft,
                 pendingApprovals,
                 state.storageFailed(),
-                state.voiceReady());
+                state.voiceReady(),
+                state.activityView(),
+                state.dualBrain());
     }
 
     private static AiChatUiState.Welcome welcome(AgentTextView state) {
@@ -66,10 +69,15 @@ public final class AiChatUiMapper {
         Boolean override = reasoningOverrides.get(message.id());
         boolean expanded = override != null ? override : streaming && message.text().isEmpty();
         AiMessageUi.Notice notice = notice(message);
-        boolean canRegenerate = last && !message.user() && !state.generating() && state.ready();
+        boolean isTool = message.role() == AiRole.TOOL;
+        boolean canRegenerate = last && !message.user() && !isTool && !state.generating() && state.ready();
         AiMessageFailure failure = message.failure();
+        String displayLabel = isTool
+                ? "工具调用结果"
+                : (message.modelLabel() == null ? "" : message.modelLabel());
         return new AiMessageUi(
                 message.id(),
+                message.role(),
                 message.user(),
                 message.text(),
                 showReasoning ? message.reasoning() : null,
@@ -77,16 +85,18 @@ public final class AiChatUiMapper {
                 streaming,
                 notice,
                 failure == null ? null : failure.kind(),
-                message.modelLabel() == null ? "" : message.modelLabel(),
+                displayLabel,
                 message.elapsedMillis(),
                 message.usage() == null ? 0 : message.usage().outputTokens(),
                 canRegenerate,
                 canRegenerate && notice == AiMessageUi.Notice.TRUNCATED,
-                !state.generating());
+                !state.generating(),
+                message.imageBytes(),
+                message.imageMimeType());
     }
 
     private static AiMessageUi.Notice notice(AiMessage message) {
-        if (message.user()) {
+        if (message.user() || message.role() == AiRole.TOOL) {
             return AiMessageUi.Notice.NONE;
         }
         return switch (message.status()) {

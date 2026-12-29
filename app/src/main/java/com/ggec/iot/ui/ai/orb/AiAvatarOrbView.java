@@ -199,6 +199,11 @@ public final class AiAvatarOrbView extends View {
                 targetPrimary = 0xFF4A5468;
                 targetSecondary = 0xFF8591A6;
             }
+            case PAUSED -> {
+                // 陪伴已暂停（与闭麦严格正交）：静谧暮紫蓝
+                targetPrimary = 0xFF3A4166;
+                targetSecondary = 0xFF7D89B8;
+            }
             case SUSPENDED -> {
                 // 弱网挂起 / 正在重连：琥珀暖橙
                 targetPrimary = 0xFFB97422;
@@ -244,7 +249,7 @@ public final class AiAvatarOrbView extends View {
             case CONNECTED_READY -> coreR * (1f + 0.014f * (float) Math.sin(phase * 1.5f));
             case SILENT_LISTENING, VISUAL_OBSERVING -> coreR * (1f + 0.018f * breath);
             case WAKEUP_STANDBY -> coreR * (1f + 0.008f * (float) Math.sin(phase * 1.0f));
-            case IDLE_READY, ENDED, MUTED, CONNECTING, THINKING, SUSPENDED, ERROR, HIDDEN -> coreR;
+            case IDLE_READY, ENDED, MUTED, PAUSED, CONNECTING, THINKING, SUSPENDED, ERROR, HIDDEN -> coreR;
         };
 
         drawAura(canvas, cx, cy, dynamicR, unit);
@@ -264,6 +269,7 @@ public final class AiAvatarOrbView extends View {
 
     private void drawAura(Canvas canvas, float cx, float cy, float coreR, float unit) {
         boolean subdued = state == OrbVisualState.MUTED
+                || state == OrbVisualState.PAUSED
                 || state == OrbVisualState.ENDED
                 || state == OrbVisualState.IDLE_READY
                 || state == OrbVisualState.WAKEUP_STANDBY;
@@ -272,7 +278,7 @@ public final class AiAvatarOrbView extends View {
             case ENDED -> 46;
             case IDLE_READY -> 52;
             case WAKEUP_STANDBY -> 44;
-            case MUTED -> 50;
+            case MUTED, PAUSED -> 50;
             case CONNECTED_READY -> 96;
             case SILENT_LISTENING -> 85;
             default -> 112;
@@ -402,6 +408,13 @@ public final class AiAvatarOrbView extends View {
                 ringPaint.setStrokeWidth(1.3f * unit);
                 ringPaint.setColor(ColorUtils.setAlphaComponent(currentSecondary, 130));
                 canvas.drawCircle(cx, cy, ringR, ringPaint);
+            }
+            case PAUSED -> {
+                // 双半圆静谧暂停环：区别于静音的闭麦斜杠
+                ringPaint.setStrokeWidth(1.5f * unit);
+                ringPaint.setColor(ColorUtils.setAlphaComponent(currentSecondary, 145));
+                canvas.drawArc(arcRect, -70f, 140f, false, ringPaint);
+                canvas.drawArc(arcRect, 110f, 140f, false, ringPaint);
             }
             case ERROR -> {
                 float alert = 0.5f + 0.5f * (float) Math.sin(phase * 5.2f);
@@ -540,6 +553,12 @@ public final class AiAvatarOrbView extends View {
                 float halfW = 3.2f * unit;
                 canvas.drawLine(cx - eyeOffsetX - halfW, eyeY, cx - eyeOffsetX + halfW, eyeY, eyePaint);
                 canvas.drawLine(cx + eyeOffsetX - halfW, eyeY, cx + eyeOffsetX + halfW, eyeY, eyePaint);
+            }
+            case PAUSED -> {
+                // 双竖暂停图标眸：一眼区分 PAUSED 与 MUTED
+                eyePaint.setStyle(Paint.Style.FILL);
+                drawCapsuleEye(canvas, cx - eyeOffsetX * 0.72f, eyeY, 1.8f * unit, 3.8f * unit);
+                drawCapsuleEye(canvas, cx + eyeOffsetX * 0.72f, eyeY, 1.8f * unit, 3.8f * unit);
             }
             case ERROR -> {
                 eyePaint.setStyle(Paint.Style.STROKE);

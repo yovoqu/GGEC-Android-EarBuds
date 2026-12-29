@@ -5,6 +5,10 @@ import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.ai.agent.AgentActiveToolView;
+import com.ggec.iot.domain.ai.agent.AgentActivityStage;
+import com.ggec.iot.domain.ai.agent.AgentActivityView;
+import com.ggec.iot.domain.ai.agent.AgentDualBrainView;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
 import com.ggec.iot.domain.ai.agent.AgentUiActivity;
 import com.ggec.iot.domain.ai.model.AiAudioInputSource;
@@ -258,7 +262,7 @@ public record AiCallUiState(
         return new AiCallUiState(
                 phase(act, realtime.running(), realtime.muted(), realtime.paused()),
                 title(act, realtime.running(), realtime.muted(), realtime.paused(),
-                        realtime.visualStreamActive(), realtime.activeToolName()),
+                        realtime.visualStreamActive(), realtime.activityView()),
                 failed && kind != null ? AiMessages.failure(kind) : null,
                 failed && kind != null
                         ? (kind.retryable() ? Action.RETRY : Action.SETTINGS)
@@ -453,7 +457,7 @@ public record AiCallUiState(
             boolean muted,
             boolean paused,
             boolean visualStreamActive,
-            @Nullable String activeToolName) {
+            @NonNull AgentActivityView activityView) {
         if (paused || act == AgentUiActivity.PAUSED) {
             return R.string.ai_call_phase_paused;
         }
@@ -468,38 +472,63 @@ public record AiCallUiState(
             case CONNECTING -> R.string.ai_call_phase_connecting;
             case CONNECTED_READY -> running ? R.string.ai_call_phase_connected_ready : R.string.ai_call_phase_ended;
             case SUSPENDED -> R.string.ai_call_phase_reconnecting;
-            case SILENT_LISTENING -> visualStreamActive
-                    ? R.string.ai_call_phase_visual_observing
-                    : R.string.ai_call_phase_silent_listening;
-            case LISTENING -> R.string.ai_call_phase_listening;
+            case SILENT_LISTENING -> activityView.stage() == AgentActivityStage.ARBITRATING
+                    ? R.string.ai_call_phase_arbitrating
+                    : (visualStreamActive
+                            ? R.string.ai_call_phase_visual_observing
+                            : R.string.ai_call_phase_silent_listening);
+            case LISTENING -> activityView.mediaUploading()
+                    ? R.string.ai_call_phase_uploading_media
+                    : R.string.ai_call_phase_listening;
             case MUTED -> R.string.ai_call_phase_muted;
             case PAUSED -> R.string.ai_call_phase_paused;
-            case THINKING -> titleForTool(activeToolName);
+            case THINKING -> titleResForActivity(activityView);
             case SPEAKING -> R.string.ai_call_phase_speaking;
             case ENDED -> R.string.ai_call_phase_ended;
             case ERROR -> R.string.ai_call_phase_failed;
         };
     }
 
+    /**
+     * 严格基于强类型 {@link AgentActivityStage} 与 {@link AgentActiveToolView#category()} 映射阶段文案，
+     * 彻底消除对工具名做字符串子串猜测；供通话页与全局悬浮球共享同一真源。
+     */
     @StringRes
-    private static int titleForTool(@Nullable String activeToolName) {
-        if (activeToolName == null || activeToolName.isBlank()) {
-            return R.string.ai_call_phase_thinking;
+    public static int titleResForActivity(@NonNull AgentActivityView activityView) {
+        if (activityView.pendingApproval() != null
+                || activityView.stage() == AgentActivityStage.AWAITING_APPROVAL) {
+            return R.string.ai_call_phase_awaiting_approval;
         }
-        if ("take_photo".equals(activeToolName)
-                || activeToolName.contains("photo")
-                || activeToolName.contains("capture")) {
-            return R.string.ai_call_phase_tool_photo;
+        AgentActiveToolView tool = activityView.primaryTool();
+        if (tool != null || activityView.stage() == AgentActivityStage.EXECUTING_TOOL) {
+            if (tool == null) {
+                return R.string.ai_call_phase_tool_running;
+            }
+            if (tool.awaitingApproval()) {
+                return R.string.ai_call_phase_awaiting_approval;
+            }
+            return switch (tool.category()) {
+                case MEDIA_PERCEPTION -> R.string.ai_call_phase_tool_photo;
+                case ENDPOINT_TELEMETRY -> R.string.ai_call_phase_tool_device_read;
+                case ENDPOINT_CONTROL -> R.string.ai_call_phase_tool_device_write;
+                case COGNITION_MEMORY -> R.string.ai_call_phase_tool_memory;
+                case PERSONAL_DATA -> R.string.ai_call_phase_tool_personal;
+                case AGENT_ORCHESTRATION -> R.string.ai_call_phase_tool_reasoner;
+                case EXTERNAL_SERVICE -> R.string.ai_call_phase_tool_running;
+            };
         }
-        if (activeToolName.contains("_get_")) {
-            return R.string.ai_call_phase_tool_device_read;
-        }
-        if (activeToolName.contains("_set_")) {
-            return R.string.ai_call_phase_tool_device_write;
-        }
-        if ("escalate_to_reasoner".equals(activeToolName)) {
-            return R.string.ai_call_phase_tool_reasoner;
-        }
-        return R.string.ai_call_phase_tool_running;
+        return switch (activityView.stage()) {
+            case UPLOADING_MEDIA -> R.string.ai_call_phase_uploading_media;
+            case TRANSCRIBING -> R.string.ai_call_phase_transcribing;
+            case ARBITRATING -> R.string.ai_call_phase_arbitrating;
+            case PREPARING_CONTEXT -> R.string.ai_call_phase_preparing_context;
+            case REASONING_DEEP -> R.string.ai_call_phase_tool_reasoner;
+            case READING_RESOURCE -> R.string.ai_call_phase_reading_resource;
+            case DELEGATING -> R.string.ai_call_phase_delegating;
+            case HANDING_OFF -> R.string.ai_call_phase_handing_off;
+            case AWAITING_APPROVAL -> R.string.ai_call_phase_awaiting_approval;
+            case EXECUTING_TOOL -> R.string.ai_call_phase_tool_running;
+            default -> R.string.ai_call_phase_thinking;
+        };
     }
 }
