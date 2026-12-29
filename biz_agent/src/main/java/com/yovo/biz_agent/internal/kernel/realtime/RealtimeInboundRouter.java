@@ -529,6 +529,19 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 return;
             }
             if (state.nativeFullDuplexChannel) {
+                boolean continuousLiveStream = !state.supportsManualTurnControl();
+                if (continuousLiveStream && !hasAudiblePcm16Energy(pcm16)) {
+                    if (state.turnEngine.turnState() == AgentTurnState.SPEAKING && state.audioSink != null) {
+                        // 正在播报期间的词间短停顿保持平滑写入，但不刷新 liveAudioIdle 定时器，
+                        // 让连续数字静音帧在 1.2s 后自然触发 live_audio_idle 收敛回 IDLE 并重开麦克风闸门。
+                        if (!state.audioSinkStarted) {
+                            state.audioSink.start(state.outputSampleRateHz, state.outputProfile);
+                            state.audioSinkStarted = true;
+                        }
+                        state.audioSink.writePcm16(pcm16, itemId, contentIndex);
+                    }
+                    return;
+                }
                 if (!state.turnEngine.isResponseActive()) {
                     if (state.isAmbientCompanionMode() && !state.isExplicitInstantTurn()
                             && !state.ambientController.isPromotedForTurn()
@@ -693,6 +706,28 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             return true;
         }
         return !state.turnEngine.isResponseActive() && state.responseLedger.responseId() != null;
+    }
+
+    /**
+     * 判定 16-bit LE PCM 帧是否包含有效语音能量，过滤全双工 Live 通道在静默期持续下发的数字静音/底噪帧。
+     */
+    static boolean hasAudiblePcm16Energy(@NonNull byte[] pcm16) {
+        int samples = pcm16.length / 2;
+        if (samples <= 0) {
+            return false;
+        }
+        int peak = 0;
+        long sumSq = 0L;
+        for (int i = 0; i + 1 < pcm16.length; i += 2) {
+            int s = (pcm16[i] & 0xFF) | (pcm16[i + 1] << 8);
+            int abs = s < 0 ? -s : s;
+            if (abs > peak) {
+                peak = abs;
+            }
+            sumSq += (long) s * (long) s;
+        }
+        double rms = Math.sqrt((double) sumSq / samples);
+        return peak >= 280 && rms >= 85.0;
     }
 
     @Nullable
@@ -1141,6 +1176,20 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                         + " (active=" + state.toolBridge.primaryToolName() + "), keeping turn in THINKING");
                 return;
             }
+            boolean matchedActiveResponse = state.responseLedger.matchesEpoch(state.currentTurnEpoch());
+            boolean matchedSuppressedResponse = state.responseLedger.isSuppressedOrSilenced();
+            if (!matchedActiveResponse && !matchedSuppressedResponse) {
+                logger.d(TAG, "Ignored stale/unmatched response.done (turn=" + state.turnEngine.turnState()
+                        + " explicitHold=" + state.turnEngine.isExplicitHoldActive()
+                        + " disposition=" + state.responseLedger.disposition() + ")");
+                return;
+            }
+            if (!matchedSuppressedResponse && !state.turnEngine.isResponseActive()) {
+                logger.d(TAG, "Ignored response.done while turn is not responding (turn="
+                        + state.turnEngine.turnState() + ")");
+                state.responseLedger.clearActive();
+                return;
+            }
             finishModelResponseOutput("response_done");
         });
     }
@@ -1162,6 +1211,12 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 return;
             }
             actions.onTurnSettledIdle();
+            actions.publishSnapshot();
+            return;
+        }
+        if (state.turnEngine.isExplicitHoldActive()) {
+            // 用户已进入新一轮显式按住发言，绝不可将新回合拉回 DRAINING_PLAYBACK
+            mediaPerception.onAssistantSpeakingChanged(false);
             actions.publishSnapshot();
             return;
         }

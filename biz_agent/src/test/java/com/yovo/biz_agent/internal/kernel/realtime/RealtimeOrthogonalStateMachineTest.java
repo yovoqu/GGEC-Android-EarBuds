@@ -128,7 +128,7 @@ public final class RealtimeOrthogonalStateMachineTest {
             assertEquals(beforeSpeech + 4, h.sentAudio.size());
             assertEquals(AgentTurnState.THINKING, h.latestSnapshot.get().turnState());
 
-            h.listener.get().onAudioDelta(null, "live", 0, new byte[1_280]);
+            h.listener.get().onAudioDelta(null, "live", 0, audiblePcm16(1_280));
             assertEquals(AgentTurnState.SPEAKING, h.latestSnapshot.get().turnState());
 
             assertTrue(waitUntil(() -> h.latestSnapshot.get() != null
@@ -136,6 +136,150 @@ public final class RealtimeOrthogonalStateMachineTest {
         } finally {
             timer.shutdownNow();
         }
+    }
+
+    @Test
+    public void openAiLive_continuousSilenceFrames_doNotLockSpeakingOrGateUplink() throws Exception {
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        try {
+            Harness h = createHarness(timer, false, true, false);
+            h.runner.setWatchdogTimeoutsForTest(200L, 400L, 80L);
+
+            h.runner.open(
+                    new YoBotAgentPlugin(),
+                    new RealtimeSessionRequest(
+                            YoBotAgentPlugin.AGENT_ID, null,
+                            h.audioStream, List.of(), h.audioSink,
+                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                            null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000),
+                    List.of());
+            h.listener.get().onOpened(24_000, 24_000, true);
+
+            // /v1/live/sessions 空闲期持续下发数字静音帧，不得锁死 SPEAKING 或关闭音频上行闸门
+            for (int i = 0; i < 5; i++) {
+                h.listener.get().onAudioDelta(null, "live", 0, new byte[1_280]);
+            }
+            assertEquals(AgentTurnState.IDLE, h.latestSnapshot.get().turnState());
+            assertEquals(AudioGateState.OPEN, h.latestSnapshot.get().audioGate());
+            assertEquals(0, h.audioSink.writeCount.get());
+
+            int beforeSpeech = h.sentAudio.size();
+            h.audioStream.emit(new byte[3_200], 16_000, h.now.get());
+            assertEquals("Uplink audio must remain open during continuous Live silence",
+                    beforeSpeech + 1, h.sentAudio.size());
+
+            // 收到真实有声语音帧进入 SPEAKING，随后恢复静音帧应在 liveAudioIdleMs 后自动回落 IDLE
+            h.listener.get().onAudioDelta(null, "live", 0, audiblePcm16(1_280));
+            assertEquals(AgentTurnState.SPEAKING, h.latestSnapshot.get().turnState());
+            h.listener.get().onAudioDelta(null, "live", 0, new byte[1_280]);
+
+            assertTrue(waitUntil(() -> h.latestSnapshot.get() != null
+                    && h.latestSnapshot.get().turnState() == AgentTurnState.IDLE, 1_500L));
+            assertEquals(AudioGateState.OPEN, h.latestSnapshot.get().audioGate());
+        } finally {
+            timer.shutdownNow();
+        }
+    }
+
+    @Test
+    public void openAiLive_bargeInDuringSpeaking_preservesSuppressionWindowAndAllowsCommit() throws Exception {
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        try {
+            Harness h = createHarness(timer, false, true, false);
+            h.runner.setWatchdogTimeoutsForTest(200L, 400L, 120L);
+
+            h.runner.open(
+                    new YoBotAgentPlugin(),
+                    new RealtimeSessionRequest(
+                            YoBotAgentPlugin.AGENT_ID, null,
+                            h.audioStream, List.of(), h.audioSink,
+                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                            null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000),
+                    List.of());
+            h.listener.get().onOpened(24_000, 24_000, true);
+
+            // Live 正在说话
+            h.listener.get().onAudioDelta(null, "live", 0, audiblePcm16(1_280));
+            assertEquals(AgentTurnState.SPEAKING, h.latestSnapshot.get().turnState());
+
+            // 用户长按硬打断：ActivityStart 必须保留 liveInterruptSuppression 围栏
+            h.runner.handleSignal(new SessionSignal.ActivityStart("endpoint.record_wearable", "pendant:20", true));
+            assertEquals(AgentTurnState.IDLE, h.latestSnapshot.get().turnState());
+            assertEquals(AudioGateState.HOLDING, h.latestSnapshot.get().audioGate());
+
+            // 45ms 后在途旧 Live 音频到达，必须被丢弃，不得劫持回 SPEAKING
+            h.now.addAndGet(45L);
+            h.listener.get().onAudioDelta(null, "live", 0, audiblePcm16(1_280));
+            assertEquals(AgentTurnState.IDLE, h.latestSnapshot.get().turnState());
+
+            h.audioStream.emit(new byte[6_400], 16_000, h.now.get());
+            h.runner.handleSignal(new SessionSignal.ActivityEnd("endpoint.record_wearable", "pendant:20", null, false));
+            assertEquals("Barge-in turn on Live must commit to THINKING instead of already_responding",
+                    AgentTurnState.THINKING, h.latestSnapshot.get().turnState());
+        } finally {
+            timer.shutdownNow();
+        }
+    }
+
+    @Test
+    public void bargeIn_lateCancelledResponseDone_doesNotHijackActiveExplicitHold() throws Exception {
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        try {
+            Harness h = createHarness(timer, true, false, false);
+            h.runner.open(
+                    new YoBotAgentPlugin(),
+                    new RealtimeSessionRequest(
+                            YoBotAgentPlugin.AGENT_ID, null,
+                            h.audioStream, List.of(), h.audioSink,
+                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                            null, RealtimeSessionMode.TOUCH_TO_TALK, null, 16_000),
+                    List.of());
+            h.listener.get().onOpened(24_000, 24_000, false);
+
+            // 回合 1：正常播报中
+            h.runner.handleSignal(new SessionSignal.ActivityStart("endpoint.record_wearable", "pendant:17", true));
+            h.audioStream.emit(new byte[6_400], 16_000, h.now.get());
+            h.runner.handleSignal(new SessionSignal.ActivityEnd("endpoint.record_wearable", "pendant:17", null, false));
+            h.audioSink.playing.set(true);
+            h.listener.get().onResponseCreated("resp_17");
+            h.listener.get().onAudioDelta("resp_17", "item_17", 0, audiblePcm16(640));
+            assertEquals(AgentTurnState.SPEAKING, h.latestSnapshot.get().turnState());
+
+            // 回合 2：播报中途用户长按打断
+            h.runner.handleSignal(new SessionSignal.ActivityStart("endpoint.record_wearable", "pendant:18", true));
+            assertEquals(AgentTurnState.IDLE, h.latestSnapshot.get().turnState());
+            assertEquals(AudioGateState.HOLDING, h.latestSnapshot.get().audioGate());
+
+            // 模拟硬件 AudioTrack.isPlaying() 尚未归零时，旧回合 response.done(cancelled) 延迟 560ms 到达
+            h.audioSink.playing.set(true);
+            h.listener.get().onResponseDone(AgentUsage.EMPTY);
+
+            assertEquals("Late response.done from cancelled turn must NOT hijack active hold into SPEAKING",
+                    AgentTurnState.IDLE, h.latestSnapshot.get().turnState());
+            assertEquals(AudioGateState.HOLDING, h.latestSnapshot.get().audioGate());
+
+            // 松手提交回合 2，必须正常触发 commit + response.create 进入 THINKING
+            int commitsBefore = h.commitCount.get();
+            int createsBefore = h.createResponseCount.get();
+            h.audioStream.emit(new byte[6_400], 16_000, h.now.get());
+            h.runner.handleSignal(new SessionSignal.ActivityEnd("endpoint.record_wearable", "pendant:18", null, false));
+            assertEquals(commitsBefore + 1, h.commitCount.get());
+            assertEquals(createsBefore + 1, h.createResponseCount.get());
+            assertEquals(AgentTurnState.THINKING, h.latestSnapshot.get().turnState());
+        } finally {
+            timer.shutdownNow();
+        }
+    }
+
+    @NonNull
+    private static byte[] audiblePcm16(int byteLength) {
+        byte[] pcm = new byte[byteLength];
+        for (int i = 0; i + 1 < byteLength; i += 2) {
+            short sample = (short) (((i / 2) % 8 < 4) ? 2400 : -2400);
+            pcm[i] = (byte) (sample & 0xFF);
+            pcm[i + 1] = (byte) ((sample >> 8) & 0xFF);
+        }
+        return pcm;
     }
 
     @Test

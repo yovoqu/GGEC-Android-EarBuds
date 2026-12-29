@@ -1373,6 +1373,9 @@ public final class RealtimeRunner {
         }
         drainController.reset();
         state.transportFsm.cancelDrainClose("activity_start");
+        state.responseLedger.clearExpirationFence();
+        state.responseLedger.clearLiveInterruptSuppression();
+        boolean wasResponseActive = state.turnEngine.isResponseActive() || state.turnEngine.isDrainingPlayback();
         if (start.interruptIfSpeaking()) {
             interruptPlaybackAndModel();
         }
@@ -1380,8 +1383,9 @@ public final class RealtimeRunner {
 
         state.resetTurnCountersAndLiveText();
         state.lastError = null;
-        state.responseLedger.clearExpirationFence();
-        state.responseLedger.clearLiveInterruptSuppression();
+        if (!start.interruptIfSpeaking() || !wasResponseActive) {
+            state.responseLedger.clearLiveInterruptSuppression();
+        }
         state.pendingCommitInstructions = null;
         long seq = state.turnEngine.beginExplicitHold(
                 start.sourceId(),
@@ -1652,6 +1656,7 @@ public final class RealtimeRunner {
             } else {
                 long effectiveBytes = Math.max(state.turnAudioBytesSent, buffered);
                 if (effectiveBytes >= minBytes) {
+                    state.responseLedger.clearLiveInterruptSuppression();
                     attachLatestVisualFrameIfFresh();
                     sendTrailingSilenceForLiveEndpoint(state.channel, state.inputSampleRateHz);
                     state.audioBytesSinceLastCommit = 0L;
