@@ -24,6 +24,7 @@ import com.yovo.biz_agent.internal.port.MemoryService;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
 import com.yovo.biz_agent.internal.port.ModelRoutingPort;
 import com.yovo.biz_agent.internal.port.PolicyPort;
+import com.yovo.biz_agent.internal.port.RealtimeDelegationPort;
 import com.yovo.biz_agent.internal.port.ResourceRegistry;
 import com.yovo.biz_agent.internal.port.ToolPort;
 import com.yovo.biz_agent.model.agent.HostPersonaOverride;
@@ -105,6 +106,8 @@ public final class RealtimeRunner {
     private final GuardrailChain guardrailChain;
     @Nullable
     private final PolicyPort policyPort;
+    @Nullable
+    private final RealtimeDelegationPort delegationPort;
     private final MemoryService memoryService;
     private final KeepAlivePort keepAlivePort;
     private final HostPersonaOverride hostPersona;
@@ -159,7 +162,7 @@ public final class RealtimeRunner {
             @NonNull ScheduledExecutorService timerExecutor,
             @NonNull Callback callback) {
         this(modelRouter, modelGateway, toolPort, resourceRegistry, mediaPerception, contextPort,
-                guardrailChain, null, memoryService, keepAlivePort, hostPersona, ambientPolicy,
+                guardrailChain, null, null, memoryService, keepAlivePort, hostPersona, ambientPolicy,
                 proactivityEngine, backgroundLoop, dualBrainCoordinator, tracer, clock, logger,
                 actorExecutor, timerExecutor, callback);
     }
@@ -186,6 +189,35 @@ public final class RealtimeRunner {
             @NonNull Executor actorExecutor,
             @NonNull ScheduledExecutorService timerExecutor,
             @NonNull Callback callback) {
+        this(modelRouter, modelGateway, toolPort, resourceRegistry, mediaPerception, contextPort,
+                guardrailChain, policyPort, null, memoryService, keepAlivePort, hostPersona, ambientPolicy,
+                proactivityEngine, backgroundLoop, dualBrainCoordinator, tracer, clock, logger,
+                actorExecutor, timerExecutor, callback);
+    }
+
+    public RealtimeRunner(
+            @NonNull ModelRoutingPort modelRouter,
+            @NonNull ModelGatewayPort modelGateway,
+            @NonNull ToolPort toolPort,
+            @NonNull ResourceRegistry resourceRegistry,
+            @NonNull MediaPerceptionPort mediaPerception,
+            @NonNull ContextPort contextPort,
+            @NonNull GuardrailChain guardrailChain,
+            @Nullable PolicyPort policyPort,
+            @Nullable RealtimeDelegationPort delegationPort,
+            @NonNull MemoryService memoryService,
+            @NonNull KeepAlivePort keepAlivePort,
+            @NonNull HostPersonaOverride hostPersona,
+            @NonNull AmbientPolicySpi ambientPolicy,
+            @Nullable ProactivityEngine proactivityEngine,
+            @Nullable BackgroundLoopRunner backgroundLoop,
+            @Nullable DualBrainCoordinator dualBrainCoordinator,
+            @NonNull AgentTracer tracer,
+            @NonNull AgentClock clock,
+            @NonNull AgentLogger logger,
+            @NonNull Executor actorExecutor,
+            @NonNull ScheduledExecutorService timerExecutor,
+            @NonNull Callback callback) {
         this.modelRouter = Objects.requireNonNull(modelRouter, "modelRouter");
         this.modelGateway = Objects.requireNonNull(modelGateway, "modelGateway");
         this.toolPort = Objects.requireNonNull(toolPort, "toolPort");
@@ -194,6 +226,7 @@ public final class RealtimeRunner {
         this.contextPort = Objects.requireNonNull(contextPort, "contextPort");
         this.guardrailChain = Objects.requireNonNull(guardrailChain, "guardrailChain");
         this.policyPort = policyPort;
+        this.delegationPort = delegationPort;
         this.memoryService = Objects.requireNonNull(memoryService, "memoryService");
         this.keepAlivePort = Objects.requireNonNull(keepAlivePort, "keepAlivePort");
         this.hostPersona = Objects.requireNonNull(hostPersona, "hostPersona");
@@ -497,16 +530,22 @@ public final class RealtimeRunner {
                 || state.activeEndpoint == null) {
             return;
         }
-        if (!state.channel.supportsDynamicSessionUpdate()) {
-            return;
+        if (state.channel.supportsDynamicSessionUpdate()) {
+            List<ToolSpec> nextTools = collectToolSpecs(state.activePlugin, state.activeEndpoint);
+            AssembledPrompt assembled = assemblePrompt(state.activePlugin.spec(), state.activeEndpoint, nextTools);
+            String effectivePrompt = appendModeDirective(
+                    assembled.flatSystemPrompt(), state.activePlugin, state.activeEndpoint.descriptor().capabilities());
+            logger.i(TAG, "Dynamic tool registry changed -> syncing live session instructions & tools count="
+                    + nextTools.size());
+            state.channel.updateSession(null, effectivePrompt, nextTools);
+        } else if (state.channel.supportsLiveContextInjection()
+                && state.activeEndpoint.descriptor().supports(ModelCapability.CLIENT_DELEGATION)) {
+            String summary = buildDelegatableCapabilitiesDirective(state.activePlugin);
+            if (!summary.isEmpty()) {
+                logger.i(TAG, "Dynamic tool registry changed -> appending delegation capability update to live session");
+                state.channel.appendInstructions(summary, null);
+            }
         }
-        List<ToolSpec> nextTools = collectToolSpecs(state.activePlugin, state.activeEndpoint);
-        AssembledPrompt assembled = assemblePrompt(state.activePlugin.spec(), state.activeEndpoint, nextTools);
-        String effectivePrompt = appendModeDirective(
-                assembled.flatSystemPrompt(), state.activePlugin, state.activeEndpoint.descriptor().capabilities());
-        logger.i(TAG, "Dynamic tool registry changed -> syncing live session instructions & tools count="
-                + nextTools.size());
-        state.channel.updateSession(null, effectivePrompt, nextTools);
     }
 
     public void close() {
@@ -623,7 +662,7 @@ public final class RealtimeRunner {
         RealtimeInboundRouter router = new RealtimeInboundRouter(
                 gen, endpoint, shouldReplay, assembled.messages(),
                 state, reconnectPolicy, drainController, audioPipeline, mediaPerception,
-                modelRouter, toolPort, guardrailChain, policyPort, logger, actorExecutor,
+                modelRouter, toolPort, guardrailChain, policyPort, delegationPort, logger, actorExecutor,
                 new RealtimeInboundRouter.Actions() {
                     @Override
                     public void refreshLocalGatePolicy() {
@@ -859,6 +898,20 @@ public final class RealtimeRunner {
                         return modelGateway.resolveRealtimeCapabilities(baseUrl, modelId);
                     }
 
+                    @Nullable
+                    @Override
+                    public PerceivedMediaFrame captureFreshVisualFrameForDelegation() {
+                        return RealtimeRunner.this.captureFreshVisualFrame(MAX_DELEGATION_VISUAL_AGE_MS);
+                    }
+
+                    @NonNull
+                    @Override
+                    public List<ToolSpec> collectDelegatableTools() {
+                        return state.activePlugin != null
+                                ? RealtimeRunner.this.collectDelegatableToolSpecs(state.activePlugin)
+                                : List.of();
+                    }
+
                     @Override
                     public void publishSnapshot() {
                         RealtimeRunner.this.publishSnapshot();
@@ -911,6 +964,7 @@ public final class RealtimeRunner {
         state.turnEngine.cancelAllWatchdogs();
         state.responseLedger.resetAll();
         state.toolBridge.clear();
+        state.cancelAllDelegations();
         mediaPerception.onAssistantSpeakingChanged(false);
         connectTransport(state.activeModelOverride, true, true);
     }
@@ -975,14 +1029,22 @@ public final class RealtimeRunner {
         if (state.activePlugin == null || state.activeEndpoint == null || state.channel == null) {
             return;
         }
-        List<ToolSpec> visibleTools = collectToolSpecs(state.activePlugin, state.activeEndpoint);
-        AssembledPrompt assembled = assemblePrompt(state.activePlugin.spec(), state.activeEndpoint, visibleTools);
-        String effectivePrompt = appendModeDirective(
-                assembled.flatSystemPrompt(), state.activePlugin, state.activeEndpoint.descriptor().capabilities());
+        Set<ModelCapability> caps = state.activeEndpoint.descriptor().capabilities();
         RealtimeBehaviorHook.TurnDetectionPreference tdPref = resolveTurnDetectionPreference(
-                state.activePlugin, state.activeEndpoint.descriptor().capabilities());
+                state.activePlugin, caps);
         state.activeTurnDetection = tdPref;
-        state.channel.updateSession(tdPref, effectivePrompt, visibleTools);
+        if (state.channel.supportsDynamicSessionUpdate()) {
+            List<ToolSpec> visibleTools = collectToolSpecs(state.activePlugin, state.activeEndpoint);
+            AssembledPrompt assembled = assemblePrompt(state.activePlugin.spec(), state.activeEndpoint, visibleTools);
+            String effectivePrompt = appendModeDirective(
+                    assembled.flatSystemPrompt(), state.activePlugin, caps);
+            state.channel.updateSession(tdPref, effectivePrompt, visibleTools);
+        } else if (state.channel.supportsLiveContextInjection()) {
+            String modeDelta = state.activePlugin.realtimeBehavior().modeInstructionDirective(state.mode, caps);
+            if (modeDelta != null && !modeDelta.isBlank()) {
+                state.channel.appendInstructions(modeDelta.trim(), null);
+            }
+        }
     }
 
     private void syncLiveMuteGateIfNeeded() {
@@ -1002,11 +1064,59 @@ public final class RealtimeRunner {
             @NonNull String basePrompt,
             @NonNull AgentPlugin plugin,
             @NonNull Set<ModelCapability> capabilities) {
+        StringBuilder sb = new StringBuilder(basePrompt);
         String directive = plugin.realtimeBehavior().modeInstructionDirective(state.mode, capabilities);
-        if (directive == null || directive.isBlank()) {
-            return basePrompt;
+        if (directive != null && !directive.isBlank()) {
+            sb.append("\n\n").append(directive.trim());
         }
-        return basePrompt + "\n\n" + directive.trim();
+        if (!capabilities.contains(ModelCapability.TOOL_CALLING)
+                && capabilities.contains(ModelCapability.CLIENT_DELEGATION)) {
+            String delegationGuide = buildDelegatableCapabilitiesDirective(plugin);
+            if (!delegationGuide.isEmpty()) {
+                sb.append("\n\n").append(delegationGuide);
+            }
+        }
+        return sb.toString();
+    }
+
+    @NonNull
+    private String buildDelegatableCapabilitiesDirective(@NonNull AgentPlugin plugin) {
+        List<ToolSpec> tools = collectDelegatableToolSpecs(plugin);
+        StringBuilder sb = new StringBuilder(
+                "Backend Agent Delegation: You are the real-time full-duplex voice interface backed by an "
+                        + "asynchronous Agent Harness via client delegation. Whenever a user request requires "
+                        + "controlling devices, reading live telemetry, inspecting camera images, querying or saving "
+                        + "memories, activating skills, running workflows, or executing external actions, delegate "
+                        + "to the client backend instead of guessing or claiming you cannot perform them.");
+        if (!tools.isEmpty()) {
+            sb.append("\nDelegatable backend capabilities:");
+            int shown = 0;
+            for (ToolSpec spec : tools) {
+                if (shown >= 16) {
+                    sb.append("\n- ... and ").append(tools.size() - shown).append(" more backend tools");
+                    break;
+                }
+                sb.append("\n- ").append(spec.name());
+                if (!spec.description().isBlank()) {
+                    String desc = spec.description().trim();
+                    if (desc.length() > 72) {
+                        desc = desc.substring(0, 72).trim() + "...";
+                    }
+                    sb.append(": ").append(desc);
+                }
+                shown++;
+            }
+        }
+        return sb.toString();
+    }
+
+    @NonNull
+    private List<ToolSpec> collectDelegatableToolSpecs(@NonNull AgentPlugin plugin) {
+        AgentSpec spec = plugin.spec();
+        return toolPort.listVisibleTools(
+                spec.toolPolicy(),
+                spec.privateTools(),
+                Set.of(ModelCapability.TEXT_STREAM, ModelCapability.TOOL_CALLING));
     }
 
     @NonNull
@@ -1221,6 +1331,12 @@ public final class RealtimeRunner {
             }
             if (frame.modality() == MediaModality.IMAGE
                     || (frame.modality() == MediaModality.VIDEO && frame.mimeType().startsWith("image/"))) {
+                if (state.activeEndpoint == null
+                        || !state.activeEndpoint.descriptor().supports(ModelCapability.VISION_IMAGE)) {
+                    // 不支持直投图像的语音通道（如纯音频全双工 Live）不浪费静音帧与图像上行；
+                    // 最新视觉帧仍保留在 MediaPerceptionPort 中，供客户端委派时交由多模态慢脑理解。
+                    return;
+                }
                 AudioGateState gate = state.currentAudioGate();
                 if (gate != AudioGateState.OPEN) {
                     // GATED/MUTED/HOLDING 期间仅由 MediaPerceptionHub 本地缓存最新帧，待实际发起回合时随音频绑定上报
@@ -1265,6 +1381,7 @@ public final class RealtimeRunner {
         state.resetTurnCountersAndLiveText();
         state.lastError = null;
         state.responseLedger.clearExpirationFence();
+        state.responseLedger.clearLiveInterruptSuppression();
         state.pendingCommitInstructions = null;
         long seq = state.turnEngine.beginExplicitHold(
                 start.sourceId(),
@@ -1402,6 +1519,7 @@ public final class RealtimeRunner {
         }
         if (lastSourceId != null) {
             state.responseLedger.clearExpirationFence();
+            state.responseLedger.clearLiveInterruptSuppression();
             state.channel.createResponse(null);
             state.turnEngine.beginExplicitText(lastSourceId);
             state.turnEngine.armCommitWatchdog(this::onCommitWatchdogTimeout);
@@ -1439,11 +1557,19 @@ public final class RealtimeRunner {
         purgePendingAmbientServerItems(null);
         state.resetTurnCountersAndLiveText();
         state.responseLedger.clearExpirationFence();
-        String directive = "Your background System 2 reasoning task (" + next.source()
-                + ") just completed. Concisely and naturally share this result with the user "
-                + "in your persona voice without reading raw metadata:\n" + next.summary();
+        state.responseLedger.clearLiveInterruptSuppression();
         logger.i(TAG, "Delivering System 2 insight cleanly taskId=" + next.taskId() + " source=" + next.source());
-        sendCreateResponseWithCapabilityNegotiation(directive);
+        if (state.channel.supportsLiveContextInjection()) {
+            // 原生全双工通道通过 commentary.append 播报后台慢脑成果，语义严格区别于 instructions.append
+            state.channel.appendCommentary(
+                    "Background update from " + next.source() + ": " + next.summary(),
+                    null);
+        } else {
+            String directive = "Your background System 2 reasoning task (" + next.source()
+                    + ") just completed. Concisely and naturally share this result with the user "
+                    + "in your persona voice without reading raw metadata:\n" + next.summary();
+            sendCreateResponseWithCapabilityNegotiation(directive);
+        }
         state.turnEngine.beginSystem2InsightDelivery(next.taskId());
         state.turnEngine.armGenerationWatchdog(this::onGenerationWatchdogTimeout);
         if (dualBrainCoordinator != null) {
@@ -1462,6 +1588,7 @@ public final class RealtimeRunner {
         purgePendingAmbientServerItems(null);
         state.resetTurnCountersAndLiveText();
         state.responseLedger.clearExpirationFence();
+        state.responseLedger.clearLiveInterruptSuppression();
         appendUserMessage(text);
         logger.i(TAG, "SendContent source=" + sourceId);
         state.channel.sendText("user", text);
@@ -1549,6 +1676,27 @@ public final class RealtimeRunner {
     }
 
     private static final long MAX_TURN_VISUAL_AGE_MS = 15_000L;
+    private static final long MAX_DELEGATION_VISUAL_AGE_MS = 30_000L;
+
+    @Nullable
+    private PerceivedMediaFrame captureFreshVisualFrame(long maxAgeMs) {
+        PerceivedMediaFrame visual = mediaPerception.latest(MediaModality.IMAGE);
+        if (visual == null) {
+            PerceivedMediaFrame videoFrame = mediaPerception.latest(MediaModality.VIDEO);
+            if (videoFrame != null && videoFrame.mimeType().startsWith("image/")) {
+                visual = videoFrame;
+            }
+        }
+        if (visual == null || visual.payload().length == 0) {
+            return null;
+        }
+        long ts = visual.capturedAtMs();
+        long ageMs = ts > 0L ? Math.max(0L, clock.nowMs() - ts) : -1L;
+        if (ts > 0L && ageMs > maxAgeMs) {
+            return null;
+        }
+        return visual;
+    }
 
     /** 回合提交前将本地缓存的新鲜视觉帧随当前语音回合一并绑定上报，避免在门控待命态裸发图片帧。 */
     private void attachLatestVisualFrameIfFresh() {
@@ -1558,21 +1706,12 @@ public final class RealtimeRunner {
                 || !state.activeEndpoint.descriptor().supports(ModelCapability.VISION_IMAGE)) {
             return;
         }
-        PerceivedMediaFrame visual = mediaPerception.latest(MediaModality.IMAGE);
+        PerceivedMediaFrame visual = captureFreshVisualFrame(MAX_TURN_VISUAL_AGE_MS);
         if (visual == null) {
-            PerceivedMediaFrame videoFrame = mediaPerception.latest(MediaModality.VIDEO);
-            if (videoFrame != null && videoFrame.mimeType().startsWith("image/")) {
-                visual = videoFrame;
-            }
-        }
-        if (visual == null || visual.payload().length == 0) {
             return;
         }
         long ts = visual.capturedAtMs();
         long ageMs = ts > 0L ? Math.max(0L, clock.nowMs() - ts) : -1L;
-        if (ts > 0L && ageMs > MAX_TURN_VISUAL_AGE_MS) {
-            return;
-        }
         logger.i(TAG, "Attach turn visual bytes=" + visual.payload().length
                 + " ageMs=" + ageMs + " mime=" + visual.mimeType());
         long now = clock.nowMs();
@@ -1688,6 +1827,11 @@ public final class RealtimeRunner {
             }
         }
         state.responseLedger.clearActive();
+        if (!state.supportsManualTurnControl()) {
+            // 原生全双工通道无法向服务端发 response.cancel：建立短暂丢帧围栏，防止旧尾音立即重启播报
+            state.responseLedger.armLiveInterruptSuppression(
+                    clock.nowMs(), ActiveResponseLedger.LIVE_INTERRUPT_SUPPRESS_WINDOW_MS);
+        }
         state.toolBridge.clear();
     }
 
@@ -1751,6 +1895,7 @@ public final class RealtimeRunner {
         state.turnEngine.clearUplinkCommitState();
         state.responseLedger.resetAll();
         state.toolBridge.clear();
+        state.cancelAllDelegations();
         ModelGatewayPort.RealtimeChannel ch = state.channel;
         state.channel = null;
         if (ch != null) {

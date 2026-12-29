@@ -315,6 +315,7 @@ public final class SubAgentRunner implements SubAgentPort {
                     childBudget,
                     clock.nowMs());
 
+            SubAgentResult outcome;
             try {
                 RunResult runResult = childLoop.execute(
                         childRunId,
@@ -330,7 +331,7 @@ public final class SubAgentRunner implements SubAgentPort {
                         : (runResult.error() != null && runResult.error().detail() != null
                         ? runResult.error().detail()
                         : "");
-                resultFuture.complete(new SubAgentResult(
+                outcome = new SubAgentResult(
                         childRunId,
                         spec.subAgentId(),
                         runResult.finalAgentId(),
@@ -338,13 +339,13 @@ public final class SubAgentRunner implements SubAgentPort {
                         summary,
                         runResult.totalUsage(),
                         runResult.error(),
-                        runResult.durationMs()));
+                        runResult.durationMs());
             } catch (RuntimeException ex) {
                 long dur = Math.max(0L, clock.nowMs() - startedAtMs);
                 AgentError err = AgentError.of(
                         AgentError.Kind.INTERNAL,
                         ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName());
-                resultFuture.complete(new SubAgentResult(
+                outcome = new SubAgentResult(
                         childRunId,
                         spec.subAgentId(),
                         spec.targetAgentId(),
@@ -352,7 +353,7 @@ public final class SubAgentRunner implements SubAgentPort {
                         "",
                         AgentUsage.EMPTY,
                         err,
-                        dur));
+                        dur);
             } finally {
                 if (registrar != null) {
                     registrar.unregister(childRunId);
@@ -361,6 +362,7 @@ public final class SubAgentRunner implements SubAgentPort {
                 childScope.close();
                 contextPort.clearSession(childSessionId);
             }
+            resultFuture.complete(outcome);
         });
 
         return resultFuture;

@@ -18,7 +18,29 @@ public record RealtimeModelProfile(
         boolean semanticVad,
         boolean perTurnInstructions,
         boolean nativeFullDuplex,
-        int maxImagePayloadBytes) {
+        int maxImagePayloadBytes,
+        boolean clientDelegation,
+        boolean liveContextInjection) {
+
+    public RealtimeModelProfile(
+            boolean audioBidi,
+            boolean visionInput,
+            boolean toolCalling,
+            boolean semanticVad,
+            boolean perTurnInstructions,
+            boolean nativeFullDuplex,
+            int maxImagePayloadBytes) {
+        this(
+                audioBidi,
+                visionInput,
+                toolCalling,
+                semanticVad,
+                perTurnInstructions,
+                nativeFullDuplex,
+                maxImagePayloadBytes,
+                nativeFullDuplex,
+                nativeFullDuplex);
+    }
 
     public RealtimeModelProfile {
         maxImagePayloadBytes = Math.max(0, maxImagePayloadBytes);
@@ -47,6 +69,15 @@ public record RealtimeModelProfile(
         }
         if (perTurnInstructions) {
             caps.add(ModelCapability.PER_TURN_INSTRUCTION_OVERRIDE);
+        }
+        if (nativeFullDuplex) {
+            caps.add(ModelCapability.NATIVE_FULL_DUPLEX);
+        }
+        if (clientDelegation) {
+            caps.add(ModelCapability.CLIENT_DELEGATION);
+        }
+        if (liveContextInjection) {
+            caps.add(ModelCapability.LIVE_CONTEXT_INJECTION);
         }
         return Set.copyOf(caps);
     }

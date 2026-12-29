@@ -248,6 +248,28 @@ public interface ModelGatewayPort {
             return false;
         }
 
+        /** 协议是否支持客户端异步委派（由宿主 Agent Harness 接管工具、记忆与深度推理）。 */
+        default boolean supportsClientDelegation() {
+            return false;
+        }
+
+        /** 协议是否支持运行期增量注入上下文（thinking / commentary / instructions）。 */
+        default boolean supportsLiveContextInjection() {
+            return false;
+        }
+
+        /** 向全双工通道静默注入后台进度/历史摘要/记忆（不触发立即播报）。 */
+        default void appendThinking(@NonNull String content, @Nullable String delegationId) {
+        }
+
+        /** 向全双工通道注入可口语播报的委派结论或用户提示（由模型自然转述）。 */
+        default void appendCommentary(@NonNull String content, @Nullable String delegationId) {
+        }
+
+        /** 向全双工通道运行期增量追加系统指令或行为模式约束。 */
+        default void appendInstructions(@NonNull String content, @Nullable String delegationId) {
+        }
+
         void sendAudio(@NonNull byte[] pcm16);
 
         void sendImage(@NonNull byte[] data, @NonNull String mimeType);
@@ -346,6 +368,14 @@ public interface ModelGatewayPort {
             String resolvedName = (target != null && !target.isBlank()) ? target.trim() : "delegation";
             String argsJson = (payloadJson != null && !payloadJson.isBlank()) ? payloadJson : "{}";
             onToolCall(delegationId, resolvedName, argsJson);
+        }
+
+        /** 服务端通知指定委派单元已收敛完成。 */
+        default void onDelegationCompleted(@NonNull String delegationId) {
+        }
+
+        /** 周期性实时用量更新（不代表当前口语播报回合结束）。 */
+        default void onUsageUpdated(@NonNull AgentUsage usage) {
         }
 
         void onResponseDone(@NonNull AgentUsage usage);

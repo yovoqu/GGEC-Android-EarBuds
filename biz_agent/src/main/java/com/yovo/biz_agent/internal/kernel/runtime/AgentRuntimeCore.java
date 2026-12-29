@@ -565,7 +565,16 @@ public final class AgentRuntimeCore {
             this.approvalRouter.recordWorkflowApproval(pendingWf);
         }
 
-        // Realtime 通道内核（通过 ToolPort + ContextPort + PolicyPort + AmbientPolicySpi 彻底解耦）
+        // 全双工客户端委派桥接器（RealtimeDelegationPort -> RunCoordinator / ReasoningLoop / Policy / Tool / Memory / Vision）
+        HarnessDelegationBridge delegationBridge = new HarnessDelegationBridge(
+                this.runCoordinator,
+                modelRouter,
+                sessionStore,
+                this.workingBeliefState,
+                clock,
+                logger);
+
+        // Realtime 通道内核（通过 ToolPort + ContextPort + PolicyPort + RealtimeDelegationPort + AmbientPolicySpi 彻底解耦）
         this.realtimeRunner = new RealtimeRunner(
                 modelRouter,
                 modelGateway,
@@ -575,6 +584,7 @@ public final class AgentRuntimeCore {
                 contextAssembler,
                 guardrailChain,
                 this.policyEngine,
+                delegationBridge,
                 memoryService,
                 keepAlivePort,
                 hostPersona,

@@ -948,6 +948,15 @@ public final class LibAiModelGateway implements ModelGatewayPort {
         if (caps.perTurnInstructions()) {
             out.add(ModelCapability.PER_TURN_INSTRUCTION_OVERRIDE);
         }
+        if (caps.nativeFullDuplex()) {
+            out.add(ModelCapability.NATIVE_FULL_DUPLEX);
+        }
+        if (caps.delegationSupported()) {
+            out.add(ModelCapability.CLIENT_DELEGATION);
+        }
+        if (caps.instructionAppendSupported() || caps.commentaryAppendSupported()) {
+            out.add(ModelCapability.LIVE_CONTEXT_INJECTION);
+        }
         return Set.copyOf(out);
     }
 
@@ -982,6 +991,37 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             @Override
             public boolean nativeFullDuplex() {
                 return dialect.nativeFullDuplex();
+            }
+
+            @Override
+            public boolean supportsClientDelegation() {
+                return dialect.supportsDelegation();
+            }
+
+            @Override
+            public boolean supportsLiveContextInjection() {
+                return dialect.supportsInstructionAppend() || dialect.supportsCommentaryAppend();
+            }
+
+            @Override
+            public void appendThinking(@NonNull String content, @Nullable String delegationId) {
+                if (!content.isBlank() && dialect.supportsCommentaryAppend()) {
+                    conn.send(new YoRealtimeInput.AppendThinking(content, delegationId));
+                }
+            }
+
+            @Override
+            public void appendCommentary(@NonNull String content, @Nullable String delegationId) {
+                if (!content.isBlank() && dialect.supportsCommentaryAppend()) {
+                    conn.send(new YoRealtimeInput.AppendCommentary(content, delegationId));
+                }
+            }
+
+            @Override
+            public void appendInstructions(@NonNull String content, @Nullable String delegationId) {
+                if (!content.isBlank() && dialect.supportsInstructionAppend()) {
+                    conn.send(new YoRealtimeInput.AppendInstructions(content, delegationId));
+                }
             }
 
             @Override
@@ -1098,7 +1138,8 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                 .turnDetection(td)
                 .instructions(request.instructions());
         if (dialect == YoRealtimeDialect.OPENAI_LIVE) {
-            builder.liveOptions(YoLiveSessionOptions.clientDelegation());
+            YoLiveSessionOptions.SpeechEagerness eagerness = mapLiveSpeechEagerness(request.turnDetection());
+            builder.liveOptions(YoLiveSessionOptions.clientDelegation(eagerness));
         }
         if (request.voice() != null && !request.voice().isBlank()) {
             builder.voice(request.voice().trim());
@@ -1145,6 +1186,17 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                     listener.onAssistantTranscriptDelta(text.responseId(), text.delta());
                 }
             }
+            case YoRealtimeOutput.AssistantTranscriptDone transcriptDone -> {
+                String finalized = !transcriptDone.transcript().isBlank()
+                        ? transcriptDone.transcript()
+                        : assistantBuf.toString();
+                assistantBuf.setLength(0);
+                if (!finalized.isBlank()) {
+                    listener.onAssistantTranscriptDone(finalized);
+                }
+            }
+            case YoRealtimeOutput.UsageUpdated usageUpdated ->
+                    listener.onUsageUpdated(mapRealtimeUsage(usageUpdated.usage()));
             case YoRealtimeOutput.UserTranscriptDelta userDelta -> {
                 if (!userDelta.delta().isEmpty()) {
                     listener.onUserTranscriptDelta(userDelta.delta());
@@ -1164,8 +1216,8 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                     delegation.delegationType(),
                     normalizeDelegationTarget(delegation.target()),
                     delegation.payloadJson());
-            case YoRealtimeOutput.DelegationCompleted ignored -> {
-            }
+            case YoRealtimeOutput.DelegationCompleted completed ->
+                    listener.onDelegationCompleted(completed.delegationId());
             case YoRealtimeOutput.ResponseDone done -> {
                 if (assistantBuf.length() > 0) {
                     listener.onAssistantTranscriptDone(assistantBuf.toString());
@@ -1932,6 +1984,19 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             case "image/png", "image/webp", "image/gif", "image/jpeg" -> lower;
             case "image/jpg" -> "image/jpeg";
             default -> "image/jpeg";
+        };
+    }
+
+    @NonNull
+    static YoLiveSessionOptions.SpeechEagerness mapLiveSpeechEagerness(
+            @NonNull RealtimeBehaviorHook.TurnDetectionPreference pref) {
+        return switch (pref) {
+            case AMBIENT_SILENT_OBSERVE, SEMANTIC_VAD_LOW_EAGERNESS ->
+                    YoLiveSessionOptions.SpeechEagerness.LOW;
+            case MANUAL_COMMIT ->
+                    YoLiveSessionOptions.SpeechEagerness.HIGH;
+            case SEMANTIC_VAD_BARGE_IN, SERVER_VAD_NO_BARGE_IN, SERVER_VAD_BARGE_IN ->
+                    YoLiveSessionOptions.SpeechEagerness.MEDIUM;
         };
     }
 

@@ -80,6 +80,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -1234,6 +1235,77 @@ public final class LibAiModelGatewayBridgeTest {
                 onTokenCount.accept(tokenCountToReturn);
             }
         }
+    }
+
+    @Test
+    public void liveCapabilitiesEagernessAndNonInterruptingTranscriptAndUsageDispatch() {
+        LibAiModelGateway gateway = new LibAiModelGateway(new LibAiClientPool(Runnable::run), Runnable::run);
+        Set<ModelCapability> liveCaps = gateway.resolveRealtimeCapabilities(
+                "https://api.openai.com", "gpt-live-1.2");
+        assertTrue(liveCaps.contains(ModelCapability.AUDIO_BIDI));
+        assertTrue(liveCaps.contains(ModelCapability.NATIVE_FULL_DUPLEX));
+        assertTrue(liveCaps.contains(ModelCapability.CLIENT_DELEGATION));
+        assertTrue(liveCaps.contains(ModelCapability.LIVE_CONTEXT_INJECTION));
+        assertFalse(liveCaps.contains(ModelCapability.TOOL_CALLING));
+        assertFalse(liveCaps.contains(ModelCapability.VISION_IMAGE));
+
+        assertEquals(
+                com.yovo.lib_ai.realtime.YoLiveSessionOptions.SpeechEagerness.LOW,
+                LibAiModelGateway.mapLiveSpeechEagerness(
+                        com.yovo.biz_agent.spi.RealtimeBehaviorHook.TurnDetectionPreference.AMBIENT_SILENT_OBSERVE));
+        assertEquals(
+                com.yovo.lib_ai.realtime.YoLiveSessionOptions.SpeechEagerness.HIGH,
+                LibAiModelGateway.mapLiveSpeechEagerness(
+                        com.yovo.biz_agent.spi.RealtimeBehaviorHook.TurnDetectionPreference.MANUAL_COMMIT));
+        assertEquals(
+                com.yovo.lib_ai.realtime.YoLiveSessionOptions.SpeechEagerness.MEDIUM,
+                LibAiModelGateway.mapLiveSpeechEagerness(
+                        com.yovo.biz_agent.spi.RealtimeBehaviorHook.TurnDetectionPreference.SERVER_VAD_BARGE_IN));
+
+        AtomicReference<String> transcriptDone = new AtomicReference<>();
+        AtomicReference<AgentUsage> usageSeen = new AtomicReference<>();
+        AtomicReference<String> delegationDone = new AtomicReference<>();
+        AtomicInteger responseDoneCount = new AtomicInteger();
+
+        ModelGatewayPort.RealtimeListener listener = new StubRealtimeListener() {
+            @Override
+            public void onAssistantTranscriptDone(@NonNull String fullText) {
+                transcriptDone.set(fullText);
+            }
+
+            @Override
+            public void onUsageUpdated(@NonNull AgentUsage usage) {
+                usageSeen.set(usage);
+            }
+
+            @Override
+            public void onDelegationCompleted(@NonNull String delegationId) {
+                delegationDone.set(delegationId);
+            }
+
+            @Override
+            public void onResponseDone(@NonNull AgentUsage usage) {
+                responseDoneCount.incrementAndGet();
+            }
+        };
+
+        StringBuilder buf = new StringBuilder();
+        LibAiModelGateway.dispatchRealtimeOutput(
+                new YoRealtimeOutput.AssistantTranscriptDone("Spoken sentence done.", null),
+                "gpt-live-1.2", "gpt-live-1.2", "sk-test", buf, listener);
+        LibAiModelGateway.dispatchRealtimeOutput(
+                new YoRealtimeOutput.UsageUpdated(new com.yovo.lib_ai.realtime.YoRealtimeUsage(50, 20, 70, 0, null)),
+                "gpt-live-1.2", "gpt-live-1.2", "sk-test", buf, listener);
+        LibAiModelGateway.dispatchRealtimeOutput(
+                new YoRealtimeOutput.DelegationCompleted("item_del_88"),
+                "gpt-live-1.2", "gpt-live-1.2", "sk-test", buf, listener);
+
+        assertEquals("Spoken sentence done.", transcriptDone.get());
+        assertNotNull(usageSeen.get());
+        assertEquals(70, usageSeen.get().totalTokens());
+        assertEquals("item_del_88", delegationDone.get());
+        assertEquals("Live transcriptDone and usageUpdated must not prematurely fire onResponseDone",
+                0, responseDoneCount.get());
     }
 
     private abstract static class StubRealtimeListener implements ModelGatewayPort.RealtimeListener {

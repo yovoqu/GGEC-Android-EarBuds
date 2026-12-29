@@ -3,6 +3,7 @@ package com.yovo.biz_agent.internal.kernel.realtime;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.internal.kernel.perception.MediaPerceptionPort;
 import com.yovo.biz_agent.internal.kernel.pipeline.AudioUplinkPipeline;
 import com.yovo.biz_agent.internal.kernel.pipeline.PcmResampler;
@@ -12,7 +13,9 @@ import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
 import com.yovo.biz_agent.internal.port.ModelRoutingPort;
 import com.yovo.biz_agent.internal.port.PolicyPort;
+import com.yovo.biz_agent.internal.port.RealtimeDelegationPort;
 import com.yovo.biz_agent.internal.port.ToolPort;
+import com.yovo.biz_agent.model.media.PerceivedMediaFrame;
 import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.model.ModelDescriptor;
 import com.yovo.biz_agent.model.model.ModelRef;
@@ -24,6 +27,7 @@ import com.yovo.biz_agent.model.session.AgentTurnState;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.TurnActivityStage;
+import com.yovo.biz_agent.model.tool.PendingApproval;
 import com.yovo.biz_agent.model.tool.ToolCallOutput;
 import com.yovo.biz_agent.model.tool.ToolCallRequest;
 import com.yovo.biz_agent.model.tool.ToolOutcome;
@@ -103,6 +107,12 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
         @Nullable
         Set<ModelCapability> resolveRealtimeCapabilities(@NonNull String baseUrl, @NonNull String modelId);
 
+        @Nullable
+        PerceivedMediaFrame captureFreshVisualFrameForDelegation();
+
+        @NonNull
+        List<ToolSpec> collectDelegatableTools();
+
         void publishSnapshot();
     }
 
@@ -120,6 +130,8 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
     private final GuardrailChain guardrailChain;
     @Nullable
     private final PolicyPort policyPort;
+    @Nullable
+    private final RealtimeDelegationPort delegationPort;
     private final AgentLogger logger;
     private final Executor actorExecutor;
     private final Actions actions;
@@ -138,6 +150,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             @NonNull ToolPort toolPort,
             @NonNull GuardrailChain guardrailChain,
             @Nullable PolicyPort policyPort,
+            @Nullable RealtimeDelegationPort delegationPort,
             @NonNull AgentLogger logger,
             @NonNull Executor actorExecutor,
             @NonNull Actions actions) {
@@ -154,6 +167,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
         this.toolPort = toolPort;
         this.guardrailChain = guardrailChain;
         this.policyPort = policyPort;
+        this.delegationPort = delegationPort;
         this.logger = logger;
         this.actorExecutor = actorExecutor;
         this.actions = actions;
@@ -195,11 +209,19 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             actions.refreshLocalGatePolicy();
 
             if (replayHistory && state.channel != null && !replayTurns.isEmpty()) {
-                for (AgentMessage m : replayTurns) {
-                    String txt = m.plainText().trim();
-                    if (!txt.isEmpty()
-                            && (m.role() == AgentMessage.Role.USER || m.role() == AgentMessage.Role.ASSISTANT)) {
-                        state.channel.sendText(m.role() == AgentMessage.Role.USER ? "user" : "assistant", txt);
+                if (state.channel.supportsLiveContextInjection()) {
+                    // 原生全双工通道重连历史通过 silent thinking 静默回注，绝不走 commentary 避免复述朗读旧对话
+                    String silentSummary = buildCompactReplaySummary(replayTurns);
+                    if (!silentSummary.isEmpty()) {
+                        state.channel.appendThinking(silentSummary, null);
+                    }
+                } else {
+                    for (AgentMessage m : replayTurns) {
+                        String txt = m.plainText().trim();
+                        if (!txt.isEmpty()
+                                && (m.role() == AgentMessage.Role.USER || m.role() == AgentMessage.Role.ASSISTANT)) {
+                            state.channel.sendText(m.role() == AgentMessage.Role.USER ? "user" : "assistant", txt);
+                        }
                     }
                 }
             }
@@ -492,9 +514,15 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
         actorExecutor.execute(() -> {
             if (!reconnectPolicy.isCurrent(gen)
                     || capturedEpoch != state.currentTurnEpoch()
-                    || state.responseLedger.isSuppressedOrSilenced()
                     || state.logicalSession.isPaused()
                     || state.isSilentAmbientObservation()) {
+                return;
+            }
+            if (state.nativeFullDuplexChannel
+                    && state.responseLedger.isLiveInterruptSuppressed(actions.nowMs())) {
+                return;
+            }
+            if (state.responseLedger.isSuppressedOrSilenced()) {
                 return;
             }
             if (isStaleResponseFrame(responseId)) {
@@ -611,6 +639,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 state.ambientController.stagingBuffer().append(delta);
                 return;
             }
+            state.responseLedger.clearLiveInterruptSuppression();
             state.userTextBuffer.append(delta);
             state.liveUserText = redactText(state.userTextBuffer.toString());
             state.lastTurnUserText = state.liveUserText;
@@ -642,6 +671,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 }
                 return;
             }
+            state.responseLedger.clearLiveInterruptSuppression();
             state.userTextBuffer.setLength(0);
             state.liveUserText = null;
             String evaluated = evaluateUserTranscriptInput(fullText.trim());
@@ -890,6 +920,209 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
         } catch (JSONException ignored) {
             return "{\"ok\":false,\"error\":\"TOOL_ERROR\"}";
         }
+    }
+
+    @Override
+    public void onDelegationCreated(
+            @NonNull String delegationId,
+            @NonNull String delegationType,
+            @Nullable String target,
+            @Nullable String payloadJson) {
+        actorExecutor.execute(() -> {
+            if (!reconnectPolicy.isCurrent(gen)
+                    || state.activePlugin == null
+                    || state.sessionId == null
+                    || state.channel == null) {
+                return;
+            }
+            // 仅接管客户端委派（OpenAI responses 托管委派由云端自行闭环，仅做状态观测）
+            if ("responses".equalsIgnoreCase(target)) {
+                logger.i(TAG, "Observed server-managed responses delegation id=" + delegationId);
+                state.turnEngine.setActivityStage(TurnActivityStage.DELEGATING, delegationId);
+                actions.publishSnapshot();
+                return;
+            }
+            state.responseLedger.clearLiveInterruptSuppression();
+            // 遵循全双工客户端委派规范：第一时间下发静默 thinking 确认，抑制快脑自行猜测或空口承诺
+            if (state.channel.supportsLiveContextInjection()) {
+                state.channel.appendThinking(
+                        "Backend agent accepted this request and is checking available tools and context.",
+                        delegationId);
+            }
+            state.turnEngine.setActivityStage(TurnActivityStage.DELEGATING, delegationId);
+            actions.publishSnapshot();
+
+            if (delegationPort == null) {
+                // 未配置完整 Harness 委派端口时回退至慢脑升级，绝不把 target="client" 误当工具名调用
+                String fallbackGoal = buildDelegationFallbackGoal(state, target, payloadJson);
+                String taskId = actions.escalateToReasoner(fallbackGoal, payloadJson, 8);
+                if (taskId == null && state.channel.supportsLiveContextInjection()) {
+                    state.channel.appendCommentary(
+                            "Sorry, my backend assistant is temporarily unavailable right now.",
+                            delegationId);
+                }
+                return;
+            }
+
+            List<ToolSpec> delegatableTools = actions.collectDelegatableTools();
+            PerceivedMediaFrame visualFrame = actions.captureFreshVisualFrameForDelegation();
+            RealtimeDelegationPort.DelegationRequest req = new RealtimeDelegationPort.DelegationRequest(
+                    delegationId,
+                    state.sessionId,
+                    state.activePlugin.spec().descriptor().id(),
+                    delegationType,
+                    target,
+                    payloadJson,
+                    List.copyOf(state.sessionMessages),
+                    state.liveUserText != null ? state.liveUserText : state.lastTurnUserText,
+                    visualFrame,
+                    delegatableTools);
+
+            logger.i(TAG, "Client delegation accepted id=" + delegationId
+                    + " type=" + delegationType
+                    + " target=" + target
+                    + " visual=" + (visualFrame != null)
+                    + " tools=" + delegatableTools.size());
+
+            AgentSubscription sub = delegationPort.execute(req, new RealtimeDelegationPort.ProgressSink() {
+                @Override
+                public void onSilentProgress(@NonNull String id, @NonNull String statusText) {
+                    actorExecutor.execute(() -> {
+                        if (!reconnectPolicy.isCurrent(gen) || state.channel == null || state.logicalSession.isPaused()) {
+                            return;
+                        }
+                        if (state.channel.supportsLiveContextInjection()) {
+                            state.channel.appendThinking(statusText, id);
+                        }
+                    });
+                }
+
+                @Override
+                public void onApprovalPrompt(@NonNull String id, @NonNull PendingApproval approval) {
+                    actorExecutor.execute(() -> {
+                        if (!reconnectPolicy.isCurrent(gen) || state.channel == null) {
+                            return;
+                        }
+                        state.responseLedger.clearLiveInterruptSuppression();
+                        String prompt = "Before executing " + approval.toolName()
+                                + ", please confirm or deny the approval request on your screen.";
+                        if (state.channel.supportsLiveContextInjection()) {
+                            state.channel.appendCommentary(prompt, id);
+                        }
+                        actions.publishSnapshot();
+                    });
+                }
+
+                @Override
+                public void onCompleted(@NonNull String id, @NonNull String speakableResult) {
+                    actorExecutor.execute(() -> {
+                        state.finishDelegation(id);
+                        if (!reconnectPolicy.isCurrent(gen) || state.channel == null) {
+                            return;
+                        }
+                        state.responseLedger.clearLiveInterruptSuppression();
+                        String safe = sanitizeOutput(speakableResult);
+                        String delivery = safe.isBlank() ? "Done." : safe;
+                        if (state.channel.supportsLiveContextInjection()) {
+                            state.channel.appendCommentary(delivery, id);
+                        } else {
+                            state.channel.sendToolOutput(id, delivery);
+                        }
+                        if (!state.hasActiveDelegations() && !state.turnEngine.isResponseActive()) {
+                            state.turnEngine.setActivityStage(TurnActivityStage.THINKING_FAST, null);
+                        }
+                        actions.publishSnapshot();
+                    });
+                }
+
+                @Override
+                public void onFailed(@NonNull String id, @NonNull String errorSummary) {
+                    actorExecutor.execute(() -> {
+                        state.finishDelegation(id);
+                        if (!reconnectPolicy.isCurrent(gen) || state.channel == null) {
+                            return;
+                        }
+                        state.responseLedger.clearLiveInterruptSuppression();
+                        String safeErr = redactText(errorSummary);
+                        if (state.channel.supportsLiveContextInjection()) {
+                            state.channel.appendCommentary(
+                                    "I could not complete that backend task: " + safeErr, id);
+                        }
+                        if (!state.hasActiveDelegations() && !state.turnEngine.isResponseActive()) {
+                            state.turnEngine.onTurnSettled("delegation_failed", "id=" + id);
+                        }
+                        actions.publishSnapshot();
+                    });
+                }
+            });
+            state.registerDelegation(delegationId, sub);
+        });
+    }
+
+    @Override
+    public void onDelegationCompleted(@NonNull String delegationId) {
+        actorExecutor.execute(() -> {
+            if (!reconnectPolicy.isCurrent(gen)) {
+                return;
+            }
+            logger.i(TAG, "Server acknowledged delegation completed id=" + delegationId);
+            if (!state.hasActiveDelegations() && !state.turnEngine.isResponseActive()) {
+                state.turnEngine.onTurnSettled("delegation_completed", "id=" + delegationId);
+                actions.publishSnapshot();
+            }
+        });
+    }
+
+    @Override
+    public void onUsageUpdated(@NonNull AgentUsage usage) {
+        actorExecutor.execute(() -> {
+            if (!reconnectPolicy.isCurrent(gen) || state.activePlugin == null) {
+                return;
+            }
+            actions.recordActualUsage(usage);
+        });
+    }
+
+    @NonNull
+    private static String buildCompactReplaySummary(@NonNull List<AgentMessage> turns) {
+        StringBuilder sb = new StringBuilder(
+                "Silent background context from earlier in this conversation (do NOT read aloud):\n");
+        int start = Math.max(0, turns.size() - 6);
+        boolean any = false;
+        for (int i = start; i < turns.size(); i++) {
+            AgentMessage m = turns.get(i);
+            if (m.role() != AgentMessage.Role.USER && m.role() != AgentMessage.Role.ASSISTANT) {
+                continue;
+            }
+            String txt = m.plainText().trim();
+            if (txt.isEmpty()) {
+                continue;
+            }
+            if (txt.length() > 140) {
+                txt = txt.substring(0, 140).trim() + "...";
+            }
+            sb.append(m.role() == AgentMessage.Role.USER ? "User: " : "Assistant: ")
+                    .append(txt).append('\n');
+            any = true;
+        }
+        return any ? sb.toString().trim() : "";
+    }
+
+    @NonNull
+    private static String buildDelegationFallbackGoal(
+            @NonNull RealtimeSessionState state,
+            @Nullable String target,
+            @Nullable String payloadJson) {
+        if (state.liveUserText != null && !state.liveUserText.isBlank()) {
+            return state.liveUserText.trim();
+        }
+        if (state.lastTurnUserText != null && !state.lastTurnUserText.isBlank()) {
+            return state.lastTurnUserText.trim();
+        }
+        if (target != null && !target.isBlank() && !"client".equalsIgnoreCase(target)) {
+            return target;
+        }
+        return payloadJson != null && !payloadJson.isBlank() ? payloadJson : "Fulfill live delegation";
     }
 
     @Override

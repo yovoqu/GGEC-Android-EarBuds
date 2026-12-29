@@ -131,7 +131,9 @@ public final class LibAiProviderCatalogAdapter implements ProviderCatalogApi {
                 caps.semanticVad(),
                 caps.perTurnInstructions(),
                 caps.nativeFullDuplex(),
-                caps.maxImagePayloadBytes());
+                caps.maxImagePayloadBytes(),
+                caps.delegationSupported(),
+                caps.instructionAppendSupported() || caps.commentaryAppendSupported());
     }
 
     @NonNull

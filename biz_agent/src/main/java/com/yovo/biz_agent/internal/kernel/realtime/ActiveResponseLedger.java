@@ -13,6 +13,8 @@ import androidx.annotation.Nullable;
 final class ActiveResponseLedger {
 
     private static final long ORPHAN_FENCE_WINDOW_MS = 15_000L;
+    /** 原生全双工通道不支持服务端 response.cancel 时，手动打断后的本地在途音频丢弃静默窗口。 */
+    static final long LIVE_INTERRUPT_SUPPRESS_WINDOW_MS = 1_800L;
 
     enum ResponseDisposition {
         NONE,
@@ -35,6 +37,7 @@ final class ActiveResponseLedger {
 
     private long orphanFenceUntilMs;
     private long orphanFenceTurnSeq = -1L;
+    private long liveInterruptMuteUntilMs;
 
     long responseEpoch() {
         return responseEpoch;
@@ -159,8 +162,31 @@ final class ActiveResponseLedger {
         this.responseEpoch = -1L;
     }
 
+    void armLiveInterruptSuppression(long nowMs, long windowMs) {
+        this.liveInterruptMuteUntilMs = nowMs + Math.max(200L, windowMs);
+    }
+
+    void clearLiveInterruptSuppression() {
+        this.liveInterruptMuteUntilMs = 0L;
+        if (this.disposition == ResponseDisposition.CANCELLED_BY_USER) {
+            this.disposition = ResponseDisposition.NONE;
+        }
+    }
+
+    boolean isLiveInterruptSuppressed(long nowMs) {
+        if (this.liveInterruptMuteUntilMs <= 0L) {
+            return false;
+        }
+        if (nowMs >= this.liveInterruptMuteUntilMs) {
+            clearLiveInterruptSuppression();
+            return false;
+        }
+        return true;
+    }
+
     void resetAll() {
         resetForNewTurn();
         clearExpirationFence();
+        clearLiveInterruptSuppression();
     }
 }

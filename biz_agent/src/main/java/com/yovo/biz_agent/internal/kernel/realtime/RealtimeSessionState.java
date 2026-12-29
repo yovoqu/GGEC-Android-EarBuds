@@ -3,6 +3,7 @@ package com.yovo.biz_agent.internal.kernel.realtime;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.api.AudioOutputSink;
 import com.yovo.biz_agent.api.SessionSignal;
 import com.yovo.biz_agent.internal.port.AgentLogger;
@@ -29,7 +30,9 @@ import com.yovo.biz_agent.spi.RealtimeBehaviorHook;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
@@ -116,6 +119,7 @@ final class RealtimeSessionState {
     final Deque<SessionSignal.DeliverSystem2Insight> pendingSystem2Insights =
             new ArrayDeque<>(MAX_PENDING_SYSTEM2_INSIGHTS);
     final List<AgentMessage> sessionMessages = new ArrayList<>();
+    final Map<String, AgentSubscription> activeDelegations = new LinkedHashMap<>();
 
     RealtimeSessionState(
             @NonNull AgentLogger logger,
@@ -164,6 +168,40 @@ final class RealtimeSessionState {
 
     boolean supportsManualTurnControl() {
         return channel == null || channel.supportsManualTurnControl();
+    }
+
+    boolean supportsLiveContextInjection() {
+        return channel != null && channel.supportsLiveContextInjection();
+    }
+
+    boolean supportsClientDelegation() {
+        return channel != null && channel.supportsClientDelegation();
+    }
+
+    void registerDelegation(@NonNull String delegationId, @NonNull AgentSubscription subscription) {
+        AgentSubscription prior = activeDelegations.put(delegationId, subscription);
+        if (prior != null) {
+            prior.cancel();
+        }
+    }
+
+    void finishDelegation(@NonNull String delegationId) {
+        activeDelegations.remove(delegationId);
+    }
+
+    boolean hasActiveDelegations() {
+        return !activeDelegations.isEmpty();
+    }
+
+    void cancelAllDelegations() {
+        if (activeDelegations.isEmpty()) {
+            return;
+        }
+        List<AgentSubscription> subs = new ArrayList<>(activeDelegations.values());
+        activeDelegations.clear();
+        for (AgentSubscription sub : subs) {
+            sub.cancel();
+        }
     }
 
     boolean hasTrueHardwareAec() {
@@ -239,6 +277,7 @@ final class RealtimeSessionState {
         ambientController.resetAll();
         responseLedger.resetAll();
         toolBridge.clear();
+        cancelAllDelegations();
         logicalSession.reset();
         transportFsm.reset();
         turnEngine.reset();
