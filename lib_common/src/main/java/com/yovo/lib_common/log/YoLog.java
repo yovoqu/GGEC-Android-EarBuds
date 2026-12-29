@@ -10,7 +10,11 @@ import com.yovo.lib_common.log.model.FileLogStatus;
 import com.yovo.lib_common.log.model.InitResult;
 import com.yovo.lib_common.log.model.LogConfig;
 import com.yovo.lib_common.log.model.LogLevel;
+import com.yovo.lib_common.log.model.LogRecord;
+import com.yovo.lib_common.log.model.LogSink;
 
+import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 
 /**
@@ -182,5 +186,43 @@ public final class YoLog {
 
     public static void clearContext() {
         CORE.clearContext();
+    }
+
+    // ---- 结构化事件 / 状态迁移 / 日志总线订阅 ----
+
+    public static void event(
+            @NonNull LogLevel level,
+            @NonNull String tag,
+            @NonNull String eventCode,
+            @NonNull String message,
+            @Nullable Map<String, String> fields,
+            @Nullable Throwable throwable) {
+        CORE.event(level, tag, eventCode, message, fields, throwable);
+    }
+
+    public static void stateTransition(
+            @NonNull String tag,
+            @NonNull String entity,
+            @NonNull String fromState,
+            @NonNull String toState,
+            @Nullable String reason) {
+        CORE.stateTransition(tag, entity, fromState, toState, reason);
+    }
+
+    public static void subscribe(@NonNull LogSink sink) {
+        CORE.subscribe(sink);
+    }
+
+    public static void unsubscribe(@NonNull LogSink sink) {
+        CORE.unsubscribe(sink);
+    }
+
+    @NonNull
+    public static List<LogRecord> recentRecords(int maxCount) {
+        return CORE.recentRecords(maxCount);
+    }
+
+    public static long droppedCount() {
+        return CORE.droppedCount();
     }
 }

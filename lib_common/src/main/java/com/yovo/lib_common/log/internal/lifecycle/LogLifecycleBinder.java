@@ -1,5 +1,8 @@
 package com.yovo.lib_common.log.internal.lifecycle;
 
+import android.os.Handler;
+import android.os.Looper;
+
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.lifecycle.Lifecycle;
@@ -43,13 +46,15 @@ public final class LogLifecycleBinder {
             }
         };
         observer = installing;
-        try {
-            ProcessLifecycleOwner.get().getLifecycle().addObserver(installing);
-        } catch (RuntimeException e) {
-            observer = null;
-            installed.set(false);
-            YoLog.w(TAG, "进程生命周期不可用，已禁用后台刷新", e);
-        }
+        runOnMain(() -> {
+            try {
+                ProcessLifecycleOwner.get().getLifecycle().addObserver(installing);
+            } catch (RuntimeException e) {
+                observer = null;
+                installed.set(false);
+                YoLog.w(TAG, "进程生命周期不可用，已禁用后台刷新", e);
+            }
+        });
     }
 
     /** 卸载观察者，供 YoLog.shutdown / 重复 init 时调用。 */
@@ -60,11 +65,24 @@ public final class LogLifecycleBinder {
         LifecycleEventObserver local = observer;
         observer = null;
         if (local != null) {
-            try {
-                ProcessLifecycleOwner.get().getLifecycle().removeObserver(local);
-            } catch (RuntimeException e) {
-                YoLog.w(TAG, "移除进程生命周期观察者失败", e);
-            }
+            runOnMain(() -> {
+                try {
+                    ProcessLifecycleOwner.get().getLifecycle().removeObserver(local);
+                } catch (RuntimeException e) {
+                    YoLog.w(TAG, "移除进程生命周期观察者失败", e);
+                }
+            });
+        }
+    }
+
+    private static void runOnMain(@NonNull Runnable action) {
+        Looper mainLooper = Looper.getMainLooper();
+        if (mainLooper != null && Looper.myLooper() == mainLooper) {
+            action.run();
+        } else if (mainLooper != null) {
+            new Handler(mainLooper).post(action);
+        } else {
+            action.run();
         }
     }
 }

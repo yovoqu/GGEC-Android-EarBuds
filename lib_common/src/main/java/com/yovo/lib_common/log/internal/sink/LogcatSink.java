@@ -33,7 +33,8 @@ public final class LogcatSink implements LogSink {
         }
         try {
             String tag = record.tag();
-            List<String> chunks = chunk(record.message());
+            String message = appendContext(record);
+            List<String> chunks = chunk(message);
             for (int i = 0; i < chunks.size(); i++) {
                 println(record.level(), tag, chunks.get(i));
             }
@@ -59,6 +60,25 @@ public final class LogcatSink implements LogSink {
     @Override
     public void close() {
         // no-op
+    }
+
+    @NonNull
+    private static String appendContext(@NonNull LogRecord record) {
+        if (record.context().isEmpty()) {
+            return record.message();
+        }
+        StringBuilder sb = new StringBuilder(record.message().length() + 48);
+        sb.append(record.message()).append(" {");
+        boolean first = true;
+        for (java.util.Map.Entry<String, String> entry : record.context().entrySet()) {
+            if (!first) {
+                sb.append(", ");
+            }
+            first = false;
+            sb.append(entry.getKey()).append('=').append(entry.getValue());
+        }
+        sb.append('}');
+        return sb.toString();
     }
 
     @NonNull

@@ -6,6 +6,7 @@ import android.os.Process;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.lib_common.fault.YoFaultBus;
 import com.yovo.lib_common.log.internal.access.LogTargetSelector;
 import com.yovo.lib_common.log.internal.async.AsyncLogWriter;
 import com.yovo.lib_common.log.internal.crash.CrashFlushInstaller;
@@ -15,6 +16,7 @@ import com.yovo.lib_common.log.internal.lifecycle.LogLifecycleBinder;
 import com.yovo.lib_common.log.internal.pipeline.LogPipeline;
 import com.yovo.lib_common.log.internal.sink.FileSink;
 import com.yovo.lib_common.log.internal.sink.LogcatSink;
+import com.yovo.lib_common.log.internal.sink.RingBufferSink;
 import com.yovo.lib_common.log.model.FileLogReason;
 import com.yovo.lib_common.log.model.FileLogStatus;
 import com.yovo.lib_common.log.model.InitResult;
@@ -28,8 +30,11 @@ import com.yovo.lib_common.log.YoLog;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Supplier;
 
 /**
@@ -51,18 +56,22 @@ public final class LogCore {
 
     private final LogLifecycleBinder lifecycleBinder = new LogLifecycleBinder();
 
-    @Nullable
-    private LogPipeline pipeline;
+    private final CopyOnWriteArrayList<LogSink> subscribers = new CopyOnWriteArrayList<>();
+
+    private volatile RingBufferSink ringBufferSink = new RingBufferSink(512);
 
     @Nullable
-    private LogConfig config;
+    private volatile LogPipeline pipeline;
 
     @Nullable
-    private InitResult lastResult;
+    private volatile LogConfig config;
+
+    @Nullable
+    private volatile InitResult lastResult;
 
     private boolean crashFlushInstalled;
 
-    private boolean shutDown;
+    private volatile boolean shutDown;
 
     public LogCore() {
     }
@@ -79,6 +88,8 @@ public final class LogCore {
 
             List<com.yovo.lib_common.log.model.LogInterceptor> interceptors =
                     buildInterceptors(newConfig);
+            RingBufferSink ring = new RingBufferSink(newConfig.ringBufferCapacity());
+            this.ringBufferSink = ring;
             List<LogSink> sinks = new ArrayList<>();
             FileSink fileSink = null;
             AsyncLogWriter writer = null;
@@ -93,8 +104,9 @@ public final class LogCore {
                     fileSink.init();
                     sinks.add(fileSink);
                 }
+                sinks.addAll(newConfig.extraSinks());
 
-                writer = selection.target() != null
+                writer = !sinks.isEmpty()
                         ? new AsyncLogWriter(
                         newConfig.queueCapacity(), sinks, newConfig.urgentFlushLevels())
                         : null;
@@ -104,6 +116,7 @@ public final class LogCore {
 
                 pipeline = new LogPipeline(
                         newConfig,
+                        ring,
                         logcatSink,
                         fileSink,
                         writer,
@@ -111,7 +124,8 @@ public final class LogCore {
                                 ? FileLogStatus.disabled(
                                 selection.reason(), selection.detail())
                                 : null,
-                        interceptors);
+                        interceptors,
+                        subscribers);
             } catch (RuntimeException e) {
                 if (writer != null) {
                     writer.shutdown();
@@ -129,7 +143,7 @@ public final class LogCore {
             if (newConfig.installCrashFlush()) {
                 if (!crashFlushInstalled) {
                     crashFlushInstaller.install((thread, cause) -> {
-                        log(LogLevel.ASSERT, "YoLog", "process crash: " + cause, cause);
+                        YoFaultBus.publishUncaught(thread, cause);
                         flushCrash();
                     });
                     crashFlushInstalled = true;
@@ -194,6 +208,79 @@ public final class LogCore {
 
     public void clearContext() {
         logContext.clear();
+    }
+
+    public void subscribe(@NonNull LogSink sink) {
+        subscribers.addIfAbsent(sink);
+    }
+
+    public void unsubscribe(@NonNull LogSink sink) {
+        subscribers.remove(sink);
+    }
+
+    @NonNull
+    public List<LogRecord> recentRecords(int maxCount) {
+        LogPipeline current = pipeline;
+        if (current != null) {
+            return current.recentRecords(maxCount);
+        }
+        return ringBufferSink.snapshot(maxCount);
+    }
+
+    public long droppedCount() {
+        LogPipeline current = pipeline;
+        return current != null ? current.droppedCount() : 0L;
+    }
+
+    public void event(
+            @NonNull LogLevel level,
+            @NonNull String tag,
+            @NonNull String eventCode,
+            @NonNull String message,
+            @Nullable Map<String, String> fields,
+            @Nullable Throwable throwable) {
+        if (!isLoggable(level)) {
+            return;
+        }
+        LogConfig current = config;
+        boolean captureThread = current == null || current.captureThread();
+        boolean captureContext = current == null || current.captureContext();
+        Map<String, String> merged = new LinkedHashMap<>();
+        if (captureContext) {
+            merged.putAll(logContext.snapshot());
+        }
+        merged.put("event", eventCode);
+        if (fields != null && !fields.isEmpty()) {
+            merged.putAll(fields);
+        }
+        LogRecord record = new LogRecord(
+                System.currentTimeMillis(),
+                level,
+                tag,
+                message,
+                captureThread ? Thread.currentThread().getName() : "",
+                captureThread ? Thread.currentThread().getId() : 0L,
+                throwable,
+                merged);
+        dispatch(record);
+    }
+
+    public void stateTransition(
+            @NonNull String tag,
+            @NonNull String entity,
+            @NonNull String fromState,
+            @NonNull String toState,
+            @Nullable String reason) {
+        Map<String, String> fields = new LinkedHashMap<>();
+        fields.put("entity", entity);
+        fields.put("from", fromState);
+        fields.put("to", toState);
+        if (reason != null && !reason.isEmpty()) {
+            fields.put("reason", reason);
+        }
+        String msg = entity + " " + fromState + " -> " + toState
+                + (reason != null && !reason.isEmpty() ? " (" + reason + ")" : "");
+        event(LogLevel.INFO, tag, "STATE_TRANSITION", msg, fields, null);
     }
 
     public boolean isLoggable(@NonNull LogLevel level) {
@@ -404,7 +491,15 @@ public final class LogCore {
         if (current != null) {
             current.log(record);
         } else {
+            ringBufferSink.write(record);
             uninitializedSink.write(record);
+            for (LogSink subscriber : subscribers) {
+                try {
+                    subscriber.write(record);
+                } catch (RuntimeException ignored) {
+                    // 隔离订阅者异常。
+                }
+            }
         }
     }
 

@@ -14,9 +14,10 @@ import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 有界队列 + 单写线程：批量 drain + end-of-batch flush；溢出优先丢弃 V/D。
+ * 有界队列 + 单写线程：批量 drain + 代际刷盘屏障；溢出优先丢弃 V/D 并累计丢弃数。
  */
 public final class AsyncLogWriter {
 
@@ -28,8 +29,10 @@ public final class AsyncLogWriter {
     private final Set<LogLevel> urgentLevels;
     private final Thread writerThread;
     private final AtomicBoolean running = new AtomicBoolean(true);
+    private final AtomicLong droppedCount = new AtomicLong(0L);
     private final Object flushLock = new Object();
-    private int flushRequests;
+    private long flushGeneration;
+    private long flushedGeneration;
 
     public AsyncLogWriter(int capacity,
                           @NonNull Collection<LogSink> sinks,
@@ -58,49 +61,64 @@ public final class AsyncLogWriter {
                     && candidate.level() != LogLevel.ASSERT)) {
                 if (isUrgent(record)) {
                     // 队列已满且都是紧急级别：丢最旧，保留当前紧急记录。
-                    queue.poll();
+                    if (queue.poll() != null) {
+                        droppedCount.incrementAndGet();
+                    }
                 } else {
+                    droppedCount.incrementAndGet();
                     return;
                 }
+            } else {
+                droppedCount.incrementAndGet();
             }
+        } else {
+            droppedCount.incrementAndGet();
         }
-        if (queue.offer(record) && isUrgent(record)) {
-            requestFlush();
+        if (queue.offer(record)) {
+            if (isUrgent(record)) {
+                requestFlush();
+            }
+        } else {
+            droppedCount.incrementAndGet();
         }
+    }
+
+    public long droppedCount() {
+        return droppedCount.get();
     }
 
     /** 通知写线程尽快刷盘（不等待）。 */
     public void requestFlush() {
         synchronized (flushLock) {
-            flushRequests++;
+            flushGeneration++;
             flushLock.notifyAll();
         }
     }
 
-    /** 屏障等待写线程完成当前批次刷盘。 */
+    /** 代际屏障：等待在调用前已入队的全部记录写完并刷盘。 */
     public boolean flush(long timeoutMs) {
-        long deadline = System.currentTimeMillis() + timeoutMs;
+        long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMs);
         synchronized (flushLock) {
-            int request = flushRequests + 1;
-            flushRequests = request;
+            long target = ++flushGeneration;
             flushLock.notifyAll();
             long remaining;
-            while ((remaining = deadline - System.currentTimeMillis()) > 0
-                    && flushRequests >= request) {
+            while (flushedGeneration < target
+                    && (remaining = deadline - System.currentTimeMillis()) > 0) {
                 try {
                     flushLock.wait(remaining);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    return flushRequests < request;
+                    return flushedGeneration >= target;
                 }
             }
-            return flushRequests < request;
+            return flushedGeneration >= target;
         }
     }
 
     public void shutdown() {
         running.set(false);
         synchronized (flushLock) {
+            flushGeneration++;
             flushLock.notifyAll();
         }
         try {
@@ -109,7 +127,11 @@ public final class AsyncLogWriter {
             Thread.currentThread().interrupt();
         }
         for (LogSink sink : sinks) {
-            sink.close();
+            try {
+                sink.close();
+            } catch (RuntimeException ignored) {
+                // 单个 sink 关闭失败不得阻断其余 sink 释放。
+            }
         }
     }
 
@@ -130,36 +152,58 @@ public final class AsyncLogWriter {
     }
 
     private void loop() {
+        List<LogRecord> batch = new ArrayList<>(BATCH_SIZE);
         while (running.get() || !queue.isEmpty()) {
-            List<LogRecord> batch = new ArrayList<>(BATCH_SIZE);
-            queue.drainTo(batch, BATCH_SIZE);
-            if (batch.isEmpty()) {
-                synchronized (flushLock) {
-                    if (flushRequests > 0) {
-                        flushRequests = 0;
-                        flushLock.notifyAll();
-                    }
-                    try {
-                        flushLock.wait(POLL_TIMEOUT_MS);
-                    } catch (InterruptedException e) {
-                        if (!running.get() && queue.isEmpty()) {
-                            break;
+            long targetGeneration;
+            synchronized (flushLock) {
+                targetGeneration = flushGeneration;
+            }
+            boolean wroteAny = false;
+            int drained;
+            do {
+                batch.clear();
+                drained = queue.drainTo(batch, BATCH_SIZE);
+                if (drained > 0) {
+                    wroteAny = true;
+                    for (LogRecord record : batch) {
+                        for (LogSink sink : sinks) {
+                            try {
+                                sink.write(record);
+                            } catch (RuntimeException ignored) {
+                                // 隔离单个异常 sink，保障日志写线程永不崩溃。
+                            }
                         }
                     }
                 }
-                continue;
-            }
-            for (LogRecord record : batch) {
+            } while (drained > 0 && (targetGeneration > flushedGeneration || !running.get()));
+
+            if (wroteAny || targetGeneration > flushedGeneration) {
                 for (LogSink sink : sinks) {
-                    sink.write(record);
+                    try {
+                        sink.flush();
+                    } catch (RuntimeException ignored) {
+                        // 隔离单个异常 sink。
+                    }
+                }
+                synchronized (flushLock) {
+                    if (targetGeneration > flushedGeneration) {
+                        flushedGeneration = targetGeneration;
+                        flushLock.notifyAll();
+                    }
                 }
             }
-            for (LogSink sink : sinks) {
-                sink.flush();
-            }
-            synchronized (flushLock) {
-                flushRequests = 0;
-                flushLock.notifyAll();
+            if (!wroteAny && queue.isEmpty()) {
+                synchronized (flushLock) {
+                    if (flushGeneration == flushedGeneration && running.get()) {
+                        try {
+                            flushLock.wait(POLL_TIMEOUT_MS);
+                        } catch (InterruptedException e) {
+                            if (!running.get() && queue.isEmpty()) {
+                                break;
+                            }
+                        }
+                    }
+                }
             }
         }
     }

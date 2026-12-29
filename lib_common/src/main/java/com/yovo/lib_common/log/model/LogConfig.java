@@ -74,6 +74,11 @@ public final class LogConfig {
     @NonNull
     private final List<LogInterceptor> interceptors;
 
+    @NonNull
+    private final List<LogSink> extraSinks;
+
+    private final int ringBufferCapacity;
+
     private final boolean redactPii;
 
     private LogConfig(@NonNull Builder builder) {
@@ -102,6 +107,9 @@ public final class LogConfig {
         rateLimitWindowSeconds = builder.rateLimitWindowSeconds;
         interceptors = Collections.unmodifiableList(
                 new ArrayList<>(builder.interceptors));
+        extraSinks = Collections.unmodifiableList(
+                new ArrayList<>(builder.extraSinks));
+        ringBufferCapacity = builder.ringBufferCapacity;
         redactPii = builder.redactPii;
     }
 
@@ -214,6 +222,15 @@ public final class LogConfig {
         return interceptors;
     }
 
+    @NonNull
+    public List<LogSink> extraSinks() {
+        return extraSinks;
+    }
+
+    public int ringBufferCapacity() {
+        return ringBufferCapacity;
+    }
+
     public boolean redactPii() {
         return redactPii;
     }
@@ -245,6 +262,8 @@ public final class LogConfig {
         private Integer rateLimitPerWindow;
         private int rateLimitWindowSeconds = 60;
         private List<LogInterceptor> interceptors = new ArrayList<>();
+        private List<LogSink> extraSinks = new ArrayList<>();
+        private int ringBufferCapacity = 512;
         private boolean redactPii = false;
 
         @NonNull
@@ -381,6 +400,18 @@ public final class LogConfig {
         }
 
         @NonNull
+        public Builder addSink(@NonNull LogSink sink) {
+            extraSinks.add(sink);
+            return this;
+        }
+
+        @NonNull
+        public Builder ringBufferCapacity(int capacity) {
+            this.ringBufferCapacity = capacity;
+            return this;
+        }
+
+        @NonNull
         public Builder redactPii(boolean redactPii) {
             this.redactPii = redactPii;
             return this;
@@ -390,6 +421,9 @@ public final class LogConfig {
         public LogConfig build() {
             if (queueCapacity < 1) {
                 throw new IllegalArgumentException("queueCapacity must be >= 1");
+            }
+            if (ringBufferCapacity < 1) {
+                throw new IllegalArgumentException("ringBufferCapacity must be >= 1");
             }
             if (rateLimitPerWindow != null) {
                 if (rateLimitPerWindow <= 0) {
