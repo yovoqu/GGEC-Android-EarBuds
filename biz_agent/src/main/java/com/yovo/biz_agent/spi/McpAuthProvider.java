@@ -34,6 +34,18 @@ public interface McpAuthProvider {
     CompletableFuture<AuthResult> acquireToken(@NonNull McpServerConfig config, boolean forceRefresh);
 
     /**
+     * 带 HTTP {@code WWW-Authenticate} 挑战头的鉴权解析入口（RFC 6750 / MCP OAuth 2.1）。
+     * 默认回退至 {@link #acquireToken(McpServerConfig, boolean)}。
+     */
+    @NonNull
+    default CompletableFuture<AuthResult> resolveAuth(
+            @NonNull McpServerConfig config,
+            boolean forceRefresh,
+            @Nullable String wwwAuthenticateHeader) {
+        return acquireToken(config, forceRefresh);
+    }
+
+    /**
      * 在用户完成交互式 OAuth 授权后，凭回调 URI 换取 AccessToken。
      */
     @NonNull

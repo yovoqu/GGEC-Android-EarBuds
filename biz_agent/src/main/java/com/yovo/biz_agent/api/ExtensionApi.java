@@ -49,6 +49,19 @@ public interface ExtensionApi {
     @NonNull
     AgentSubscription registerSkill(@NonNull SkillDescriptor skill, @NonNull String bodyMarkdown);
 
+    /** 在指定命名空间下注册动态技能（用于宿主设备节点零抖动增量同步）。 */
+    @NonNull
+    default AgentSubscription registerSkill(
+            @NonNull String ownerId,
+            @NonNull SkillDescriptor skill,
+            @NonNull String bodyMarkdown) {
+        return registerSkill(skill, bodyMarkdown);
+    }
+
+    /** 注销指定命名空间下的全部动态技能。 */
+    default void unregisterSkillsByOwner(@NonNull String ownerId) {
+    }
+
     @NonNull
     AgentSubscription registerGuardrail(@NonNull Guardrail guardrail);
 }

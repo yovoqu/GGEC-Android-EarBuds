@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 /**
@@ -55,6 +56,8 @@ public final class McpToolBridge {
 
     private final McpToolSink toolSink;
     private final AgentLogger logger;
+    /** 记录每个 ownerId 当前活跃的会话 instanceId，防止旧会话异步清理误删新会话桥接工具。 */
+    private final ConcurrentHashMap<String, String> ownerInstances = new ConcurrentHashMap<>();
 
     public McpToolBridge(@NonNull ToolRegistry toolRegistry, @NonNull AgentLogger logger) {
         this(McpToolSink.forRegistry(toolRegistry), logger);
@@ -108,7 +111,20 @@ public final class McpToolBridge {
             @NonNull McpServerConfig config,
             @NonNull List<McpToolDefinition> definitions,
             @NonNull RemoteToolInvoker invoker) {
+        return syncTools(config, config.serverId(), definitions, invoker);
+    }
+
+    /**
+     * 绑定唯一 {@code instanceId} 同步工具，确保会话被替换时旧实例不会覆写新实例的工具集。
+     */
+    @NonNull
+    public List<ToolSpec> syncTools(
+            @NonNull McpServerConfig config,
+            @NonNull String instanceId,
+            @NonNull List<McpToolDefinition> definitions,
+            @NonNull RemoteToolInvoker invoker) {
         Objects.requireNonNull(config, "config");
+        Objects.requireNonNull(instanceId, "instanceId");
         Objects.requireNonNull(definitions, "definitions");
         Objects.requireNonNull(invoker, "invoker");
 
@@ -122,8 +138,10 @@ public final class McpToolBridge {
         }
 
         String ownerId = ownerIdFor(config.serverId());
+        ownerInstances.put(ownerId, instanceId);
         toolSink.replaceTools(ownerId, executors);
-        logger.i(TAG, "Synchronized " + executors.size() + " MCP tools into Tool Engine for owner=" + ownerId);
+        logger.i(TAG, "Synchronized " + executors.size() + " MCP tools into Tool Engine for owner=" + ownerId
+                + " instance=" + instanceId);
         return List.copyOf(specs);
     }
 
@@ -132,8 +150,26 @@ public final class McpToolBridge {
      */
     public void clearTools(@NonNull String serverId) {
         String ownerId = ownerIdFor(serverId);
+        ownerInstances.remove(ownerId);
         toolSink.clearTools(ownerId);
         logger.i(TAG, "Atomically removed MCP tools from Tool Engine for owner=" + ownerId);
+    }
+
+    /**
+     * 仅当当前 {@code ownerId} 仍归属于指定 {@code instanceId} 时才原子摘除工具，
+     * 杜绝旧会话异步断开误删新会话刚注册的工具。
+     */
+    public boolean clearTools(@NonNull String serverId, @NonNull String instanceId) {
+        Objects.requireNonNull(instanceId, "instanceId");
+        String ownerId = ownerIdFor(serverId);
+        if (!ownerInstances.remove(ownerId, instanceId)) {
+            logger.d(TAG, "Skipping stale MCP tool clear for owner=" + ownerId + " instance=" + instanceId);
+            return false;
+        }
+        toolSink.clearTools(ownerId);
+        logger.i(TAG, "Atomically removed MCP tools from Tool Engine for owner=" + ownerId
+                + " instance=" + instanceId);
+        return true;
     }
 
     @NonNull

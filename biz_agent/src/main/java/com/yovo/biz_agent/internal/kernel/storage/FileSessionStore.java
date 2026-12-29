@@ -39,6 +39,8 @@ public final class FileSessionStore implements SessionStore {
     private final File indexFile;
     private final AgentClock clock;
     private final AgentLogger logger;
+    private final Map<String, Long> sessionVersions = new LinkedHashMap<>();
+    private final Object ioLock = new Object();
 
     public FileSessionStore(
             @NonNull File rootDir,
@@ -52,54 +54,110 @@ public final class FileSessionStore implements SessionStore {
 
     @NonNull
     @Override
-    public synchronized List<AgentSessionSummary> listSummaries() {
-        Map<String, AgentSessionSummary> map = loadIndexMap();
-        List<AgentSessionSummary> list = new ArrayList<>(map.values());
-        list.sort(Comparator.comparing(AgentSessionSummary::pinned).reversed()
-                .thenComparing(Comparator.comparingLong(AgentSessionSummary::updatedAtMs).reversed()));
-        return List.copyOf(list);
+    public List<AgentSessionSummary> listSummaries() {
+        synchronized (ioLock) {
+            Map<String, AgentSessionSummary> map = loadIndexMap();
+            List<AgentSessionSummary> list = new ArrayList<>(map.values());
+            list.sort(Comparator.comparing(AgentSessionSummary::pinned).reversed()
+                    .thenComparing(Comparator.comparingLong(AgentSessionSummary::updatedAtMs).reversed()));
+            return List.copyOf(list);
+        }
     }
 
     @Nullable
     @Override
-    public synchronized AgentSessionRecord load(@NonNull String sessionId) {
-        File file = sessionFile(sessionId);
-        try {
-            String raw = AtomicFileCodec.readUtf8OrNull(file);
-            if (raw == null || raw.isBlank()) {
+    public AgentSessionRecord load(@NonNull String sessionId) {
+        synchronized (ioLock) {
+            File file = sessionFile(sessionId);
+            try {
+                String raw = AtomicFileCodec.readUtf8OrNull(file);
+                if (raw == null || raw.isBlank()) {
+                    return null;
+                }
+                JSONObject root = new JSONObject(raw);
+                AgentSessionRecord record = decodeSession(root);
+                sessionVersions.put(sessionId, root.optLong("rev", 0L));
+                return record;
+            } catch (IOException | JSONException | IllegalArgumentException ex) {
+                logger.e(TAG, "Corrupt session quarantined id=" + sessionId, ex);
+                AtomicFileCodec.quarantineCorrupt(file, clock.nowMs());
+                sessionVersions.remove(sessionId);
                 return null;
             }
-            return decodeSession(new JSONObject(raw));
-        } catch (IOException | JSONException | IllegalArgumentException ex) {
-            logger.e(TAG, "Corrupt session quarantined id=" + sessionId, ex);
-            AtomicFileCodec.quarantineCorrupt(file, clock.nowMs());
-            return null;
         }
     }
 
     @Override
-    public synchronized void save(@NonNull AgentSessionRecord record) {
+    public void save(@NonNull AgentSessionRecord record) {
         Objects.requireNonNull(record, "record");
+        synchronized (ioLock) {
+            saveWithExpectedVersionInternal(record, null);
+        }
+    }
+
+    /** 乐观版本校验保存：仅当磁盘版本与 {@code expectedRevision} 一致时原子写入，防止并发覆盖。 */
+    public boolean saveIfVersionMatches(@NonNull AgentSessionRecord record, long expectedRevision) {
+        Objects.requireNonNull(record, "record");
+        synchronized (ioLock) {
+            return saveWithExpectedVersionInternal(record, expectedRevision);
+        }
+    }
+
+    public long currentVersion(@NonNull String sessionId) {
+        synchronized (ioLock) {
+            return sessionVersions.getOrDefault(sessionId, 0L);
+        }
+    }
+
+    private boolean saveWithExpectedVersionInternal(
+            @NonNull AgentSessionRecord record,
+            @Nullable Long expectedRevision) {
+        String sid = record.sessionId();
+        long currentRev = sessionVersions.getOrDefault(sid, readDiskRevision(sid));
+        if (expectedRevision != null && currentRev != expectedRevision) {
+            logger.w(TAG, "Optimistic version conflict saving session=" + sid
+                    + " expected=" + expectedRevision + " actual=" + currentRev);
+            return false;
+        }
+        long nextRev = currentRev + 1L;
         try {
-            JSONObject json = encodeSession(record);
-            AtomicFileCodec.writeUtf8Atomic(sessionFile(record.sessionId()), json.toString());
+            JSONObject json = encodeSession(record, nextRev);
+            AtomicFileCodec.writeUtf8Atomic(sessionFile(sid), json.toString());
+            sessionVersions.put(sid, nextRev);
             Map<String, AgentSessionSummary> index = loadIndexMap();
-            index.put(record.sessionId(), record.toSummary());
+            index.put(sid, record.toSummary());
             saveIndexMap(index);
+            return true;
         } catch (IOException | JSONException ex) {
-            logger.e(TAG, "Failed to save session id=" + record.sessionId(), ex);
+            logger.e(TAG, "Failed to save session id=" + sid, ex);
+            return false;
+        }
+    }
+
+    private long readDiskRevision(@NonNull String sessionId) {
+        try {
+            String raw = AtomicFileCodec.readUtf8OrNull(sessionFile(sessionId));
+            if (raw == null || raw.isBlank()) {
+                return 0L;
+            }
+            return new JSONObject(raw).optLong("rev", 0L);
+        } catch (IOException | JSONException ignored) {
+            return 0L;
         }
     }
 
     @Override
-    public synchronized void delete(@NonNull String sessionId) {
-        File file = sessionFile(sessionId);
-        if (file.exists()) {
-            file.delete();
-        }
-        Map<String, AgentSessionSummary> index = loadIndexMap();
-        if (index.remove(sessionId) != null) {
-            saveIndexMap(index);
+    public void delete(@NonNull String sessionId) {
+        synchronized (ioLock) {
+            File file = sessionFile(sessionId);
+            if (file.exists()) {
+                file.delete();
+            }
+            sessionVersions.remove(sessionId);
+            Map<String, AgentSessionSummary> index = loadIndexMap();
+            if (index.remove(sessionId) != null) {
+                saveIndexMap(index);
+            }
         }
     }
 
@@ -167,9 +225,10 @@ public final class FileSessionStore implements SessionStore {
         }
     }
 
-    private static JSONObject encodeSession(@NonNull AgentSessionRecord record) throws JSONException {
+    private static JSONObject encodeSession(@NonNull AgentSessionRecord record, long revision) throws JSONException {
         JSONObject root = new JSONObject();
         root.put("v", SCHEMA_VERSION);
+        root.put("rev", revision);
         root.put("sessionId", record.sessionId());
         root.put("primaryAgentId", record.primaryAgentId());
         root.put("title", record.title());
@@ -226,6 +285,12 @@ public final class FileSessionStore implements SessionStore {
             } else if (p instanceof ContentPart.Reasoning r) {
                 po.put("type", "reasoning");
                 po.put("text", r.text());
+                if (r.signature() != null) {
+                    po.put("signature", r.signature());
+                }
+            } else if (p instanceof ContentPart.RedactedReasoning rr) {
+                po.put("type", "redacted_reasoning");
+                po.put("data", rr.data());
             } else if (p instanceof ContentPart.AudioTranscript a) {
                 po.put("type", "audio_transcript");
                 po.put("text", a.transcript());
@@ -235,6 +300,9 @@ public final class FileSessionStore implements SessionStore {
                 po.put("callId", ti.callId());
                 po.put("toolName", ti.toolName());
                 po.put("args", ti.argumentsJson());
+                if (ti.thoughtSignature() != null) {
+                    po.put("thoughtSignature", ti.thoughtSignature());
+                }
             } else if (p instanceof ContentPart.ToolOutput to) {
                 po.put("type", "tool_output");
                 po.put("callId", to.callId());
@@ -250,6 +318,7 @@ public final class FileSessionStore implements SessionStore {
                 po.put("type", "image_meta");
                 po.put("mimeType", img.mimeType());
                 po.put("capturedAtMs", img.capturedAtMs());
+                po.put("sizeBytes", img.data().length);
             }
             parts.put(po);
         }
@@ -315,17 +384,33 @@ public final class FileSessionStore implements SessionStore {
                 String type = po.optString("type", "text");
                 switch (type) {
                     case "text" -> parts.add(new ContentPart.Text(po.optString("text", "")));
-                    case "reasoning" -> parts.add(new ContentPart.Reasoning(po.optString("text", "")));
+                    case "reasoning" -> parts.add(new ContentPart.Reasoning(
+                            po.optString("text", ""),
+                            po.isNull("signature") ? null : po.optString("signature", null)));
+                    case "redacted_reasoning" -> parts.add(new ContentPart.RedactedReasoning(
+                            po.optString("data", "")));
                     case "audio_transcript" -> parts.add(new ContentPart.AudioTranscript(
                             po.optString("text", ""), po.optBoolean("finalized", true)));
                     case "tool_call" -> parts.add(new ContentPart.ToolInvocation(
-                            po.getString("callId"), po.getString("toolName"), po.optString("args", "{}")));
+                            po.getString("callId"),
+                            po.getString("toolName"),
+                            po.optString("args", "{}"),
+                            po.isNull("thoughtSignature") ? null : po.optString("thoughtSignature", null)));
                     case "tool_output" -> parts.add(new ContentPart.ToolOutput(
                             po.getString("callId"), po.getString("toolName"),
                             po.optString("result", "{}"), po.optBoolean("error", false)));
                     case "data_ref" -> parts.add(new ContentPart.DataRef(
                             po.getString("uri"), po.optString("mimeType", "application/octet-stream"),
                             po.isNull("label") ? null : po.optString("label", null)));
+                    case "image_meta" -> {
+                        String mime = po.optString("mimeType", "image/jpeg");
+                        long ts = po.optLong("capturedAtMs", 0L);
+                        int sizeBytes = po.optInt("sizeBytes", 0);
+                        String label = sizeBytes > 0
+                                ? "image (" + sizeBytes + " bytes, capturedAtMs=" + ts + ")"
+                                : "image (capturedAtMs=" + ts + ")";
+                        parts.add(new ContentPart.DataRef("inline://image/" + ts, mime, label));
+                    }
                     default -> {
                     }
                 }

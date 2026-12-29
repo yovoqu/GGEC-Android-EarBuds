@@ -3,6 +3,7 @@ package com.yovo.biz_agent.spi;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.model.skill.SkillSourcePriority;
 
 import java.util.List;
@@ -58,4 +59,12 @@ public interface SkillSource {
      */
     @Nullable
     byte[] loadResource(@NonNull String skillName, @NonNull String relativePath);
+
+    /**
+     * 订阅源内容变更通知（如动态节点新增/更新/移除技能导致 {@code contentHash} 变化时触发热重载）。
+     */
+    @NonNull
+    default AgentSubscription onChanged(@NonNull Runnable listener) {
+        return AgentSubscription.NO_OP;
+    }
 }

@@ -3,6 +3,7 @@ package com.yovo.biz_agent.internal.kernel.security;
 import androidx.annotation.NonNull;
 
 import com.yovo.biz_agent.api.AgentSubscription;
+import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.spi.Guardrail;
 
 import java.util.ArrayList;
@@ -11,16 +12,26 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-/** 前置/后置安全护栏执行链（内置全局开关、网络可达性与密钥脱敏默认护栏）。 */
+/**
+ * 前置/后置安全护栏执行链（内置全局开关、网络可达性与密钥脱敏默认护栏）。
+ * <p>未注册的 {@code guardrailId} 采用 Fail-Closed 策略直接阻断并记录告警，绝不静默跳过。</p>
+ */
 public final class GuardrailChain {
 
     public static final String ID_GLOBAL_ENABLE = "guardrail.global_enable";
     public static final String ID_NETWORK_ONLINE = "guardrail.network_online";
     public static final String ID_SECRET_REDACTOR = "guardrail.secret_redactor";
+    private static final String TAG = "GuardrailChain";
 
+    private final AgentLogger logger;
     private final Map<String, Guardrail> registered = new LinkedHashMap<>();
 
     public GuardrailChain() {
+        this(AgentLogger.SILENT);
+    }
+
+    public GuardrailChain(@NonNull AgentLogger logger) {
+        this.logger = Objects.requireNonNull(logger, "logger");
         register(new Guardrail() {
             @NonNull
             @Override
@@ -89,15 +100,21 @@ public final class GuardrailChain {
     public Guardrail.Result evaluateChain(
             @NonNull List<String> guardrailIds,
             @NonNull Guardrail.Context context) {
+        Objects.requireNonNull(guardrailIds, "guardrailIds");
+        Objects.requireNonNull(context, "context");
         String currentText = context.textContent();
         boolean modified = false;
-        List<Guardrail> toRun = new ArrayList<>();
+        List<Guardrail> toRun = new ArrayList<>(guardrailIds.size());
         synchronized (this) {
             for (String id : guardrailIds) {
                 Guardrail g = registered.get(id);
-                if (g != null) {
-                    toRun.add(g);
+                if (g == null) {
+                    logger.w(TAG, "Fail-closed: unregistered guardrail id=" + id);
+                    return new Guardrail.Result.Block(
+                            "GUARDRAIL_UNREGISTERED",
+                            "Unregistered guardrail: " + id);
                 }
+                toRun.add(g);
             }
         }
         for (Guardrail g : toRun) {

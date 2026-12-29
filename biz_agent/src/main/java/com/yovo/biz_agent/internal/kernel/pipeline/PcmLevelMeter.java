@@ -8,7 +8,7 @@ public final class PcmLevelMeter {
     private static final float NOISE_FLOOR = 180f;
     private static final float PEAK_CEILING = 7_500f;
 
-    private float smoothedLevel;
+    private volatile float smoothedLevel;
 
     public float update(@NonNull byte[] pcm16LittleEndian) {
         int samples = pcm16LittleEndian.length / 2;

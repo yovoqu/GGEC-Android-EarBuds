@@ -5,6 +5,7 @@ import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.api.McpApi;
+import com.yovo.biz_agent.api.SkillApi;
 import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.internal.port.AgentEventBus;
 import com.yovo.biz_agent.internal.port.AgentLogger;
@@ -24,6 +25,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -40,9 +42,11 @@ public final class McpClientManager implements McpApi {
     private static final String TAG = "McpClientManager";
 
     private record ManagedServer(
+            @NonNull String instanceId,
             @NonNull McpServerSessionFsm fsm,
             @NonNull AgentSubscription snapshotSub,
-            @NonNull AgentSubscription resourceRegistrySub) {
+            @NonNull AgentSubscription resourceRegistrySub,
+            @NonNull AgentSubscription skillSourceSub) {
     }
 
     private final McpTransportPort.Factory transportFactory;
@@ -50,6 +54,8 @@ public final class McpClientManager implements McpApi {
     private final McpToolBridge toolBridge;
     @Nullable
     private final ResourceRegistry resourceRegistry;
+    @Nullable
+    private final SkillApi skillApi;
     private final McpElicitationBridge elicitationBridge;
     private final McpSamplingBridge samplingBridge;
     private final ScheduledExecutorService scheduler;
@@ -100,10 +106,28 @@ public final class McpClientManager implements McpApi {
             @NonNull AgentLogger logger,
             @Nullable AgentEventBus eventBus,
             @NonNull McpServerSessionFsm.SessionOptions sessionOptions) {
+        this(transportFactory, authProvider, toolBridge, resourceRegistry, null,
+                elicitationBridge, samplingBridge, scheduler, clock, logger, eventBus, sessionOptions);
+    }
+
+    public McpClientManager(
+            @NonNull McpTransportPort.Factory transportFactory,
+            @NonNull McpAuthProvider authProvider,
+            @NonNull McpToolBridge toolBridge,
+            @Nullable ResourceRegistry resourceRegistry,
+            @Nullable SkillApi skillApi,
+            @NonNull McpElicitationBridge elicitationBridge,
+            @NonNull McpSamplingBridge samplingBridge,
+            @NonNull ScheduledExecutorService scheduler,
+            @NonNull AgentClock clock,
+            @NonNull AgentLogger logger,
+            @Nullable AgentEventBus eventBus,
+            @NonNull McpServerSessionFsm.SessionOptions sessionOptions) {
         this.transportFactory = Objects.requireNonNull(transportFactory, "transportFactory");
         this.authProvider = Objects.requireNonNull(authProvider, "authProvider");
         this.toolBridge = Objects.requireNonNull(toolBridge, "toolBridge");
         this.resourceRegistry = resourceRegistry;
+        this.skillApi = skillApi;
         this.elicitationBridge = Objects.requireNonNull(elicitationBridge, "elicitationBridge");
         this.samplingBridge = Objects.requireNonNull(samplingBridge, "samplingBridge");
         this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
@@ -121,10 +145,12 @@ public final class McpClientManager implements McpApi {
             removeServer(serverId);
         }
 
+        String instanceId = UUID.randomUUID().toString();
         McpResourceBridge resourceBridge = new McpResourceBridge(serverId, clock, logger);
         McpPromptBridge promptBridge = new McpPromptBridge(serverId);
         McpServerSessionFsm fsm = new McpServerSessionFsm(
                 config,
+                instanceId,
                 transportFactory,
                 authProvider,
                 toolBridge,
@@ -142,10 +168,15 @@ public final class McpClientManager implements McpApi {
         AgentSubscription resourceSub = resourceRegistry != null
                 ? resourceRegistry.register(resourceBridge)
                 : AgentSubscription.NO_OP;
+        AgentSubscription skillSub = skillApi != null
+                ? skillApi.registerSource(promptBridge)
+                : AgentSubscription.NO_OP;
 
-        servers.put(serverId, new ManagedServer(fsm, snapshotSub, resourceSub));
+        ManagedServer created = new ManagedServer(instanceId, fsm, snapshotSub, resourceSub, skillSub);
+        servers.put(serverId, created);
         broadcastSnapshot(fsm.snapshot());
-        logger.i(TAG, "Registered MCP server id=" + serverId + " transport=" + config.transportType());
+        logger.i(TAG, "Registered MCP server id=" + serverId + " instance=" + instanceId
+                + " transport=" + config.transportType());
     }
 
     @Override
@@ -155,6 +186,7 @@ public final class McpClientManager implements McpApi {
         if (managed == null) {
             return;
         }
+        managed.skillSourceSub().cancel();
         managed.resourceRegistrySub().cancel();
         managed.fsm().disconnect().whenComplete((ignored, ex) -> {
             managed.snapshotSub().cancel();
@@ -277,6 +309,33 @@ public final class McpClientManager implements McpApi {
         return managed.fsm().promptBridge().listPrompts();
     }
 
+    @Override
+    public void setElicitationHandler(@Nullable ElicitationHandler handler) {
+        if (handler == null) {
+            elicitationBridge.setUiHandler(null);
+        } else {
+            elicitationBridge.setUiHandler(handler::handle);
+        }
+    }
+
+    @Override
+    public void setSamplingGate(@Nullable SamplingGate gate, @Nullable SamplingModelInvoker modelInvoker) {
+        if (gate == null) {
+            samplingBridge.setGate(null);
+        } else {
+            samplingBridge.setGate((cfg, req) -> gate.authorize(cfg, req).thenApply(decision -> {
+                if (decision instanceof SamplingDecision.Approved approved) {
+                    return new McpSamplingBridge.GateDecision.Approved(approved.maxAllowedTokens());
+                }
+                if (decision instanceof SamplingDecision.Rejected rejected) {
+                    return new McpSamplingBridge.GateDecision.Rejected(rejected.reason());
+                }
+                return new McpSamplingBridge.GateDecision.Rejected("Unknown sampling decision");
+            }));
+        }
+        samplingBridge.setModelInvoker(modelInvoker == null ? null : modelInvoker::complete);
+    }
+
     /** 内部观测入口：获取指定 Server 的状态机实例（供平台内部运维与单测使用）。 */
     @Nullable
     public McpServerSessionFsm sessionOf(@NonNull String serverId) {
@@ -292,6 +351,7 @@ public final class McpClientManager implements McpApi {
         for (String id : ids) {
             ManagedServer managed = servers.remove(id);
             if (managed != null) {
+                managed.skillSourceSub().cancel();
                 managed.resourceRegistrySub().cancel();
                 futures.add(managed.fsm().disconnect().whenComplete((ignored, ex) -> managed.snapshotSub().cancel()));
             }

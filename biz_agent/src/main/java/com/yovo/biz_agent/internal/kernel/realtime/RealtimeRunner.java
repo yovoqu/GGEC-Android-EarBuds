@@ -6,28 +6,27 @@ import androidx.annotation.Nullable;
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.api.AudioInputStream;
 import com.yovo.biz_agent.api.MediaInputSource;
-import com.yovo.biz_agent.api.ModelPoolPort;
 import com.yovo.biz_agent.api.RealtimeSessionRequest;
 import com.yovo.biz_agent.api.SessionSignal;
 import com.yovo.biz_agent.internal.kernel.background.BackgroundLoopRunner;
 import com.yovo.biz_agent.internal.kernel.cognition.DualBrainCoordinator;
-import com.yovo.biz_agent.internal.kernel.context.ContextAssembler;
 import com.yovo.biz_agent.internal.kernel.model.ModelRouter;
 import com.yovo.biz_agent.internal.kernel.perception.MediaPerceptionPort;
 import com.yovo.biz_agent.internal.kernel.pipeline.AudioUplinkPipeline;
 import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
-import com.yovo.biz_agent.internal.kernel.security.ToolDispatcher;
 import com.yovo.biz_agent.internal.kernel.telemetry.AgentTracer;
 import com.yovo.biz_agent.internal.kernel.wakeup.ProactivityEngine;
 import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.internal.port.AgentLogger;
+import com.yovo.biz_agent.internal.port.ContextPort;
 import com.yovo.biz_agent.internal.port.KeepAlivePort;
 import com.yovo.biz_agent.internal.port.MemoryService;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
 import com.yovo.biz_agent.internal.port.ResourceRegistry;
-import com.yovo.biz_agent.internal.port.ToolRegistry;
+import com.yovo.biz_agent.internal.port.ToolPort;
 import com.yovo.biz_agent.model.agent.HostPersonaOverride;
 import com.yovo.biz_agent.model.agent.Modality;
+import com.yovo.biz_agent.model.context.AssembledPrompt;
 import com.yovo.biz_agent.model.media.MediaModality;
 import com.yovo.biz_agent.model.media.PerceivedMediaFrame;
 import com.yovo.biz_agent.model.memory.MemoryEpisode;
@@ -45,42 +44,46 @@ import com.yovo.biz_agent.model.session.AudioGateState;
 import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.HandoffOptions;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
-import com.yovo.biz_agent.model.tool.ToolInvocationContext;
+import com.yovo.biz_agent.model.tool.ToolCallOutput;
+import com.yovo.biz_agent.model.tool.ToolCallRequest;
 import com.yovo.biz_agent.model.tool.ToolOutcome;
 import com.yovo.biz_agent.model.tool.ToolSpec;
 import com.yovo.biz_agent.spi.AgentPlugin;
 import com.yovo.biz_agent.spi.AgentSpec;
+import com.yovo.biz_agent.spi.AmbientPolicySpi;
 import com.yovo.biz_agent.spi.RealtimeBehaviorHook;
-import com.yovo.biz_agent.spi.ToolExecutor;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * 实时双向流协调器（三层解耦内核架构）：
+ * 实时双向流协调器（三层正交内核架构）：
  * <ul>
- *   <li>层 1 逻辑会话：{@link LogicalSessionController}（{@code STANDBY / RUNNING / PAUSED} + 90s Pause 热保温与续传句柄）；</li>
- *   <li>层 2 物理通道：{@link TransportChannelFsm}（{@code DISCONNECTED / CONNECTING / CONNECTED / RECONNECTING} + GoAway 无感换轨）；</li>
+ *   <li>层 1 逻辑会话：{@link LogicalSessionController}（{@code STANDBY / RUNNING / PAUSED} + Pause 热保温与续传句柄）；</li>
+ *   <li>层 2 物理通道：{@link TransportChannelFsm}（{@code DISCONNECTED / CONNECTING / CONNECTED / RECONNECTING} + GoAway 回合排空换轨）；</li>
  *   <li>层 3 实时回合：{@link TurnEngine}（{@code AgentTurnState} 3 态 × {@code AudioGateState} 4 态）；</li>
- *   <li>对外统一响应四平面原子原语 {@link SessionSignal}。</li>
+ *   <li>全部工具调用统一经由 {@link ToolPort} 执行；上下文装配统一经由 {@link ContextPort} 执行；</li>
+ *   <li>跨线程状态通过不可变 {@code volatile} {@link RealtimeRuntimeStateView} 零锁发布。</li>
  * </ul>
  */
 public final class RealtimeRunner {
 
     private static final String TAG = "RealtimeRunner";
     private static final int DEFAULT_REALTIME_SAMPLE_RATE_HZ = 24_000;
-    /** 原生全双工流（如 OpenAI Live）松手提交时补发的尾静音分片参数（3 × 200ms = 600ms）。 */
+    private static final int DEFAULT_CONTEXT_WINDOW_TOKENS = 32_000;
+    private static final int DEFAULT_RESERVED_OUTPUT_TOKENS = 1_024;
     private static final int LIVE_SILENCE_TAIL_CHUNKS = 3;
     private static final int LIVE_SILENCE_CHUNK_MS = 200;
+    static final long GO_AWAY_IMMEDIATE_HANDOFF_THRESHOLD_MS = 2_500L;
 
     public interface Callback {
         void onRealtimeSnapshot(@Nullable AgentSessionSnapshot snapshot);
@@ -91,11 +94,9 @@ public final class RealtimeRunner {
     }
 
     private final ModelRouter modelRouter;
-    private final ModelPoolPort modelPool;
     private final ModelGatewayPort modelGateway;
-    private final ToolRegistry toolRegistry;
-    private final ToolDispatcher toolDispatcher;
-    private final ContextAssembler contextAssembler;
+    private final ToolPort toolPort;
+    private final ContextPort contextPort;
     private final GuardrailChain guardrailChain;
     private final MemoryService memoryService;
     private final KeepAlivePort keepAlivePort;
@@ -110,6 +111,7 @@ public final class RealtimeRunner {
     private final AgentClock clock;
     private final AgentLogger logger;
     private final Executor actorExecutor;
+    private final ScheduledExecutorService timerExecutor;
     private final Callback callback;
 
     private final RealtimeSessionState state;
@@ -119,22 +121,26 @@ public final class RealtimeRunner {
     private final MediaPerceptionPort mediaPerception;
     private final ResourceRegistry resourceRegistry;
     private final AmbientCoreArbiter ambientCoreArbiter;
+
+    private volatile RealtimeRuntimeStateView runtimeStateView = RealtimeRuntimeStateView.IDLE;
     @Nullable
     private AgentSubscription perceptionResourceSub;
+    private long goAwayTimerGen;
+    @Nullable
+    private ScheduledFuture<?> goAwayHandoffTimer;
 
     public RealtimeRunner(
             @NonNull ModelRouter modelRouter,
-            @NonNull ModelPoolPort modelPool,
             @NonNull ModelGatewayPort modelGateway,
-            @NonNull ToolRegistry toolRegistry,
-            @NonNull ToolDispatcher toolDispatcher,
+            @NonNull ToolPort toolPort,
             @NonNull ResourceRegistry resourceRegistry,
             @NonNull MediaPerceptionPort mediaPerception,
-            @NonNull ContextAssembler contextAssembler,
+            @NonNull ContextPort contextPort,
             @NonNull GuardrailChain guardrailChain,
             @NonNull MemoryService memoryService,
             @NonNull KeepAlivePort keepAlivePort,
             @NonNull HostPersonaOverride hostPersona,
+            @NonNull AmbientPolicySpi ambientPolicy,
             @Nullable ProactivityEngine proactivityEngine,
             @Nullable BackgroundLoopRunner backgroundLoop,
             @Nullable DualBrainCoordinator dualBrainCoordinator,
@@ -145,16 +151,16 @@ public final class RealtimeRunner {
             @NonNull ScheduledExecutorService timerExecutor,
             @NonNull Callback callback) {
         this.modelRouter = Objects.requireNonNull(modelRouter, "modelRouter");
-        this.modelPool = Objects.requireNonNull(modelPool, "modelPool");
         this.modelGateway = Objects.requireNonNull(modelGateway, "modelGateway");
-        this.toolRegistry = Objects.requireNonNull(toolRegistry, "toolRegistry");
-        this.toolDispatcher = Objects.requireNonNull(toolDispatcher, "toolDispatcher");
+        this.toolPort = Objects.requireNonNull(toolPort, "toolPort");
+        this.resourceRegistry = Objects.requireNonNull(resourceRegistry, "resourceRegistry");
         this.mediaPerception = Objects.requireNonNull(mediaPerception, "mediaPerception");
-        this.contextAssembler = Objects.requireNonNull(contextAssembler, "contextAssembler");
+        this.contextPort = Objects.requireNonNull(contextPort, "contextPort");
         this.guardrailChain = Objects.requireNonNull(guardrailChain, "guardrailChain");
         this.memoryService = Objects.requireNonNull(memoryService, "memoryService");
         this.keepAlivePort = Objects.requireNonNull(keepAlivePort, "keepAlivePort");
         this.hostPersona = Objects.requireNonNull(hostPersona, "hostPersona");
+        Objects.requireNonNull(ambientPolicy, "ambientPolicy");
         this.proactivityEngine = proactivityEngine;
         this.backgroundLoop = backgroundLoop;
         this.dualBrainCoordinator = dualBrainCoordinator;
@@ -162,14 +168,20 @@ public final class RealtimeRunner {
         this.clock = Objects.requireNonNull(clock, "clock");
         this.logger = Objects.requireNonNull(logger, "logger");
         this.actorExecutor = Objects.requireNonNull(actorExecutor, "actorExecutor");
+        this.timerExecutor = Objects.requireNonNull(timerExecutor, "timerExecutor");
         this.callback = Objects.requireNonNull(callback, "callback");
         this.state = new RealtimeSessionState(logger, actorExecutor, timerExecutor);
         this.reconnectPolicy = new RealtimeReconnectPolicy(actorExecutor, timerExecutor);
         this.drainController = new RealtimeDrainController(actorExecutor, timerExecutor);
         this.audioPipeline = new AudioUplinkPipeline(clock);
-        this.resourceRegistry = Objects.requireNonNull(resourceRegistry, "resourceRegistry");
         this.ambientCoreArbiter = new AmbientCoreArbiter(
-                this.modelRouter, this.modelGateway, this.proactivityEngine, this.logger);
+                this.modelRouter,
+                this.modelGateway,
+                this.proactivityEngine,
+                ambientPolicy,
+                this.clock,
+                this.timerExecutor,
+                this.logger);
     }
 
     /** 仅限包内单测注入短 Watchdog 超时以做确定性验证。 */
@@ -182,9 +194,15 @@ public final class RealtimeRunner {
         state.logicalSession.setPauseWarmWindowMsForTest(warmWindowMs);
     }
 
+    /** 获取不可变线程安全运行态快照（零锁读取）。 */
+    @NonNull
+    public RealtimeRuntimeStateView runtimeStateView() {
+        return runtimeStateView;
+    }
+
     @Nullable
     public String activeSessionId() {
-        return state.sessionId;
+        return runtimeStateView.activeSessionId();
     }
 
     @Nullable
@@ -193,20 +211,19 @@ public final class RealtimeRunner {
     }
 
     public boolean isRunning() {
-        return state.isRunning();
+        return runtimeStateView.running();
     }
 
-    /** 逻辑会话是否正处于活跃 RUNNING 态（不含 PAUSED 暂停态）。 */
     public boolean isActivelyRunning() {
-        return state.sessionId != null && state.logicalSession.isRunning();
+        return runtimeStateView.activelyRunning();
     }
 
     public boolean isPaused() {
-        return state.sessionId != null && state.logicalSession.isPaused();
+        return runtimeStateView.paused();
     }
 
     public boolean isTurnInFlight() {
-        return state.logicalSession.isRunning() && state.turnEngine.isTurnInFlight();
+        return runtimeStateView.turnInFlight();
     }
 
     @NonNull
@@ -237,8 +254,10 @@ public final class RealtimeRunner {
         drainController.reset();
 
         state.logicalSession.onOpen("sessionId=" + state.sessionId + ",mode=" + state.mode);
+        if (proactivityEngine != null) {
+            proactivityEngine.setPaused(false);
+        }
 
-        // 单轮短问答建连即进入显式按住采集，建连期间音频写入 PreConnectAudioBuffer，握手后自动 flush 并提交
         if (state.autoCloseAfterSingleTurn) {
             state.turnEngine.beginExplicitHold("single_turn_open", null, "mode=" + state.mode);
         }
@@ -258,9 +277,12 @@ public final class RealtimeRunner {
         this.perceptionResourceSub = resourceRegistry.register(this.mediaPerception);
 
         String displayTitle = resolveDisplayName(plugin);
-        keepAlivePort.acquire(state.sessionId, displayTitle,
-                request.audioInputStream() != null && request.audioInputStream().descriptor().vadEmbedded());
+        keepAlivePort.acquire(
+                state.sessionId,
+                displayTitle,
+                request.audioInputStream() != null && request.audioInputStream().descriptor().isLocalMicrophone());
 
+        refreshRuntimeStateView();
         connectTransport(state.activeModelOverride, false, false);
         return state.sessionId;
     }
@@ -276,6 +298,8 @@ public final class RealtimeRunner {
         state.autoCloseAfterSingleTurn = false;
         state.transportFsm.cancelDrainClose("hot_swap");
         drainController.reset();
+        cancelGoAwayTimer();
+        state.goAwayDrainPending = false;
         keepAlivePort.update(state.sessionId, resolveDisplayName(nextPlugin));
 
         if (options.modelOverride() != null) {
@@ -290,18 +314,22 @@ public final class RealtimeRunner {
             applyCurrentPluginToLiveChannel();
             refreshLocalGatePolicy();
             publishSnapshot();
-        } else if (state.logicalSession.isRunning()) {
+        } else if (state.logicalSession.isRunning() && state.networkAvailable) {
             connectTransport(options.modelOverride(), false, false);
+        } else {
+            refreshRuntimeStateView();
         }
     }
 
-    /** 断网自动挂起物理通道并停止音频上行，恢复联网后无感重连并续传/回放上下文（不丢逻辑会话）。 */
     public void onNetworkChanged(boolean online) {
+        state.networkAvailable = online;
         if (!state.isRunning()) {
             return;
         }
         if (!online) {
             reconnectPolicy.cancelAll();
+            cancelGoAwayTimer();
+            state.goAwayDrainPending = false;
             state.turnEngine.cancelAllWatchdogs();
             closeChannelOnly();
             audioPipeline.setPaused(true);
@@ -311,7 +339,7 @@ public final class RealtimeRunner {
             }
             publishSnapshot();
         } else if (state.transportFsm.isSuspendedOffline() && state.logicalSession.isRunning()) {
-            audioPipeline.setPaused(false);
+            audioPipeline.setPaused(state.turnEngine.isAudioFocusLost());
             reconnectPolicy.resetAttempts();
             connectTransport(state.activeModelOverride, true, true);
         }
@@ -351,6 +379,7 @@ public final class RealtimeRunner {
             handleSendContent(content);
         } else if (signal instanceof SessionSignal.Interrupt) {
             interruptPlaybackAndModel();
+            state.turnSilenced = true;
             state.turnEngine.onAtomicInterrupt("user_interrupt", "");
             publishSnapshot();
         } else if (signal instanceof SessionSignal.SetMuted setMuted) {
@@ -364,7 +393,7 @@ public final class RealtimeRunner {
         } else if (signal instanceof SessionSignal.SetPaused setPaused) {
             handleSetPaused(setPaused.paused());
         } else if (signal instanceof SessionSignal.SwitchMode sw) {
-            state.cancelAmbientArbitration();
+            state.cancelAllAmbientArbitrations();
             purgePendingAmbientServerItems(null);
             state.ambientTurnPromoted = false;
             state.ambientStagingBuffer.setLength(0);
@@ -401,7 +430,7 @@ public final class RealtimeRunner {
             publishSnapshot();
         } else if (signal instanceof SessionSignal.SwitchModel sw) {
             state.activeModelOverride = sw.modelRef();
-            if (state.logicalSession.isRunning()) {
+            if (state.logicalSession.isRunning() && state.networkAvailable) {
                 connectTransport(state.activeModelOverride, true, false);
             } else {
                 publishSnapshot();
@@ -410,9 +439,9 @@ public final class RealtimeRunner {
             logger.i(TAG, "AudioFocusChanged focused=" + focus.focused());
             state.turnEngine.setAudioFocusLost(!focus.focused());
             AudioInputStream current = audioPipeline.currentStream();
-            boolean localMicStream = current != null && current.descriptor().vadEmbedded();
+            boolean localMicStream = current != null && current.descriptor().isLocalMicrophone();
             if (localMicStream) {
-                audioPipeline.setPaused(!focus.focused() || state.logicalSession.isPaused());
+                audioPipeline.setPaused(!focus.focused() || state.logicalSession.isPaused() || !state.networkAvailable);
             }
             if (!focus.focused() && state.audioSink != null) {
                 state.audioSink.clearBuffer();
@@ -424,7 +453,7 @@ public final class RealtimeRunner {
         }
     }
 
-    /** 运行期工具/设备技能注册中心发生动态增删时，向活连接增量同步远端指令与工具清单（零断连）。 */
+    /** 运行期工具目录变更时，向活连接增量同步远端指令与工具清单（零断连）。 */
     public void onToolsChanged() {
         if (!state.isTransportOpened() || state.channel == null || state.activePlugin == null
                 || state.activeEndpoint == null) {
@@ -433,15 +462,11 @@ public final class RealtimeRunner {
         if (!state.channel.supportsDynamicSessionUpdate()) {
             return;
         }
-        AgentSpec spec = state.activePlugin.spec();
-        ContextAssembler.AssembledContext assembled = contextAssembler.assemble(
-                spec, state.activeEndpoint.descriptor().capabilities(),
-                state.activeEndpoint.descriptor().contextWindow(),
-                modelPool.userCustomInstructions(), null, state.sessionMessages, Map.of());
-        String effectivePrompt = appendModeDirective(
-                assembled.systemPrompt(), state.activePlugin, state.activeEndpoint.descriptor().capabilities());
         List<ToolSpec> nextTools = collectToolSpecs(state.activePlugin, state.activeEndpoint);
-        logger.i(TAG, "Dynamic tool/skill registry changed -> syncing live session instructions & tools count="
+        AssembledPrompt assembled = assemblePrompt(state.activePlugin.spec(), state.activeEndpoint, nextTools);
+        String effectivePrompt = appendModeDirective(
+                assembled.flatSystemPrompt(), state.activePlugin, state.activeEndpoint.descriptor().capabilities());
+        logger.i(TAG, "Dynamic tool registry changed -> syncing live session instructions & tools count="
                 + nextTools.size());
         state.channel.updateSession(null, effectivePrompt, nextTools);
     }
@@ -456,15 +481,20 @@ public final class RealtimeRunner {
                 return;
             }
             interruptPlaybackAndModel();
+            state.turnSilenced = true;
             state.turnEngine.onAtomicInterrupt("session_paused", "");
             state.inputAudioLevel = 0f;
+            if (proactivityEngine != null) {
+                proactivityEngine.setPaused(true);
+            }
             audioPipeline.setPaused(true);
             mediaPerception.onLowPowerChanged(true);
+            cancelGoAwayTimer();
+            state.goAwayDrainPending = false;
             if (state.isTransportOpened() && state.channel != null) {
                 state.channel.muteInput(true);
             }
             state.logicalSession.onPause("sessionId=" + state.sessionId, () -> {
-                // 热保温超时：优雅休眠断开物理连接，零电量/零长连接占用，但保留 PAUSED 逻辑会话与续传句柄
                 reconnectPolicy.cancelAll();
                 closeChannelOnly();
                 state.transportFsm.onDisconnected("pause_warm_timeout_sleep",
@@ -477,13 +507,21 @@ public final class RealtimeRunner {
                 return;
             }
             state.logicalSession.onResume("sessionId=" + state.sessionId);
-            audioPipeline.setPaused(state.turnEngine.isAudioFocusLost());
+            if (proactivityEngine != null) {
+                proactivityEngine.setPaused(false);
+            }
+            audioPipeline.setPaused(state.turnEngine.isAudioFocusLost() || !state.networkAvailable);
             mediaPerception.onLowPowerChanged(false);
             if (state.isTransportOpened() && state.channel != null) {
                 syncLiveMuteGateIfNeeded();
+                if (!state.pendingSendContents.isEmpty()) {
+                    flushPendingSendContents();
+                }
+                publishSnapshot();
+            } else if (!state.networkAvailable) {
+                state.transportFsm.onSuspendOffline("resume_while_offline");
                 publishSnapshot();
             } else {
-                // 物理通道已休眠或断连：自动热重连并携带 resumptionHandle / 历史摘要恢复对话
                 reconnectPolicy.resetAttempts();
                 connectTransport(state.activeModelOverride, true, false);
             }
@@ -494,7 +532,12 @@ public final class RealtimeRunner {
         if (state.activePlugin == null || state.sessionId == null) {
             return;
         }
+        cancelGoAwayTimer();
+        state.goAwayDrainPending = false;
         closeChannelOnly();
+        if (isReconnect && (state.turnEngine.isResponseActive() || state.turnEngine.isDrainingPlayback())) {
+            state.turnEngine.onTurnSettled("reconnect_reset_active_response", "");
+        }
         AgentSpec spec = state.activePlugin.spec();
         ModelResolution resolution = modelRouter.resolve(
                 spec.descriptor().id(), spec.primaryModelRequirement(), modelOverride);
@@ -517,12 +560,10 @@ public final class RealtimeRunner {
         state.transportFsm.onConnecting(isReconnect,
                 "model=" + endpoint.descriptor().ref().key() + ",mode=" + state.mode);
 
-        ContextAssembler.AssembledContext assembled = contextAssembler.assemble(
-                spec, endpoint.descriptor().capabilities(), endpoint.descriptor().contextWindow(),
-                modelPool.userCustomInstructions(), null, state.sessionMessages, Map.of());
-        String effectivePrompt = appendModeDirective(
-                assembled.systemPrompt(), state.activePlugin, endpoint.descriptor().capabilities());
         List<ToolSpec> toolSpecs = collectToolSpecs(state.activePlugin, endpoint);
+        AssembledPrompt assembled = assemblePrompt(spec, endpoint, toolSpecs);
+        String effectivePrompt = appendModeDirective(
+                assembled.flatSystemPrompt(), state.activePlugin, endpoint.descriptor().capabilities());
         RealtimeBehaviorHook.TurnDetectionPreference tdPref = resolveTurnDetectionPreference(
                 state.activePlugin, endpoint.descriptor().capabilities());
         state.activeTurnDetection = tdPref;
@@ -535,15 +576,14 @@ public final class RealtimeRunner {
         });
         publishSnapshot();
 
-        // 若持有服务端续传句柄（Grok/Gemini Live），优先传给网关，无需手工回放全部历史
         String resumptionHandle = state.logicalSession.resumptionHandle();
         boolean shouldReplay = replayHistory && (resumptionHandle == null || resumptionHandle.isBlank());
         ModelGatewayPort.RealtimeOpenRequest openReq = new ModelGatewayPort.RealtimeOpenRequest(
                 effectivePrompt, toolSpecs, tdPref, endpoint.voice(), resumptionHandle);
         RealtimeInboundRouter router = new RealtimeInboundRouter(
-                gen, endpoint, shouldReplay, assembled.trimmedWorkingTurns(),
+                gen, endpoint, shouldReplay, assembled.messages(),
                 state, reconnectPolicy, drainController, audioPipeline, mediaPerception,
-                modelRouter, toolRegistry, toolDispatcher, guardrailChain, logger, actorExecutor,
+                modelRouter, toolPort, guardrailChain, logger, actorExecutor,
                 new RealtimeInboundRouter.Actions() {
                     @Override
                     public void refreshLocalGatePolicy() {
@@ -556,6 +596,11 @@ public final class RealtimeRunner {
                     }
 
                     @Override
+                    public void flushPendingSendContents() {
+                        RealtimeRunner.this.flushPendingSendContents();
+                    }
+
+                    @Override
                     public void interruptPlaybackAndModel() {
                         RealtimeRunner.this.interruptPlaybackAndModel();
                     }
@@ -563,6 +608,13 @@ public final class RealtimeRunner {
                     @Override
                     public void recordFinalizedTurn(@NonNull AgentMessage.Role role, @NonNull String text) {
                         RealtimeRunner.this.recordFinalizedTurn(role, text);
+                    }
+
+                    @Override
+                    public void recordActualUsage(@NonNull AgentUsage usage) {
+                        if (state.lastEstimatedInputTokens > 0 && usage.inputTokens() > 0) {
+                            contextPort.recordActualUsage(state.lastEstimatedInputTokens, usage);
+                        }
                     }
 
                     @Override
@@ -611,21 +663,33 @@ public final class RealtimeRunner {
 
                     @Override
                     public boolean dispatchAsyncBackgroundTool(
-                            @NonNull ToolExecutor tool,
-                            @NonNull ToolInvocationContext ctx,
-                            @NonNull String argumentsJson) {
+                            @NonNull ToolSpec toolSpec,
+                            @NonNull ToolCallRequest request,
+                            @NonNull ToolPort.ExecutionContext context) {
                         if (backgroundLoop == null) {
                             return false;
                         }
                         backgroundLoop.submitTask(
-                                ctx.sessionId(),
-                                ctx.agentId(),
-                                "Async tool: " + tool.spec().name(),
+                                context.sessionId(),
+                                context.agentId(),
+                                "Async tool: " + toolSpec.name(),
                                 7,
                                 () -> {
                                     CountDownLatch latch = new CountDownLatch(1);
                                     AtomicReference<String> summaryRef = new AtomicReference<>("");
-                                    tool.execute(ctx, argumentsJson, outcome -> {
+                                    ToolPort.ExecutionContext bgContext = new ToolPort.ExecutionContext(
+                                            context.traceId(),
+                                            context.runId(),
+                                            context.sessionId(),
+                                            context.agentId(),
+                                            context.activeModelRef(),
+                                            context.policy(),
+                                            context.privateTools(),
+                                            context.modelCapabilities(),
+                                            context.outputGuardrailIds(),
+                                            () -> !runtimeStateView.running());
+                                    toolPort.executeSingle(request, bgContext, (ToolCallOutput toolOutput) -> {
+                                        ToolOutcome outcome = toolOutput.outcome();
                                         if (outcome instanceof ToolOutcome.Respond r) {
                                             summaryRef.set(r.resultJson());
                                         } else if (outcome instanceof ToolOutcome.Failure f) {
@@ -635,7 +699,7 @@ public final class RealtimeRunner {
                                         }
                                         latch.countDown();
                                     });
-                                    long waitMs = Math.max(5_000L, tool.spec().timeoutMs());
+                                    long waitMs = Math.max(5_000L, toolSpec.timeoutMs());
                                     latch.await(waitMs, TimeUnit.MILLISECONDS);
                                     return summaryRef.get();
                                 });
@@ -648,7 +712,7 @@ public final class RealtimeRunner {
                             @NonNull String goal,
                             @Nullable String extraContext,
                             int urgency) {
-                        if (dualBrainCoordinator == null || state.activePlugin == null) {
+                        if (dualBrainCoordinator == null || state.activePlugin == null || state.sessionId == null) {
                             return null;
                         }
                         return dualBrainCoordinator.escalateGoal(
@@ -667,27 +731,25 @@ public final class RealtimeRunner {
 
                     @Override
                     public void onGoAwayReceived(long g, long timeLeftMs) {
-                        if (state.logicalSession.isPaused()) {
-                            // 暂停期间收到 GoAway：立即优雅休眠物理连接，保留 PAUSED 逻辑态和续传句柄
-                            reconnectPolicy.cancelAll();
-                            closeChannelOnly();
-                            state.transportFsm.onDisconnected("pause_go_away_sleep", "timeLeftMs=" + timeLeftMs);
-                            publishSnapshot();
-                            return;
-                        }
-                        if (state.logicalSession.isRunning()) {
-                            // 活跃期收到 GoAway：主动无感换轨重建连接（携带最新 resumptionHandle 或上下文）
-                            connectTransport(state.activeModelOverride, true, true);
-                        }
+                        handleGoAway(g, timeLeftMs);
+                    }
+
+                    @Override
+                    public void onGoAwayTurnDrained() {
+                        performGoAwayHandoff();
                     }
 
                     @Override
                     public void scheduleReconnect(long g) {
                         state.turnEngine.cancelAllWatchdogs();
+                        cancelGoAwayTimer();
+                        state.goAwayDrainPending = false;
                         state.transportFsm.onReconnectScheduled("gen=" + g);
                         publishSnapshot();
                         reconnectPolicy.scheduleReconnect(g, () -> {
-                            if (state.logicalSession.isRunning() && !state.transportFsm.isSuspendedOffline()) {
+                            if (state.logicalSession.isRunning()
+                                    && state.networkAvailable
+                                    && !state.transportFsm.isSuspendedOffline()) {
                                 connectTransport(state.activeModelOverride, true, true);
                             }
                         });
@@ -729,21 +791,125 @@ public final class RealtimeRunner {
         state.channel = modelGateway.openRealtime(endpoint, openReq, router);
     }
 
+    private void handleGoAway(long g, long timeLeftMs) {
+        if (!reconnectPolicy.isCurrent(g)) {
+            return;
+        }
+        if (state.logicalSession.isPaused()) {
+            reconnectPolicy.cancelAll();
+            cancelGoAwayTimer();
+            state.goAwayDrainPending = false;
+            closeChannelOnly();
+            state.transportFsm.onDisconnected("pause_go_away_sleep", "timeLeftMs=" + timeLeftMs);
+            publishSnapshot();
+            return;
+        }
+        if (!state.logicalSession.isRunning()) {
+            return;
+        }
+        if (state.turnEngine.isTurnInFlight() && timeLeftMs > GO_AWAY_IMMEDIATE_HANDOFF_THRESHOLD_MS) {
+            state.goAwayDrainPending = true;
+            long delayMs = Math.max(50L, timeLeftMs - GO_AWAY_IMMEDIATE_HANDOFF_THRESHOLD_MS);
+            cancelGoAwayTimer();
+            long timerGen = ++goAwayTimerGen;
+            logger.i(TAG, "GoAway mid-turn drain armed delayMs=" + delayMs + " timeLeftMs=" + timeLeftMs);
+            goAwayHandoffTimer = timerExecutor.schedule(() -> actorExecutor.execute(() -> {
+                if (timerGen == goAwayTimerGen
+                        && state.goAwayDrainPending
+                        && state.logicalSession.isRunning()) {
+                    logger.i(TAG, "GoAway drain threshold reached -> performing handoff");
+                    performGoAwayHandoff();
+                }
+            }), delayMs, TimeUnit.MILLISECONDS);
+            return;
+        }
+        performGoAwayHandoff();
+    }
+
+    private void performGoAwayHandoff() {
+        cancelGoAwayTimer();
+        state.goAwayDrainPending = false;
+        if (!state.logicalSession.isRunning() || !state.networkAvailable) {
+            return;
+        }
+        state.turnEngine.cancelAllWatchdogs();
+        state.activeResponseId = null;
+        state.activeResponseItemId = null;
+        state.activeResponseEpoch = -1L;
+        state.inFlightToolCallIds.clear();
+        state.activeToolName = null;
+        mediaPerception.onAssistantSpeakingChanged(false);
+        connectTransport(state.activeModelOverride, true, true);
+    }
+
+    private void cancelGoAwayTimer() {
+        goAwayTimerGen++;
+        ScheduledFuture<?> timer = goAwayHandoffTimer;
+        goAwayHandoffTimer = null;
+        if (timer != null) {
+            timer.cancel(false);
+        }
+    }
+
+    @NonNull
+    private AssembledPrompt assemblePrompt(
+            @NonNull AgentSpec spec,
+            @NonNull ResolvedModelEndpoint endpoint,
+            @NonNull List<ToolSpec> visibleTools) {
+        int ctxWindow = endpoint.descriptor().contextWindow() != null
+                ? endpoint.descriptor().contextWindow() : DEFAULT_CONTEXT_WINDOW_TOKENS;
+        int reservedOut = endpoint.descriptor().maxOutputTokens() != null
+                ? Math.min(4_096, endpoint.descriptor().maxOutputTokens()) : DEFAULT_RESERVED_OUTPUT_TOKENS;
+        String latestUserText = state.lastTurnUserText != null && !state.lastTurnUserText.isBlank()
+                ? state.lastTurnUserText
+                : findLatestUserText(state.sessionMessages);
+        ContextPort.ChannelType channelType = state.mode == RealtimeSessionMode.AMBIENT_COMPANION
+                ? ContextPort.ChannelType.AMBIENT_COMPANION
+                : ContextPort.ChannelType.VOICE_REALTIME;
+        AssembledPrompt assembled = contextPort.assemble(new ContextPort.AssemblyRequest(
+                spec,
+                hostPersona,
+                state.sessionId != null ? state.sessionId : "",
+                state.sessionMessages,
+                visibleTools,
+                endpoint,
+                latestUserText,
+                null,
+                null,
+                null,
+                channelType,
+                ctxWindow,
+                reservedOut));
+        state.lastEstimatedInputTokens = assembled.budgetReport().estimatedTotalTokens();
+        return assembled;
+    }
+
+    @Nullable
+    private static String findLatestUserText(@NonNull List<AgentMessage> messages) {
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            AgentMessage msg = messages.get(i);
+            if (msg.role() == AgentMessage.Role.USER) {
+                String txt = msg.plainText().trim();
+                if (!txt.isEmpty()) {
+                    return txt;
+                }
+            }
+        }
+        return null;
+    }
+
     private void applyCurrentPluginToLiveChannel() {
         if (state.activePlugin == null || state.activeEndpoint == null || state.channel == null) {
             return;
         }
-        AgentSpec spec = state.activePlugin.spec();
-        ContextAssembler.AssembledContext assembled = contextAssembler.assemble(
-                spec, state.activeEndpoint.descriptor().capabilities(),
-                state.activeEndpoint.descriptor().contextWindow(),
-                modelPool.userCustomInstructions(), null, state.sessionMessages, Map.of());
+        List<ToolSpec> visibleTools = collectToolSpecs(state.activePlugin, state.activeEndpoint);
+        AssembledPrompt assembled = assemblePrompt(state.activePlugin.spec(), state.activeEndpoint, visibleTools);
         String effectivePrompt = appendModeDirective(
-                assembled.systemPrompt(), state.activePlugin, state.activeEndpoint.descriptor().capabilities());
+                assembled.flatSystemPrompt(), state.activePlugin, state.activeEndpoint.descriptor().capabilities());
         RealtimeBehaviorHook.TurnDetectionPreference tdPref = resolveTurnDetectionPreference(
                 state.activePlugin, state.activeEndpoint.descriptor().capabilities());
         state.activeTurnDetection = tdPref;
-        state.channel.updateSession(tdPref, effectivePrompt, collectToolSpecs(state.activePlugin, state.activeEndpoint));
+        state.channel.updateSession(tdPref, effectivePrompt, visibleTools);
     }
 
     private void syncLiveMuteGateIfNeeded() {
@@ -794,12 +960,15 @@ public final class RealtimeRunner {
             deleteAmbientServerItemInternal(itemId);
             return;
         }
-        state.cancelAmbientArbitration();
-        // 先清理此前已落盘但未升格的旧环境人声，仅保留本次待仲裁条目
-        purgePendingAmbientServerItems(itemId);
+        String arbitrationKey = (itemId != null && !itemId.isBlank())
+                ? itemId
+                : "anon_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
         if (itemId != null && !itemId.isBlank()) {
             state.pendingAmbientItemIds.add(itemId);
         }
+        // 按 itemId 独立追踪仲裁任务，不取消先前的在途有效请求
+        state.cancelAmbientArbitration(arbitrationKey);
+
         String agentId = state.activePlugin.spec().descriptor().id();
         String personaName = resolveDisplayName(state.activePlugin);
         ModelRequirement utilityReq = state.activePlugin.spec().modelSlots().get(ModelRole.UTILITY_FAST);
@@ -809,7 +978,7 @@ public final class RealtimeRunner {
                 personaName,
                 utilityReq,
                 decision -> actorExecutor.execute(() -> {
-                    state.activeAmbientArbitration = null;
+                    state.activeAmbientArbitrations.remove(arbitrationKey);
                     if (!reconnectPolicy.isCurrent(expectedGen)
                             || !state.logicalSession.isRunning()
                             || !state.isTransportOpened()
@@ -821,6 +990,7 @@ public final class RealtimeRunner {
                         return;
                     }
                     if (decision instanceof AmbientCoreArbiter.Decision.Promote promote) {
+                        state.cancelAllAmbientArbitrations();
                         if (itemId != null && !itemId.isBlank()) {
                             state.pendingAmbientItemIds.remove(itemId);
                         }
@@ -838,17 +1008,12 @@ public final class RealtimeRunner {
                         state.turnEngine.onGenerating("ambient_core_promoted",
                                 "reason=" + promote.reason() + ",urgency=" + promote.urgency());
                         state.turnEngine.armGenerationWatchdog(this::onGenerationWatchdogTimeout);
-                        if (state.supportsManualTurnControl()) {
-                            sendCreateResponseWithCapabilityNegotiation(promote.responseDirective());
-                        } else {
-                            state.channel.sendText("user", transcript);
-                            state.channel.createResponse(null);
-                        }
+                        sendCreateResponseWithCapabilityNegotiation(promote.responseDirective());
                         publishSnapshot();
                     } else if (decision instanceof AmbientCoreArbiter.Decision.Drop drop) {
                         deleteAmbientServerItemInternal(itemId);
-                        logger.i(TAG, "Ambient speech silently dropped (not core): reason=" + drop.reason()
-                                + (itemId != null ? " deletedItemId=" + itemId : ""));
+                        logger.i(TAG, "Ambient speech silently dropped: reason=" + drop.reason()
+                                + (itemId != null ? " itemId=" + itemId : ""));
                         if (state.activePlugin != null
                                 && state.activePlugin.spec().memoryPolicy().recordEpisodes()
                                 && memoryService.isEnabled()) {
@@ -866,7 +1031,7 @@ public final class RealtimeRunner {
                     }
                 }));
         if (sub != null) {
-            state.activeAmbientArbitration = sub;
+            state.activeAmbientArbitrations.put(arbitrationKey, sub);
         }
     }
 
@@ -875,9 +1040,16 @@ public final class RealtimeRunner {
             return;
         }
         state.pendingAmbientItemIds.remove(itemId);
-        if (state.isTransportOpened() && state.channel != null) {
-            state.channel.deleteConversationItem(itemId);
+        if (!state.isTransportOpened() || state.channel == null) {
+            state.suppressedAmbientItemIds.add(itemId);
+            return;
         }
+        if (!state.supportsManualTurnControl()) {
+            // 通道不支持远端删除条目：仅在本地标记抑制，避免重复发送无效删除指令
+            state.suppressedAmbientItemIds.add(itemId);
+            return;
+        }
+        state.channel.deleteConversationItem(itemId);
     }
 
     private void purgePendingAmbientServerItems(@Nullable String keepItemId) {
@@ -901,15 +1073,15 @@ public final class RealtimeRunner {
             return List.of();
         }
         AgentSpec spec = plugin.spec();
-        List<ToolExecutor> allowed = toolRegistry.resolveFor(
+        List<ToolSpec> visible = toolPort.listVisibleTools(
                 spec.toolPolicy(), spec.privateTools(), activeCaps);
-        List<ToolSpec> specs = new ArrayList<>(allowed.size());
-        for (ToolExecutor exec : allowed) {
-            if (plugin.realtimeBehavior().shouldExposeTool(state.mode, exec.spec())) {
-                specs.add(exec.spec());
+        List<ToolSpec> filtered = new ArrayList<>(visible.size());
+        for (ToolSpec toolSpec : visible) {
+            if (plugin.realtimeBehavior().shouldExposeTool(state.mode, toolSpec)) {
+                filtered.add(toolSpec);
             }
         }
-        return specs;
+        return filtered;
     }
 
     private void attachAudioStreamInternal(@NonNull AudioInputStream stream, int targetRate) {
@@ -957,8 +1129,9 @@ public final class RealtimeRunner {
             @Override
             public void onStreamError(@NonNull AgentError error) {
                 actorExecutor.execute(() -> {
-                    state.lastError = error;
-                    publishSnapshot();
+                    if (state.logicalSession.isRunning()) {
+                        failSession(error);
+                    }
                 });
             }
         });
@@ -971,6 +1144,7 @@ public final class RealtimeRunner {
     private void onPerceivedMediaFrame(@NonNull PerceivedMediaFrame frame) {
         actorExecutor.execute(() -> {
             if (!state.logicalSession.isRunning()
+                    || state.logicalSession.isPaused()
                     || !state.isTransportOpened()
                     || state.channel == null
                     || state.turnEngine.isExplicitHoldActive()) {
@@ -978,6 +1152,11 @@ public final class RealtimeRunner {
             }
             if (frame.modality() == MediaModality.IMAGE
                     || (frame.modality() == MediaModality.VIDEO && frame.mimeType().startsWith("image/"))) {
+                AudioGateState gate = state.currentAudioGate();
+                if (gate != AudioGateState.OPEN) {
+                    // GATED/MUTED/HOLDING 期间仅由 MediaPerceptionHub 本地缓存最新帧，待实际发起回合时随音频绑定上报
+                    return;
+                }
                 if (state.audioBytesSinceLastCommit <= 0L) {
                     int rate = state.inputSampleRateHz > 0 ? state.inputSampleRateHz : 16_000;
                     byte[] silentPrimer = new byte[(rate / 10) * 2];
@@ -1004,7 +1183,6 @@ public final class RealtimeRunner {
     }
 
     private void handleActivityStart(@NonNull SessionSignal.ActivityStart start) {
-        // 若用户处于 Pause 态直接按住物理键/UI 发起活动，自动唤醒恢复 RUNNING
         if (state.logicalSession.isPaused()) {
             handleSetPaused(false);
         }
@@ -1013,10 +1191,11 @@ public final class RealtimeRunner {
         if (start.interruptIfSpeaking()) {
             interruptPlaybackAndModel();
         }
-        // 进入显式按住提问前，先清理所有未升格的静默环境条目，彻底杜绝环境人声污染本轮提问上下文
         purgePendingAmbientServerItems(null);
 
         state.resetTurnCountersAndLiveText();
+        state.lastError = null;
+        state.pendingOrphanedResponses = 0;
         state.pendingCommitInstructions = null;
         long seq = state.turnEngine.beginExplicitHold(
                 start.sourceId(),
@@ -1037,7 +1216,7 @@ public final class RealtimeRunner {
                 }
             }
         }
-        audioPipeline.setPaused(false);
+        audioPipeline.setPaused(state.turnEngine.isAudioFocusLost() || !state.networkAvailable);
         mediaPerception.onUserCaptureActiveChanged(true);
         refreshLocalGatePolicy();
         logger.i(TAG, "ActivityStart source=" + start.sourceId()
@@ -1123,25 +1302,75 @@ public final class RealtimeRunner {
             handleSetPaused(false);
         }
         if (!state.isTransportOpened() || state.channel == null) {
+            state.pendingSendContents.addLast(
+                    new RealtimeSessionState.PendingSendContent(content.sourceId(), content.text()));
+            logger.i(TAG, "Queued SendContent until transport opens source=" + content.sourceId()
+                    + " queuedCount=" + state.pendingSendContents.size());
+            publishSnapshot();
+            return;
+        }
+        dispatchSendContentNow(content.sourceId(), content.text(), true);
+        publishSnapshot();
+    }
+
+    private void flushPendingSendContents() {
+        if (!state.isTransportOpened() || state.channel == null || state.activePlugin == null
+                || state.pendingSendContents.isEmpty()) {
             return;
         }
         interruptPlaybackAndModel();
         purgePendingAmbientServerItems(null);
         state.resetTurnCountersAndLiveText();
+        String lastSourceId = null;
+        while (!state.pendingSendContents.isEmpty()) {
+            RealtimeSessionState.PendingSendContent item = state.pendingSendContents.pollFirst();
+            if (item == null || item.text().isBlank()) {
+                continue;
+            }
+            lastSourceId = item.sourceId();
+            appendUserMessage(item.text());
+            state.channel.sendText("user", item.text());
+        }
+        if (lastSourceId != null) {
+            state.pendingOrphanedResponses = 0;
+            state.channel.createResponse(null);
+            state.turnEngine.beginExplicitText(lastSourceId);
+            state.turnEngine.armCommitWatchdog(this::onCommitWatchdogTimeout);
+            logger.i(TAG, "Flushed queued SendContent items after open source=" + lastSourceId);
+        }
+    }
+
+    private void dispatchSendContentNow(@NonNull String sourceId, @NonNull String text, boolean interruptCurrent) {
+        if (state.channel == null) {
+            return;
+        }
+        if (interruptCurrent) {
+            interruptPlaybackAndModel();
+        }
+        purgePendingAmbientServerItems(null);
+        state.resetTurnCountersAndLiveText();
+        state.pendingOrphanedResponses = 0;
+        appendUserMessage(text);
+        logger.i(TAG, "SendContent source=" + sourceId);
+        state.channel.sendText("user", text);
+        state.channel.createResponse(null);
+        state.turnEngine.beginExplicitText(sourceId);
+        state.turnEngine.armCommitWatchdog(this::onCommitWatchdogTimeout);
+    }
+
+    private void appendUserMessage(@NonNull String text) {
+        if (state.activePlugin == null) {
+            return;
+        }
         long now = clock.nowMs();
+        state.lastTurnUserText = text;
         state.sessionMessages.add(new AgentMessage(
                 "rtm_" + UUID.randomUUID().toString().substring(0, 8),
                 AgentMessage.Role.USER,
-                List.of(new ContentPart.Text(content.text())),
+                List.of(new ContentPart.Text(text)),
                 AgentMessage.Status.COMPLETE,
                 state.activePlugin.spec().descriptor().id(),
                 null, AgentUsage.EMPTY, null, null, now, now));
-        logger.i(TAG, "SendContent source=" + content.sourceId());
-        state.channel.sendText("user", content.text());
-        state.channel.createResponse(null);
-        state.turnEngine.beginExplicitText(content.sourceId());
-        state.turnEngine.armCommitWatchdog(this::onCommitWatchdogTimeout);
-        publishSnapshot();
     }
 
     private void commitOrQueueTurn(@Nullable String instructionsOverride) {
@@ -1166,6 +1395,7 @@ public final class RealtimeRunner {
 
             if (manualTurnSupported) {
                 if (buffered >= minBytes) {
+                    attachLatestVisualFrameIfFresh();
                     state.channel.commitAudio();
                     state.audioBytesSinceLastCommit = 0L;
                     state.turnHadServerCommit = false;
@@ -1185,6 +1415,7 @@ public final class RealtimeRunner {
             } else {
                 long effectiveBytes = Math.max(state.turnAudioBytesSent, buffered);
                 if (effectiveBytes >= minBytes) {
+                    attachLatestVisualFrameIfFresh();
                     sendTrailingSilenceForLiveEndpoint(state.channel, state.inputSampleRateHz);
                     state.audioBytesSinceLastCommit = 0L;
                     state.turnHadServerCommit = false;
@@ -1205,6 +1436,36 @@ public final class RealtimeRunner {
             state.pendingCommitInstructions = instructionsOverride;
             state.turnEngine.queuePreConnectCommit("pending_until_open");
         }
+    }
+
+    private static final long MAX_TURN_VISUAL_AGE_MS = 15_000L;
+
+    /** 回合提交前将本地缓存的新鲜视觉帧随当前语音回合一并绑定上报，避免在门控待命态裸发图片帧。 */
+    private void attachLatestVisualFrameIfFresh() {
+        if (state.channel == null
+                || state.logicalSession.isPaused()
+                || state.activeEndpoint == null
+                || !state.activeEndpoint.descriptor().supports(ModelCapability.VISION_IMAGE)) {
+            return;
+        }
+        PerceivedMediaFrame visual = mediaPerception.latest(MediaModality.IMAGE);
+        if (visual == null) {
+            PerceivedMediaFrame videoFrame = mediaPerception.latest(MediaModality.VIDEO);
+            if (videoFrame != null && videoFrame.mimeType().startsWith("image/")) {
+                visual = videoFrame;
+            }
+        }
+        if (visual == null || visual.payload().length == 0) {
+            return;
+        }
+        long ts = visual.capturedAtMs();
+        long ageMs = ts > 0L ? Math.max(0L, clock.nowMs() - ts) : -1L;
+        if (ts > 0L && ageMs > MAX_TURN_VISUAL_AGE_MS) {
+            return;
+        }
+        logger.i(TAG, "Attach turn visual bytes=" + visual.payload().length
+                + " ageMs=" + ageMs + " mime=" + visual.mimeType());
+        state.channel.sendImage(visual.payload(), visual.mimeType());
     }
 
     private void handleEmptyOrTooShortCommit(long actualBytes, long minBytes) {
@@ -1229,7 +1490,13 @@ public final class RealtimeRunner {
     }
 
     private void onCommitWatchdogTimeout() {
+        state.awaitingPairedResponseAfterCommit = false;
+        if (state.isTransportOpened() && state.channel != null && state.supportsManualTurnControl()) {
+            state.channel.cancelResponse();
+            state.pendingOrphanedResponses++;
+        }
         state.activeResponseId = null;
+        state.activeResponseEpoch = -1L;
         if (state.transportFsm.isDrainClosePending() || drainController.isAwaitingDrainClose()) {
             closeInternal(true);
             return;
@@ -1240,9 +1507,13 @@ public final class RealtimeRunner {
 
     private void onGenerationWatchdogTimeout() {
         if (state.isTransportOpened() && state.channel != null && state.supportsManualTurnControl()) {
+            if (state.activeResponseId == null) {
+                state.pendingOrphanedResponses++;
+            }
             state.channel.cancelResponse();
         }
         state.activeResponseId = null;
+        state.activeResponseEpoch = -1L;
         mediaPerception.onAssistantSpeakingChanged(false);
         if (state.transportFsm.isDrainClosePending() || drainController.isAwaitingDrainClose()) {
             closeInternal(true);
@@ -1271,6 +1542,7 @@ public final class RealtimeRunner {
     }
 
     private void interruptPlaybackAndModel() {
+        state.bumpTurnEpoch();
         drainController.cancelPlaybackPoll();
         state.turnEngine.cancelAllWatchdogs();
         int playedMs = 0;
@@ -1279,6 +1551,9 @@ public final class RealtimeRunner {
             state.audioSink.clearBuffer();
         }
         mediaPerception.onAssistantSpeakingChanged(false);
+        if (state.sessionId != null) {
+            toolPort.cancelPendingForSession(state.sessionId);
+        }
         if (state.isTransportOpened() && state.channel != null && state.turnEngine.isResponseActive()) {
             state.channel.cancelResponse();
             if (state.activeResponseItemId != null) {
@@ -1315,33 +1590,8 @@ public final class RealtimeRunner {
     private void failSession(@NonNull AgentError error) {
         logger.w(TAG, "Realtime session failed kind=" + error.kind() + " detail=" + error.detail());
         reconnectPolicy.cancelAll();
-        drainController.reset();
-        state.turnEngine.cancelAllWatchdogs();
-        closeChannelOnly();
-        state.lastError = error;
-        state.transportFsm.onDisconnected("session_failed", "kind=" + error.kind());
-        state.turnEngine.onTurnSettled("session_failed", "kind=" + error.kind());
-        state.logicalSession.onStandby("session_failed", "kind=" + error.kind());
-        publishSnapshot();
-    }
-
-    private void closeChannelOnly() {
-        reconnectPolicy.nextGeneration();
-        state.audioBytesSinceLastCommit = 0L;
-        state.turnHadServerCommit = false;
-        state.activeResponseId = null;
-        state.activeResponseItemId = null;
-        state.inFlightToolCallIds.clear();
-        state.activeToolName = null;
-        ModelGatewayPort.RealtimeChannel ch = state.channel;
-        state.channel = null;
-        if (ch != null) {
-            ch.close();
-        }
-    }
-
-    private void closeInternal(boolean emitSnapshot) {
-        reconnectPolicy.cancelAll();
+        cancelGoAwayTimer();
+        state.goAwayDrainPending = false;
         drainController.reset();
         state.turnEngine.cancelAllWatchdogs();
         closeChannelOnly();
@@ -1355,6 +1605,56 @@ public final class RealtimeRunner {
             state.audioSink.stop();
         }
         state.audioSinkStarted = false;
+        if (proactivityEngine != null) {
+            proactivityEngine.setPaused(false);
+        }
+        String failedSessionId = state.sessionId;
+        state.lastError = error;
+        state.transportFsm.onDisconnected("session_failed", "kind=" + error.kind());
+        state.turnEngine.onTurnSettled("session_failed", "kind=" + error.kind());
+        state.logicalSession.onStandby("session_failed", "kind=" + error.kind());
+        if (failedSessionId != null) {
+            toolPort.cancelPendingForSession(failedSessionId);
+            keepAlivePort.release(failedSessionId);
+        }
+        publishSnapshot();
+    }
+
+    private void closeChannelOnly() {
+        reconnectPolicy.nextGeneration();
+        state.audioBytesSinceLastCommit = 0L;
+        state.turnHadServerCommit = false;
+        state.activeResponseId = null;
+        state.activeResponseItemId = null;
+        state.activeResponseEpoch = -1L;
+        state.inFlightToolCallIds.clear();
+        state.activeToolName = null;
+        ModelGatewayPort.RealtimeChannel ch = state.channel;
+        state.channel = null;
+        if (ch != null) {
+            ch.close();
+        }
+    }
+
+    private void closeInternal(boolean emitSnapshot) {
+        reconnectPolicy.cancelAll();
+        cancelGoAwayTimer();
+        drainController.reset();
+        state.turnEngine.cancelAllWatchdogs();
+        closeChannelOnly();
+        audioPipeline.detach();
+        mediaPerception.detachAll();
+        if (perceptionResourceSub != null) {
+            perceptionResourceSub.cancel();
+            perceptionResourceSub = null;
+        }
+        if (state.audioSink != null && state.audioSinkStarted) {
+            state.audioSink.stop();
+        }
+        state.audioSinkStarted = false;
+        if (proactivityEngine != null) {
+            proactivityEngine.setPaused(false);
+        }
         String closingId = state.sessionId;
         String closingAgentId = state.activePlugin != null ? state.activePlugin.spec().descriptor().id() : null;
         int startIdx = Math.min(state.seedContextCount, state.sessionMessages.size());
@@ -1362,6 +1662,7 @@ public final class RealtimeRunner {
                 ? List.copyOf(state.sessionMessages.subList(startIdx, state.sessionMessages.size()))
                 : List.of();
         if (closingId != null) {
+            toolPort.cancelPendingForSession(closingId);
             state.transportFsm.onDisconnected("close_internal", "sessionId=" + closingId);
             state.logicalSession.onStandby("close_internal", "sessionId=" + closingId);
             keepAlivePort.release(closingId);
@@ -1370,6 +1671,7 @@ public final class RealtimeRunner {
             callback.onFinalizedTurns(closingAgentId, finalized);
         }
         state.resetAll();
+        refreshRuntimeStateView();
         if (emitSnapshot) {
             callback.onRealtimeSnapshot(null);
         }
@@ -1382,7 +1684,12 @@ public final class RealtimeRunner {
                 : plugin.spec().descriptor().displayName();
     }
 
+    private void refreshRuntimeStateView() {
+        this.runtimeStateView = state.toRuntimeStateView();
+    }
+
     private void publishSnapshot() {
+        refreshRuntimeStateView();
         callback.onRealtimeSnapshot(state.toSnapshot(mediaPerception.snapshot(), clock.nowMs()));
     }
 }

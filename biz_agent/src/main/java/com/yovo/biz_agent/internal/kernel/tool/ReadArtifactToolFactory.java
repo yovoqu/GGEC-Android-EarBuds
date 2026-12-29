@@ -1,6 +1,7 @@
 package com.yovo.biz_agent.internal.kernel.tool;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.internal.port.ArtifactSpillPort;
 import com.yovo.biz_agent.model.tool.ToolAnnotations;
@@ -21,12 +22,15 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 /**
- * 内置 {@code read_artifact} 工具构造器：供模型按字符偏移量分页回读被卸载至 {@link ArtifactSpillPort} 的大型工具输出。
+ * 内置 {@code read_artifact} 工具构造器：供模型按字符偏移量分页回读当前会话被卸载至 {@link ArtifactSpillPort} 的大型工具输出，
+ * 并严格校验 {@code uri.sessionId == context.sessionId()}，杜绝跨会话越权读取。
  */
 public final class ReadArtifactToolFactory {
 
     public static final String TOOL_NAME = "read_artifact";
     public static final int DEFAULT_MAX_CHARS = 4_096;
+    private static final String FILE_PREFIX = "artifact://file/";
+    private static final String MEM_PREFIX = "artifact://mem/";
 
     private static final String SCHEMA_JSON = "{"
             + "\"type\":\"object\","
@@ -74,6 +78,16 @@ public final class ReadArtifactToolFactory {
                     String uri = args.optString("uri", "");
                     int offset = args.optInt("offset", 0);
                     int maxChars = args.optInt("max_chars", DEFAULT_MAX_CHARS);
+
+                    String uriSession = extractSessionSegment(uri);
+                    String expectedSession = ToolNamespaceResolver.sanitizeSegment(context.sessionId());
+                    if (uriSession == null || !expectedSession.equals(uriSession)) {
+                        callback.accept(new ToolOutcome.Failure(
+                                "ARTIFACT_ACCESS_DENIED",
+                                "Cross-session or invalid artifact URI is not permitted"));
+                        return;
+                    }
+
                     ArtifactSpillPort.ArtifactSlice slice = spillPort.readSliceDetailed(uri, offset, maxChars);
                     if (slice == null) {
                         callback.accept(new ToolOutcome.Failure(
@@ -98,5 +112,25 @@ public final class ReadArtifactToolFactory {
                 }
             }
         };
+    }
+
+    @Nullable
+    static String extractSessionSegment(@NonNull String uri) {
+        String rel;
+        if (uri.startsWith(FILE_PREFIX)) {
+            rel = uri.substring(FILE_PREFIX.length());
+        } else if (uri.startsWith(MEM_PREFIX)) {
+            rel = uri.substring(MEM_PREFIX.length());
+        } else {
+            return null;
+        }
+        if (rel.isEmpty() || rel.contains("..") || rel.contains("\\") || rel.startsWith("/")) {
+            return null;
+        }
+        int slash = rel.indexOf('/');
+        if (slash <= 0 || slash == rel.length() - 1) {
+            return null;
+        }
+        return rel.substring(0, slash);
     }
 }

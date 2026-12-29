@@ -34,7 +34,7 @@ import java.util.function.Consumer;
 public interface ToolPort {
 
     /**
-     * 工具调用执行上下文（携带链路标识、策略边界、Agent 私有工具、模型能力集、输出护栏与取消信号）。
+     * 工具调用执行上下文（携带链路标识、策略边界、Agent 私有工具、模型能力集、输出护栏、只读沙箱与取消信号）。
      */
     record ExecutionContext(
             @NonNull String traceId,
@@ -46,7 +46,8 @@ public interface ToolPort {
             @NonNull List<ToolExecutor> privateTools,
             @Nullable Set<ModelCapability> modelCapabilities,
             @NonNull List<String> outputGuardrailIds,
-            @NonNull BooleanSupplier cancelled) {
+            @NonNull BooleanSupplier cancelled,
+            boolean readOnlyMode) {
 
         public ExecutionContext {
             Objects.requireNonNull(traceId, "traceId");
@@ -58,6 +59,21 @@ public interface ToolPort {
             modelCapabilities = modelCapabilities == null ? null : Set.copyOf(modelCapabilities);
             outputGuardrailIds = List.copyOf(Objects.requireNonNull(outputGuardrailIds, "outputGuardrailIds"));
             cancelled = cancelled == null ? () -> false : cancelled;
+        }
+
+        public ExecutionContext(
+                @NonNull String traceId,
+                @NonNull String runId,
+                @NonNull String sessionId,
+                @NonNull String agentId,
+                @Nullable String activeModelRef,
+                @NonNull ToolPolicy policy,
+                @NonNull List<ToolExecutor> privateTools,
+                @Nullable Set<ModelCapability> modelCapabilities,
+                @NonNull List<String> outputGuardrailIds,
+                @NonNull BooleanSupplier cancelled) {
+            this(traceId, runId, sessionId, agentId, activeModelRef, policy, privateTools,
+                    modelCapabilities, outputGuardrailIds, cancelled, false);
         }
 
         public boolean isCancelled() {
@@ -187,4 +203,27 @@ public interface ToolPort {
      * 取消指定会话下所有挂起等待审批的工具调用，返回被取消的票据数量。
      */
     int cancelPendingForSession(@NonNull String sessionId);
+
+    /**
+     * 取消指定运行批次（runId）下所有挂起等待审批的工具调用，返回被取消的票据数量。
+     */
+    default int cancelPendingForRun(@NonNull String runId) {
+        return 0;
+    }
+
+    /**
+     * 审批票据异步终态监听器（涵盖到期自动拒签、运行/会话撤销与显式裁决，保障批次挂起调用方及时收敛）。
+     */
+    interface TicketResolutionListener {
+        void onTicketTerminated(
+                @NonNull PendingApproval approval,
+                @NonNull ApprovalResolution resolution,
+                @NonNull ToolCallOutput output);
+    }
+
+    /**
+     * 注册审批票据终态监听器（默认空实现以保持最小端口实现简洁）。
+     */
+    default void setTicketResolutionListener(@Nullable TicketResolutionListener listener) {
+    }
 }

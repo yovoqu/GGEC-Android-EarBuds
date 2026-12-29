@@ -12,11 +12,11 @@ import com.yovo.biz_agent.agents.yobot.YoBotAgentPlugin;
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.api.AudioInputStream;
 import com.yovo.biz_agent.api.AudioOutputSink;
+import com.yovo.biz_agent.api.MediaInputSource;
 import com.yovo.biz_agent.api.ModelPoolPort;
 import com.yovo.biz_agent.api.RealtimeSessionRequest;
 import com.yovo.biz_agent.api.SessionSignal;
 import com.yovo.biz_agent.internal.kernel.context.ContextAssembler;
-import com.yovo.biz_agent.internal.kernel.context.DefaultSkillRegistry;
 import com.yovo.biz_agent.internal.kernel.memory.DefaultMemoryService;
 import com.yovo.biz_agent.internal.kernel.memory.DocumentVaultMemoryEngine;
 import com.yovo.biz_agent.internal.kernel.model.EndpointCircuitBreaker;
@@ -25,8 +25,8 @@ import com.yovo.biz_agent.internal.kernel.perception.MediaPerceptionHub;
 import com.yovo.biz_agent.internal.kernel.runtime.DefaultResourceRegistry;
 import com.yovo.biz_agent.internal.kernel.runtime.DefaultToolRegistry;
 import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
-import com.yovo.biz_agent.internal.kernel.security.ToolDispatcher;
 import com.yovo.biz_agent.internal.kernel.telemetry.AgentTracer;
+import com.yovo.biz_agent.spi.AmbientPolicySpi;
 import com.yovo.biz_agent.internal.kernel.wakeup.ProactivityEngine;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.KeepAlivePort;
@@ -34,6 +34,9 @@ import com.yovo.biz_agent.internal.port.ModelGatewayPort;
 import com.yovo.biz_agent.model.agent.HostPersonaOverride;
 import com.yovo.biz_agent.model.media.AudioOutputProfile;
 import com.yovo.biz_agent.model.media.AudioStreamDescriptor;
+import com.yovo.biz_agent.model.media.MediaFrame;
+import com.yovo.biz_agent.model.media.MediaModality;
+import com.yovo.biz_agent.model.media.MediaSourceDescriptor;
 import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.model.ModelCapabilitySlot;
 import com.yovo.biz_agent.model.model.ModelDescriptor;
@@ -433,6 +436,314 @@ public final class RealtimeOrthogonalStateMachineTest {
         }
     }
 
+    @Test
+    public void atomicInterruptEpochDiscardsLateAudioTranscriptAndToolOutcome() throws Exception {
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        try {
+            Harness h = createHarness(timer, true, false, false);
+            h.runner.open(
+                    new YoBotAgentPlugin(),
+                    new RealtimeSessionRequest(
+                            YoBotAgentPlugin.AGENT_ID, null,
+                            h.audioStream, List.of(), h.audioSink,
+                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                            null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000),
+                    List.of());
+            h.listener.get().onOpened(16_000, 24_000, false);
+
+            // 开启响应并进入 SPEAKING
+            h.listener.get().onResponseCreated("resp_old");
+            h.listener.get().onAudioDelta("resp_old", "item_1", 0, new byte[640]);
+            assertEquals(AgentTurnState.SPEAKING, h.latestSnapshot.get().turnState());
+
+            // 原子打断：activeTurnEpoch 递增并取消 pending
+            h.runner.handleSignal(new SessionSignal.Interrupt());
+            assertEquals(AgentTurnState.IDLE, h.latestSnapshot.get().turnState());
+            int audioWritesAfterInterrupt = h.audioSink.writeCount.get();
+
+            // 迟到的音频帧与文本增量必须全部被丢弃
+            h.listener.get().onAudioDelta("resp_old", "item_1", 0, new byte[640]);
+            h.listener.get().onAssistantTranscriptDelta("resp_old", "late stale text");
+            assertEquals(audioWritesAfterInterrupt, h.audioSink.writeCount.get());
+            assertEquals(null, h.latestSnapshot.get().liveAssistantText());
+            assertTrue(h.toolPort.cancelledSessions().contains(h.runner.activeSessionId()));
+        } finally {
+            timer.shutdownNow();
+        }
+    }
+
+    @Test
+    public void goAwayMidTurnDrainsBeforeHandoffAndResetsTurnStateOnReconnect() throws Exception {
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        try {
+            Harness h = createHarness(timer, true, false, false);
+            h.runner.open(
+                    new YoBotAgentPlugin(),
+                    new RealtimeSessionRequest(
+                            YoBotAgentPlugin.AGENT_ID, null,
+                            h.audioStream, List.of(), h.audioSink,
+                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                            null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000),
+                    List.of());
+            h.listener.get().onOpened(16_000, 24_000, false);
+            assertEquals(1, h.openCount.get());
+
+            // 回合进行中收到充裕 timeLeftMs 的 GoAway -> 进入 draining 模式，不立即断连
+            h.listener.get().onResponseCreated("resp_mid");
+            h.listener.get().onAudioDelta("resp_mid", "item_mid", 0, new byte[640]);
+            assertEquals(AgentTurnState.SPEAKING, h.latestSnapshot.get().turnState());
+            h.listener.get().onGoAway(15_000L);
+            assertEquals(1, h.openCount.get());
+
+            // 当前回合结束后立即完成换轨重连并复位 TurnEngine 为 IDLE
+            h.listener.get().onResponseDone(AgentUsage.EMPTY);
+            assertEquals(2, h.openCount.get());
+            h.listener.get().onOpened(16_000, 24_000, false);
+            assertEquals(AgentTurnState.IDLE, h.latestSnapshot.get().turnState());
+        } finally {
+            timer.shutdownNow();
+        }
+    }
+
+    @Test
+    public void sendContentQueuedDuringPausedReconnectAndNetworkCheckOnResume() throws Exception {
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        try {
+            Harness h = createHarness(timer, true, false, false);
+            h.runner.setPauseWarmWindowMsForTest(60L);
+            h.runner.open(
+                    new YoBotAgentPlugin(),
+                    new RealtimeSessionRequest(
+                            YoBotAgentPlugin.AGENT_ID, null,
+                            h.audioStream, List.of(), h.audioSink,
+                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                            null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000),
+                    List.of());
+            h.listener.get().onOpened(16_000, 24_000, false);
+
+            // 长暂停导致物理通道休眠断开
+            h.runner.handleSignal(new SessionSignal.SetPaused(true));
+            assertTrue(waitUntil(() -> h.latestSnapshot.get() != null
+                    && h.latestSnapshot.get().transportState() == TransportState.DISCONNECTED, 1_500L));
+
+            // 离线状态下 Resume 不应立即发起建连
+            h.runner.onNetworkChanged(false);
+            h.runner.handleSignal(new SessionSignal.SetPaused(false));
+            assertEquals(1, h.openCount.get());
+
+            // 排队 SendContent -> 恢复联网后重连并按序刷出
+            h.runner.handleSignal(new SessionSignal.SendContent("ui", "first queued"));
+            h.runner.handleSignal(new SessionSignal.SendContent("ui", "second queued"));
+            assertTrue(h.sentTexts.isEmpty());
+
+            h.runner.onNetworkChanged(true);
+            assertEquals(2, h.openCount.get());
+            h.listener.get().onOpened(16_000, 24_000, false);
+            assertEquals(List.of("first queued", "second queued"), h.sentTexts);
+            assertEquals(1, h.createResponseCount.get());
+        } finally {
+            timer.shutdownNow();
+        }
+    }
+
+    @Test
+    public void failSessionReleasesKeepAliveAndUsesIsLocalMicrophoneFlag() throws Exception {
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        try {
+            Harness h = createHarness(timer, true, false, false);
+            h.audioStream.localMic = true;
+            h.audioStream.vadEmbedded = false;
+            h.runner.open(
+                    new YoBotAgentPlugin(),
+                    new RealtimeSessionRequest(
+                            YoBotAgentPlugin.AGENT_ID, null,
+                            h.audioStream, List.of(), h.audioSink,
+                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                            null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000),
+                    List.of());
+            assertTrue(Boolean.TRUE.equals(h.keepAliveAcquiredMic.get()));
+            assertTrue(h.runner.runtimeStateView().running());
+
+            h.listener.get().onError(AgentError.of(AgentError.Kind.AUTH_INVALID, "fatal"));
+            assertEquals(1, h.keepAliveReleaseCount.get());
+            assertFalse(h.runner.runtimeStateView().running());
+            assertFalse(h.audioStream.isAttached());
+        } finally {
+            timer.shutdownNow();
+        }
+    }
+
+    @Test
+    public void touchToTalk_gatesStandbyImagesAndAttachesFreshFrameBeforeCommit() throws Exception {
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        try {
+            Harness h = createHarness(timer, true, false, false);
+            TestImageSource imageSource = new TestImageSource("cam:pendant");
+            h.runner.open(
+                    new YoBotAgentPlugin(),
+                    new RealtimeSessionRequest(
+                            YoBotAgentPlugin.AGENT_ID, null,
+                            h.audioStream, List.of(imageSource), h.audioSink,
+                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.HALF_DUPLEX,
+                            null, RealtimeSessionMode.TOUCH_TO_TALK, null, 16_000),
+                    List.of());
+            h.listener.get().onOpened(16_000, 24_000, false);
+
+            assertEquals(AudioGateState.GATED, h.latestSnapshot.get().audioGate());
+
+            // Standby gated: perceived image MUST be cached locally and MUST NOT be pushed to cloud
+            imageSource.emit(new byte[]{1, 2, 3}, "image/jpeg", h.now.get());
+            assertEquals("Gated standby must not send raw images", 0, h.sentImages.size());
+
+            // Spoken turn: fresh cached image MUST be sent right BEFORE commitAudio()
+            h.runner.handleSignal(new SessionSignal.ActivityStart("wearable", "tok:vis1", true));
+            h.audioStream.emit(new byte[6_400], 16_000, h.now.get());
+            h.channelEvents.clear();
+            h.runner.handleSignal(new SessionSignal.ActivityEnd("wearable", "tok:vis1", null, false));
+            assertEquals(1, h.sentImages.size());
+            int imgIdx = h.channelEvents.indexOf("image");
+            int commitIdx = h.channelEvents.indexOf("commit");
+            assertTrue("Expected image before commit, got " + h.channelEvents,
+                    imgIdx >= 0 && commitIdx > imgIdx);
+        } finally {
+            timer.shutdownNow();
+        }
+    }
+
+    @Test
+    public void pausedSession_suppressesPerceivedImagesAndAudio() throws Exception {
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        try {
+            Harness h = createHarness(timer, true, false, false);
+            TestImageSource imageSource = new TestImageSource("cam:pendant");
+            h.runner.open(
+                    new YoBotAgentPlugin(),
+                    new RealtimeSessionRequest(
+                            YoBotAgentPlugin.AGENT_ID, null,
+                            h.audioStream, List.of(imageSource), h.audioSink,
+                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                            null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000),
+                    List.of());
+            h.listener.get().onOpened(16_000, 24_000, false);
+
+            h.runner.handleSignal(new SessionSignal.SetPaused(true));
+            int audioBefore = h.sentAudio.size();
+            imageSource.emit(new byte[]{9, 8, 7}, "image/jpeg", h.now.get());
+            h.audioStream.emit(new byte[3_200], 16_000, h.now.get());
+            assertEquals("Paused session must not send images", 0, h.sentImages.size());
+            assertEquals("Paused session must not send audio", audioBefore, h.sentAudio.size());
+        } finally {
+            timer.shutdownNow();
+        }
+    }
+
+    @Test
+    public void audioStreamError_failsSessionAndTearsDownResources() throws Exception {
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        try {
+            Harness h = createHarness(timer, true, false, false);
+            h.runner.open(
+                    new YoBotAgentPlugin(),
+                    new RealtimeSessionRequest(
+                            YoBotAgentPlugin.AGENT_ID, null,
+                            h.audioStream, List.of(), h.audioSink,
+                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                            null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000),
+                    List.of());
+            h.listener.get().onOpened(16_000, 24_000, false);
+
+            h.audioStream.emitError(AgentError.of(AgentError.Kind.AUDIO_FOCUS_LOST, "mic died"));
+            AgentSessionSnapshot snap = h.latestSnapshot.get();
+            assertNotNull(snap);
+            assertEquals(SessionPhase.STANDBY, snap.sessionPhase());
+            assertEquals(TransportState.DISCONNECTED, snap.transportState());
+            assertNotNull(snap.error());
+            assertEquals(AgentError.Kind.AUDIO_FOCUS_LOST, snap.error().kind());
+            assertEquals(1, h.closeCount.get());
+            assertEquals(1, h.keepAliveReleaseCount.get());
+            assertFalse(h.audioStream.isAttached());
+        } finally {
+            timer.shutdownNow();
+        }
+    }
+
+    @Test
+    public void commitWatchdogTimeout_cancelsAndDiscardsOrphanedLateResponse() throws Exception {
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        try {
+            Harness h = createHarness(timer, true, false, false);
+            h.runner.setWatchdogTimeoutsForTest(80L, 400L, 80L);
+
+            h.runner.open(
+                    new YoBotAgentPlugin(),
+                    new RealtimeSessionRequest(
+                            YoBotAgentPlugin.AGENT_ID, null,
+                            h.audioStream, List.of(), h.audioSink,
+                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.HALF_DUPLEX,
+                            null, RealtimeSessionMode.TOUCH_TO_TALK, null, 16_000),
+                    List.of());
+            h.listener.get().onOpened(24_000, 24_000, false);
+
+            h.runner.handleSignal(new SessionSignal.ActivityStart("wearable", "tok:late", true));
+            h.audioStream.emit(new byte[6_400], 16_000, h.now.get());
+            h.runner.handleSignal(new SessionSignal.ActivityEnd("wearable", "tok:late", null, false));
+            assertEquals(AgentTurnState.THINKING, h.latestSnapshot.get().turnState());
+
+            // Wait for commit watchdog timeout -> must cancel & return IDLE
+            assertTrue(waitUntil(() -> h.latestSnapshot.get() != null
+                    && h.latestSnapshot.get().turnState() == AgentTurnState.IDLE, 1_000L));
+            assertEquals(1, h.cancelCount.get());
+
+            // Simulate late orphaned server response arriving long after timeout
+            h.listener.get().onInputCommitted("item_late");
+            h.listener.get().onResponseCreated("resp_late");
+            h.listener.get().onAudioDelta("resp_late", "item_late_out", 0, new byte[1_280]);
+            h.listener.get().onResponseDone(AgentUsage.EMPTY);
+
+            assertEquals("Orphaned late response must not resurrect TurnEngine",
+                    AgentTurnState.IDLE, h.latestSnapshot.get().turnState());
+            assertEquals("Orphaned late response must not play audio", 0, h.audioSink.writeCount.get());
+            assertEquals("Late orphaned response must be cancelled on arrival", 2, h.cancelCount.get());
+        } finally {
+            timer.shutdownNow();
+        }
+    }
+
+    @Test
+    public void serverInputCommitted_promotesCommitWatchdogToGenerationWatchdog() throws Exception {
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        try {
+            Harness h = createHarness(timer, true, false, false);
+            h.runner.setWatchdogTimeoutsForTest(80L, 500L, 80L);
+
+            h.runner.open(
+                    new YoBotAgentPlugin(),
+                    new RealtimeSessionRequest(
+                            YoBotAgentPlugin.AGENT_ID, null,
+                            h.audioStream, List.of(), h.audioSink,
+                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.HALF_DUPLEX,
+                            null, RealtimeSessionMode.TOUCH_TO_TALK, null, 16_000),
+                    List.of());
+            h.listener.get().onOpened(24_000, 24_000, false);
+
+            h.runner.handleSignal(new SessionSignal.ActivityStart("wearable", "tok:handoff", true));
+            h.audioStream.emit(new byte[6_400], 16_000, h.now.get());
+            h.runner.handleSignal(new SessionSignal.ActivityEnd("wearable", "tok:handoff", null, false));
+            assertEquals(AgentTurnState.THINKING, h.latestSnapshot.get().turnState());
+
+            // Server acknowledges commit before 80ms commit watchdog fires -> promotes to 500ms generation watchdog
+            Thread.sleep(30L);
+            h.listener.get().onInputCommitted("item_ok");
+
+            Thread.sleep(150L);
+            assertEquals("Generation watchdog must keep THINKING past the 80ms commit watchdog",
+                    AgentTurnState.THINKING, h.latestSnapshot.get().turnState());
+            assertEquals(0, h.cancelCount.get());
+        } finally {
+            timer.shutdownNow();
+        }
+    }
+
     private Harness createHarness(
             ScheduledExecutorService timer,
             boolean supportsManualTurn,
@@ -442,9 +753,9 @@ public final class RealtimeOrthogonalStateMachineTest {
         DocumentVaultMemoryEngine vault = new DocumentVaultMemoryEngine(
                 tempFolder.newFolder("fsm_" + System.nanoTime()), now::get, AgentLogger.SILENT);
         DefaultMemoryService memory = new DefaultMemoryService(vault, now::get, false);
-        ContextAssembler assembler = new ContextAssembler(
-                memory, new DefaultResourceRegistry(), new DefaultSkillRegistry(),
-                HostPersonaOverride.named("GGEC Bot"));
+        ContextAssembler assembler = ContextAssembler.builder(memory, new DefaultResourceRegistry())
+                .hostPersona(HostPersonaOverride.named("Assistant"))
+                .build();
         ProactivityEngine proactivity = null;
         if (withProactivity) {
             proactivity = new ProactivityEngine(now::get, ZoneOffset.UTC);
@@ -456,9 +767,10 @@ public final class RealtimeOrthogonalStateMachineTest {
                 ref, "TestModel", ref.modelId(),
                 ModelTransportKind.WEBSOCKET_REALTIME, ModelTier.REALTIME_OMNI,
                 supportsManualTurn
-                        ? Set.of(ModelCapability.AUDIO_BIDI, ModelCapability.TOOL_CALLING,
+                        ? Set.of(ModelCapability.AUDIO_BIDI, ModelCapability.VISION_IMAGE,
+                        ModelCapability.TOOL_CALLING,
                         ModelCapability.PER_TURN_INSTRUCTION_OVERRIDE)
-                        : Set.of(ModelCapability.AUDIO_BIDI),
+                        : Set.of(ModelCapability.AUDIO_BIDI, ModelCapability.VISION_IMAGE),
                 null, null, true);
         ModelPoolPort pool = new ModelPoolPort() {
             @NonNull
@@ -531,19 +843,26 @@ public final class RealtimeOrthogonalStateMachineTest {
                     @Override
                     public void sendAudio(@NonNull byte[] pcm16) {
                         h.sentAudio.add(pcm16);
+                        h.channelEvents.add("audio");
                     }
 
                     @Override
                     public void sendImage(@NonNull byte[] data, @NonNull String mimeType) {
+                        h.sentImages.add(data);
+                        h.channelEvents.add("image");
                     }
 
                     @Override
                     public void sendText(@NonNull String role, @NonNull String text) {
+                        if ("user".equals(role)) {
+                            h.sentTexts.add(text);
+                        }
                     }
 
                     @Override
                     public void commitAudio() {
                         h.commitCount.incrementAndGet();
+                        h.channelEvents.add("commit");
                     }
 
                     @Override
@@ -582,17 +901,34 @@ public final class RealtimeOrthogonalStateMachineTest {
 
                     @Override
                     public void close() {
+                        h.closeCount.incrementAndGet();
                     }
                 };
             }
         };
 
+        h.toolPort = new TestToolPort(new DefaultToolRegistry());
+        KeepAlivePort trackingKeepAlive = new KeepAlivePort() {
+            @Override
+            public void acquire(@NonNull String leaseId, @NonNull String statusSummary, boolean usesLocalMicrophone) {
+                h.keepAliveAcquiredMic.set(usesLocalMicrophone);
+            }
+
+            @Override
+            public void update(@NonNull String leaseId, @NonNull String statusSummary) {
+            }
+
+            @Override
+            public void release(@NonNull String leaseId) {
+                h.keepAliveReleaseCount.incrementAndGet();
+            }
+        };
         h.runner = new RealtimeRunner(
                 new ModelRouter(pool, new EndpointCircuitBreaker(now::get)),
-                pool, gateway, new DefaultToolRegistry(),
-                new ToolDispatcher(Runnable::run, timer, now::get, AgentLogger.SILENT),
+                gateway, h.toolPort,
                 new DefaultResourceRegistry(), new MediaPerceptionHub(now::get), assembler, new GuardrailChain(),
-                memory, KeepAlivePort.NO_OP, HostPersonaOverride.named("GGEC Bot"),
+                memory, trackingKeepAlive, HostPersonaOverride.named("GGEC Bot"),
+                AmbientPolicySpi.DEFAULT,
                 proactivity, null, null, new AgentTracer(now::get, AgentLogger.SILENT),
                 now::get, AgentLogger.SILENT, Runnable::run, timer,
                 new RealtimeRunner.Callback() {
@@ -633,10 +969,16 @@ public final class RealtimeOrthogonalStateMachineTest {
     private static final class Harness {
         final AtomicLong now;
         final List<byte[]> sentAudio = new ArrayList<>();
+        final List<byte[]> sentImages = new ArrayList<>();
+        final List<String> channelEvents = new ArrayList<>();
+        final List<String> sentTexts = new ArrayList<>();
         final AtomicInteger openCount = new AtomicInteger();
+        final AtomicInteger closeCount = new AtomicInteger();
         final AtomicInteger commitCount = new AtomicInteger();
         final AtomicInteger createResponseCount = new AtomicInteger();
         final AtomicInteger cancelCount = new AtomicInteger();
+        final AtomicInteger keepAliveReleaseCount = new AtomicInteger();
+        final AtomicReference<Boolean> keepAliveAcquiredMic = new AtomicReference<>();
         final AtomicReference<Boolean> lastMutedWire = new AtomicReference<>();
         final AtomicReference<String> lastOpenResumptionHandle = new AtomicReference<>();
         final AtomicReference<ModelGatewayPort.RealtimeListener> listener = new AtomicReference<>();
@@ -644,6 +986,7 @@ public final class RealtimeOrthogonalStateMachineTest {
         final AtomicReference<Runnable> onClosedHook = new AtomicReference<>();
         final TestAudioStream audioStream = new TestAudioStream();
         final TestAudioSink audioSink = new TestAudioSink();
+        TestToolPort toolPort;
         RealtimeRunner runner;
 
         Harness(AtomicLong now) {
@@ -654,11 +997,17 @@ public final class RealtimeOrthogonalStateMachineTest {
     private static final class TestAudioStream implements AudioInputStream {
         @Nullable
         private volatile AudioFrameConsumer consumer;
+        boolean localMic;
+        boolean vadEmbedded;
 
         @NonNull
         @Override
         public AudioStreamDescriptor descriptor() {
-            return new AudioStreamDescriptor("test:wearable", 16_000, 1, false);
+            return new AudioStreamDescriptor("test:wearable", 16_000, 1, localMic, vadEmbedded, false, false);
+        }
+
+        boolean isAttached() {
+            return consumer != null;
         }
 
         @NonNull
@@ -673,10 +1022,48 @@ public final class RealtimeOrthogonalStateMachineTest {
             assertNotNull(c);
             c.onPcm16(pcm16, rate, ts);
         }
+
+        void emitError(@NonNull AgentError error) {
+            AudioFrameConsumer c = consumer;
+            assertNotNull(c);
+            c.onError(error);
+        }
+    }
+
+    private static final class TestImageSource implements MediaInputSource {
+        private final String sourceId;
+        @Nullable
+        private volatile java.util.function.Consumer<MediaFrame> onFrame;
+
+        TestImageSource(String sourceId) {
+            this.sourceId = sourceId;
+        }
+
+        @NonNull
+        @Override
+        public MediaSourceDescriptor descriptor() {
+            return new MediaSourceDescriptor(sourceId, MediaModality.IMAGE, true, false);
+        }
+
+        @NonNull
+        @Override
+        public AgentSubscription open(
+                @NonNull java.util.function.Consumer<MediaFrame> onFrame,
+                @NonNull java.util.function.Consumer<AgentError> onError) {
+            this.onFrame = onFrame;
+            return () -> this.onFrame = null;
+        }
+
+        void emit(@NonNull byte[] bytes, @NonNull String mime, long ts) {
+            java.util.function.Consumer<MediaFrame> c = onFrame;
+            assertNotNull(c);
+            c.accept(MediaFrame.image(sourceId, bytes, mime, ts));
+        }
     }
 
     private static final class TestAudioSink implements AudioOutputSink {
         final AtomicBoolean playing = new AtomicBoolean(false);
+        final AtomicInteger writeCount = new AtomicInteger();
 
         @Override
         public void start(int sampleRateHz, @NonNull AudioOutputProfile profile) {
@@ -684,6 +1071,7 @@ public final class RealtimeOrthogonalStateMachineTest {
 
         @Override
         public void writePcm16(@NonNull byte[] pcm16) {
+            writeCount.incrementAndGet();
         }
 
         @Override

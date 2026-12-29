@@ -20,7 +20,9 @@ import com.yovo.biz_agent.model.memory.MemoryFact;
 import com.yovo.biz_agent.model.memory.MemoryHit;
 import com.yovo.biz_agent.model.memory.MemoryQuery;
 import com.yovo.biz_agent.model.memory.MemoryScope;
-import com.yovo.biz_agent.spi.WorkflowGraph;
+import com.yovo.biz_agent.internal.kernel.workflow.DurableWorkflowCheckpointStore;
+import com.yovo.biz_agent.internal.kernel.workflow.SuperstepWorkflowEngine;
+import com.yovo.biz_agent.model.workflow.WorkflowStateSnapshot;
 
 import org.junit.Rule;
 import org.junit.Test;
@@ -280,7 +282,7 @@ public final class SleepTimeConsolidatorTest {
         AtomicLong clock = new AtomicLong(1_700_000_000_000L);
         File snapFile = new File(tempFolder.newFolder("belief_store"), "working_belief.json");
 
-        // Also verify zero-arg constructor remains backward compatible
+        // Verify zero-arg constructor
         WorkingBeliefState inMemoryDefault = new WorkingBeliefState();
         inMemoryDefault.recordPerceptionNote("Quiet room");
         assertEquals(1, inMemoryDefault.snapshot().recentPerceptionNotes().size());
@@ -313,16 +315,16 @@ public final class SleepTimeConsolidatorTest {
         WorkingBeliefState afterCorrupt = new WorkingBeliefState(clock::get, snapFile, AgentLogger.SILENT);
         assertTrue(afterCorrupt.snapshot().isEmpty());
 
-        // MemoryCuratorPlugin supports both zero-arg and SleepTime delegate bridge
+        // MemoryCuratorPlugin supports both zero-arg and SleepTime delegate bridge on SuperstepWorkflowEngine
         MemoryCuratorPlugin defaultPlugin = new MemoryCuratorPlugin();
         assertEquals(MemoryCuratorPlugin.AGENT_ID, defaultPlugin.spec().descriptor().id());
         MemoryCuratorPlugin delegatedPlugin = new MemoryCuratorPlugin(ctx ->
                 new MemoryCuratorPlugin.ConsolidationOutcome(1, 1, 1, 1, true, "ok"));
-        assertNotNull(delegatedPlugin.workflowGraph());
+        assertNotNull(delegatedPlugin.workflowDefinition());
     }
 
     @Test
-    public void memoryCuratorPluginFourStageWorkflowConsolidatesBiTemporalAndProceduralFacts() throws Exception {
+    public void memoryCuratorPluginDelegatesConsolidationViaSuperstepWorkflowDefinition() throws Exception {
         AtomicLong clock = new AtomicLong(1_700_000_000_000L);
         File root = tempFolder.newFolder("vault_curator_wf");
         DocumentVaultMemoryEngine vault = new DocumentVaultMemoryEngine(root, clock::get, AgentLogger.SILENT);
@@ -334,24 +336,35 @@ public final class SleepTimeConsolidatorTest {
                     "ep_cur_2", "sess_1", "agent.chat", Modality.TEXT,
                     "user", "以后回答请简短一些", 0.9, false, clock.get() + 1_000L));
 
-            MemoryCuratorPlugin plugin = new MemoryCuratorPlugin();
-            WorkflowGraph graph = plugin.workflowGraph();
-            WorkflowGraph.WorkflowContext ctx = buildWorkflowContext(mem, clock);
-
-            Map<String, Object> state = new LinkedHashMap<>();
-            String nodeId = graph.startNodeId();
-            WorkflowGraph.StepResult finalResult = null;
-            for (int step = 0; step < 10; step++) {
-                WorkflowGraph.StepResult res = graph.findNode(nodeId).execute(Map.copyOf(state), ctx);
-                if (res instanceof WorkflowGraph.StepResult.Next next) {
-                    state.putAll(next.stateDelta());
-                    nodeId = next.nextNodeId();
-                } else {
-                    finalResult = res;
-                    break;
+            BiTemporalConflictResolver resolver = new BiTemporalConflictResolver(vault, clock::get);
+            try (SleepTimeConsolidator consolidator = new SleepTimeConsolidator(
+                    vault, resolver, null, null, clock::get, AgentLogger.SILENT)) {
+                MemoryCuratorPlugin plugin = new MemoryCuratorPlugin(ctx -> {
+                    SleepTimeConsolidator.ConsolidationReport rep = consolidator.consolidateSynchronously();
+                    return new MemoryCuratorPlugin.ConsolidationOutcome(
+                            rep.episodesProcessed(), rep.factsCommitted(), 0,
+                            rep.coreBlocksUpdated(), true, rep.succeeded() ? "ok" : rep.reason());
+                });
+                assertNotNull(plugin.workflowDefinition());
+                assertEquals(MemoryCuratorPlugin.WORKFLOW_ID, plugin.workflowDefinition().graphId());
+                SuperstepWorkflowEngine wfEngine = SuperstepWorkflowEngine.builder()
+                                .checkpointStore(DurableWorkflowCheckpointStore.inMemory())
+                                .clock(clock::get)
+                                .logger(AgentLogger.SILENT)
+                                .memoryApi(buildMemoryApi(mem))
+                                .build();
+                wfEngine.registerGraph(plugin.workflowDefinition());
+                String runId = wfEngine.start(MemoryCuratorPlugin.WORKFLOW_ID, Map.of());
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5L);
+                while (System.nanoTime() < deadline) {
+                    WorkflowStateSnapshot snap = wfEngine.getRunSnapshot(runId);
+                    if (snap != null && snap.state().isTerminal()) {
+                        break;
+                    }
+                    Thread.sleep(20L);
                 }
+                wfEngine.shutdown();
             }
-            assertTrue(finalResult instanceof WorkflowGraph.StepResult.Complete);
             List<MemoryFact> facts = mem.listActiveFacts(null);
             assertEquals(2, facts.size());
             assertTrue(facts.stream().anyMatch(f -> f.category() == MemoryCategory.PREFERENCE));
@@ -362,10 +375,54 @@ public final class SleepTimeConsolidatorTest {
         }
     }
 
-    private static WorkflowGraph.WorkflowContext buildWorkflowContext(
-            DefaultMemoryService mem,
-            AtomicLong clock) {
-        MemoryApi api = new MemoryApi() {
+    @Test
+    public void onActivityRecordedSchedulesConsolidationAndAdvancesWatermarkMonotonically() throws Exception {
+        AtomicLong clock = new AtomicLong(1_700_000_000_000L);
+        File root = tempFolder.newFolder("vault_sleep_activity");
+        DocumentVaultMemoryEngine vault = new DocumentVaultMemoryEngine(root, clock::get, AgentLogger.SILENT);
+        BiTemporalConflictResolver resolver = new BiTemporalConflictResolver(vault, clock::get);
+
+        try (DefaultMemoryService memory = new DefaultMemoryService(vault, clock::get, true);
+             SleepTimeConsolidator consolidator = new SleepTimeConsolidator(
+                     vault, resolver, null, null, clock::get, AgentLogger.SILENT,
+                     null, 5_000L, 2, 50)) {
+            memory.attachConsolidator(consolidator);
+
+            long t1 = clock.get();
+            memory.recordEpisode(new MemoryEpisode(
+                    "ep_act_1", "sess_a", "agent.chat", Modality.TEXT,
+                    "user", "我住在上海", 0.9, false, t1));
+            assertEquals(SleepTimeConsolidator.ConsolidationState.SCHEDULED, consolidator.currentState());
+
+            long t2 = t1 + 2_000L;
+            clock.set(t2);
+            memory.recordEpisode(new MemoryEpisode(
+                    "ep_act_2", "sess_a", "agent.chat", Modality.TEXT,
+                    "user", "我喜欢喝拿铁咖啡", 0.85, false, t2));
+
+            long deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(3L);
+            while (System.nanoTime() < deadlineNs
+                    && (!vault.listUnconsolidatedEpisodes(10).isEmpty()
+                    || consolidator.currentState() != SleepTimeConsolidator.ConsolidationState.DORMANT)) {
+                Thread.sleep(25L);
+            }
+            assertTrue("Threshold activity must trigger consolidation automatically",
+                    vault.listUnconsolidatedEpisodes(10).isEmpty());
+            assertEquals(t2, consolidator.lastWatermarkTimestampMs());
+
+            // Older timestamp episode consolidated later must never move watermark backwards
+            long earlierTs = t1 - 50_000L;
+            vault.appendEpisode(new MemoryEpisode(
+                    "ep_act_earlier", "sess_a", "agent.chat", Modality.TEXT,
+                    "user", "我叫小李", 0.8, false, earlierTs));
+            SleepTimeConsolidator.ConsolidationReport report = consolidator.consolidateSynchronously();
+            assertTrue(report.succeeded());
+            assertEquals(t2, consolidator.lastWatermarkTimestampMs());
+        }
+    }
+
+    private static MemoryApi buildMemoryApi(DefaultMemoryService mem) {
+        return new MemoryApi() {
             @Override
             public MemoryBackendMode mode() {
                 return mem.mode();
@@ -399,41 +456,6 @@ public final class SleepTimeConsolidatorTest {
             @Override
             public String exportMarkdownReport() {
                 return mem.exportMarkdownReport();
-            }
-        };
-        return new WorkflowGraph.WorkflowContext() {
-            @Override
-            public String runId() {
-                return "wf_test";
-            }
-
-            @Override
-            public String traceId() {
-                return "trace_test";
-            }
-
-            @Override
-            public long nowMs() {
-                return clock.get();
-            }
-
-            @Override
-            public MemoryApi memory() {
-                return api;
-            }
-
-            @Override
-            public List<MemoryEpisode> recentEpisodes(int limit) {
-                return mem.recentEpisodes(limit);
-            }
-
-            @Override
-            public void upsertMemoryFact(MemoryFact fact) {
-                mem.upsertFact(fact);
-            }
-
-            @Override
-            public void logInfo(String message) {
             }
         };
     }

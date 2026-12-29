@@ -183,6 +183,67 @@ public final class StreamableHttpMcpTransportTest {
         transport.close();
     }
 
+    @Test
+    public void sseParserParsesRetryAndClearsLastEventIdOnEmptyId() {
+        List<String> observedIds = new CopyOnWriteArrayList<>();
+        AtomicReference<Long> retryMs = new AtomicReference<>(0L);
+        StreamableHttpMcpTransport.SseFrameParser parser = new StreamableHttpMcpTransport.SseFrameParser(
+                (eventId, eventType, data) -> observedIds.add(eventId == null ? "<null>" : eventId),
+                retryMs::set);
+
+        parser.onLine("retry: 2500");
+        parser.onLine("id: evt-10");
+        parser.onLine("data: {\"a\":1}");
+        parser.onLine("");
+
+        parser.onLine("id:");
+        parser.onLine("data: {\"a\":2}");
+        parser.onLine("");
+
+        assertEquals(Long.valueOf(2500L), retryMs.get());
+        assertEquals(List.of("evt-10", ""), observedIds);
+    }
+
+    @Test
+    public void dedicatedSseExecutorIsolatesGetSseStreamFromIoPool() throws Exception {
+        AtomicReference<String> sseThreadName = new AtomicReference<>();
+        ExecutorService ioPool = Executors.newSingleThreadExecutor(r -> new Thread(r, "mcp-io-pool"));
+        ExecutorService ssePool = Executors.newSingleThreadExecutor(r -> new Thread(() -> {
+            sseThreadName.set(Thread.currentThread().getName());
+            r.run();
+        }, "mcp-sse-pool"));
+        try {
+            StreamableHttpMcpTransport transport = new StreamableHttpMcpTransport(
+                    ioPool, ssePool, AgentLogger.SILENT);
+            CountDownLatch received = new CountDownLatch(1);
+            transport.connect(
+                    McpServerConfig.builder("iso-srv", McpTransportType.STREAMABLE_HTTP, endpointUrl).build(),
+                    Map.of(),
+                    new McpTransportPort.InboundMessageListener() {
+                        @Override
+                        public void onJsonRpcMessage(@NonNull String jsonPayload) {
+                            received.countDown();
+                        }
+
+                        @Override
+                        public void onTransportClosed(boolean normal, @Nullable String reason, int httpStatus) {
+                        }
+
+                        @Override
+                        public void onTransportError(@NonNull Throwable error) {
+                        }
+                    }).get(5, TimeUnit.SECONDS);
+
+            transport.openServerEventStream(null, Map.of()).get(5, TimeUnit.SECONDS);
+            assertTrue(received.await(5, TimeUnit.SECONDS));
+            assertEquals("mcp-sse-pool", sseThreadName.get());
+            transport.close();
+        } finally {
+            ioPool.shutdownNow();
+            ssePool.shutdownNow();
+        }
+    }
+
     private void handleConnection(@NonNull Socket socket) {
         try (Socket s = socket;
              InputStream rawIn = new BufferedInputStream(s.getInputStream());

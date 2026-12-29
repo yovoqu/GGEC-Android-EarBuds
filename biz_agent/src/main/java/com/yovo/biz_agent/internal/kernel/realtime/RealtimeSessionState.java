@@ -25,19 +25,23 @@ import com.yovo.biz_agent.spi.RealtimeBehaviorHook;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 实时双向会话可变数据容器（仅由 actorExecutor 单线程访问）：
+ * 实时双向会话可变数据容器（主状态仅由 actorExecutor 单线程访问）：
  * <ul>
  *   <li>层 1 逻辑会话归口至 {@link LogicalSessionController}；</li>
  *   <li>层 2 物理通道归口至 {@link TransportChannelFsm}；</li>
  *   <li>层 3 实时回合归口至 {@link TurnEngine}；</li>
- *   <li>仅保留会话元数据、音频统计、转写缓冲与有界建连预缓冲（PreConnectAudioBuffer）。</li>
+ *   <li>单调递增原子 {@code activeTurnEpoch} 用于跨线程精确拦截打断后的迟到音频/转写/工具回调；</li>
+ *   <li>对外跨线程状态一律通过 {@link RealtimeRunner#runtimeStateView()} 发布不可变 {@link RealtimeRuntimeStateView}。</li>
  * </ul>
  */
 final class RealtimeSessionState {
@@ -47,9 +51,13 @@ final class RealtimeSessionState {
     record PendingAudioChunk(@NonNull byte[] pcm16, int sampleRateHz) {
     }
 
+    record PendingSendContent(@NonNull String sourceId, @NonNull String text) {
+    }
+
     final LogicalSessionController logicalSession;
     final TransportChannelFsm transportFsm;
     final TurnEngine turnEngine;
+    private final AtomicLong activeTurnEpoch = new AtomicLong(0L);
 
     @Nullable
     String sessionId;
@@ -72,6 +80,8 @@ final class RealtimeSessionState {
             RealtimeBehaviorHook.TurnDetectionPreference.SERVER_VAD_BARGE_IN;
 
     boolean muted;
+    boolean networkAvailable = true;
+    boolean goAwayDrainPending;
     boolean ambientBackgroundStream;
     boolean autoCloseAfterSingleTurn;
     @Nullable
@@ -90,6 +100,7 @@ final class RealtimeSessionState {
     boolean ambientTurnPromoted;
     boolean proactiveUtteranceRecordedForTurn;
     float inputAudioLevel;
+    int lastEstimatedInputTokens;
     @Nullable
     String liveUserText;
     @Nullable
@@ -99,16 +110,21 @@ final class RealtimeSessionState {
     final StringBuilder userTextBuffer = new StringBuilder();
     final StringBuilder ambientStagingBuffer = new StringBuilder();
     final StringBuilder assistantTextBuffer = new StringBuilder();
-    @Nullable
-    AgentSubscription activeAmbientArbitration;
-    /** 静默陪伴观察期间服务端已提交但尚未经核心语义仲裁放行的远端 itemId，丢弃或切换时统一发 conversation.item.delete 清理。 */
+    /** 按 itemId 追踪在途的静默陪伴仲裁任务，避免紧随其后的短暂噪声取消前一条有效请求。 */
+    final Map<String, AgentSubscription> activeAmbientArbitrations = new LinkedHashMap<>();
+    /** 静默陪伴观察期间服务端已提交但尚未经核心语义仲裁放行的远端 itemId。 */
     final Set<String> pendingAmbientItemIds = new LinkedHashSet<>();
+    /** 通道不支持远端删除条目时本地标记为已抑制，避免重复发送无效删除指令。 */
+    final Set<String> suppressedAmbientItemIds = new LinkedHashSet<>();
+    long activeResponseEpoch = -1L;
     @Nullable
     String activeResponseId;
     @Nullable
     String activeResponseItemId;
     int activeResponseContentIndex;
-    /** 当前在途未回写的异步工具调用 callId 集合（非空时禁止 response.done 提前回落 IDLE 或关闭单轮会话）。 */
+    /** 看门狗超时后尚未到达的孤儿服务端响应计数（防止迟到响应被误认为新回合幽灵播报）。 */
+    int pendingOrphanedResponses;
+    /** 当前在途未回写的工具调用 callId 集合（非空时禁止 response.done 提前回落 IDLE 或关闭单轮会话）。 */
     final Set<String> inFlightToolCallIds = new LinkedHashSet<>();
     @Nullable
     String activeToolName;
@@ -118,6 +134,7 @@ final class RealtimeSessionState {
     int seedContextCount;
 
     final Deque<PendingAudioChunk> pendingAudioFrames = new ArrayDeque<>(MAX_PENDING_AUDIO_CHUNKS);
+    final Deque<PendingSendContent> pendingSendContents = new ArrayDeque<>();
     final List<AgentMessage> sessionMessages = new ArrayList<>();
 
     RealtimeSessionState(
@@ -127,6 +144,15 @@ final class RealtimeSessionState {
         this.logicalSession = new LogicalSessionController(logger, actorExecutor, timerExecutor);
         this.transportFsm = new TransportChannelFsm(logger);
         this.turnEngine = new TurnEngine(logger, actorExecutor, timerExecutor);
+    }
+
+    long currentTurnEpoch() {
+        return activeTurnEpoch.get();
+    }
+
+    long bumpTurnEpoch() {
+        activeResponseEpoch = -1L;
+        return activeTurnEpoch.incrementAndGet();
     }
 
     boolean isRunning() {
@@ -141,15 +167,25 @@ final class RealtimeSessionState {
         return turnEngine.isExplicitOrigin();
     }
 
-    /** 当前是否处于静默陪伴观察态（非显式按住/文本提问，且未经核心语义仲裁放行）：严禁泄漏任何转写或音频至 UI/上下文。 */
+    /** 当前是否处于静默陪伴观察态（非显式按住/文本提问，且未经核心语义仲裁放行）。 */
     boolean isSilentAmbientObservation() {
         return ambientBackgroundStream && !isExplicitInstantTurn() && !ambientTurnPromoted;
     }
 
-    void cancelAmbientArbitration() {
-        AgentSubscription sub = activeAmbientArbitration;
-        activeAmbientArbitration = null;
+    void cancelAmbientArbitration(@NonNull String key) {
+        AgentSubscription sub = activeAmbientArbitrations.remove(key);
         if (sub != null) {
+            sub.cancel();
+        }
+    }
+
+    void cancelAllAmbientArbitrations() {
+        if (activeAmbientArbitrations.isEmpty()) {
+            return;
+        }
+        List<AgentSubscription> subs = new ArrayList<>(activeAmbientArbitrations.values());
+        activeAmbientArbitrations.clear();
+        for (AgentSubscription sub : subs) {
             sub.cancel();
         }
     }
@@ -185,12 +221,11 @@ final class RealtimeSessionState {
 
     long minCommitBytes() {
         int rate = Math.max(8_000, inputSampleRateHz);
-        // 120ms PCM16 mono safety floor above OpenAI Realtime's 100ms minimum commit window.
         return (long) rate * 2L * 120L / 1000L;
     }
 
     void resetTurnCountersAndLiveText() {
-        cancelAmbientArbitration();
+        cancelAllAmbientArbitrations();
         turnAudioBytesSent = 0L;
         turnHadServerCommit = false;
         awaitingPairedResponseAfterCommit = false;
@@ -214,11 +249,25 @@ final class RealtimeSessionState {
         pendingAudioFrames.addLast(new PendingAudioChunk(frame, sampleRateHz));
     }
 
+    @NonNull
+    RealtimeRuntimeStateView toRuntimeStateView() {
+        if (sessionId == null) {
+            return RealtimeRuntimeStateView.IDLE;
+        }
+        return new RealtimeRuntimeStateView(
+                logicalSession.isAlive(),
+                logicalSession.isRunning(),
+                logicalSession.isPaused(),
+                logicalSession.isRunning() && turnEngine.isTurnInFlight(),
+                sessionId);
+    }
+
     void resetAll() {
-        cancelAmbientArbitration();
+        cancelAllAmbientArbitrations();
         logicalSession.reset();
         transportFsm.reset();
         turnEngine.reset();
+        bumpTurnEpoch();
         sessionId = null;
         traceId = null;
         activePlugin = null;
@@ -229,6 +278,8 @@ final class RealtimeSessionState {
         mode = RealtimeSessionMode.INTERACTIVE_CALL;
         activeTurnDetection = RealtimeBehaviorHook.TurnDetectionPreference.SERVER_VAD_BARGE_IN;
         muted = false;
+        networkAvailable = true;
+        goAwayDrainPending = false;
         ambientBackgroundStream = false;
         autoCloseAfterSingleTurn = false;
         pendingCommitInstructions = null;
@@ -246,6 +297,7 @@ final class RealtimeSessionState {
         ambientTurnPromoted = false;
         proactiveUtteranceRecordedForTurn = false;
         inputAudioLevel = 0f;
+        lastEstimatedInputTokens = 0;
         liveUserText = null;
         liveAssistantText = null;
         lastTurnUserText = null;
@@ -253,15 +305,19 @@ final class RealtimeSessionState {
         ambientStagingBuffer.setLength(0);
         assistantTextBuffer.setLength(0);
         pendingAmbientItemIds.clear();
+        suppressedAmbientItemIds.clear();
+        activeResponseEpoch = -1L;
         activeResponseId = null;
         activeResponseItemId = null;
         activeResponseContentIndex = 0;
+        pendingOrphanedResponses = 0;
         inFlightToolCallIds.clear();
         activeToolName = null;
         lastError = null;
         startedAtMs = 0L;
         seedContextCount = 0;
         pendingAudioFrames.clear();
+        pendingSendContents.clear();
         sessionMessages.clear();
     }
 

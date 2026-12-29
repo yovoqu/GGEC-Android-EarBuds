@@ -6,6 +6,7 @@ import com.yovo.biz_agent.model.tool.PendingApproval;
 import com.yovo.biz_agent.model.tool.ToolRiskTier;
 import com.yovo.biz_agent.model.workflow.JoinPolicy;
 import com.yovo.biz_agent.model.workflow.NodeRetryPolicy;
+import com.yovo.biz_agent.model.workflow.WorkflowCheckpoint;
 import com.yovo.biz_agent.model.workflow.WorkflowCommand;
 import com.yovo.biz_agent.model.workflow.WorkflowNodeState;
 import com.yovo.biz_agent.model.workflow.WorkflowRunEvent;
@@ -434,5 +435,184 @@ public final class SuperstepWorkflowEngineTest {
         Assert.assertNotNull(originalStillIntact);
         Assert.assertEquals(Long.valueOf(30L), originalStillIntact.typedState().get("finalScore"));
         Assert.assertEquals(2, engine.listRuns().size());
+        Assert.assertEquals(0, engine.activeRunCount());
+    }
+
+    @Test
+    public void parallelForkInterruptResumesOnlyPendingBranchesAndMergesInDeclarationOrder() throws Exception {
+        DurableWorkflowCheckpointStore store = DurableWorkflowCheckpointStore.inMemory();
+        SuperstepWorkflowEngine engine = track(SuperstepWorkflowEngine.builder()
+                .checkpointStore(store)
+                .clock(monotonicClock())
+                .logger(AgentLogger.SILENT)
+                .build());
+
+        AtomicInteger branchARuns = new AtomicInteger(0);
+        AtomicInteger branchBRuns = new AtomicInteger(0);
+        AtomicInteger branchACompensations = new AtomicInteger(0);
+        CountDownLatch branchADone = new CountDownLatch(1);
+
+        WorkflowDefinition graph = WorkflowDefinition.builder("graph.parallel.interrupt")
+                .addNode("start", ctx -> WorkflowNode.StatePatch.empty())
+                .addNode(
+                        "branch_a",
+                        ctx -> {
+                            branchARuns.incrementAndGet();
+                            branchADone.countDown();
+                            return WorkflowNode.StatePatch.of("events", List.of("a"));
+                        },
+                        NodeRetryPolicy.NO_RETRY,
+                        (ctx, patch) -> branchACompensations.incrementAndGet())
+                .addNode("branch_b", ctx -> {
+                    branchBRuns.incrementAndGet();
+                    branchADone.await(2, TimeUnit.SECONDS);
+                    String approval = ctx.interrupt("Approve branch B?", null);
+                    return WorkflowNode.StatePatch.of("events", List.of("b:" + approval));
+                })
+                .addNode("join", ctx -> {
+                    @SuppressWarnings("unchecked")
+                    List<Object> events = (List<Object>) ctx.state().get("events");
+                    return WorkflowNode.StatePatch.of("joinedCount", events.size());
+                })
+                .setEntry("start")
+                .addParallelFork("start", List.of("branch_a", "branch_b"), "join", JoinPolicy.WAIT_ALL)
+                .addEdge("join", WorkflowDefinition.END)
+                .setReducer("events", StateReducer.listAppend())
+                .enableSagaRollback(true)
+                .build();
+
+        String runId = engine.start(graph, Map.of());
+        WorkflowStateSnapshot suspended = engine.awaitRun(runId, 5_000L);
+        Assert.assertEquals(WorkflowRunState.SUSPENDED_FOR_INPUT, suspended.state());
+        Assert.assertNotNull(suspended.pendingInterrupt());
+        Assert.assertEquals(1, branchARuns.get());
+        Assert.assertEquals(1, branchBRuns.get());
+
+        WorkflowCheckpoint cp = store.loadLatest(runId);
+        Assert.assertNotNull(cp);
+        Assert.assertNotNull(cp.parallelForkState());
+        Assert.assertEquals(List.of("branch_b"), cp.parallelForkState().pendingBranchIds());
+        Assert.assertTrue(cp.parallelForkState().completedBranchPatches().containsKey("branch_a"));
+        Assert.assertEquals(1, cp.compensationStack().size());
+
+        engine.resume(runId, new WorkflowCommand.Resume(suspended.pendingInterrupt().interruptId(), "ok"));
+        WorkflowStateSnapshot finished = engine.awaitRun(runId, 5_000L);
+        Assert.assertEquals(WorkflowRunState.COMPLETED, finished.state());
+        Assert.assertEquals("branch_a must not re-run on resume", 1, branchARuns.get());
+        Assert.assertEquals(2, branchBRuns.get());
+        Assert.assertEquals(List.of("a", "b:ok"), finished.typedState().get("events"));
+        Assert.assertEquals(Integer.valueOf(2), finished.typedState().get("joinedCount"));
+
+        WorkflowCheckpoint finalCp = store.loadLatest(runId);
+        Assert.assertNotNull(finalCp);
+        Assert.assertEquals("branch_a compensation must not be duplicated", 1, finalCp.compensationStack().size());
+        Assert.assertEquals(0, engine.activeRunCount());
+    }
+
+    @Test
+    public void sequentialMultiInterruptNodeUsesIndexedCursorAndBlocksDoubleResume() throws Exception {
+        SuperstepWorkflowEngine engine = track(SuperstepWorkflowEngine.builder()
+                .clock(monotonicClock())
+                .logger(AgentLogger.SILENT)
+                .build());
+
+        WorkflowDefinition graph = WorkflowDefinition.builder("graph.multi.interrupt")
+                .addNode("wizard", ctx -> {
+                    String first = ctx.interrupt("Step 1 name?", null);
+                    String second = ctx.interrupt("Step 2 confirm?", null);
+                    return WorkflowNode.StatePatch.of("summary", first + ":" + second);
+                })
+                .setEntry("wizard")
+                .addEdge("wizard", WorkflowDefinition.END)
+                .build();
+
+        String runId = engine.start(graph, Map.of());
+        WorkflowStateSnapshot s1 = engine.awaitRun(runId, 5_000L);
+        Assert.assertEquals(WorkflowRunState.SUSPENDED_FOR_INPUT, s1.state());
+        Assert.assertEquals("Step 1 name?", s1.pendingInterrupt().prompt());
+
+        String firstInterruptId = s1.pendingInterrupt().interruptId();
+        engine.resume(runId, new WorkflowCommand.Resume(firstInterruptId, "Alice"));
+        // 并发或重复 resume 同一挂起票据必须被拒绝
+        try {
+            engine.resume(runId, new WorkflowCommand.Resume(firstInterruptId, "Duplicate"));
+            Assert.fail("Expected IllegalStateException on double resume");
+        } catch (IllegalStateException expected) {
+        }
+
+        WorkflowStateSnapshot s2 = engine.awaitRun(runId, 5_000L);
+        Assert.assertEquals(WorkflowRunState.SUSPENDED_FOR_INPUT, s2.state());
+        Assert.assertEquals("Step 2 confirm?", s2.pendingInterrupt().prompt());
+
+        engine.resume(runId, new WorkflowCommand.Resume(s2.pendingInterrupt().interruptId(), "YES"));
+        WorkflowStateSnapshot done = engine.awaitRun(runId, 5_000L);
+        Assert.assertEquals(WorkflowRunState.COMPLETED, done.state());
+        Assert.assertEquals("Alice:YES", done.typedState().get("summary"));
+        Assert.assertEquals(0, engine.activeRunCount());
+    }
+
+    @Test
+    public void cancelTriggersSagaCompensationAndPartialFailurePreservesRemainingStack() throws Exception {
+        DurableWorkflowCheckpointStore store = DurableWorkflowCheckpointStore.inMemory();
+        SuperstepWorkflowEngine engine = track(SuperstepWorkflowEngine.builder()
+                .checkpointStore(store)
+                .compensationTimeoutMs(200L)
+                .clock(monotonicClock())
+                .logger(AgentLogger.SILENT)
+                .build());
+
+        List<String> compensated = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch slowStarted = new CountDownLatch(1);
+
+        // 1. cancel() 触发逆序补偿
+        WorkflowDefinition cancelSagaGraph = WorkflowDefinition.builder("graph.cancel.saga")
+                .addNode("a", ctx -> WorkflowNode.StatePatch.of("a", 1),
+                        NodeRetryPolicy.NO_RETRY, (ctx, p) -> compensated.add("undo_a"))
+                .addNode("b", ctx -> {
+                    slowStarted.countDown();
+                    Thread.sleep(5_000L);
+                    return WorkflowNode.StatePatch.empty();
+                })
+                .setEntry("a")
+                .addEdge("a", "b")
+                .addEdge("b", WorkflowDefinition.END)
+                .enableSagaRollback(true)
+                .build();
+
+        String cancelRunId = engine.start(cancelSagaGraph, Map.of());
+        Assert.assertTrue(slowStarted.await(3, TimeUnit.SECONDS));
+        engine.cancel(cancelRunId, "user_stop");
+        WorkflowStateSnapshot cancelSnap = engine.awaitRun(cancelRunId, 5_000L);
+        Assert.assertEquals(WorkflowRunState.COMPENSATED, cancelSnap.state());
+        Assert.assertEquals(List.of("undo_a"), compensated);
+        Assert.assertEquals(0, engine.activeRunCount());
+
+        // 2. 部分补偿失败/超时时进入 COMPENSATION_FAILED 并保留剩余未执行补偿栈
+        WorkflowDefinition partialFailGraph = WorkflowDefinition.builder("graph.saga.partial_fail")
+                .addNode("n1", ctx -> WorkflowNode.StatePatch.of("stepA", 1),
+                        NodeRetryPolicy.NO_RETRY, (ctx, p) -> { })
+                .addNode("n2", ctx -> WorkflowNode.StatePatch.of("stepB", 2),
+                        NodeRetryPolicy.NO_RETRY, (ctx, p) -> {
+                            Thread.sleep(2_000L); // 触发 compensator 超时
+                        })
+                .addNode("n3", ctx -> {
+                    throw new IllegalStateException("boom");
+                })
+                .setEntry("n1")
+                .addEdge("n1", "n2")
+                .addEdge("n2", "n3")
+                .addEdge("n3", WorkflowDefinition.END)
+                .enableSagaRollback(true)
+                .build();
+
+        String failRunId = engine.start(partialFailGraph, Map.of());
+        WorkflowStateSnapshot failSnap = engine.awaitRun(failRunId, 5_000L);
+        Assert.assertEquals(WorkflowRunState.COMPENSATION_FAILED, failSnap.state());
+        WorkflowCheckpoint failCp = store.loadLatest(failRunId);
+        Assert.assertNotNull(failCp);
+        Assert.assertEquals(2, failCp.compensationStack().size());
+        Assert.assertEquals("n1", failCp.compensationStack().get(0).nodeId());
+        Assert.assertEquals("n2", failCp.compensationStack().get(1).nodeId());
+        Assert.assertEquals(0, engine.activeRunCount());
     }
 }

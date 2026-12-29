@@ -36,6 +36,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 
 /**
@@ -110,6 +112,11 @@ public final class SleepTimeConsolidator implements AutoCloseable {
     private final Object fsmLock = new Object();
     private volatile ConsolidationState state = ConsolidationState.DORMANT;
     private final AtomicBoolean yieldRequested = new AtomicBoolean(false);
+    private final AtomicBoolean closed = new AtomicBoolean(false);
+    private final AtomicLong lastActivityAtMs = new AtomicLong(0L);
+    private final AtomicLong lastWatermarkTimestampMs = new AtomicLong(0L);
+    private final AtomicInteger recordedPendingEstimate = new AtomicInteger(0);
+    private final AtomicLong scheduleToken = new AtomicLong(0L);
     private final CopyOnWriteArrayList<BiConsumer<ConsolidationState, ConsolidationState>> stateListeners =
             new CopyOnWriteArrayList<>();
     @Nullable
@@ -158,11 +165,54 @@ public final class SleepTimeConsolidator implements AutoCloseable {
         this.idleTriggerMs = Math.max(0L, idleTriggerMs);
         this.unconsolidatedThreshold = Math.max(1, unconsolidatedThreshold);
         this.maxEpisodesPerRun = Math.max(1, maxEpisodesPerRun);
+        this.lastActivityAtMs.set(clock.nowMs());
     }
 
     @NonNull
     public ConsolidationState currentState() {
         return state;
+    }
+
+    public long lastActivityAtMs() {
+        return lastActivityAtMs.get();
+    }
+
+    public long idleDurationMs() {
+        return Math.max(0L, clock.nowMs() - lastActivityAtMs.get());
+    }
+
+    public long lastWatermarkTimestampMs() {
+        return lastWatermarkTimestampMs.get();
+    }
+
+    /**
+     * 活动节拍钩子：记录最新活跃时间与待巩固估算量；
+     * 若处于 {@code DORMANT} 或 {@code SCHEDULED}，积压达阈值时立即重调度执行，否则按空闲阈值顺延等待。
+     */
+    public void onActivityRecorded() {
+        lastActivityAtMs.set(clock.nowMs());
+        int estimate = recordedPendingEstimate.incrementAndGet();
+        synchronized (fsmLock) {
+            if (state != ConsolidationState.DORMANT && state != ConsolidationState.SCHEDULED) {
+                return;
+            }
+        }
+        List<MemoryEpisode> pending = store.listUnconsolidatedEpisodes(unconsolidatedThreshold);
+        if (pending.isEmpty()) {
+            recordedPendingEstimate.set(0);
+            synchronized (fsmLock) {
+                if (state == ConsolidationState.SCHEDULED) {
+                    cancelPendingScheduleLocked();
+                    transitionLocked(ConsolidationState.DORMANT);
+                }
+            }
+            return;
+        }
+        if (pending.size() >= unconsolidatedThreshold || estimate >= unconsolidatedThreshold) {
+            rescheduleAfterDelay(0L);
+        } else if (idleTriggerMs > 0L) {
+            rescheduleAfterDelay(idleTriggerMs);
+        }
     }
 
     public void addStateListener(@NonNull BiConsumer<ConsolidationState, ConsolidationState> listener) {
@@ -181,12 +231,10 @@ public final class SleepTimeConsolidator implements AutoCloseable {
      * </ul>
      */
     public void onUserActivityResumed() {
+        lastActivityAtMs.set(clock.nowMs());
         yieldRequested.set(true);
         synchronized (fsmLock) {
-            if (pendingSchedule != null) {
-                pendingSchedule.cancel(false);
-                pendingSchedule = null;
-            }
+            cancelPendingScheduleLocked();
             if (state == ConsolidationState.SCHEDULED) {
                 transitionLocked(ConsolidationState.DORMANT);
             }
@@ -215,47 +263,102 @@ public final class SleepTimeConsolidator implements AutoCloseable {
             }
             yieldRequested.set(false);
             transitionLocked(ConsolidationState.SCHEDULED);
-            pendingSchedule = scheduler.schedule(() -> {
-                synchronized (fsmLock) {
-                    pendingSchedule = null;
-                    if (state != ConsolidationState.SCHEDULED || yieldRequested.get()) {
-                        if (state == ConsolidationState.SCHEDULED) {
-                            transitionLocked(ConsolidationState.DORMANT);
-                        }
-                        future.complete(yieldedReport("yielded_before_extracting"));
-                        return;
-                    }
-                }
-                ConsolidationReport report = executeFromScheduled();
-                future.complete(report);
-            }, Math.max(0L, delayMs), TimeUnit.MILLISECONDS);
+            pendingSchedule = createScheduledTaskLocked(delayMs, future);
         }
         return future;
     }
 
-    /** 立即在后台低优先级泳道触发一次完整巩固。 */
-    @Nullable
-    public CompletableFuture<ConsolidationReport> triggerAsyncNow() {
-        return scheduleAfterDelay(0L);
+    private void rescheduleAfterDelay(long delayMs) {
+        synchronized (fsmLock) {
+            if (state != ConsolidationState.DORMANT && state != ConsolidationState.SCHEDULED) {
+                return;
+            }
+            cancelPendingScheduleLocked();
+            yieldRequested.set(false);
+            if (state == ConsolidationState.DORMANT) {
+                transitionLocked(ConsolidationState.SCHEDULED);
+            }
+            pendingSchedule = createScheduledTaskLocked(delayMs, new CompletableFuture<>());
+        }
     }
 
-    /** 同步执行完整 6 态巩固（供 Workflow 节点与确定性单测调用）。 */
+    private void cancelPendingScheduleLocked() {
+        scheduleToken.incrementAndGet();
+        if (pendingSchedule != null) {
+            pendingSchedule.cancel(false);
+            pendingSchedule = null;
+        }
+    }
+
+    @NonNull
+    private ScheduledFuture<?> createScheduledTaskLocked(
+            long delayMs,
+            @NonNull CompletableFuture<ConsolidationReport> future) {
+        long taskToken = scheduleToken.incrementAndGet();
+        return scheduler.schedule(() -> {
+            synchronized (fsmLock) {
+                if (scheduleToken.get() != taskToken) {
+                    future.complete(yieldedReport("superseded_by_reschedule"));
+                    return;
+                }
+                pendingSchedule = null;
+                if (state != ConsolidationState.SCHEDULED || yieldRequested.get()) {
+                    if (state == ConsolidationState.SCHEDULED) {
+                        transitionLocked(ConsolidationState.DORMANT);
+                    }
+                    future.complete(yieldedReport("yielded_before_extracting"));
+                    return;
+                }
+            }
+            ConsolidationReport report = executeFromScheduled();
+            future.complete(report);
+        }, Math.max(0L, delayMs), TimeUnit.MILLISECONDS);
+    }
+
+    /** 立即在后台低优先级泳道触发一次完整巩固（可抢占挂起的空闲延迟调度）。 */
+    @Nullable
+    public CompletableFuture<ConsolidationReport> triggerAsyncNow() {
+        CompletableFuture<ConsolidationReport> future = new CompletableFuture<>();
+        synchronized (fsmLock) {
+            if (closed.get() || (state != ConsolidationState.DORMANT && state != ConsolidationState.SCHEDULED)) {
+                return null;
+            }
+            cancelPendingScheduleLocked();
+            yieldRequested.set(false);
+            if (state == ConsolidationState.DORMANT) {
+                transitionLocked(ConsolidationState.SCHEDULED);
+            }
+            pendingSchedule = createScheduledTaskLocked(0L, future);
+        }
+        return future;
+    }
+
+    /** 同步执行完整 6 态巩固（供 Workflow 节点与确定性单测调用，可抢占挂起的空闲延迟调度）。 */
     @NonNull
     public ConsolidationReport consolidateSynchronously() {
         synchronized (fsmLock) {
-            if (state != ConsolidationState.DORMANT) {
+            if (closed.get()) {
+                return failedReport(false, 0, "consolidator_closed");
+            }
+            if (state != ConsolidationState.DORMANT && state != ConsolidationState.SCHEDULED) {
                 return new ConsolidationReport(
                         false, false, false, 0, 0, 0, 0, 0, 0, false,
                         "already_running_in_state:" + state.name());
             }
+            if (state == ConsolidationState.SCHEDULED) {
+                cancelPendingScheduleLocked();
+            }
             yieldRequested.set(false);
-            transitionLocked(ConsolidationState.SCHEDULED);
+            if (state == ConsolidationState.DORMANT) {
+                transitionLocked(ConsolidationState.SCHEDULED);
+            }
         }
         return executeFromScheduled();
     }
 
     @Override
     public void close() {
+        closed.set(true);
         onUserActivityResumed();
         if (ownsScheduler) {
             scheduler.shutdownNow();
@@ -408,10 +511,16 @@ public final class SleepTimeConsolidator implements AutoCloseable {
                 return yieldedReport("yielded_before_watermark_commit");
             }
             List<String> processedIds = new ArrayList<>(episodes.size());
+            long batchMaxTs = lastWatermarkTimestampMs.get();
             for (MemoryEpisode ep : episodes) {
                 processedIds.add(ep.id());
+                if (ep.createdAtMs() > batchMaxTs) {
+                    batchMaxTs = ep.createdAtMs();
+                }
             }
             store.markEpisodesConsolidated(processedIds);
+            advanceWatermarkMonotonically(batchMaxTs);
+            recordedPendingEstimate.updateAndGet(val -> Math.max(0, val - processedIds.size()));
             store.compact(clock.nowMs());
         } catch (RuntimeException ex) {
             logger.e(TAG, "Core sync or watermark commit failed; watermark NOT advanced", ex);
@@ -650,6 +759,18 @@ public final class SleepTimeConsolidator implements AutoCloseable {
             }
         }
         return List.copyOf(out);
+    }
+
+    private void advanceWatermarkMonotonically(long candidateTsMs) {
+        while (true) {
+            long current = lastWatermarkTimestampMs.get();
+            if (candidateTsMs <= current) {
+                return;
+            }
+            if (lastWatermarkTimestampMs.compareAndSet(current, candidateTsMs)) {
+                return;
+            }
+        }
     }
 
     private boolean isYielded() {

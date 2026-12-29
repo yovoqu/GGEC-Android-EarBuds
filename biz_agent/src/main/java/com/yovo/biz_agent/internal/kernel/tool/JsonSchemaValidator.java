@@ -8,32 +8,52 @@ import com.yovo.biz_agent.model.tool.ToolSchemaValidationError;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
-import org.json.JSONTokener;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
 /**
- * 纯 Java 21 JSON Schema Draft-7 核心子集校验器（零重型外部依赖，仅基于 {@code org.json}）：
+ * 纯 Java 21 JSON Schema Draft-7 核心子集校验器（内置严格 RFC 8259 递归下降解析器，仅依赖 {@code org.json} 数据容器）：
  * <ul>
- *   <li>支持 {@code type}（含 {@code object/array/string/integer/number/boolean/null} 及联合类型数组）；</li>
- *   <li>支持 {@code required}、{@code properties}、{@code additionalProperties}（boolean 或子 Schema）；</li>
- *   <li>支持 {@code enum}、{@code minimum}/{@code maximum}、{@code exclusiveMinimum}/{@code exclusiveMaximum}；</li>
- *   <li>支持 {@code minLength}/{@code maxLength}（按 Unicode 码点计数）、{@code pattern}；</li>
+ *   <li>严格拒绝非标 JSON（无引号键名、单引号字符串、尾随逗号、注释、十六进制/前导零数字、控制字符、超深嵌套）；</li>
+ *   <li>支持 {@code type}（含 {@code object/array/string/integer/number/boolean/null} 及联合类型数组，未知类型严格判定失败）；</li>
+ *   <li>支持 {@code required}（严格忽略非字符串条目）、{@code properties}、{@code additionalProperties}（boolean 或子 Schema）；</li>
+ *   <li>支持 {@code const}、{@code enum}、{@code allOf}、{@code anyOf}、{@code oneOf}；</li>
+ *   <li>支持 {@code minimum}/{@code maximum}、{@code exclusiveMinimum}/{@code exclusiveMaximum}；</li>
+ *   <li>支持 {@code minLength}/{@code maxLength}（按 Unicode 码点计数）、{@code pattern}（有界 LRU 正则缓存 + 长度与灾难回溯防护）；</li>
  *   <li>支持 {@code items}（对象子 Schema 或元组数组）、{@code minItems}/{@code maxItems} 及任意深度递归嵌套；</li>
  *   <li>失败时返回字段级 {@link ToolSchemaValidationError} 列表，并可格式化为 LLM 可自纠正的结构化 JSON 错误。</li>
  * </ul>
  */
 public final class JsonSchemaValidator {
 
-    private static final Pattern STRICT_JSON_NUMBER =
-            Pattern.compile("^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$");
+    private static final int MAX_JSON_DEPTH = 128;
+    private static final int MAX_PATTERN_LENGTH = 256;
+    private static final int MAX_PATTERN_INPUT_CHARS = 8_192;
+    private static final int MAX_PATTERN_CACHE_ENTRIES = 128;
+
+    private static final Set<String> KNOWN_TYPES = Set.of(
+            "null", "boolean", "string", "object", "array", "number", "integer");
+
+    private static final Pattern NESTED_QUANTIFIER_GUARD =
+            Pattern.compile("\\((?:[^()\\\\]|\\\\.)*[+*](?:[^()\\\\]|\\\\.)*\\)[+*?{]");
+
+    private static final Map<String, Pattern> PATTERN_CACHE =
+            new LinkedHashMap<>(32, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Pattern> eldest) {
+                    return size() > MAX_PATTERN_CACHE_ENTRIES;
+                }
+            };
 
     private JsonSchemaValidator() {
     }
@@ -144,27 +164,49 @@ public final class JsonSchemaValidator {
             @NonNull JSONObject schema,
             @Nullable Object value,
             @NonNull List<ToolSchemaValidationError> errors) {
-        boolean typeMatched = true;
         if (schema.has("type") && !schema.isNull("type")) {
             Object typeSpec = schema.opt("type");
             List<String> expectedTypes = extractExpectedTypes(typeSpec);
-            if (!expectedTypes.isEmpty()) {
-                typeMatched = matchesAnyType(value, expectedTypes);
-                if (!typeMatched) {
-                    String expectedStr = expectedTypes.size() == 1
-                            ? expectedTypes.get(0)
-                            : "one of " + expectedTypes;
+            if (expectedTypes.isEmpty()) {
+                errors.add(new ToolSchemaValidationError(
+                        path,
+                        "valid JSON Schema type",
+                        describeActual(typeSpec),
+                        "Invalid 'type' declaration in schema at " + path));
+                return;
+            }
+            for (String t : expectedTypes) {
+                if (!KNOWN_TYPES.contains(t)) {
                     errors.add(new ToolSchemaValidationError(
                             path,
-                            expectedStr,
-                            describeActual(value),
-                            "Expected type " + expectedStr + " at " + path + ", got " + describeActual(value)));
+                            "known JSON Schema type " + KNOWN_TYPES,
+                            "unknown type '" + t + "'",
+                            "Unknown JSON Schema type '" + t + "' at " + path));
+                    return;
                 }
+            }
+            if (!matchesAnyType(value, expectedTypes)) {
+                String expectedStr = expectedTypes.size() == 1
+                        ? expectedTypes.get(0)
+                        : "one of " + expectedTypes;
+                errors.add(new ToolSchemaValidationError(
+                        path,
+                        expectedStr,
+                        describeActual(value),
+                        "Expected type " + expectedStr + " at " + path + ", got " + describeActual(value)));
+                return;
             }
         }
 
-        if (!typeMatched) {
-            return;
+        if (schema.has("const")) {
+            Object expectedConst = schema.opt("const");
+            if (!jsonEquals(value, expectedConst)) {
+                errors.add(new ToolSchemaValidationError(
+                        path,
+                        "const " + describeActual(expectedConst),
+                        describeActual(value),
+                        "Value at " + path + " must equal constant " + describeActual(expectedConst)));
+            }
         }
 
         if (schema.has("enum") && !schema.isNull("enum")) {
@@ -179,6 +221,46 @@ public final class JsonSchemaValidator {
             }
         }
 
+        if (schema.has("allOf") && !schema.isNull("allOf")) {
+            JSONArray allOf = schema.optJSONArray("allOf");
+            if (allOf != null) {
+                for (int i = 0; i < allOf.length(); i++) {
+                    JSONObject sub = allOf.optJSONObject(i);
+                    if (sub != null) {
+                        validateNode(path, sub, value, errors);
+                    }
+                }
+            }
+        }
+
+        if (schema.has("anyOf") && !schema.isNull("anyOf")) {
+            JSONArray anyOf = schema.optJSONArray("anyOf");
+            if (anyOf != null) {
+                int matches = countMatchingSubschemas(value, anyOf, path);
+                if (matches == 0) {
+                    errors.add(new ToolSchemaValidationError(
+                            path,
+                            "at least one matching anyOf schema",
+                            describeActual(value),
+                            "Value at " + path + " did not match any schema in anyOf"));
+                }
+            }
+        }
+
+        if (schema.has("oneOf") && !schema.isNull("oneOf")) {
+            JSONArray oneOf = schema.optJSONArray("oneOf");
+            if (oneOf != null) {
+                int matches = countMatchingSubschemas(value, oneOf, path);
+                if (matches != 1) {
+                    errors.add(new ToolSchemaValidationError(
+                            path,
+                            "exactly one matching oneOf schema",
+                            "matched " + matches + " schema(s)",
+                            "Value at " + path + " must match exactly one schema in oneOf (matched " + matches + ")"));
+                }
+            }
+        }
+
         if (value instanceof JSONObject obj) {
             validateObject(path, schema, obj, errors);
         } else if (value instanceof JSONArray arr) {
@@ -190,6 +272,25 @@ public final class JsonSchemaValidator {
         }
     }
 
+    private static int countMatchingSubschemas(
+            @Nullable Object value,
+            @NonNull JSONArray subschemas,
+            @NonNull String path) {
+        int matches = 0;
+        for (int i = 0; i < subschemas.length(); i++) {
+            JSONObject sub = subschemas.optJSONObject(i);
+            if (sub == null) {
+                continue;
+            }
+            List<ToolSchemaValidationError> probeErrors = new ArrayList<>();
+            validateNode(path, sub, value, probeErrors);
+            if (probeErrors.isEmpty()) {
+                matches++;
+            }
+        }
+        return matches;
+    }
+
     private static void validateObject(
             @NonNull String path,
             @NonNull JSONObject schema,
@@ -198,8 +299,16 @@ public final class JsonSchemaValidator {
         JSONArray required = schema.optJSONArray("required");
         if (required != null) {
             for (int i = 0; i < required.length(); i++) {
-                String reqKey = required.optString(i, null);
-                if (reqKey != null && !obj.has(reqKey)) {
+                Object elem = required.opt(i);
+                if (!(elem instanceof String reqKey)) {
+                    errors.add(new ToolSchemaValidationError(
+                            path,
+                            "string entries in required",
+                            describeActual(elem),
+                            "Invalid non-string entry in 'required' at " + path));
+                    continue;
+                }
+                if (!obj.has(reqKey)) {
                     String fieldPath = path + "." + reqKey;
                     errors.add(new ToolSchemaValidationError(
                             fieldPath,
@@ -311,19 +420,68 @@ public final class JsonSchemaValidator {
         if (schema.has("pattern") && !schema.isNull("pattern")) {
             Object patObj = schema.opt("pattern");
             if (patObj instanceof String patStr) {
-                try {
-                    if (!Pattern.compile(patStr).matcher(str).find()) {
-                        errors.add(new ToolSchemaValidationError(
-                                path,
-                                "string matching /" + patStr + "/",
-                                describeActual(str),
-                                "String at " + path + " does not match pattern /" + patStr + "/"));
-                    }
-                } catch (PatternSyntaxException ignored) {
-                    // 忽略非法正则 schema，避免误杀
+                if (patStr.length() > MAX_PATTERN_LENGTH) {
+                    errors.add(new ToolSchemaValidationError(
+                            path,
+                            "safe regex pattern (length <= " + MAX_PATTERN_LENGTH + ")",
+                            "pattern(length=" + patStr.length() + ")",
+                            "Schema pattern at " + path + " exceeds maximum allowed length"));
+                    return;
+                }
+                if (NESTED_QUANTIFIER_GUARD.matcher(patStr).find()) {
+                    errors.add(new ToolSchemaValidationError(
+                            path,
+                            "non-backtracking regex pattern",
+                            "unsafe nested quantifier",
+                            "Schema pattern at " + path + " rejected due to catastrophic backtracking risk"));
+                    return;
+                }
+                if (str.length() > MAX_PATTERN_INPUT_CHARS) {
+                    errors.add(new ToolSchemaValidationError(
+                            path,
+                            "string with length <= " + MAX_PATTERN_INPUT_CHARS + " for regex matching",
+                            "string(length=" + str.length() + ")",
+                            "String at " + path + " exceeds safe length for regex validation"));
+                    return;
+                }
+                Pattern compiled = getOrCompilePattern(patStr);
+                if (compiled == null) {
+                    errors.add(new ToolSchemaValidationError(
+                            path,
+                            "valid regex pattern",
+                            "invalid pattern",
+                            "Schema pattern at " + path + " is not a valid regular expression"));
+                    return;
+                }
+                if (!compiled.matcher(str).find()) {
+                    errors.add(new ToolSchemaValidationError(
+                            path,
+                            "string matching /" + patStr + "/",
+                            describeActual(str),
+                            "String at " + path + " does not match pattern /" + patStr + "/"));
                 }
             }
         }
+    }
+
+    @Nullable
+    private static Pattern getOrCompilePattern(@NonNull String patternStr) {
+        synchronized (PATTERN_CACHE) {
+            Pattern cached = PATTERN_CACHE.get(patternStr);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        Pattern compiled;
+        try {
+            compiled = Pattern.compile(patternStr);
+        } catch (PatternSyntaxException ex) {
+            return null;
+        }
+        synchronized (PATTERN_CACHE) {
+            PATTERN_CACHE.put(patternStr, compiled);
+        }
+        return compiled;
     }
 
     private static void validateNumber(
@@ -392,6 +550,8 @@ public final class JsonSchemaValidator {
                 Object elem = arr.opt(i);
                 if (elem instanceof String s) {
                     out.add(s);
+                } else {
+                    return List.of();
                 }
             }
         }
@@ -422,7 +582,7 @@ public final class JsonSchemaValidator {
                 BigDecimal bd = toBigDecimalOrNull(num);
                 yield bd != null && bd.stripTrailingZeros().scale() <= 0;
             }
-            default -> true;
+            default -> false;
         };
     }
 
@@ -494,66 +654,275 @@ public final class JsonSchemaValidator {
         return BigDecimal.valueOf(d);
     }
 
-    @Nullable
+    @NonNull
     private static Object parseStrictJson(@NonNull String raw) throws JSONException {
-        String trimmed = raw.trim();
-        if (trimmed.isEmpty()) {
-            throw new JSONException("Empty JSON input");
+        return new StrictJsonParser(raw).parse();
+    }
+
+    /**
+     * 严格 RFC 8259 递归下降 JSON 解析器：零宽松容错。
+     */
+    private static final class StrictJsonParser {
+        private final String src;
+        private final int len;
+        private int pos;
+
+        StrictJsonParser(@NonNull String src) {
+            this.src = src;
+            this.len = src.length();
         }
-        char first = trimmed.charAt(0);
-        if (first == '{') {
-            JSONTokener tokener = new JSONTokener(trimmed);
-            Object val = tokener.nextValue();
-            if (!(val instanceof JSONObject)) {
-                throw new JSONException("Expected JSON object");
+
+        @NonNull
+        Object parse() throws JSONException {
+            skipWhitespace();
+            if (pos >= len) {
+                throw error("Empty JSON input");
             }
-            if (tokener.nextClean() != 0) {
-                throw new JSONException("Unexpected trailing characters after JSON object");
+            Object value = parseValue(0);
+            skipWhitespace();
+            if (pos != len) {
+                throw error("Unexpected trailing character '" + src.charAt(pos) + "' at index " + pos);
             }
-            return val;
+            return value;
         }
-        if (first == '[') {
-            JSONTokener tokener = new JSONTokener(trimmed);
-            Object val = tokener.nextValue();
-            if (!(val instanceof JSONArray)) {
-                throw new JSONException("Expected JSON array");
+
+        @NonNull
+        private Object parseValue(int depth) throws JSONException {
+            if (depth > MAX_JSON_DEPTH) {
+                throw error("JSON nesting depth exceeds limit of " + MAX_JSON_DEPTH);
             }
-            if (tokener.nextClean() != 0) {
-                throw new JSONException("Unexpected trailing characters after JSON array");
+            skipWhitespace();
+            if (pos >= len) {
+                throw error("Unexpected end of JSON input");
             }
-            return val;
+            char c = src.charAt(pos);
+            return switch (c) {
+                case '{' -> parseObject(depth + 1);
+                case '[' -> parseArray(depth + 1);
+                case '"' -> parseString();
+                case 't' -> parseLiteral("true", Boolean.TRUE);
+                case 'f' -> parseLiteral("false", Boolean.FALSE);
+                case 'n' -> parseLiteral("null", JSONObject.NULL);
+                default -> {
+                    if (c == '-' || (c >= '0' && c <= '9')) {
+                        yield parseNumber();
+                    }
+                    throw error("Unexpected character '" + c + "' at index " + pos);
+                }
+            };
         }
-        if (first == '"') {
-            JSONTokener tokener = new JSONTokener(trimmed);
-            Object val = tokener.nextValue();
-            if (!(val instanceof String)) {
-                throw new JSONException("Expected JSON string");
+
+        @NonNull
+        private JSONObject parseObject(int depth) throws JSONException {
+            expect('{');
+            JSONObject obj = new JSONObject();
+            skipWhitespace();
+            if (peek('}')) {
+                pos++;
+                return obj;
             }
-            if (tokener.nextClean() != 0) {
-                throw new JSONException("Unexpected trailing characters after JSON string");
+            while (true) {
+                skipWhitespace();
+                if (!peek('"')) {
+                    throw error("Expected double-quoted object key at index " + pos);
+                }
+                String key = parseString();
+                skipWhitespace();
+                expect(':');
+                Object value = parseValue(depth);
+                obj.put(key, value);
+                skipWhitespace();
+                if (peek(',')) {
+                    pos++;
+                    skipWhitespace();
+                    if (peek('}')) {
+                        throw error("Trailing comma in JSON object at index " + pos);
+                    }
+                } else if (peek('}')) {
+                    pos++;
+                    return obj;
+                } else {
+                    throw error("Expected ',' or '}' in JSON object at index " + pos);
+                }
             }
-            return val;
         }
-        if ("true".equals(trimmed)) {
-            return Boolean.TRUE;
-        }
-        if ("false".equals(trimmed)) {
-            return Boolean.FALSE;
-        }
-        if ("null".equals(trimmed)) {
-            return JSONObject.NULL;
-        }
-        if (first == '-' || (first >= '0' && first <= '9')) {
-            if (!STRICT_JSON_NUMBER.matcher(trimmed).matches()) {
-                throw new JSONException("Malformed JSON number: " + truncatePreview(trimmed));
+
+        @NonNull
+        private JSONArray parseArray(int depth) throws JSONException {
+            expect('[');
+            JSONArray arr = new JSONArray();
+            skipWhitespace();
+            if (peek(']')) {
+                pos++;
+                return arr;
             }
+            while (true) {
+                Object value = parseValue(depth);
+                arr.put(value);
+                skipWhitespace();
+                if (peek(',')) {
+                    pos++;
+                    skipWhitespace();
+                    if (peek(']')) {
+                        throw error("Trailing comma in JSON array at index " + pos);
+                    }
+                } else if (peek(']')) {
+                    pos++;
+                    return arr;
+                } else {
+                    throw error("Expected ',' or ']' in JSON array at index " + pos);
+                }
+            }
+        }
+
+        @NonNull
+        private String parseString() throws JSONException {
+            expect('"');
+            StringBuilder sb = new StringBuilder();
+            while (pos < len) {
+                char c = src.charAt(pos++);
+                if (c == '"') {
+                    return sb.toString();
+                }
+                if (c < 0x20) {
+                    throw error("Unescaped control character in JSON string at index " + (pos - 1));
+                }
+                if (c == '\\') {
+                    if (pos >= len) {
+                        throw error("Unterminated escape sequence in JSON string");
+                    }
+                    char esc = src.charAt(pos++);
+                    switch (esc) {
+                        case '"' -> sb.append('"');
+                        case '\\' -> sb.append('\\');
+                        case '/' -> sb.append('/');
+                        case 'b' -> sb.append('\b');
+                        case 'f' -> sb.append('\f');
+                        case 'n' -> sb.append('\n');
+                        case 'r' -> sb.append('\r');
+                        case 't' -> sb.append('\t');
+                        case 'u' -> sb.append(parseUnicodeEscape());
+                        default -> throw error("Invalid escape sequence '\\" + esc + "' at index " + (pos - 1));
+                    }
+                } else {
+                    sb.append(c);
+                }
+            }
+            throw error("Unterminated JSON string");
+        }
+
+        private char parseUnicodeEscape() throws JSONException {
+            if (pos + 4 > len) {
+                throw error("Incomplete unicode escape at index " + pos);
+            }
+            int code = 0;
+            for (int i = 0; i < 4; i++) {
+                int d = Character.digit(src.charAt(pos++), 16);
+                if (d < 0) {
+                    throw error("Invalid hex digit in unicode escape at index " + (pos - 1));
+                }
+                code = (code << 4) | d;
+            }
+            return (char) code;
+        }
+
+        @NonNull
+        private BigDecimal parseNumber() throws JSONException {
+            int start = pos;
+            if (peek('-')) {
+                pos++;
+            }
+            if (pos >= len) {
+                throw error("Incomplete JSON number at index " + start);
+            }
+            char firstDigit = src.charAt(pos);
+            if (firstDigit == '0') {
+                pos++;
+                if (pos < len) {
+                    char next = src.charAt(pos);
+                    if ((next >= '0' && next <= '9') || next == 'x' || next == 'X') {
+                        throw error("Leading zero or hex literal not allowed in JSON number at index " + start);
+                    }
+                }
+            } else if (firstDigit >= '1' && firstDigit <= '9') {
+                pos++;
+                while (pos < len && isAsciiDigit(src.charAt(pos))) {
+                    pos++;
+                }
+            } else {
+                throw error("Invalid JSON number at index " + start);
+            }
+
+            if (peek('.')) {
+                pos++;
+                if (pos >= len || !isAsciiDigit(src.charAt(pos))) {
+                    throw error("Expected digit after decimal point at index " + pos);
+                }
+                while (pos < len && isAsciiDigit(src.charAt(pos))) {
+                    pos++;
+                }
+            }
+
+            if (peek('e') || peek('E')) {
+                pos++;
+                if (peek('+') || peek('-')) {
+                    pos++;
+                }
+                if (pos >= len || !isAsciiDigit(src.charAt(pos))) {
+                    throw error("Expected digit in exponent at index " + pos);
+                }
+                while (pos < len && isAsciiDigit(src.charAt(pos))) {
+                    pos++;
+                }
+            }
+
+            String token = src.substring(start, pos);
             try {
-                return new BigDecimal(trimmed);
+                return new BigDecimal(token);
             } catch (NumberFormatException ex) {
-                throw new JSONException("Malformed JSON number: " + ex.getMessage());
+                throw error("Malformed JSON number '" + token + "': " + ex.getMessage());
             }
         }
-        throw new JSONException("Unexpected token starting with '" + first + "'");
+
+        @NonNull
+        private Object parseLiteral(@NonNull String literal, @NonNull Object value) throws JSONException {
+            if (src.startsWith(literal, pos)) {
+                pos += literal.length();
+                return value;
+            }
+            throw error("Invalid literal at index " + pos);
+        }
+
+        private void skipWhitespace() {
+            while (pos < len) {
+                char c = src.charAt(pos);
+                if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                    pos++;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        private boolean peek(char expected) {
+            return pos < len && src.charAt(pos) == expected;
+        }
+
+        private void expect(char expected) throws JSONException {
+            if (pos >= len || src.charAt(pos) != expected) {
+                throw error("Expected '" + expected + "' at index " + pos);
+            }
+            pos++;
+        }
+
+        private static boolean isAsciiDigit(char c) {
+            return c >= '0' && c <= '9';
+        }
+
+        @NonNull
+        private JSONException error(@NonNull String message) {
+            return new JSONException(message);
+        }
     }
 
     @NonNull

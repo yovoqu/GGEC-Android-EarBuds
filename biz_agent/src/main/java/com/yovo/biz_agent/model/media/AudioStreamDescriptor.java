@@ -4,12 +4,15 @@ import androidx.annotation.NonNull;
 
 import java.util.Objects;
 
-/** 纯音频流元数据：是否已内建 VAD 是流的固有属性，彻底解耦具体设备或采集源。 */
+/** 纯音频流元数据：以正交布尔标志显式描述本地采集、端侧 VAD、硬件 AEC 与物理门控能力。 */
 public record AudioStreamDescriptor(
         @NonNull String streamId,
         int sampleRateHz,
         int channelCount,
-        boolean vadEmbedded) {
+        boolean isLocalMicrophone,
+        boolean vadEmbedded,
+        boolean aecProvided,
+        boolean hardwareGated) {
 
     public AudioStreamDescriptor {
         Objects.requireNonNull(streamId, "streamId");

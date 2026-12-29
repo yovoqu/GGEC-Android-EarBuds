@@ -5,7 +5,10 @@ import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.model.mcp.McpPromptDefinition;
 import com.yovo.biz_agent.model.mcp.McpPromptMessage;
+import com.yovo.biz_agent.model.session.ContentPart;
+import com.yovo.biz_agent.model.skill.SkillSourcePriority;
 import com.yovo.biz_agent.model.tool.SkillDescriptor;
+import com.yovo.biz_agent.spi.SkillSource;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -14,11 +17,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
- * MCP Prompts 结构化提示词桥接器（暴露 {@code prompts/list} 与 {@code prompts/get}，并提供只读 {@link SkillDescriptor} 映射以便无缝桥接 Skill Engine）。
+ * MCP Prompts 结构化提示词桥接器（暴露 {@code prompts/list} 与 {@code prompts/get}，
+ * 同时实现 {@link SkillSource}（优先级 {@link SkillSourcePriority#MCP_PROMPT_BRIDGE}）直接接入 {@code SkillEngineImpl}）。
  */
-public final class McpPromptBridge {
+public final class McpPromptBridge implements SkillSource {
 
     @FunctionalInterface
     public interface RemotePromptClient {
@@ -116,5 +121,123 @@ public final class McpPromptBridge {
                     List.of("mcp-prompt://" + serverId + "/" + def.name())));
         }
         return List.copyOf(out);
+    }
+
+    // -----------------------------------------------------------------------
+    // SkillSource SPI implementation (plugs directly into SkillEngineImpl)
+    // -----------------------------------------------------------------------
+
+    @NonNull
+    @Override
+    public String sourceId() {
+        return "mcp-prompt:" + serverId;
+    }
+
+    @NonNull
+    @Override
+    public SkillSourcePriority priority() {
+        return SkillSourcePriority.MCP_PROMPT_BRIDGE;
+    }
+
+    @NonNull
+    @Override
+    public List<SkillEntryHandle> scan() {
+        List<McpPromptDefinition> defs = listPrompts();
+        List<SkillEntryHandle> handles = new ArrayList<>(defs.size());
+        for (McpPromptDefinition def : defs) {
+            String description = def.description().isBlank()
+                    ? "MCP prompt '" + def.name() + "' from server '" + serverId + "'"
+                    : def.description();
+            StringBuilder md = new StringBuilder();
+            md.append("---\n");
+            md.append("name: ").append(def.name()).append('\n');
+            md.append("description: ").append(escapeYamlSingleLine(description)).append('\n');
+            md.append("tags: [mcp, ").append(serverId).append("]\n");
+            md.append("---\n\n");
+            md.append(buildPromptBody(def, null));
+            handles.add(new SkillEntryHandle(
+                    "mcp_prompt__" + serverId + "__" + def.name(),
+                    md.toString(),
+                    List.of()));
+        }
+        return List.copyOf(handles);
+    }
+
+    @Nullable
+    @Override
+    public String loadBody(@NonNull String skillName) {
+        Objects.requireNonNull(skillName, "skillName");
+        McpPromptDefinition def = findPrompt(skillName);
+        if (def == null) {
+            return null;
+        }
+        boolean hasRequiredArgs = false;
+        for (McpPromptDefinition.PromptArgument arg : def.arguments()) {
+            if (arg.required()) {
+                hasRequiredArgs = true;
+                break;
+            }
+        }
+        List<McpPromptMessage> fetched = null;
+        if (!hasRequiredArgs && remoteClient != null) {
+            try {
+                fetched = getPrompt(def.name(), Map.of()).get(3, TimeUnit.SECONDS);
+            } catch (Exception ignored) {
+                fetched = null;
+            }
+        }
+        return buildPromptBody(def, fetched);
+    }
+
+    @Nullable
+    @Override
+    public byte[] loadResource(@NonNull String skillName, @NonNull String relativePath) {
+        return null;
+    }
+
+    @NonNull
+    private String buildPromptBody(
+            @NonNull McpPromptDefinition def,
+            @Nullable List<McpPromptMessage> fetchedMessages) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("# ").append(def.name()).append('\n');
+        if (!def.description().isBlank()) {
+            sb.append(def.description()).append('\n');
+        }
+        if (!def.arguments().isEmpty()) {
+            sb.append("\n## Arguments\n");
+            for (McpPromptDefinition.PromptArgument arg : def.arguments()) {
+                sb.append("- `").append(arg.name()).append('`');
+                if (arg.required()) {
+                    sb.append(" (required)");
+                }
+                if (!arg.description().isBlank()) {
+                    sb.append(": ").append(arg.description());
+                }
+                sb.append('\n');
+            }
+        }
+        if (fetchedMessages != null && !fetchedMessages.isEmpty()) {
+            sb.append("\n## Prompt Content\n");
+            for (McpPromptMessage msg : fetchedMessages) {
+                sb.append("### ").append(msg.role()).append('\n');
+                for (ContentPart part : msg.content()) {
+                    if (part instanceof ContentPart.Text t) {
+                        sb.append(t.text()).append('\n');
+                    }
+                }
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    @NonNull
+    private static String escapeYamlSingleLine(@NonNull String text) {
+        String singleLine = text.replace('\r', ' ').replace('\n', ' ').trim();
+        if (singleLine.contains(":") || singleLine.contains("#")
+                || singleLine.startsWith("[") || singleLine.startsWith("{")) {
+            return "\"" + singleLine.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+        }
+        return singleLine;
     }
 }

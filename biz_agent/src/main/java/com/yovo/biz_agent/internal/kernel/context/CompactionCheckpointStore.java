@@ -104,12 +104,16 @@ public interface CompactionCheckpointStore {
                 if (root.optInt("v", -1) != SCHEMA_VERSION) {
                     return null;
                 }
+                String anchor = root.has("clearingAnchorMessageId") && !root.isNull("clearingAnchorMessageId")
+                        ? root.optString("clearingAnchorMessageId", null)
+                        : null;
                 CompactionCheckpoint loaded = new CompactionCheckpoint(
                         root.getString("sessionId"),
                         root.getString("upToMessageId"),
                         root.optInt("compactedMessageCount", 0),
                         root.getString("structuredSummary"),
-                        root.optLong("createdAtMs", 0L));
+                        root.optLong("createdAtMs", 0L),
+                        anchor);
                 cache.put(sessionId, loaded);
                 return loaded;
             } catch (IOException | JSONException ex) {
@@ -130,6 +134,9 @@ public interface CompactionCheckpointStore {
                 root.put("compactedMessageCount", checkpoint.compactedMessageCount());
                 root.put("structuredSummary", checkpoint.structuredSummary());
                 root.put("createdAtMs", checkpoint.createdAtMs());
+                if (checkpoint.clearingAnchorMessageId() != null) {
+                    root.put("clearingAnchorMessageId", checkpoint.clearingAnchorMessageId());
+                }
                 AtomicFileCodec.writeUtf8Atomic(fileFor(checkpoint.sessionId()), root.toString());
                 cache.put(checkpoint.sessionId(), checkpoint);
             } catch (IOException | JSONException ex) {

@@ -14,7 +14,6 @@ import com.yovo.biz_agent.spi.WorkflowExecutionContext;
 import com.yovo.biz_agent.spi.WorkflowNode;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
@@ -30,19 +29,31 @@ import java.util.function.Function;
  */
 public final class RetryAndSagaController {
 
+    public static final long DEFAULT_COMPENSATION_TIMEOUT_MS = 15_000L;
+
     private static final String TAG = "RetryAndSagaController";
 
     private final ExecutorService nodeWorkerExecutor;
     private final AgentClock clock;
     private final AgentLogger logger;
+    private final long compensationTimeoutMs;
 
     public RetryAndSagaController(
             @NonNull ExecutorService nodeWorkerExecutor,
             @NonNull AgentClock clock,
             @NonNull AgentLogger logger) {
+        this(nodeWorkerExecutor, clock, logger, DEFAULT_COMPENSATION_TIMEOUT_MS);
+    }
+
+    public RetryAndSagaController(
+            @NonNull ExecutorService nodeWorkerExecutor,
+            @NonNull AgentClock clock,
+            @NonNull AgentLogger logger,
+            long compensationTimeoutMs) {
         this.nodeWorkerExecutor = Objects.requireNonNull(nodeWorkerExecutor, "nodeWorkerExecutor");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.logger = Objects.requireNonNull(logger, "logger");
+        this.compensationTimeoutMs = Math.max(100L, compensationTimeoutMs);
     }
 
     public sealed interface NodeExecutionOutcome {
@@ -90,9 +101,12 @@ public final class RetryAndSagaController {
     public record SagaRollbackResult(
             boolean allSucceeded,
             @NonNull List<String> compensatedNodeIds,
+            @NonNull List<CompensationRecord> remainingStackInExecutionOrder,
             @Nullable String failureMessage) {
         public SagaRollbackResult {
             compensatedNodeIds = List.copyOf(Objects.requireNonNull(compensatedNodeIds, "compensatedNodeIds"));
+            remainingStackInExecutionOrder = List.copyOf(
+                    Objects.requireNonNull(remainingStackInExecutionOrder, "remainingStackInExecutionOrder"));
         }
     }
 
@@ -206,41 +220,66 @@ public final class RetryAndSagaController {
         return new NodeExecutionOutcome.Failed(nodeId, lastError, policy.maxAttempts());
     }
 
-    /** 按已成功节点的逆序（LIFO）依次执行 Saga 补偿处理器。 */
+    /** 按已成功节点的逆序（LIFO）依次执行 Saga 补偿处理器，含单补偿器超时保护并在失败时保留未执行栈。 */
     @NonNull
     public SagaRollbackResult executeCompensationStack(
             @NonNull WorkflowDefinition graph,
             @NonNull List<CompensationRecord> stackInExecutionOrder,
             @NonNull Function<String, WorkflowExecutionContext> contextFactory) {
-        List<CompensationRecord> reversed = new ArrayList<>(stackInExecutionOrder);
-        Collections.reverse(reversed);
-
+        List<CompensationRecord> remaining = new ArrayList<>(stackInExecutionOrder);
         List<String> compensated = new ArrayList<>();
-        for (CompensationRecord record : reversed) {
+
+        for (int i = stackInExecutionOrder.size() - 1; i >= 0; i--) {
+            CompensationRecord record = stackInExecutionOrder.get(i);
             if (!graph.hasNode(record.nodeId())) {
                 String msg = "COMPENSATION_FAILED: node '" + record.nodeId() + "' not found in graph " + graph.graphId();
                 logger.e(TAG, msg, null);
-                return new SagaRollbackResult(false, compensated, msg);
+                return new SagaRollbackResult(false, compensated, remaining, msg);
             }
             WorkflowDefinition.NodeSpec spec = graph.requireNode(record.nodeId());
             WorkflowNode.CompensationHandler handler = spec.compensationHandler();
             if (handler == null) {
+                remaining.remove(i);
                 continue;
             }
             WorkflowExecutionContext compCtx = contextFactory.apply(record.nodeId());
-            try {
+            Future<?> future = nodeWorkerExecutor.submit(() -> {
                 handler.compensate(compCtx, record.nodeOutputPatch());
+                return null;
+            });
+            try {
+                future.get(compensationTimeoutMs, TimeUnit.MILLISECONDS);
+                remaining.remove(i);
                 compensated.add(record.nodeId());
                 logger.i(TAG, "Saga compensated node=" + record.nodeId()
                         + " atMs=" + clock.nowMs());
-            } catch (Exception ex) {
+            } catch (TimeoutException ex) {
+                future.cancel(true);
+                String msg = "COMPENSATION_FAILED on node '" + record.nodeId()
+                        + "': timed out after " + compensationTimeoutMs + "ms";
+                logger.e(TAG, msg, ex);
+                return new SagaRollbackResult(false, compensated, remaining, msg);
+            } catch (ExecutionException ex) {
+                Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                String msg = "COMPENSATION_FAILED on node '" + record.nodeId()
+                        + "': " + formatThrowable(cause);
+                logger.e(TAG, msg, cause);
+                return new SagaRollbackResult(false, compensated, remaining, msg);
+            } catch (InterruptedException ex) {
+                future.cancel(true);
+                Thread.currentThread().interrupt();
+                String msg = "COMPENSATION_FAILED on node '" + record.nodeId() + "': interrupted";
+                logger.e(TAG, msg, ex);
+                return new SagaRollbackResult(false, compensated, remaining, msg);
+            } catch (RuntimeException ex) {
+                future.cancel(true);
                 String msg = "COMPENSATION_FAILED on node '" + record.nodeId()
                         + "': " + formatThrowable(ex);
                 logger.e(TAG, msg, ex);
-                return new SagaRollbackResult(false, compensated, msg);
+                return new SagaRollbackResult(false, compensated, remaining, msg);
             }
         }
-        return new SagaRollbackResult(true, compensated, null);
+        return new SagaRollbackResult(true, compensated, List.of(), null);
     }
 
     @NonNull

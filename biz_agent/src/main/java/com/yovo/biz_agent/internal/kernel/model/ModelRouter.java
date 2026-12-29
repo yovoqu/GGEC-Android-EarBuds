@@ -130,11 +130,13 @@ public final class ModelRouter {
         }
 
         // L4: 所有满足必需能力且已配置的健康模型，按角色感知契合度降序排列
+        List<ModelDescriptor> compatibleConfigured = new ArrayList<>();
         List<ModelDescriptor> compatibleHealthy = new ArrayList<>();
         for (ModelDescriptor d : allModels) {
             if (!d.configured() || !satisfiesRequired(d, requirement)) {
                 continue;
             }
+            compatibleConfigured.add(d);
             if (seenKeys.contains(d.ref().key())) {
                 continue;
             }
@@ -148,6 +150,22 @@ public final class ModelRouter {
 
         for (ModelDescriptor d : compatibleHealthy) {
             appendHealthyCandidate(d, requirement, seenKeys, ordered);
+        }
+
+        // 若全部兼容端点均处于熔断/冷却期，镜像 resolve() 语义：返回剩余冷却最短的最佳单个兼容端点，
+        // 避免单模型用户在 1 秒 429 冷却期间直接无候选死锁。
+        if (ordered.isEmpty() && !compatibleConfigured.isEmpty()) {
+            compatibleConfigured.sort(Comparator.comparingLong(
+                    (ModelDescriptor d) -> circuitBreaker.remainingCooldownMs(d.ref()))
+                    .thenComparing(Comparator.comparingInt(
+                            (ModelDescriptor d) -> score(d, requirement, role)).reversed()));
+            for (ModelDescriptor d : compatibleConfigured) {
+                ResolvedModelEndpoint fallback = pool.resolveEndpoint(d.ref());
+                if (fallback != null) {
+                    ordered.add(fallback);
+                    break;
+                }
+            }
         }
         return List.copyOf(ordered);
     }

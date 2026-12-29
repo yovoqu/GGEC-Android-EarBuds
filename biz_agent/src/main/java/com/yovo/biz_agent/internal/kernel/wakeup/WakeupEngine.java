@@ -19,14 +19,15 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 离线唤醒路由器与主动性门控（极简无双向同步版）：
+ * 离线唤醒路由器与主动性门控：
  * <ul>
- *   <li>仅维护离线待命态 {@link WakeupStandbyStatus}（{@code DORMANT / ARMED / VERIFYING}），
- *       单向路由，彻底隔离会话期对话态；</li>
- *   <li>会话未启动时负责 L1 物理/端侧 VAD -> Pre-roll 预缓冲 -> L2 {@link WakeupDetector} 级联唤醒；</li>
- *   <li>任何时期均透传 {@code PHYSICAL_ONLY} 物理按键活动边界（带 {@code turnToken}）与 {@link ProactivityEngine} 主动事件门控。</li>
+ *   <li>仅维护离线待命态 {@link WakeupStandbyStatus}（{@code DORMANT / ARMED / VERIFYING}），单向路由；</li>
+ *   <li>每个端点独立持有 {@link PcmLevelMeter} 与 {@link PreRollAudioRingBuffer}，互不污染；</li>
+ *   <li>所有 ML {@link WakeupDetector#evaluate} 推理与外部回调均在锁外执行，杜绝死锁与 UI 卡顿；</li>
+ *   <li>使用原子 {@code openingSession} 守卫消除唤醒命中至会话建立窗口内的并发双触发竞态。</li>
  * </ul>
  */
 public final class WakeupEngine {
@@ -81,6 +82,7 @@ public final class WakeupEngine {
     private static final class EndpointSlot {
         final String endpointId;
         final EndpointCapabilities capabilities;
+        final PcmLevelMeter edgeVadMeter = new PcmLevelMeter();
         WakeupPolicy policy;
         PreRollAudioRingBuffer preRoll;
         boolean physicalVadSpeaking;
@@ -103,10 +105,10 @@ public final class WakeupEngine {
     private final AgentLogger logger;
     private final Actions actions;
     private final Map<String, EndpointSlot> endpoints = new LinkedHashMap<>();
-    private final PcmLevelMeter edgeVadMeter = new PcmLevelMeter();
+    private final AtomicBoolean openingSession = new AtomicBoolean(false);
 
     private WakeupDetector detector = new ModelSemanticWakeupDetector();
-    private WakeupStandbyStatus standbyStatus = WakeupStandbyStatus.DORMANT;
+    private volatile WakeupStandbyStatus standbyStatus = WakeupStandbyStatus.DORMANT;
 
     public WakeupEngine(
             @NonNull ProactivityEngine proactivityEngine,
@@ -127,12 +129,12 @@ public final class WakeupEngine {
         Objects.requireNonNull(capabilities, "capabilities");
         Objects.requireNonNull(defaultPolicy, "defaultPolicy");
         endpoints.put(endpointId, new EndpointSlot(endpointId, capabilities, defaultPolicy));
-        recomputeStandbyStatus();
+        recomputeStandbyStatusLocked(actions.isGlobalEnabled());
     }
 
     public synchronized void unregisterEndpoint(@NonNull String endpointId) {
         endpoints.remove(endpointId);
-        recomputeStandbyStatus();
+        recomputeStandbyStatusLocked(actions.isGlobalEnabled());
     }
 
     public synchronized void setPolicy(@NonNull String endpointId, @NonNull WakeupPolicy policy) {
@@ -142,10 +144,11 @@ public final class WakeupEngine {
         if (slot != null) {
             slot.policy = policy;
             slot.preRoll = new PreRollAudioRingBuffer(policy.preRollMs());
+            slot.edgeVadMeter.reset();
         } else {
             endpoints.put(endpointId, new EndpointSlot(endpointId, EndpointCapabilities.EXPLICIT_AUDIO_ENDPOINT, policy));
         }
-        recomputeStandbyStatus();
+        recomputeStandbyStatusLocked(actions.isGlobalEnabled());
     }
 
     @NonNull
@@ -154,82 +157,154 @@ public final class WakeupEngine {
         return slot != null ? slot.policy : WakeupPolicy.EXPLICIT_ONLY;
     }
 
-    public synchronized void setDetector(@NonNull WakeupDetector detector) {
-        this.detector = Objects.requireNonNull(detector, "detector");
-        this.detector.reset();
+    public void setDetector(@NonNull WakeupDetector detector) {
+        Objects.requireNonNull(detector, "detector");
+        WakeupDetector prev;
+        synchronized (this) {
+            prev = this.detector;
+            this.detector = detector;
+        }
+        detector.reset();
+        if (prev != detector) {
+            prev.reset();
+        }
+    }
+
+    /** 响应全局总开关变更：关闭时立即清理预缓冲与唤醒守卫并回落 DORMANT。 */
+    public void onGlobalEnabledChanged(boolean enabled) {
+        WakeupDetector toReset;
+        synchronized (this) {
+            toReset = this.detector;
+            if (!enabled) {
+                openingSession.set(false);
+                for (EndpointSlot slot : endpoints.values()) {
+                    slot.physicalVadSpeaking = false;
+                    slot.activePhysicalVadToken = null;
+                    slot.preRoll.clear();
+                    slot.edgeVadMeter.reset();
+                }
+                setStandbyStatusLocked(WakeupStandbyStatus.DORMANT, "global_disabled");
+            } else {
+                recomputeStandbyStatusLocked(true);
+            }
+        }
+        if (!enabled) {
+            toReset.reset();
+        }
+    }
+
+    /** 在会话建连失败或主动停止后释放原子建连守卫，允许后续再次触发唤醒。 */
+    public void clearOpeningSessionGuard() {
+        openingSession.set(false);
     }
 
     @NonNull
-    public synchronized WakeupStandbyStatus standbyStatus() {
+    public WakeupStandbyStatus standbyStatus() {
         return standbyStatus;
     }
 
-    public synchronized void dispatch(@NonNull EndpointTrigger trigger) {
+    public void dispatch(@NonNull EndpointTrigger trigger) {
         Objects.requireNonNull(trigger, "trigger");
+        Runnable deferredAction = null;
+        WakeupDetector detectorToReset = null;
+        boolean globalEnabled = actions.isGlobalEnabled();
+
         if (trigger instanceof EndpointTrigger.SessionStart start) {
-            WakeupPolicy policy = policyFor(start.endpointId());
-            if (!policy.supports(WakeupMode.EXPLICIT_SESSION) || !actions.isGlobalEnabled()) {
-                return;
+            boolean allowed;
+            synchronized (this) {
+                WakeupPolicy policy = policyForLocked(start.endpointId());
+                allowed = policy.supports(WakeupMode.EXPLICIT_SESSION) && globalEnabled;
             }
-            actions.onExplicitSessionRequested(start.endpointId(), start.singleTurn(), start.interactiveUi());
-        } else if (trigger instanceof EndpointTrigger.SessionStop stop) {
+            if (allowed) {
+                actions.onExplicitSessionRequested(start.endpointId(), start.singleTurn(), start.interactiveUi());
+            }
+            return;
+        }
+
+        if (trigger instanceof EndpointTrigger.SessionStop stop) {
+            openingSession.set(false);
             actions.onExplicitSessionStopped(stop.endpointId(), stop.reason());
-            recomputeStandbyStatus();
-        } else if (trigger instanceof EndpointTrigger.PhysicalVadActive vad) {
-            EndpointSlot slot = endpoints.get(vad.endpointId());
-            if (slot == null) {
-                return;
+            synchronized (this) {
+                recomputeStandbyStatusLocked(actions.isGlobalEnabled());
             }
-            VadWakeupMode vadMode = slot.policy.vadWakeupMode();
-            if (vadMode == VadWakeupMode.OFF || vadMode == VadWakeupMode.MODEL_ONLY || !actions.isGlobalEnabled()) {
-                return;
-            }
-            if (vadMode == VadWakeupMode.PHYSICAL_ONLY) {
-                if (vad.speaking()) {
-                    slot.physicalVadSpeaking = true;
-                    slot.activePhysicalVadToken = vad.turnToken();
-                    actions.onPhysicalActivityStart(
-                            vad.endpointId(),
-                            vad.standaloneAudio(),
-                            slot.policy.allowEphemeralOnPhysicalVad(),
-                            vad.turnToken());
-                } else {
-                    if (!slot.physicalVadSpeaking) {
-                        logger.w(TAG, "Ignored orphaned PhysicalVadActive(false) endpoint=" + vad.endpointId()
-                                + " token=" + vad.turnToken());
-                        return;
-                    }
-                    if (slot.activePhysicalVadToken != null
-                            && vad.turnToken() != null
-                            && !slot.activePhysicalVadToken.equals(vad.turnToken())) {
-                        logger.w(TAG, "Ignored mismatched PhysicalVadActive(false) endpoint=" + vad.endpointId()
-                                + " token=" + vad.turnToken() + " active=" + slot.activePhysicalVadToken);
-                        return;
-                    }
-                    String commitToken = vad.turnToken() != null ? vad.turnToken() : slot.activePhysicalVadToken;
-                    slot.physicalVadSpeaking = false;
-                    slot.activePhysicalVadToken = null;
-                    actions.onPhysicalActivityEnd(vad.endpointId(), vad.standaloneAudio(), commitToken);
+            return;
+        }
+
+        if (trigger instanceof EndpointTrigger.PhysicalVadActive vad) {
+            boolean realtimeActive = actions.isRealtimeActive();
+            synchronized (this) {
+                EndpointSlot slot = endpoints.get(vad.endpointId());
+                if (slot == null) {
+                    return;
                 }
-                return;
+                VadWakeupMode vadMode = slot.policy.vadWakeupMode();
+                if (vadMode == VadWakeupMode.OFF || vadMode == VadWakeupMode.MODEL_ONLY || !globalEnabled) {
+                    return;
+                }
+                if (vadMode == VadWakeupMode.PHYSICAL_ONLY) {
+                    if (vad.speaking()) {
+                        slot.physicalVadSpeaking = true;
+                        slot.activePhysicalVadToken = vad.turnToken();
+                        boolean allowEphemeral = slot.policy.allowEphemeralOnPhysicalVad();
+                        deferredAction = () -> actions.onPhysicalActivityStart(
+                                vad.endpointId(),
+                                vad.standaloneAudio(),
+                                allowEphemeral,
+                                vad.turnToken());
+                    } else {
+                        if (!slot.physicalVadSpeaking) {
+                            logger.w(TAG, "Ignored orphaned PhysicalVadActive(false) endpoint=" + vad.endpointId()
+                                    + " token=" + vad.turnToken());
+                            return;
+                        }
+                        if (slot.activePhysicalVadToken != null
+                                && vad.turnToken() != null
+                                && !slot.activePhysicalVadToken.equals(vad.turnToken())) {
+                            logger.w(TAG, "Ignored mismatched PhysicalVadActive(false) endpoint=" + vad.endpointId()
+                                    + " token=" + vad.turnToken() + " active=" + slot.activePhysicalVadToken);
+                            return;
+                        }
+                        String commitToken = vad.turnToken() != null ? vad.turnToken() : slot.activePhysicalVadToken;
+                        slot.physicalVadSpeaking = false;
+                        slot.activePhysicalVadToken = null;
+                        deferredAction = () -> actions.onPhysicalActivityEnd(
+                                vad.endpointId(), vad.standaloneAudio(), commitToken);
+                    }
+                } else {
+                    slot.physicalVadSpeaking = vad.speaking();
+                    slot.activePhysicalVadToken = vad.speaking() ? vad.turnToken() : null;
+                    if (!vad.speaking()) {
+                        detectorToReset = this.detector;
+                        recomputeStandbyStatusLocked(globalEnabled);
+                    } else if (!realtimeActive) {
+                        setStandbyStatusLocked(WakeupStandbyStatus.VERIFYING, "hybrid_vad_gate_open");
+                    }
+                }
             }
-            slot.physicalVadSpeaking = vad.speaking();
-            slot.activePhysicalVadToken = vad.speaking() ? vad.turnToken() : null;
-            if (!vad.speaking()) {
-                detector.reset();
-                recomputeStandbyStatus();
-            } else if (!actions.isRealtimeActive()) {
-                setStandbyStatus(WakeupStandbyStatus.VERIFYING, "hybrid_vad_gate_open");
+            if (detectorToReset != null) {
+                detectorToReset.reset();
             }
-        } else if (trigger instanceof EndpointTrigger.AmbientStreamState ambient) {
-            WakeupPolicy policy = policyFor(ambient.endpointId());
-            if (ambient.isActive() && !policy.supports(WakeupMode.PROACTIVE_AMBIENT)) {
-                return;
+            if (deferredAction != null) {
+                deferredAction.run();
             }
-            actions.onAmbientStreamChanged(ambient.endpointId(), ambient.activeModalities());
-        } else if (trigger instanceof EndpointTrigger.ProactiveEvent ev) {
-            ProactivityEngine.Decision decision = proactivityEngine.evaluate(
-                    ev.urgency(), actions.isUserInActiveTurn(), actions.isGlobalEnabled());
+            return;
+        }
+
+        if (trigger instanceof EndpointTrigger.AmbientStreamState ambient) {
+            boolean allowed;
+            synchronized (this) {
+                WakeupPolicy policy = policyForLocked(ambient.endpointId());
+                allowed = !ambient.isActive() || policy.supports(WakeupMode.PROACTIVE_AMBIENT);
+            }
+            if (allowed) {
+                actions.onAmbientStreamChanged(ambient.endpointId(), ambient.activeModalities());
+            }
+            return;
+        }
+
+        if (trigger instanceof EndpointTrigger.ProactiveEvent ev) {
+            boolean userBusy = actions.isUserInActiveTurn();
+            ProactivityEngine.Decision decision = proactivityEngine.evaluate(ev.urgency(), userBusy, globalEnabled);
             if (decision instanceof ProactivityEngine.Decision.Allow) {
                 proactivityEngine.recordProactiveUtterance();
                 actions.onProactiveEventAllowed(ev.source(), ev.payloadJson(), ev.urgency());
@@ -237,70 +312,124 @@ public final class WakeupEngine {
                 logger.i(TAG, "ProactiveEvent suppressed source=" + ev.source() + " reason=" + sup.reason());
                 actions.onProactiveEventSuppressed(ev.source(), ev.payloadJson(), sup.reason());
             }
-        } else if (trigger instanceof EndpointTrigger.EndpointDisconnected disc) {
-            EndpointSlot slot = endpoints.get(disc.endpointId());
-            if (slot != null) {
-                slot.physicalVadSpeaking = false;
-                slot.activePhysicalVadToken = null;
-                slot.preRoll.clear();
+            return;
+        }
+
+        if (trigger instanceof EndpointTrigger.EndpointDisconnected disc) {
+            openingSession.set(false);
+            synchronized (this) {
+                EndpointSlot slot = endpoints.get(disc.endpointId());
+                if (slot != null) {
+                    slot.physicalVadSpeaking = false;
+                    slot.activePhysicalVadToken = null;
+                    slot.preRoll.clear();
+                    slot.edgeVadMeter.reset();
+                }
+                detectorToReset = this.detector;
+                recomputeStandbyStatusLocked(globalEnabled);
             }
-            detector.reset();
+            detectorToReset.reset();
             actions.onEndpointDisconnected(disc.endpointId());
-            recomputeStandbyStatus();
         }
     }
 
-    /** 两级级联唤醒漏斗（仅在无活跃实时会话时生效）。 */
-    public synchronized void feedStandbyAudio(
+    /** 两级级联唤醒漏斗（仅在无活跃实时会话时生效；ML 检测与回调完全在锁外执行）。 */
+    public void feedStandbyAudio(
             @NonNull String endpointId,
             @NonNull byte[] pcm16Mono,
             int sampleRateHz) {
-        if (!actions.isGlobalEnabled() || actions.isRealtimeActive() || pcm16Mono.length < 2) {
+        if (pcm16Mono.length < 2) {
             return;
         }
-        EndpointSlot slot = endpoints.get(endpointId);
-        if (slot == null || slot.policy.vadWakeupMode() != VadWakeupMode.HYBRID_CASCADE) {
-            return;
-        }
-        slot.preRoll.offer(pcm16Mono, sampleRateHz);
-
-        float energy = edgeVadMeter.update(pcm16Mono);
-        boolean l1Pass = (slot.capabilities.hardwareVad() && slot.policy.allowPhysicalVadGate())
-                ? slot.physicalVadSpeaking
-                : energy >= EDGE_VAD_SPEECH_THRESHOLD;
-        if (!l1Pass) {
-            if (standbyStatus == WakeupStandbyStatus.DORMANT) {
-                setStandbyStatus(WakeupStandbyStatus.ARMED, "standby_audio_armed");
+        boolean globalEnabled = actions.isGlobalEnabled();
+        boolean realtimeActive = actions.isRealtimeActive();
+        if (!globalEnabled || realtimeActive) {
+            if (realtimeActive) {
+                openingSession.set(false);
             }
             return;
         }
-
-        setStandbyStatus(WakeupStandbyStatus.VERIFYING, "l1_pass_verifying");
-        byte[] buffered = slot.preRoll.drainAll();
-        if (buffered.length == 0) {
-            buffered = pcm16Mono;
+        if (openingSession.get()) {
+            return;
         }
+
+        byte[] buffered;
+        int preRollMs;
+        float energy;
+        boolean physicalVad;
+        WakeupDetector activeDetector;
+
+        synchronized (this) {
+            EndpointSlot slot = endpoints.get(endpointId);
+            if (slot == null || slot.policy.vadWakeupMode() != VadWakeupMode.HYBRID_CASCADE) {
+                return;
+            }
+            slot.preRoll.offer(pcm16Mono, sampleRateHz);
+
+            energy = slot.edgeVadMeter.update(pcm16Mono);
+            boolean l1Pass = (slot.capabilities.hardwareVad() && slot.policy.allowPhysicalVadGate())
+                    ? slot.physicalVadSpeaking
+                    : energy >= EDGE_VAD_SPEECH_THRESHOLD;
+            if (!l1Pass) {
+                if (standbyStatus == WakeupStandbyStatus.DORMANT) {
+                    setStandbyStatusLocked(WakeupStandbyStatus.ARMED, "standby_audio_armed");
+                }
+                return;
+            }
+
+            setStandbyStatusLocked(WakeupStandbyStatus.VERIFYING, "l1_pass_verifying");
+            buffered = slot.preRoll.peekAll();
+            if (buffered.length == 0) {
+                buffered = pcm16Mono.clone();
+            }
+            preRollMs = slot.policy.preRollMs();
+            physicalVad = slot.physicalVadSpeaking;
+            activeDetector = this.detector;
+        }
+
         WakeupDetector.AudioSegmentWithPreRoll segment = new WakeupDetector.AudioSegmentWithPreRoll(
-                buffered, sampleRateHz, slot.policy.preRollMs(), energy);
+                buffered, sampleRateHz, preRollMs, energy);
         WakeupDetector.WakeupContext ctx = new WakeupDetector.WakeupContext(
-                endpointId, null, slot.physicalVadSpeaking, clock.nowMs());
-        WakeupDetector.Verdict verdict = detector.evaluate(segment, ctx);
+                endpointId, null, physicalVad, clock.nowMs());
+        WakeupDetector.Verdict verdict = activeDetector.evaluate(segment, ctx);
 
         if (verdict instanceof WakeupDetector.Verdict.Accept accept) {
-            slot.physicalVadSpeaking = false;
-            detector.reset();
-            recomputeStandbyStatus();
-            actions.onHybridWakeupAccepted(
-                    endpointId, accept.keyword(), accept.confidence(), buffered, sampleRateHz);
+            if (!openingSession.compareAndSet(false, true)) {
+                return;
+            }
+            synchronized (this) {
+                EndpointSlot slot = endpoints.get(endpointId);
+                if (slot != null) {
+                    slot.physicalVadSpeaking = false;
+                    slot.preRoll.clear();
+                    slot.edgeVadMeter.reset();
+                }
+                recomputeStandbyStatusLocked(actions.isGlobalEnabled());
+            }
+            activeDetector.reset();
+            try {
+                actions.onHybridWakeupAccepted(
+                        endpointId, accept.keyword(), accept.confidence(), buffered, sampleRateHz);
+            } catch (RuntimeException ex) {
+                openingSession.set(false);
+                throw ex;
+            }
         } else if (verdict instanceof WakeupDetector.Verdict.Reject) {
-            detector.reset();
-            recomputeStandbyStatus();
-        } else {
-            slot.preRoll.offer(buffered, sampleRateHz);
+            activeDetector.reset();
+            synchronized (this) {
+                recomputeStandbyStatusLocked(actions.isGlobalEnabled());
+            }
         }
+        // Verdict.Pending / NeedMoreAudio：由于采用 peekAll() 非破坏读取，保留 preRoll 不做破坏性 drain+re-offer
     }
 
-    private void recomputeStandbyStatus() {
+    @NonNull
+    private WakeupPolicy policyForLocked(@NonNull String endpointId) {
+        EndpointSlot slot = endpoints.get(endpointId);
+        return slot != null ? slot.policy : WakeupPolicy.EXPLICIT_ONLY;
+    }
+
+    private void recomputeStandbyStatusLocked(boolean globalEnabled) {
         boolean anyHybrid = false;
         for (EndpointSlot slot : endpoints.values()) {
             if (slot.policy.supports(WakeupMode.HYBRID_VAD_WAKEUP)) {
@@ -308,12 +437,12 @@ public final class WakeupEngine {
                 break;
             }
         }
-        setStandbyStatus(
-                (anyHybrid && actions.isGlobalEnabled()) ? WakeupStandbyStatus.ARMED : WakeupStandbyStatus.DORMANT,
+        setStandbyStatusLocked(
+                (anyHybrid && globalEnabled) ? WakeupStandbyStatus.ARMED : WakeupStandbyStatus.DORMANT,
                 "recompute_standby");
     }
 
-    private void setStandbyStatus(@NonNull WakeupStandbyStatus next, @NonNull String event) {
+    private void setStandbyStatusLocked(@NonNull WakeupStandbyStatus next, @NonNull String event) {
         WakeupStandbyStatus prev = this.standbyStatus;
         this.standbyStatus = next;
         if (prev != next) {

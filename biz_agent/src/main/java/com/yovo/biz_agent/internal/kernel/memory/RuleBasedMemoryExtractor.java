@@ -227,7 +227,7 @@ public final class RuleBasedMemoryExtractor {
     private static boolean isProceduralInstruction(@NonNull String text) {
         String lower = text.toLowerCase(Locale.ROOT);
         return lower.contains("以后不要") || lower.contains("以后请") || lower.contains("以后都")
-                || lower.contains("以后回答") || lower.contains("以后回复")
+                || lower.contains("以后总是") || lower.contains("以后回答") || lower.contains("以后回复")
                 || lower.contains("每次都") || lower.contains("请总是") || lower.contains("不要在")
                 || lower.contains("记住以后") || lower.contains("请用中文") || lower.contains("请用英文")
                 || lower.contains("from now on") || lower.contains("always reply")
@@ -264,7 +264,7 @@ public final class RuleBasedMemoryExtractor {
         if (lower.contains("中文") || lower.contains("英文") || lower.contains("english") || lower.contains("chinese")) {
             return "procedural_language_rule";
         }
-        return "procedural_rule_" + Integer.toHexString(Math.abs(lower.hashCode()) % 4096);
+        return "procedural_rule_" + Integer.toHexString((lower.hashCode() & 0x7fffffff) % 4096);
     }
 
     @NonNull
@@ -281,7 +281,7 @@ public final class RuleBasedMemoryExtractor {
         if (lower.contains("音乐") || lower.contains("music") || lower.contains("歌")) {
             return "prefers_music";
         }
-        return "preference_" + Integer.toHexString(Math.abs(lower.hashCode()) % 4096);
+        return "preference_" + Integer.toHexString((lower.hashCode() & 0x7fffffff) % 4096);
     }
 
     private static String matchGroup1(@NonNull Pattern pattern, @NonNull String text) {

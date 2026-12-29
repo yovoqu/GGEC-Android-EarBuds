@@ -42,12 +42,15 @@ public final class BacklinkGraph {
 
     public synchronized void updateDocumentLinks(@NonNull String sourceKey, @NonNull List<String> targets) {
         String normSrc = normalize(sourceKey);
-        Set<String> old = outgoing.remove(normSrc);
-        if (old != null) {
-            for (String t : old) {
+        Set<String> previous = outgoing.remove(normSrc);
+        if (previous != null) {
+            for (String t : previous) {
                 Set<String> in = incoming.get(t);
                 if (in != null) {
                     in.remove(normSrc);
+                    if (in.isEmpty()) {
+                        incoming.remove(t);
+                    }
                 }
             }
         }
@@ -64,6 +67,38 @@ public final class BacklinkGraph {
         }
     }
 
+    /** 删除文档节点时同时清理其全部出链与反向入链。 */
+    public synchronized void removeDocumentLinks(@NonNull String sourceKey) {
+        String normSrc = normalize(sourceKey);
+        if (normSrc.isEmpty()) {
+            return;
+        }
+        Set<String> outTargets = outgoing.remove(normSrc);
+        if (outTargets != null) {
+            for (String target : outTargets) {
+                Set<String> in = incoming.get(target);
+                if (in != null) {
+                    in.remove(normSrc);
+                    if (in.isEmpty()) {
+                        incoming.remove(target);
+                    }
+                }
+            }
+        }
+        Set<String> inSources = incoming.remove(normSrc);
+        if (inSources != null) {
+            for (String src : inSources) {
+                Set<String> out = outgoing.get(src);
+                if (out != null) {
+                    out.remove(normSrc);
+                    if (out.isEmpty()) {
+                        outgoing.remove(src);
+                    }
+                }
+            }
+        }
+    }
+
     public synchronized void upsertRelation(@NonNull KnowledgeRelation relation) {
         String key = normalize(relation.sourceEntity()) + "|"
                 + normalize(relation.relationType()) + "|"
@@ -73,6 +108,47 @@ public final class BacklinkGraph {
         String dst = normalize(relation.targetEntity());
         outgoing.computeIfAbsent(src, k -> new LinkedHashSet<>()).add(dst);
         incoming.computeIfAbsent(dst, k -> new LinkedHashSet<>()).add(src);
+    }
+
+    /** 使指定三元组关系失效，并在无剩余同向关系时同步清理邻接索引。 */
+    public synchronized boolean invalidateRelation(
+            @NonNull String subject,
+            @NonNull String predicate,
+            @NonNull String objectValue,
+            long invalidatedAtMs) {
+        String src = normalize(subject);
+        String rel = normalize(predicate);
+        String dst = normalize(objectValue);
+        String key = src + "|" + rel + "|" + dst;
+        KnowledgeRelation removed = relations.remove(key);
+        if (removed == null) {
+            return false;
+        }
+        boolean hasOtherSamePair = false;
+        for (KnowledgeRelation remaining : relations.values()) {
+            if (normalize(remaining.sourceEntity()).equals(src)
+                    && normalize(remaining.targetEntity()).equals(dst)) {
+                hasOtherSamePair = true;
+                break;
+            }
+        }
+        if (!hasOtherSamePair) {
+            Set<String> out = outgoing.get(src);
+            if (out != null) {
+                out.remove(dst);
+                if (out.isEmpty()) {
+                    outgoing.remove(src);
+                }
+            }
+            Set<String> in = incoming.get(dst);
+            if (in != null) {
+                in.remove(src);
+                if (in.isEmpty()) {
+                    incoming.remove(dst);
+                }
+            }
+        }
+        return true;
     }
 
     @NonNull

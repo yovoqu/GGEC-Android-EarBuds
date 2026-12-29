@@ -250,6 +250,8 @@ public final class ToolBatchSchedulerTest {
             assertEquals("tk-1", suspended.tickets().get(0).approvalId());
             assertEquals(1, suspended.alreadyDone().size());
             assertEquals("a", suspended.alreadyDone().get(0).callId());
+            assertEquals(1, suspended.remainingCalls().size());
+            assertEquals("c", suspended.remainingCalls().get(0).callId());
         } finally {
             pool.shutdownNow();
         }

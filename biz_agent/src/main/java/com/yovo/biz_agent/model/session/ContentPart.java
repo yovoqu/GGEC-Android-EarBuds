@@ -14,9 +14,19 @@ public sealed interface ContentPart {
         }
     }
 
-    record Reasoning(@NonNull String text) implements ContentPart {
+    record Reasoning(@NonNull String text, @Nullable String signature) implements ContentPart {
+        public Reasoning(@NonNull String text) {
+            this(text, null);
+        }
+
         public Reasoning {
             Objects.requireNonNull(text, "text");
+        }
+    }
+
+    record RedactedReasoning(@NonNull String data) implements ContentPart {
+        public RedactedReasoning {
+            Objects.requireNonNull(data, "data");
         }
     }
 
@@ -37,7 +47,15 @@ public sealed interface ContentPart {
     record ToolInvocation(
             @NonNull String callId,
             @NonNull String toolName,
-            @NonNull String argumentsJson) implements ContentPart {
+            @NonNull String argumentsJson,
+            @Nullable String thoughtSignature) implements ContentPart {
+        public ToolInvocation(
+                @NonNull String callId,
+                @NonNull String toolName,
+                @NonNull String argumentsJson) {
+            this(callId, toolName, argumentsJson, null);
+        }
+
         public ToolInvocation {
             Objects.requireNonNull(callId, "callId");
             Objects.requireNonNull(toolName, "toolName");

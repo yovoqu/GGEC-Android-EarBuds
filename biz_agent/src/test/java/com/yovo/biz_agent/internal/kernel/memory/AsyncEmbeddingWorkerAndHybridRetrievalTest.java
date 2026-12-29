@@ -101,7 +101,7 @@ public final class AsyncEmbeddingWorkerAndHybridRetrievalTest {
         AtomicLong clock = new AtomicLong(1_700_000_000_000L);
         File root = tempFolder.newFolder("vault_embed_rrf");
         DocumentVaultMemoryEngine vault = new DocumentVaultMemoryEngine(root, clock::get, AgentLogger.SILENT);
-        MockEmbeddingPort portAlpha = new MockEmbeddingPort("embed-alpha-v1", 4, true);
+        MockEmbeddingPort portAlpha = new MockEmbeddingPort("embed-alpha", 4, true);
 
         try (DefaultMemoryService service = new DefaultMemoryService(
                 vault, clock::get, true, portAlpha, AgentLogger.SILENT)) {
@@ -141,7 +141,7 @@ public final class AsyncEmbeddingWorkerAndHybridRetrievalTest {
             MemoryFact reloadedHybrid = vault.loadFact(hybridMatch.id());
             assertNotNull(reloadedHybrid);
             assertNotNull(reloadedHybrid.embeddingCopy());
-            assertEquals("embed-alpha-v1", reloadedHybrid.embeddingModelId());
+            assertEquals("embed-alpha", reloadedHybrid.embeddingModelId());
             assertEquals(4, reloadedHybrid.embeddingDimensions());
             assertEquals(AsyncEmbeddingWorker.EmbeddingState.FRESH,
                     service.embeddingWorker().stateOfFact(hybridMatch.id()));
@@ -176,10 +176,10 @@ public final class AsyncEmbeddingWorkerAndHybridRetrievalTest {
         AtomicLong clock = new AtomicLong(1_700_000_000_000L);
         File root = tempFolder.newFolder("vault_model_switch");
         DocumentVaultMemoryEngine vault = new DocumentVaultMemoryEngine(root, clock::get, AgentLogger.SILENT);
-        MockEmbeddingPort portV1 = new MockEmbeddingPort("model-alpha", 4, true);
+        MockEmbeddingPort portAlpha = new MockEmbeddingPort("model-alpha", 4, true);
 
         try (DefaultMemoryService service = new DefaultMemoryService(
-                vault, clock::get, true, portV1, AgentLogger.SILENT)) {
+                vault, clock::get, true, portAlpha, AgentLogger.SILENT)) {
 
             MemoryFact fact = service.saveFact(
                     MemoryScope.GLOBAL, MemoryCategory.FACT,
@@ -188,10 +188,10 @@ public final class AsyncEmbeddingWorkerAndHybridRetrievalTest {
                     List.of("drink"), List.of(), 0.9, "ep_1");
 
             assertTrue(service.embeddingWorker().flushAndAwait(3_000L));
-            MemoryFact withV1 = vault.loadFact(fact.id());
-            assertNotNull(withV1);
-            assertEquals("model-alpha", withV1.embeddingModelId());
-            assertEquals(4, withV1.embeddingDimensions());
+            MemoryFact withAlpha = vault.loadFact(fact.id());
+            assertNotNull(withAlpha);
+            assertEquals("model-alpha", withAlpha.embeddingModelId());
+            assertEquals(4, withAlpha.embeddingDimensions());
 
             // 1. Direct guard check: even with SAME dimension (4), a query tagged with "model-other"
             // MUST NEVER compute cosine similarity against a "model-alpha" vector!
@@ -201,20 +201,20 @@ public final class AsyncEmbeddingWorkerAndHybridRetrievalTest {
             assertTrue("Must never mix cosine similarity across different embedding models",
                     crossModelHits.isEmpty());
 
-            // 2. Switch active EmbeddingPort to a new model with DIFFERENT dimension (6)
-            MockEmbeddingPort portV2 = new MockEmbeddingPort("model-beta", 6, true);
-            service.attachEmbeddingPort(portV2);
+            // 2. Switch active EmbeddingPort to another model with DIFFERENT dimension (6)
+            MockEmbeddingPort portBeta = new MockEmbeddingPort("model-beta", 6, true);
+            service.attachEmbeddingPort(portBeta);
             assertTrue("Model switch must trigger stale reindex",
                     service.embeddingWorker().staleReindexCount() >= 1);
             assertTrue(service.embeddingWorker().flushAndAwait(3_000L));
 
-            // Verify fact was smoothly rebuilt in the new 6-dim "model-beta" vector space
-            MemoryFact withV2 = vault.loadFact(fact.id());
-            assertNotNull(withV2);
-            assertEquals("model-beta", withV2.embeddingModelId());
-            assertEquals(6, withV2.embeddingDimensions());
-            assertNotNull(withV2.embeddingCopy());
-            assertEquals(6, withV2.embeddingCopy().length);
+            // Verify fact was smoothly rebuilt in the 6-dim "model-beta" vector space
+            MemoryFact withBeta = vault.loadFact(fact.id());
+            assertNotNull(withBeta);
+            assertEquals("model-beta", withBeta.embeddingModelId());
+            assertEquals(6, withBeta.embeddingDimensions());
+            assertNotNull(withBeta.embeddingCopy());
+            assertEquals(6, withBeta.embeddingCopy().length);
             assertEquals(AsyncEmbeddingWorker.EmbeddingState.FRESH,
                     service.embeddingWorker().stateOfFact(fact.id()));
 
@@ -223,6 +223,97 @@ public final class AsyncEmbeddingWorkerAndHybridRetrievalTest {
                     "caffeine", null, Set.of(MemoryScope.GLOBAL), 5, false));
             assertFalse("Rebuilt vector space must recall semantic espresso fact", rebuiltHits.isEmpty());
             assertEquals(fact.id(), rebuiltHits.get(0).fact().id());
+        }
+    }
+
+    @Test
+    public void lazyDimensionProbingBreaksZeroDimensionDeadlockAndDeduplicatesEnqueueInConstantTime() throws Exception {
+        AtomicLong clock = new AtomicLong(1_700_000_000_000L);
+        File root = tempFolder.newFolder("vault_lazy_probe");
+        DocumentVaultMemoryEngine vault = new DocumentVaultMemoryEngine(root, clock::get, AgentLogger.SILENT);
+
+        AtomicInteger probedDims = new AtomicInteger(0);
+        AtomicInteger batchCalls = new AtomicInteger(0);
+        EmbeddingPort lazyPort = new EmbeddingPort() {
+            @Override
+            public boolean isAvailable() {
+                return true;
+            }
+
+            @Override
+            public boolean isConfigured() {
+                return true;
+            }
+
+            @Override
+            public String activeModelId() {
+                return "lazy-embed";
+            }
+
+            @Override
+            public int dimensions() {
+                return probedDims.get();
+            }
+
+            @Override
+            public CompletableFuture<List<float[]>> embedBatch(List<String> texts) {
+                batchCalls.incrementAndGet();
+                probedDims.compareAndSet(0, 4);
+                List<float[]> out = new ArrayList<>(texts.size());
+                for (String t : texts) {
+                    out.add(MockEmbeddingPort.encode(t, 4));
+                }
+                return CompletableFuture.completedFuture(out);
+            }
+        };
+
+        try (DefaultMemoryService service = new DefaultMemoryService(
+                vault, clock::get, false, lazyPort, AgentLogger.SILENT)) {
+            service.bootstrapCoreDefaults("Identity: Test Assistant");
+            assertTrue(service.listCoreBlocks().isEmpty());
+
+            // Runtime toggle disabled -> enabled must bootstrap cached core defaults
+            service.setEnabled(true);
+            assertNotNull(vault.loadCoreBlock(DefaultMemoryService.CORE_KEY_SOUL));
+            assertNotNull(vault.loadCoreBlock(DefaultMemoryService.CORE_KEY_USER));
+
+            assertEquals(0, lazyPort.dimensions());
+            MemoryFact fact = service.saveFact(
+                    MemoryScope.GLOBAL, MemoryCategory.PREFERENCE,
+                    "Espresso Preference",
+                    "User prefers double espresso.",
+                    List.of("coffee"), List.of(), 0.9, null);
+
+            assertTrue(service.embeddingWorker().flushAndAwait(3_000L));
+            assertEquals("First successful batch must lazily lock dimensions", 4, lazyPort.dimensions());
+            MemoryFact reloaded = vault.loadFact(fact.id());
+            assertNotNull(reloaded);
+            assertEquals(4, reloaded.embeddingDimensions());
+            assertEquals("lazy-embed", reloaded.embeddingModelId());
+
+            int scansBefore = service.embeddingWorker().stalenessScanCount();
+            for (int i = 0; i < 60; i++) {
+                service.embeddingWorker().enqueueFact(reloaded);
+            }
+            assertEquals("Enqueue must never trigger full-table staleness scans",
+                    scansBefore, service.embeddingWorker().stalenessScanCount());
+            assertTrue(service.embeddingWorker().flushAndAwait(3_000L));
+
+            // Semantic search must recall fact via live probed embedding
+            List<MemoryHit> hits = service.retrieve(new MemoryQuery(
+                    "caffeine drink", null, Set.of(MemoryScope.GLOBAL), 5, false));
+            assertFalse(hits.isEmpty());
+            assertEquals(fact.id(), hits.get(0).fact().id());
+
+            // Bounded LRU cache check: inserting >512 episodes caps cache at 512
+            for (int i = 0; i < 530; i++) {
+                service.embeddingWorker().enqueueEpisode(new MemoryEpisode(
+                        "ep_lru_" + i, "sess_lru", "agent.chat", Modality.TEXT,
+                        "user", "espresso note " + i, 0.5, false, clock.get() + i));
+            }
+            assertTrue(service.embeddingWorker().flushAndAwait(5_000L));
+            assertTrue("Episode vector cache must stay bounded at <= 512 entries",
+                    service.embeddingWorker().cachedEpisodeVectorCount() <= 512);
         }
     }
 }

@@ -5,6 +5,7 @@ import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.internal.port.AgentClock;
+import com.yovo.biz_agent.internal.port.ArtifactSpillPort;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
 import com.yovo.biz_agent.model.context.CompactionCheckpoint;
 import com.yovo.biz_agent.model.context.PromptBlock;
@@ -15,6 +16,7 @@ import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.ContentPart;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -33,7 +35,8 @@ import java.util.function.Supplier;
  *       {@link CompactionCheckpoint} 并跳过 {@code upToMessageId} 之前的历史，零重算、零击穿 KV Cache；</li>
  *   <li><b>橙区双轨增量压缩</b>：超限（&gt;80%）时按完整 {@link AtomicTurnGroup} 切出最老若干回合，优先调用可选的
  *       {@link LlmSummaryInvoker}（轻量 COMPACTOR 模型）生成结构化摘要（{@code Goal / Decisions / OpenTasks / KeyFacts / Artifacts}），
- *       离线/异常/未配置时自动降级为高质量结构化启发式摘要，并将新检查点原子落盘；</li>
+ *       离线/异常/未配置时自动降级为高质量结构化启发式摘要，并将新检查点原子落盘；
+ *       若仅剩单个超长回合组，则优先将组内最老的大型工具输出卸载至 {@link ArtifactSpillPort} 或安全压缩为摘要占位符；</li>
  *   <li><b>红区原子组安全裁剪</b>：极端超限（&gt;85%）时严格按 {@link AtomicTurnGroup} 整组（或组内成对工具单元）
  *       丢弃最老消息，绝对保证 {@code assistant(tool_calls)} 与对应 {@code tool_results} 永不被拆散。</li>
  * </ol>
@@ -43,7 +46,8 @@ public final class ConversationCompactor {
     static final int VERBATIM_RECENT_GROUPS = 3;
     static final int STALE_TOOL_OUTPUT_CHAR_LIMIT = 600;
     public static final int MAX_COMPACTION_SUMMARY_CHARS = 2_400;
-    private static final int LEGACY_MAX_SUMMARY_CHARS = 1_200;
+    private static final int COMPACT_STATIC_SUMMARY_CHARS = 1_200;
+    private static final int SINGLE_GROUP_OFFLOAD_MIN_CHARS = 400;
 
     /** 可选轻量 COMPACTOR 模型调用钩子。 */
     @FunctionalInterface
@@ -103,6 +107,8 @@ public final class ConversationCompactor {
     private final CalibratedTokenMeter tokenMeter;
     @Nullable
     private final LlmSummaryInvoker llmSummaryInvoker;
+    @Nullable
+    private final ArtifactSpillPort spillPort;
     private final AgentClock clock;
     private final int maxSummaryChars;
 
@@ -111,7 +117,7 @@ public final class ConversationCompactor {
             @NonNull CalibratedTokenMeter tokenMeter,
             @Nullable LlmSummaryInvoker llmSummaryInvoker,
             @NonNull AgentClock clock) {
-        this(checkpointStore, tokenMeter, llmSummaryInvoker, clock, MAX_COMPACTION_SUMMARY_CHARS);
+        this(checkpointStore, tokenMeter, llmSummaryInvoker, null, clock, MAX_COMPACTION_SUMMARY_CHARS);
     }
 
     public ConversationCompactor(
@@ -120,9 +126,20 @@ public final class ConversationCompactor {
             @Nullable LlmSummaryInvoker llmSummaryInvoker,
             @NonNull AgentClock clock,
             int maxSummaryChars) {
+        this(checkpointStore, tokenMeter, llmSummaryInvoker, null, clock, maxSummaryChars);
+    }
+
+    public ConversationCompactor(
+            @NonNull CompactionCheckpointStore checkpointStore,
+            @NonNull CalibratedTokenMeter tokenMeter,
+            @Nullable LlmSummaryInvoker llmSummaryInvoker,
+            @Nullable ArtifactSpillPort spillPort,
+            @NonNull AgentClock clock,
+            int maxSummaryChars) {
         this.checkpointStore = Objects.requireNonNull(checkpointStore, "checkpointStore");
         this.tokenMeter = Objects.requireNonNull(tokenMeter, "tokenMeter");
         this.llmSummaryInvoker = llmSummaryInvoker;
+        this.spillPort = spillPort;
         this.clock = Objects.requireNonNull(clock, "clock");
         this.maxSummaryChars = Math.max(400, maxSummaryChars);
     }
@@ -132,13 +149,17 @@ public final class ConversationCompactor {
         return checkpointStore.load(sessionId);
     }
 
+    public void saveCheckpoint(@NonNull CompactionCheckpoint checkpoint) {
+        checkpointStore.save(Objects.requireNonNull(checkpoint, "checkpoint"));
+    }
+
     public void clearSession(@NonNull String sessionId) {
         checkpointStore.delete(sessionId);
     }
 
     /**
      * 复用会话已持久化的 {@link CompactionCheckpoint}，跳过 {@code upToMessageId} 及其所属原子回合组之前的所有消息。
-     * 全程零重算、零改写检查点文本，彻底保护 Prompt KV Cache。
+     * 若检查点仅包含工具清理锚点（尚无压缩摘要），则完整保留活跃历史并携带检查点返回。
      */
     @NonNull
     public CheckpointSlice applyCheckpoint(
@@ -147,7 +168,7 @@ public final class ConversationCompactor {
         Objects.requireNonNull(sessionId, "sessionId");
         Objects.requireNonNull(fullHistory, "fullHistory");
         CompactionCheckpoint existing = checkpointStore.load(sessionId);
-        if (existing == null || fullHistory.isEmpty()) {
+        if (existing == null || !existing.hasCompactedSummary() || fullHistory.isEmpty()) {
             return new CheckpointSlice(fullHistory, existing, 0);
         }
 
@@ -175,7 +196,12 @@ public final class ConversationCompactor {
     }
 
     /**
-     * 橙区增量压缩：按完整 {@link AtomicTurnGroup} 切出最老若干回合，双轨生成结构化增量摘要并原子落盘。
+     * 橙区增量压缩：
+     * <ul>
+     *   <li>多回合场景：按完整 {@link AtomicTurnGroup} 切出最老若干回合，双轨生成结构化增量摘要并原子落盘；</li>
+     *   <li>单回合超限场景：将组内最老的大型工具输出卸载至 {@link ArtifactSpillPort} 或安全裁剪为摘要占位符，
+     *       避免单组溢出时什么都不做直接跌入无信息损失保护的红线。</li>
+     * </ul>
      */
     @NonNull
     public IncrementalCompactionResult compactIncremental(
@@ -191,12 +217,24 @@ public final class ConversationCompactor {
 
         List<AtomicTurnGroup> groups = AtomicTurnGroup.split(activeMessages);
         int totalGroups = groups.size();
+        int budget = Math.max(64, targetHistoryBudgetTokens);
         if (totalGroups <= 1) {
-            return new IncrementalCompactionResult(activeMessages, existingCheckpoint, 0, false, false);
+            int currentTokens = tokenMeter.estimateMessages(activeMessages);
+            if (currentTokens <= budget) {
+                return new IncrementalCompactionResult(activeMessages, existingCheckpoint, 0, false, false);
+            }
+            List<AgentMessage> offloaded = offloadSingleGroupToolOutputs(sessionId, activeMessages, budget);
+            int nextTokens = tokenMeter.estimateMessages(offloaded);
+            boolean reduced = nextTokens < currentTokens;
+            return new IncrementalCompactionResult(
+                    reduced ? offloaded : activeMessages,
+                    existingCheckpoint,
+                    reduced ? 1 : 0,
+                    reduced,
+                    false);
         }
 
         // 从最新回合倒推尽量装入目标预算（最新 1 组必定保留在活跃历史中）
-        int budget = Math.max(64, targetHistoryBudgetTokens);
         int usedTokens = 0;
         int firstKeptIndex = totalGroups;
         for (int i = totalGroups - 1; i >= 0; i--) {
@@ -221,7 +259,9 @@ public final class ConversationCompactor {
         List<AgentMessage> messagesToCompact = AtomicTurnGroup.flatten(groupsToCompact);
         List<AgentMessage> remainingMessages = AtomicTurnGroup.flatten(remainingGroups);
 
-        String previousSummary = existingCheckpoint != null ? existingCheckpoint.structuredSummary() : null;
+        String previousSummary = existingCheckpoint != null && existingCheckpoint.hasCompactedSummary()
+                ? existingCheckpoint.structuredSummary()
+                : null;
         String summary = null;
         boolean usedLlm = false;
 
@@ -246,12 +286,14 @@ public final class ConversationCompactor {
         String upToMessageId = messagesToCompact.get(messagesToCompact.size() - 1).id();
         int totalCompactedCount = (existingCheckpoint != null ? existingCheckpoint.compactedMessageCount() : 0)
                 + messagesToCompact.size();
+        String retainedAnchor = resolveRetainedClearingAnchor(existingCheckpoint, messagesToCompact);
         CompactionCheckpoint nextCheckpoint = new CompactionCheckpoint(
                 sessionId,
                 upToMessageId,
                 totalCompactedCount,
                 summary,
-                clock.nowMs());
+                clock.nowMs(),
+                retainedAnchor);
         checkpointStore.save(nextCheckpoint);
 
         return new IncrementalCompactionResult(
@@ -260,6 +302,102 @@ public final class ConversationCompactor {
                 groupsToCompact.size(),
                 true,
                 usedLlm);
+    }
+
+    /**
+     * 单组溢出保护：从最老的工具输出开始，将大型载荷卸载至 {@link ArtifactSpillPort}（或安全压缩为摘要占位符），
+     * 严格保留 {@code callId}、{@code toolName} 与 {@code error} 标志，直至低于目标预算或无更多大块可卸载。
+     */
+    @NonNull
+    private List<AgentMessage> offloadSingleGroupToolOutputs(
+            @NonNull String sessionId,
+            @NonNull List<AgentMessage> messages,
+            int targetBudgetTokens) {
+        List<AgentMessage> working = new ArrayList<>(messages);
+        int currentTokens = tokenMeter.estimateMessages(working);
+        if (currentTokens <= targetBudgetTokens) {
+            return List.copyOf(working);
+        }
+
+        for (int mIdx = 0; mIdx < working.size() && currentTokens > targetBudgetTokens; mIdx++) {
+            AgentMessage msg = working.get(mIdx);
+            if (msg.role() != AgentMessage.Role.TOOL) {
+                continue;
+            }
+            List<ContentPart> parts = msg.parts();
+            List<ContentPart> updatedParts = null;
+            String messageArtifactUri = ToolResultCleaner.findArtifactUriInMessage(msg);
+            for (int pIdx = 0; pIdx < parts.size(); pIdx++) {
+                ContentPart part = parts.get(pIdx);
+                if (!(part instanceof ContentPart.ToolOutput out)) {
+                    continue;
+                }
+                if (out.resultJson().startsWith("[tool_result cleared;")
+                        || out.resultJson().length() <= SINGLE_GROUP_OFFLOAD_MIN_CHARS) {
+                    continue;
+                }
+                String uri = ToolResultCleaner.extractArtifactUri(out.resultJson());
+                if (uri == null) {
+                    uri = messageArtifactUri;
+                }
+                if (uri == null && spillPort != null) {
+                    byte[] rawBytes = out.resultJson().getBytes(StandardCharsets.UTF_8);
+                    ArtifactSpillPort.SpilledArtifact spilled = spillPort.spill(
+                            sessionId,
+                            "compact_" + clock.nowMs(),
+                            out.toolName() + "_" + out.callId(),
+                            "application/json",
+                            rawBytes);
+                    uri = spilled.uri();
+                }
+                String placeholder = ToolResultCleaner.buildPlaceholder(
+                        out.toolName(),
+                        uri,
+                        out.resultJson(),
+                        false,
+                        120);
+                if (placeholder.length() >= out.resultJson().length()) {
+                    continue;
+                }
+                if (updatedParts == null) {
+                    updatedParts = new ArrayList<>(parts);
+                }
+                updatedParts.set(pIdx, new ContentPart.ToolOutput(
+                        out.callId(), out.toolName(), placeholder, out.error()));
+            }
+            if (updatedParts != null) {
+                AgentMessage replaced = msg.withPartsAndStatus(
+                        updatedParts,
+                        msg.status(),
+                        msg.usage(),
+                        msg.error(),
+                        msg.finishReason(),
+                        msg.updatedAtMs());
+                int before = tokenMeter.estimateMessage(msg);
+                int after = tokenMeter.estimateMessage(replaced);
+                if (after < before) {
+                    working.set(mIdx, replaced);
+                    currentTokens -= (before - after);
+                }
+            }
+        }
+        return List.copyOf(working);
+    }
+
+    @Nullable
+    private static String resolveRetainedClearingAnchor(
+            @Nullable CompactionCheckpoint existing,
+            @NonNull List<AgentMessage> compactedMessages) {
+        if (existing == null || existing.clearingAnchorMessageId() == null) {
+            return null;
+        }
+        String anchor = existing.clearingAnchorMessageId();
+        for (AgentMessage msg : compactedMessages) {
+            if (anchor.equals(msg.id())) {
+                return null;
+            }
+        }
+        return anchor;
     }
 
     /**
@@ -671,7 +809,7 @@ public final class ConversationCompactor {
             List<AgentMessage> nextGroup = new ArrayList<>(group.messages().size());
             for (AgentMessage msg : group.messages()) {
                 if (msg.role() == AgentMessage.Role.TOOL) {
-                    AgentMessage pruned = pruneLegacyStaleToolMessage(msg);
+                    AgentMessage pruned = pruneStaleToolMessage(msg);
                     if (pruned != msg) {
                         prunedCount++;
                     }
@@ -704,7 +842,7 @@ public final class ConversationCompactor {
             summary = buildStructuredHeuristicSummary(
                     null,
                     prunedGroups.subList(0, firstKeptGroupIndex),
-                    LEGACY_MAX_SUMMARY_CHARS);
+                    COMPACT_STATIC_SUMMARY_CHARS);
         }
         return new CompactedHistory(flattenedKept, summary, firstKeptGroupIndex, prunedCount);
     }
@@ -720,7 +858,7 @@ public final class ConversationCompactor {
     }
 
     @NonNull
-    private static AgentMessage pruneLegacyStaleToolMessage(@NonNull AgentMessage toolMsg) {
+    private static AgentMessage pruneStaleToolMessage(@NonNull AgentMessage toolMsg) {
         boolean hasMedia = false;
         boolean oversized = false;
         for (ContentPart part : toolMsg.parts()) {

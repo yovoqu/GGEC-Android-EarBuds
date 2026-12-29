@@ -17,7 +17,6 @@ import com.yovo.biz_agent.api.SessionSignal;
 import com.yovo.biz_agent.model.catalog.ProviderTemplate;
 import com.yovo.biz_agent.internal.kernel.background.BackgroundLoopRunner;
 import com.yovo.biz_agent.internal.kernel.context.ContextAssembler;
-import com.yovo.biz_agent.internal.kernel.context.DefaultSkillRegistry;
 import com.yovo.biz_agent.internal.kernel.memory.DefaultMemoryService;
 import com.yovo.biz_agent.internal.kernel.memory.DocumentVaultMemoryEngine;
 import com.yovo.biz_agent.internal.kernel.model.EndpointCircuitBreaker;
@@ -26,8 +25,8 @@ import com.yovo.biz_agent.internal.kernel.perception.MediaPerceptionHub;
 import com.yovo.biz_agent.internal.kernel.runtime.DefaultResourceRegistry;
 import com.yovo.biz_agent.internal.kernel.runtime.DefaultToolRegistry;
 import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
-import com.yovo.biz_agent.internal.kernel.security.ToolDispatcher;
 import com.yovo.biz_agent.internal.kernel.telemetry.AgentTracer;
+import com.yovo.biz_agent.spi.AmbientPolicySpi;
 import com.yovo.biz_agent.internal.kernel.wakeup.ProactivityEngine;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.KeepAlivePort;
@@ -142,11 +141,11 @@ public final class RealtimeDualLoopAndProactivityTest {
             });
 
             DefaultResourceRegistry resources = new DefaultResourceRegistry();
-            DefaultSkillRegistry skills = new DefaultSkillRegistry();
-            ContextAssembler assembler = new ContextAssembler(
-                    memory, resources, skills, HostPersonaOverride.named("GGEC Bot"));
+            ContextAssembler assembler = ContextAssembler.builder(memory, resources)
+                    .hostPersona(HostPersonaOverride.named("Assistant"))
+                    .build();
             GuardrailChain guardrails = new GuardrailChain();
-            ToolDispatcher dispatcher = new ToolDispatcher(Runnable::run, timer, now::get, AgentLogger.SILENT);
+            TestToolPort toolPort = new TestToolPort(toolRegistry);
             AgentTracer tracer = new AgentTracer(now::get, AgentLogger.SILENT);
 
             ProactivityEngine proactivity = new ProactivityEngine(now::get, ZoneOffset.UTC);
@@ -307,8 +306,9 @@ public final class RealtimeDualLoopAndProactivityTest {
             List<AgentMessage> finalizedOut = new ArrayList<>();
             RealtimeRunner runner = new RealtimeRunner(
                     new ModelRouter(pool, new EndpointCircuitBreaker(now::get)),
-                    pool, gateway, toolRegistry, dispatcher, resources, new MediaPerceptionHub(now::get), assembler, guardrails,
+                    gateway, toolPort, resources, new MediaPerceptionHub(now::get), assembler, guardrails,
                     memory, KeepAlivePort.NO_OP, HostPersonaOverride.named("GGEC Bot"),
+                    AmbientPolicySpi.DEFAULT,
                     proactivity, bgLoop, null, tracer, now::get, AgentLogger.SILENT,
                     Runnable::run, timer,
                     new RealtimeRunner.Callback() {
@@ -443,11 +443,11 @@ public final class RealtimeDualLoopAndProactivityTest {
             DefaultMemoryService memory = new DefaultMemoryService(vault, now::get, false);
             DefaultToolRegistry toolRegistry = new DefaultToolRegistry();
             DefaultResourceRegistry resources = new DefaultResourceRegistry();
-            DefaultSkillRegistry skills = new DefaultSkillRegistry();
-            ContextAssembler assembler = new ContextAssembler(
-                    memory, resources, skills, HostPersonaOverride.named("GGEC Bot"));
+            ContextAssembler assembler = ContextAssembler.builder(memory, resources)
+                    .hostPersona(HostPersonaOverride.named("Assistant"))
+                    .build();
             GuardrailChain guardrails = new GuardrailChain();
-            ToolDispatcher dispatcher = new ToolDispatcher(Runnable::run, timer, now::get, AgentLogger.SILENT);
+            TestToolPort toolPort = new TestToolPort(toolRegistry);
             AgentTracer tracer = new AgentTracer(now::get, AgentLogger.SILENT);
 
             ModelRef ref = new ModelRef("voice_preset:qwen", "qwen3.8-omni-flash-realtime");
@@ -579,8 +579,9 @@ public final class RealtimeDualLoopAndProactivityTest {
             AtomicReference<AgentSessionSnapshot> latestSnapshot = new AtomicReference<>();
             RealtimeRunner runner = new RealtimeRunner(
                     new ModelRouter(pool, new EndpointCircuitBreaker(now::get)),
-                    pool, gateway, toolRegistry, dispatcher, resources, new MediaPerceptionHub(now::get), assembler, guardrails,
+                    gateway, toolPort, resources, new MediaPerceptionHub(now::get), assembler, guardrails,
                     memory, KeepAlivePort.NO_OP, HostPersonaOverride.named("GGEC Bot"),
+                    AmbientPolicySpi.DEFAULT,
                     null, null, null, tracer, now::get, AgentLogger.SILENT,
                     Runnable::run, timer,
                     new RealtimeRunner.Callback() {
@@ -606,7 +607,7 @@ public final class RealtimeDualLoopAndProactivityTest {
                 @NonNull
                 @Override
                 public AudioStreamDescriptor descriptor() {
-                    return new AudioStreamDescriptor("test:audio", 16_000, 1, false);
+                    return new AudioStreamDescriptor("test:audio", 16_000, 1, false, false, false, false);
                 }
 
                 @NonNull

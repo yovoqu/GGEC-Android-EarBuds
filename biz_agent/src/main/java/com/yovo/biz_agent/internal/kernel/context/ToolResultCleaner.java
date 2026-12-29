@@ -16,13 +16,15 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Anthropic 风格轻量历史工具结果清理器（Tool Result Clearing）：
+ * 缓存安全锚点式历史工具结果清理器（Cache-Safe Anchored Tool Result Clearing）：
  * <ol>
  *   <li>当上下文占用超过 {@link Config#triggerRatio()}（默认 {@code 0.65}）时触发；</li>
  *   <li>保留最近 {@link Config#keepRecentToolResults()}（默认 {@code 3}）条工具结果原文与附件；</li>
  *   <li>白名单保护 {@link Config#excludeTools()}（默认保护 {@code activate_skill}、{@code read_skill_resource}、{@code read_artifact}）；</li>
- *   <li>仅当预计释放总收益 {@code >= clearAtLeastTokens}（默认 {@code 2000}）时才执行替换，避免为极小收益击穿尾部 KV Cache；</li>
- *   <li>按 {@link AtomicTurnGroup} 定位历史工具输出，替换载荷时保留 {@code artifact://} 引用 URI 与首部摘要占位符，绝不破坏 {@code tool_call_id} 配对。</li>
+ *   <li>维护持久化单调锚点 {@code clearingAnchorMessageId}：锚点及之前的非白名单工具结果始终保持确定性清理状态，
+ *       仅当锚点之后的新增可清理收益 {@code >= clearAtLeastTokens}（默认 {@code 2000}）时才前推锚点，
+ *       杜绝每轮滑动窗口反复改写历史消息前缀击穿 KV Prompt Cache；</li>
+ *   <li>替换载荷时保留 {@code artifact://} 引用 URI 与首部摘要占位符，绝不破坏 {@code tool_call_id} 配对。</li>
  * </ol>
  */
 public final class ToolResultCleaner {
@@ -68,12 +70,25 @@ public final class ToolResultCleaner {
             @NonNull List<AgentMessage> messages,
             int clearedCount,
             int estimatedTokensSaved,
-            boolean applied) {
+            boolean applied,
+            @Nullable String nextAnchorMessageId,
+            boolean anchorAdvanced) {
+
+        public CleaningResult(
+                @NonNull List<AgentMessage> messages,
+                int clearedCount,
+                int estimatedTokensSaved,
+                boolean applied) {
+            this(messages, clearedCount, estimatedTokensSaved, applied, null, false);
+        }
 
         public CleaningResult {
             messages = List.copyOf(Objects.requireNonNull(messages, "messages"));
             clearedCount = Math.max(0, clearedCount);
             estimatedTokensSaved = Math.max(0, estimatedTokensSaved);
+            if (nextAnchorMessageId != null && nextAnchorMessageId.isBlank()) {
+                nextAnchorMessageId = null;
+            }
         }
     }
 
@@ -81,6 +96,7 @@ public final class ToolResultCleaner {
             int groupIndex,
             int messageIndexInGroup,
             int partIndexInMessage,
+            @NonNull String messageId,
             @NonNull ContentPart.ToolOutput output) {
     }
 
@@ -109,77 +125,98 @@ public final class ToolResultCleaner {
         return ((double) currentTokens / (double) targetBudgetTokens) > config.triggerRatio();
     }
 
-    /**
-     * 按 {@link AtomicTurnGroup} 扫描并按收益门限执行轻量工具结果清理。
-     * 若总预计节省 Token 小于 {@link Config#clearAtLeastTokens()}，原样返回消息列表，零变更保护缓存。
-     */
+    /** 无历史锚点的单次清理入口（委托至 {@link #cleanAnchored(List, String)}）。 */
     @NonNull
     public CleaningResult clean(@NonNull List<AgentMessage> messages) {
-        Objects.requireNonNull(messages, "messages");
-        if (messages.isEmpty()) {
-            return new CleaningResult(List.of(), 0, 0, false);
-        }
-        List<AtomicTurnGroup> groups = AtomicTurnGroup.split(messages);
+        return cleanAnchored(messages, null);
+    }
 
-        // 1. 按原子回合组顺序定位全部工具输出槽位
+    /**
+     * 缓存安全锚点式清理：
+     * <ul>
+     *   <li>若 {@code clearingAnchorMessageId} 存在于当前消息列表，锚点及之前的非白名单工具输出维持已清理状态；</li>
+     *   <li>仅对锚点之后且早于最近 {@code keepRecentToolResults} 的新增槽位累计节省收益；</li>
+     *   <li>仅当新增收益 {@code >= clearAtLeastTokens} 时才推进 {@code nextAnchorMessageId}，防止每轮滑动窗口击穿缓存。</li>
+     * </ul>
+     */
+    @NonNull
+    public CleaningResult cleanAnchored(
+            @NonNull List<AgentMessage> messages,
+            @Nullable String clearingAnchorMessageId) {
+        Objects.requireNonNull(messages, "messages");
+        String currentAnchor = (clearingAnchorMessageId != null && !clearingAnchorMessageId.isBlank())
+                ? clearingAnchorMessageId
+                : null;
+        if (messages.isEmpty()) {
+            return new CleaningResult(List.of(), 0, 0, false, currentAnchor, false);
+        }
+
+        List<AtomicTurnGroup> groups = AtomicTurnGroup.split(messages);
         List<ToolOutputSlot> allSlots = new ArrayList<>();
+        int anchorGroupIndex = -1;
+        int anchorMsgIndex = -1;
+
         for (int gIdx = 0; gIdx < groups.size(); gIdx++) {
             List<AgentMessage> groupMsgs = groups.get(gIdx).messages();
             for (int mIdx = 0; mIdx < groupMsgs.size(); mIdx++) {
                 AgentMessage msg = groupMsgs.get(mIdx);
+                if (currentAnchor != null && currentAnchor.equals(msg.id())) {
+                    anchorGroupIndex = gIdx;
+                    anchorMsgIndex = mIdx;
+                }
                 if (msg.role() != AgentMessage.Role.TOOL) {
                     continue;
                 }
                 List<ContentPart> parts = msg.parts();
                 for (int pIdx = 0; pIdx < parts.size(); pIdx++) {
                     if (parts.get(pIdx) instanceof ContentPart.ToolOutput out) {
-                        allSlots.add(new ToolOutputSlot(gIdx, mIdx, pIdx, out));
+                        allSlots.add(new ToolOutputSlot(gIdx, mIdx, pIdx, msg.id(), out));
                     }
                 }
             }
         }
 
+        boolean anchorPresent = anchorGroupIndex >= 0;
         int totalSlots = allSlots.size();
-        int clearableBoundary = totalSlots - config.keepRecentToolResults();
-        if (clearableBoundary <= 0) {
-            return new CleaningResult(messages, 0, 0, false);
-        }
+        int clearableBoundary = Math.max(0, totalSlots - config.keepRecentToolResults());
 
-        // 2. 收集超过 keepRecentToolResults 且不在 excludeTools 白名单中的可清理槽位
-        Map<String, List<Integer>> clearPartIndicesByMsgKey = new LinkedHashMap<>();
-        int candidateOutputCount = 0;
-        for (int i = 0; i < clearableBoundary; i++) {
+        // 1. 分离：已提交锚点区内的槽位 vs 锚点之后新增可评估槽位
+        Map<String, List<Integer>> anchoredPartsByMsgKey = new LinkedHashMap<>();
+        Map<String, List<Integer>> newCandidatePartsByMsgKey = new LinkedHashMap<>();
+        String candidateNextAnchor = null;
+
+        for (int i = 0; i < totalSlots; i++) {
             ToolOutputSlot slot = allSlots.get(i);
             ContentPart.ToolOutput out = slot.output();
-            if (config.excludeTools().contains(out.toolName())) {
-                continue;
-            }
-            if (isAlreadyCleared(out.resultJson())) {
+            boolean inAnchoredRegion = anchorPresent
+                    && isAtOrBefore(slot.groupIndex(), slot.messageIndexInGroup(), anchorGroupIndex, anchorMsgIndex);
+
+            if (config.excludeTools().contains(out.toolName()) || isAlreadyCleared(out.resultJson())) {
                 continue;
             }
             String key = slot.groupIndex() + ":" + slot.messageIndexInGroup();
-            clearPartIndicesByMsgKey.computeIfAbsent(key, ignored -> new ArrayList<>())
-                    .add(slot.partIndexInMessage());
-            candidateOutputCount++;
-        }
-        if (candidateOutputCount == 0) {
-            return new CleaningResult(messages, 0, 0, false);
+            if (inAnchoredRegion) {
+                anchoredPartsByMsgKey.computeIfAbsent(key, ignored -> new ArrayList<>())
+                        .add(slot.partIndexInMessage());
+            } else if (i < clearableBoundary) {
+                newCandidatePartsByMsgKey.computeIfAbsent(key, ignored -> new ArrayList<>())
+                        .add(slot.partIndexInMessage());
+                candidateNextAnchor = slot.messageId();
+            }
         }
 
-        // 3. 预计算替换结果并统计真实预计节省 Token（收益门限评估，不提前变更原消息）
+        // 2. 确定性应用已提交锚点区的清理（确保从全量会话历史重放时前缀字节一致）
         Map<String, AgentMessage> replacementsByMsgKey = new LinkedHashMap<>();
         int totalEstimatedSaved = 0;
         int effectiveClearedOutputs = 0;
 
-        for (Map.Entry<String, List<Integer>> entry : clearPartIndicesByMsgKey.entrySet()) {
+        for (Map.Entry<String, List<Integer>> entry : anchoredPartsByMsgKey.entrySet()) {
             String[] coords = entry.getKey().split(":");
             int gIdx = Integer.parseInt(coords[0]);
             int mIdx = Integer.parseInt(coords[1]);
             AgentMessage original = groups.get(gIdx).messages().get(mIdx);
             AgentMessage replaced = buildClearedToolMessage(original, entry.getValue());
-            int beforeTokens = tokenMeter.estimateMessage(original);
-            int afterTokens = tokenMeter.estimateMessage(replaced);
-            int saved = beforeTokens - afterTokens;
+            int saved = Math.max(0, tokenMeter.estimateMessage(original) - tokenMeter.estimateMessage(replaced));
             if (saved > 0) {
                 replacementsByMsgKey.put(entry.getKey(), replaced);
                 totalEstimatedSaved += saved;
@@ -187,12 +224,39 @@ public final class ToolResultCleaner {
             }
         }
 
-        // 4. 严格执行 clearAtLeastTokens 收益门限（宁不清理，也不为微薄收益击穿缓存）
-        if (effectiveClearedOutputs == 0 || totalEstimatedSaved < config.clearAtLeastTokens()) {
-            return new CleaningResult(messages, 0, 0, false);
+        // 3. 预计算锚点之后新增可清理区域的真实收益；仅达标才前推锚点
+        Map<String, AgentMessage> newReplacements = new LinkedHashMap<>();
+        int newEstimatedSaved = 0;
+        int newClearedOutputs = 0;
+
+        for (Map.Entry<String, List<Integer>> entry : newCandidatePartsByMsgKey.entrySet()) {
+            String[] coords = entry.getKey().split(":");
+            int gIdx = Integer.parseInt(coords[0]);
+            int mIdx = Integer.parseInt(coords[1]);
+            AgentMessage original = groups.get(gIdx).messages().get(mIdx);
+            AgentMessage replaced = buildClearedToolMessage(original, entry.getValue());
+            int saved = tokenMeter.estimateMessage(original) - tokenMeter.estimateMessage(replaced);
+            if (saved > 0) {
+                newReplacements.put(entry.getKey(), replaced);
+                newEstimatedSaved += saved;
+                newClearedOutputs += entry.getValue().size();
+            }
         }
 
-        // 5. 按原子回合组保序输出清理后的消息列表
+        String nextAnchor = currentAnchor;
+        boolean anchorAdvanced = false;
+        if (newClearedOutputs > 0 && newEstimatedSaved >= config.clearAtLeastTokens() && candidateNextAnchor != null) {
+            replacementsByMsgKey.putAll(newReplacements);
+            totalEstimatedSaved += newEstimatedSaved;
+            effectiveClearedOutputs += newClearedOutputs;
+            nextAnchor = candidateNextAnchor;
+            anchorAdvanced = !candidateNextAnchor.equals(currentAnchor);
+        }
+
+        if (replacementsByMsgKey.isEmpty()) {
+            return new CleaningResult(messages, 0, 0, false, nextAnchor, false);
+        }
+
         List<AgentMessage> updated = new ArrayList<>(messages.size());
         for (int gIdx = 0; gIdx < groups.size(); gIdx++) {
             List<AgentMessage> groupMsgs = groups.get(gIdx).messages();
@@ -202,7 +266,12 @@ public final class ToolResultCleaner {
                 updated.add(replacement != null ? replacement : groupMsgs.get(mIdx));
             }
         }
-        return new CleaningResult(updated, effectiveClearedOutputs, totalEstimatedSaved, true);
+        return new CleaningResult(
+                updated, effectiveClearedOutputs, totalEstimatedSaved, true, nextAnchor, anchorAdvanced);
+    }
+
+    private static boolean isAtOrBefore(int gIdx, int mIdx, int anchorGIdx, int anchorMIdx) {
+        return gIdx < anchorGIdx || (gIdx == anchorGIdx && mIdx <= anchorMIdx);
     }
 
     @NonNull

@@ -10,7 +10,7 @@ public enum McpServerState {
     AUTHENTICATING,
     /** 需要交互式 OAuth 登录（如 PKCE 浏览器授权回调）。 */
     AWAITING_USER_AUTH,
-    /** 正在建立底层传输链路（Streamable HTTP / Legacy SSE / In-Process）。 */
+    /** 正在建立底层传输链路（Streamable HTTP / HTTP SSE / In-Process）。 */
     CONNECTING,
     /** 传输层已连通，正在执行 JSON-RPC {@code initialize} 协议与能力协商。 */
     INITIALIZING,
@@ -18,9 +18,11 @@ public enum McpServerState {
     SYNCING_CAPABILITIES,
     /** 完全就绪，工具与资源已桥接注册且心跳健康。 */
     READY,
-    /** 探活心跳异常或远端瞬态 5xx 降级：保留只读元信息，暂停工具派发，等待恢复或重连。 */
+    /** 探活心跳异常或远端瞬态 5xx 降级：保留只读元信息，暂停工具/资源/提示词派发，等待恢复或重连。 */
     DEGRADED,
-    /** 会话过期、SSE 断流或探测连续失败，正在指数退避 + 抖动等待重连。 */
+    /** 服务端正常关闭空闲 GET SSE 流（EOF）后，携 {@code Last-Event-ID} 静默软重连事件流（不拆除会话或注销工具）。 */
+    SSE_SOFT_RECONNECTING,
+    /** 会话过期、SSE 连续软重连失败或探测连续失败，正在指数退避 + 抖动等待完整重连。 */
     RECONNECT_BACKOFF,
     /** 正在优雅关闭（注销桥接能力、取消在途 RPC、发送 HTTP DELETE 释放会话）。 */
     SHUTTING_DOWN,
@@ -32,14 +34,15 @@ public enum McpServerState {
     FAILED_PERMANENT;
 
     public boolean isOperational() {
-        return this == READY;
+        return this == READY || this == SSE_SOFT_RECONNECTING;
     }
 
     public boolean isActiveSession() {
         return this == INITIALIZING
                 || this == SYNCING_CAPABILITIES
                 || this == READY
-                || this == DEGRADED;
+                || this == DEGRADED
+                || this == SSE_SOFT_RECONNECTING;
     }
 
     public boolean isOffline() {

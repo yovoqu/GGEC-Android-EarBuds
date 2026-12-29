@@ -16,6 +16,8 @@ import com.yovo.biz_agent.model.run.RunResult;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.tool.ApprovalResolution;
+import com.yovo.biz_agent.model.tool.PendingApproval;
+import com.yovo.biz_agent.model.tool.ToolCallOutput;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -35,17 +37,20 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
- * 统一 Agent 任务协调器（实现 {@link RunApi}）：
+ * 统一 Agent 任务协调器（实现 {@link RunApi} 与 {@link SubAgentRunner.ApprovalBridgeRegistrar}）：
  * <ul>
- *   <li>按 {@code sessionId} 维护串行 Actor 泳道队列（同会话严格 FIFO 串行，跨会话并发隔离执行）；</li>
- *   <li>维护活跃 {@link RunHandle} 注册表、最近完成历史有界缓存、事件多播广播与 HITL 审批路由；</li>
+ *   <li>委托 {@link SessionLaneQueue} 实现按 {@code sessionId} 单写者串行及 {@code INTERRUPT / STEER / FOLLOWUP} 策略；</li>
+ *   <li>维护活跃 {@link RunHandle} 注册表、仅淘汰终态任务的最近历史有界缓存与事件多播广播；</li>
+ *   <li>统一全局 {@link ReasoningLoop.ApprovalBridge} 查找表（涵盖主 Run 与子 Sub-Agent Run），
+ *       并接入 {@link ToolPort.TicketResolutionListener} 确保超时/撤销票据立即唤醒等待协程而不悬空；</li>
  *   <li>提供 {@link #shutdown(String)} 优雅关闭，原子级联取消全部在途与排队任务。</li>
  * </ul>
  */
-public final class RunCoordinator implements RunApi {
+public final class RunCoordinator implements RunApi, SubAgentRunner.ApprovalBridgeRegistrar {
 
     private static final String TAG = "RunCoordinator";
     private static final int MAX_RECENT_HANDLES = 256;
+    private static final int MAX_UNCLAIMED_TICKETS = 64;
 
     private final ReasoningLoop reasoningLoop;
     private final ToolPort toolPort;
@@ -53,11 +58,14 @@ public final class RunCoordinator implements RunApi {
     private final AgentLogger logger;
     private final Executor workerExecutor;
     private final boolean ownsExecutor;
+    private final SessionLaneQueue laneQueue;
 
     private final Map<String, ManagedRun> activeRuns = new ConcurrentHashMap<>();
     private final Map<String, ManagedRun> recentRuns = new ConcurrentHashMap<>();
     private final Deque<String> recentRunOrder = new ArrayDeque<>();
-    private final Map<String, SessionLane> sessionLanes = new ConcurrentHashMap<>();
+    private final Map<String, ReasoningLoop.ApprovalBridge> approvalBridges = new ConcurrentHashMap<>();
+    private final Map<String, ToolCallOutput> unclaimedTicketOutputs = new ConcurrentHashMap<>();
+    private final Deque<String> unclaimedTicketOrder = new ArrayDeque<>();
     private final Map<String, CancellationScope> activeSessionScopes = new ConcurrentHashMap<>();
     private final CopyOnWriteArrayList<Consumer<RunEvent>> globalListeners = new CopyOnWriteArrayList<>();
     private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
@@ -92,6 +100,75 @@ public final class RunCoordinator implements RunApi {
         this.logger = Objects.requireNonNull(logger, "logger");
         this.workerExecutor = Objects.requireNonNull(workerExecutor, "workerExecutor");
         this.ownsExecutor = ownsExecutor;
+        this.laneQueue = new SessionLaneQueue(workerExecutor, logger);
+        this.toolPort.setTicketResolutionListener(this::onTicketTerminated);
+        if (reasoningLoop.subAgentPort() instanceof SubAgentRunner subAgentRunner) {
+            subAgentRunner.setApprovalBridgeRegistrar(this);
+        }
+    }
+
+    @Override
+    public void register(@NonNull String childRunId, @NonNull ReasoningLoop.ApprovalBridge bridge) {
+        Objects.requireNonNull(childRunId, "childRunId");
+        Objects.requireNonNull(bridge, "bridge");
+        bridge.setPreResolvedLookup(this::consumeUnclaimedTicketOutput);
+        approvalBridges.put(childRunId, bridge);
+    }
+
+    @Override
+    public void unregister(@NonNull String childRunId) {
+        approvalBridges.remove(Objects.requireNonNull(childRunId, "childRunId"));
+    }
+
+    private void onTicketTerminated(
+            @NonNull PendingApproval approval,
+            @NonNull ApprovalResolution resolution,
+            @NonNull ToolCallOutput output) {
+        ReasoningLoop.ApprovalBridge direct = approvalBridges.get(approval.sessionId());
+        if (direct != null && direct.completeTicket(approval.approvalId(), output)) {
+            return;
+        }
+        for (ReasoningLoop.ApprovalBridge bridge : approvalBridges.values()) {
+            if (bridge.completeTicket(approval.approvalId(), output)) {
+                return;
+            }
+        }
+        recordUnclaimedTicketOutput(approval.approvalId(), output);
+    }
+
+    private void recordUnclaimedTicketOutput(@NonNull String approvalId, @NonNull ToolCallOutput output) {
+        unclaimedTicketOutputs.put(approvalId, output);
+        synchronized (unclaimedTicketOrder) {
+            unclaimedTicketOrder.addLast(approvalId);
+            while (unclaimedTicketOrder.size() > MAX_UNCLAIMED_TICKETS) {
+                String oldest = unclaimedTicketOrder.pollFirst();
+                if (oldest != null) {
+                    unclaimedTicketOutputs.remove(oldest);
+                }
+            }
+        }
+    }
+
+    @Nullable
+    private ToolCallOutput consumeUnclaimedTicketOutput(@NonNull String approvalId) {
+        ToolCallOutput removed = unclaimedTicketOutputs.remove(approvalId);
+        if (removed != null) {
+            synchronized (unclaimedTicketOrder) {
+                unclaimedTicketOrder.remove(approvalId);
+            }
+        }
+        return removed;
+    }
+
+    /** 跨主 Run 与子 Sub-Agent Run 路由 HITL 审批裁决。 */
+    public boolean resolveApprovalAny(@NonNull ApprovalResolution resolution) {
+        Objects.requireNonNull(resolution, "resolution");
+        for (ReasoningLoop.ApprovalBridge bridge : approvalBridges.values()) {
+            if (bridge.ownsTicket(resolution.ticketId()) && bridge.resolve(resolution)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @NonNull
@@ -111,27 +188,59 @@ public final class RunCoordinator implements RunApi {
     @NonNull
     @Override
     public RunHandle submitRun(@NonNull RunRequest request) {
+        return submitRun(request, SessionLaneQueue.LanePolicy.FOLLOWUP);
+    }
+
+    /** 按显式泳道策略（{@code INTERRUPT / STEER / FOLLOWUP}）提交任务。 */
+    @NonNull
+    public RunHandle submitRun(
+            @NonNull RunRequest request,
+            @NonNull SessionLaneQueue.LanePolicy policy) {
         Objects.requireNonNull(request, "request");
+        Objects.requireNonNull(policy, "policy");
         String runId = "run_" + UUID.randomUUID().toString().replace("-", "");
+        ReasoningLoop.ApprovalBridge bridge = new ReasoningLoop.ApprovalBridge(toolPort);
+        bridge.setPreResolvedLookup(this::consumeUnclaimedTicketOutput);
         ManagedRun managed = new ManagedRun(
                 runId,
                 request,
                 CancellationScope.root("run:" + runId),
-                new ReasoningLoop.ApprovalBridge(toolPort),
+                bridge,
                 clock,
                 this::broadcastGlobalEvent);
 
         if (shuttingDown.get()) {
             managed.completeQueuedCancellation("RunCoordinator is shutting down");
-            recordRecent(managed);
+            recordTerminalRecent(managed);
             return managed;
         }
 
         activeRuns.put(runId, managed);
-        recordRecent(managed);
+        approvalBridges.put(runId, bridge);
 
-        enqueueOnSessionLane(request.sessionId(), () -> executeManagedRun(managed));
+        SessionLaneQueue.LaneTask task = new SessionLaneQueue.LaneTask() {
+            @Override
+            public void run() {
+                executeManagedRun(managed);
+            }
+
+            @Override
+            public void cancel(@NonNull String reason) {
+                managed.cancel(reason);
+            }
+        };
+        laneQueue.enqueue(request.sessionId(), policy, task, null);
         return managed;
+    }
+
+    /** 取消指定会话下的全部在途与排队任务。 */
+    public int cancelSession(@NonNull String sessionId, @Nullable String reason) {
+        String normalized = (reason == null || reason.isBlank()) ? "Cancelled by caller" : reason;
+        return laneQueue.cancelSession(sessionId, normalized);
+    }
+
+    public int activeLaneCount() {
+        return laneQueue.activeLaneCount();
     }
 
     @Nullable
@@ -169,11 +278,11 @@ public final class RunCoordinator implements RunApi {
     public boolean resolveApproval(@NonNull String runId, @NonNull ApprovalResolution resolution) {
         Objects.requireNonNull(runId, "runId");
         Objects.requireNonNull(resolution, "resolution");
-        ManagedRun managed = activeRuns.get(runId);
-        if (managed == null) {
+        ReasoningLoop.ApprovalBridge bridge = approvalBridges.get(runId);
+        if (bridge == null) {
             return false;
         }
-        return managed.approvalBridge.resolve(resolution);
+        return bridge.resolve(resolution);
     }
 
     /** 优雅关闭：拒绝新提交，原子级联取消全部活跃与排队任务，并在自持线程池时关闭线程池。 */
@@ -195,6 +304,8 @@ public final class RunCoordinator implements RunApi {
         if (!managed.markStarted()) {
             // 排队期间已被取消，直接退出释放泳道
             activeRuns.remove(managed.runId());
+            approvalBridges.remove(managed.runId());
+            recordTerminalRecent(managed);
             return;
         }
         activeSessionScopes.put(sessionId, managed.scope);
@@ -228,64 +339,24 @@ public final class RunCoordinator implements RunApi {
         } finally {
             activeSessionScopes.remove(sessionId, managed.scope);
             activeRuns.remove(managed.runId());
+            approvalBridges.remove(managed.runId());
+            recordTerminalRecent(managed);
             managed.scope.close();
         }
     }
 
-    private void enqueueOnSessionLane(@NonNull String sessionId, @NonNull Runnable task) {
-        while (true) {
-            SessionLane lane = sessionLanes.computeIfAbsent(sessionId, k -> new SessionLane());
-            boolean shouldSchedule;
-            synchronized (lane) {
-                if (lane.retired) {
-                    continue;
-                }
-                lane.queue.addLast(task);
-                if (!lane.running) {
-                    lane.running = true;
-                    shouldSchedule = true;
-                } else {
-                    shouldSchedule = false;
-                }
-            }
-            if (shouldSchedule) {
-                scheduleLaneDrain(sessionId, lane);
-            }
+    /** 仅将已进入终态的任务写入有界历史缓存并淘汰最旧终态任务，绝不丢失活跃任务。 */
+    private void recordTerminalRecent(@NonNull ManagedRun run) {
+        if (!run.state().isTerminal()) {
             return;
         }
-    }
-
-    private void scheduleLaneDrain(@NonNull String sessionId, @NonNull SessionLane lane) {
-        workerExecutor.execute(() -> {
-            while (true) {
-                Runnable next;
-                synchronized (lane) {
-                    next = lane.queue.pollFirst();
-                    if (next == null) {
-                        lane.running = false;
-                        lane.retired = true;
-                        // 无待执行任务时原子退休并移除空泳道，防止内存泄漏且杜绝并发竞态
-                        sessionLanes.remove(sessionId, lane);
-                        return;
-                    }
-                }
-                try {
-                    next.run();
-                } catch (RuntimeException ex) {
-                    logger.e(TAG, "Session lane task threw unexpected exception: session=" + sessionId, ex);
-                }
-            }
-        });
-    }
-
-    private void recordRecent(@NonNull ManagedRun run) {
         recentRuns.put(run.runId(), run);
         synchronized (recentRunOrder) {
             recentRunOrder.addLast(run.runId());
             while (recentRunOrder.size() > MAX_RECENT_HANDLES) {
-                String evicted = recentRunOrder.pollFirst();
-                if (evicted != null && !activeRuns.containsKey(evicted)) {
-                    recentRuns.remove(evicted);
+                String oldest = recentRunOrder.pollFirst();
+                if (oldest != null) {
+                    recentRuns.remove(oldest);
                 }
             }
         }
@@ -309,12 +380,6 @@ public final class RunCoordinator implements RunApi {
             t.setDaemon(true);
             return t;
         });
-    }
-
-    private static final class SessionLane {
-        final Deque<Runnable> queue = new ArrayDeque<>();
-        boolean running;
-        boolean retired;
     }
 
     private final class ManagedRun implements RunHandle {

@@ -12,7 +12,6 @@ import com.yovo.biz_agent.agents.yobot.YoBotAgentPlugin;
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.api.ModelPoolPort;
 import com.yovo.biz_agent.api.RealtimeSessionRequest;
-import com.yovo.biz_agent.internal.kernel.context.DefaultSkillRegistry;
 import com.yovo.biz_agent.internal.kernel.memory.DefaultMemoryService;
 import com.yovo.biz_agent.internal.kernel.memory.DocumentVaultMemoryEngine;
 import com.yovo.biz_agent.internal.kernel.model.EndpointCircuitBreaker;
@@ -22,14 +21,22 @@ import com.yovo.biz_agent.internal.kernel.runtime.DefaultAgentEventBus;
 import com.yovo.biz_agent.internal.kernel.runtime.DefaultAgentRegistry;
 import com.yovo.biz_agent.internal.kernel.runtime.DefaultResourceRegistry;
 import com.yovo.biz_agent.internal.kernel.runtime.DefaultToolRegistry;
+import com.yovo.biz_agent.internal.kernel.runtime.PlatformExecutors;
 import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
-import com.yovo.biz_agent.internal.kernel.security.ToolDispatcher;
-import com.yovo.biz_agent.internal.kernel.storage.FileCheckpointStore;
 import com.yovo.biz_agent.internal.kernel.storage.FileSessionStore;
 import com.yovo.biz_agent.internal.kernel.telemetry.AgentTracer;
+import com.yovo.biz_agent.internal.kernel.tool.HitlPolicyEngine;
+import com.yovo.biz_agent.internal.kernel.tool.InMemoryArtifactSpillStore;
+import com.yovo.biz_agent.internal.kernel.tool.ToolBatchScheduler;
+import com.yovo.biz_agent.internal.kernel.tool.ToolCircuitBreaker;
+import com.yovo.biz_agent.internal.kernel.tool.ToolEngineImpl;
+import com.yovo.biz_agent.internal.kernel.tool.ToolNamespaceResolver;
+import com.yovo.biz_agent.internal.kernel.tool.ToolRateLimiter;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.KeepAlivePort;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
+import com.yovo.biz_agent.internal.port.ToolPort;
+import com.yovo.biz_agent.model.agent.HostPersonaOverride;
 import com.yovo.biz_agent.model.cognition.WorkingBeliefSnapshot;
 import com.yovo.biz_agent.model.media.AudioOutputProfile;
 import com.yovo.biz_agent.model.model.ModelCapability;
@@ -44,6 +51,8 @@ import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
 import com.yovo.biz_agent.model.tool.ToolAnnotations;
+import com.yovo.biz_agent.model.tool.ToolCallOutput;
+import com.yovo.biz_agent.model.tool.ToolCallRequest;
 import com.yovo.biz_agent.model.tool.ToolCategory;
 import com.yovo.biz_agent.model.tool.ToolExecutionClass;
 import com.yovo.biz_agent.model.tool.ToolInvocationContext;
@@ -52,6 +61,7 @@ import com.yovo.biz_agent.model.tool.ToolOutcome;
 import com.yovo.biz_agent.model.tool.ToolPolicy;
 import com.yovo.biz_agent.model.tool.ToolRiskTier;
 import com.yovo.biz_agent.model.tool.ToolSpec;
+import com.yovo.biz_agent.spi.AmbientPolicySpi;
 import com.yovo.biz_agent.spi.RealtimeBehaviorHook;
 import com.yovo.biz_agent.spi.ToolExecutor;
 
@@ -75,7 +85,7 @@ import java.util.function.Consumer;
 
 /**
  * 验证大小脑双认知协同（YoBot System 1 -> escalate_to_reasoner -> System 2 -> WorkingBeliefState）
- * 与四维工具治理（ToolPolicy 4D 过滤 + ToolDispatcher 幂等自动重试与超长结果截断）。
+ * 与四维工具治理（ToolPolicy 4D 过滤 + ToolEngineImpl 幂等自动重试与产物溢出）。
  */
 public final class DualBrainAndToolGovernanceTest {
 
@@ -230,15 +240,15 @@ public final class DualBrainAndToolGovernanceTest {
             DocumentVaultMemoryEngine vault = new DocumentVaultMemoryEngine(root, now::get, AgentLogger.SILENT);
             DefaultMemoryService mem = new DefaultMemoryService(vault, now::get, true);
             AgentRuntimeCore core = new AgentRuntimeCore(
-                    agents, new DefaultToolRegistry(), new DefaultResourceRegistry(), new DefaultSkillRegistry(),
+                    agents, new DefaultToolRegistry(), new DefaultResourceRegistry(),
                     pool, new ModelRouter(pool, new EndpointCircuitBreaker(now::get)), gateway,
                     new FileSessionStore(root, now::get, AgentLogger.SILENT),
-                    new FileCheckpointStore(root, AgentLogger.SILENT),
                     mem, new GuardrailChain(), KeepAlivePort.NO_OP,
                     new DefaultAgentEventBus(AgentLogger.SILENT),
                     new AgentTracer(now::get, AgentLogger.SILENT),
                     now::get, AgentLogger.SILENT,
-                    Runnable::run, Runnable::run, timer, Runnable::run);
+                    PlatformExecutors.wrapShared(Runnable::run, Runnable::run, timer),
+                    Runnable::run, HostPersonaOverride.NONE, AmbientPolicySpi.DEFAULT, root, null);
 
             String sid = core.realtime().open(new RealtimeSessionRequest(
                     YoBotAgentPlugin.AGENT_ID, null, null, List.of(), null,
@@ -287,8 +297,21 @@ public final class DualBrainAndToolGovernanceTest {
         assertFalse(ToolPolicy.READ_ONLY_SAFE.allows(controlTool));
 
         ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
-        try {
-            ToolDispatcher dispatcher = new ToolDispatcher(Runnable::run, timer, System::currentTimeMillis, AgentLogger.SILENT);
+        try (ToolEngineImpl engine = new ToolEngineImpl(
+                new DefaultToolRegistry(),
+                new ToolNamespaceResolver(),
+                new ToolCircuitBreaker(System::currentTimeMillis),
+                new ToolRateLimiter(System::currentTimeMillis),
+                new HitlPolicyEngine(System::currentTimeMillis, timer),
+                new ToolBatchScheduler(Runnable::run),
+                new GuardrailChain(),
+                new InMemoryArtifactSpillStore(),
+                new DefaultAgentEventBus(AgentLogger.SILENT),
+                System::currentTimeMillis,
+                AgentLogger.SILENT,
+                Runnable::run,
+                timer,
+                ToolEngineImpl.Config.defaults())) {
             AtomicInteger attempts = new AtomicInteger();
             ToolExecutor flakyIdempotent = new ToolExecutor() {
                 @NonNull
@@ -309,26 +332,27 @@ public final class DualBrainAndToolGovernanceTest {
                     }
                 }
             };
+            engine.registerSourceTools("test.device", ToolOrigin.HOST_ENDPOINT, List.of(flakyIdempotent));
 
             CountDownLatch latch = new CountDownLatch(1);
-            AtomicReference<ToolOutcome> outcomeRef = new AtomicReference<>();
-            dispatcher.dispatch(
-                    List.of(flakyIdempotent),
-                    new ToolInvocationContext("tr", "s1", YoBotAgentPlugin.AGENT_ID, "c1", "m1"),
-                    "read_battery",
-                    "{}",
-                    outcome -> {
-                        outcomeRef.set(outcome);
+            AtomicReference<ToolCallOutput> outputRef = new AtomicReference<>();
+            ToolPort.ExecutionContext ctx = new ToolPort.ExecutionContext(
+                    "tr", "r1", "s1", YoBotAgentPlugin.AGENT_ID, "m1",
+                    ToolPolicy.PERSONAL_AGENT_FULL, List.of(),
+                    Set.of(ModelCapability.TOOL_CALLING), List.of(), () -> false);
+            engine.executeSingle(
+                    new ToolCallRequest("c1", "ep__test_device__read_battery", "{}"),
+                    ctx,
+                    out -> {
+                        outputRef.set(out);
                         latch.countDown();
                     });
 
             assertTrue(latch.await(3, TimeUnit.SECONDS));
             assertEquals("Idempotent tool must retry once on transient BUSY error", 2, attempts.get());
-            assertNotNull(outcomeRef.get());
-            assertTrue(outcomeRef.get() instanceof ToolOutcome.Respond);
-            String json = ((ToolOutcome.Respond) outcomeRef.get()).resultJson();
-            assertTrue("Oversized JSON must be safely truncated", json.contains("\"truncated\":true"));
-            assertTrue(json.length() <= 12_500);
+            assertNotNull(outputRef.get());
+            assertTrue(outputRef.get().outcome() instanceof ToolOutcome.Respond);
+            assertNotNull("Oversized JSON must spill to ArtifactSpillPort", outputRef.get().artifactUri());
         } finally {
             timer.shutdownNow();
         }

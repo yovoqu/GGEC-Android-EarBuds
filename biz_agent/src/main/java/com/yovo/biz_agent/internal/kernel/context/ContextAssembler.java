@@ -4,13 +4,13 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.internal.port.AgentClock;
+import com.yovo.biz_agent.internal.port.ArtifactSpillPort;
 import com.yovo.biz_agent.internal.port.ContextPort;
 import com.yovo.biz_agent.internal.port.MemoryService;
+import com.yovo.biz_agent.internal.port.ModelGatewayPort;
 import com.yovo.biz_agent.internal.port.ResourceRegistry;
 import com.yovo.biz_agent.internal.port.SkillPort;
-import com.yovo.biz_agent.internal.port.SkillRegistry;
 import com.yovo.biz_agent.internal.port.TokenCounterPort;
-import com.yovo.biz_agent.model.agent.AgentArchetype;
 import com.yovo.biz_agent.model.agent.HostPersonaOverride;
 import com.yovo.biz_agent.model.cognition.WorkingBeliefSnapshot;
 import com.yovo.biz_agent.model.context.AssembledPrompt;
@@ -24,14 +24,15 @@ import com.yovo.biz_agent.model.memory.MemoryPolicy;
 import com.yovo.biz_agent.model.memory.MemoryQuery;
 import com.yovo.biz_agent.model.memory.MemoryScope;
 import com.yovo.biz_agent.model.model.ModelCapability;
+import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.skill.ActivatedSkillPayload;
 import com.yovo.biz_agent.model.skill.SkillManifest;
-import com.yovo.biz_agent.model.tool.SkillDescriptor;
 import com.yovo.biz_agent.model.tool.ToolSpec;
 import com.yovo.biz_agent.spi.AgentSpec;
+import com.yovo.biz_agent.spi.ResourceProvider;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -50,11 +51,12 @@ import java.util.function.Supplier;
 /**
  * Context Engine 核心总编排器（实现 {@link ContextPort}）：
  * <ol>
- *   <li>通过 {@link PromptComposer} 构建严格三分区（Zone A / B / C）结构化 {@link PromptBlock} 与精确 KV Cache 断点；</li>
- *   <li>驱动四态压力有限状态机（{@code HEALTHY_GREEN} → {@code CLEARED_YELLOW} → {@code COMPACTED_ORANGE} → {@code EMERGENCY_RED}）；</li>
- *   <li>绿/黄区严格复用持久化 {@link CompactionCheckpoint} 零重算；橙区触发双轨增量压缩；红区按 {@link AtomicTurnGroup} 安全硬裁剪；</li>
- *   <li>支持 {@link #forkForSubAgent(SubAgentForkRequest)} 生成零主会话历史污染的隔离 Sub-Agent 上下文视图；</li>
- *   <li>保留旧版 {@link #assemble(AgentSpec, Set, Integer, String, String, List, Map)} 重载以保障平滑过渡。</li>
+ *   <li>单一规范装配入口 {@link #assemble(AssemblyRequest)}，通过 {@link PromptComposer} 构建严格三分区（Zone A / B / C）结构化 {@link PromptBlock}；</li>
+ *   <li>技能发现与正文注入唯一数据源为 {@link SkillPort}（零双轨注册表）；</li>
+ *   <li>按 {@link ContextPort.ChannelType} 精细应用分层 {@link HostPersonaOverride}（结构化后台任务零人格注入）；</li>
+ *   <li>完整计入 {@code visibleTools} JSON Schema Token 成本，消除 EMA 校准系数系统性偏高；</li>
+ *   <li>驱动四态压力有限状态机（{@code HEALTHY_GREEN} → {@code CLEARED_YELLOW} → {@code COMPACTED_ORANGE} → {@code EMERGENCY_RED}），
+ *       配合缓存安全锚点清理、单组大工具输出卸载与原子回合组紧急裁剪，状态报告严格反映真实动作。</li>
  * </ol>
  */
 public final class ContextAssembler implements ContextPort {
@@ -67,18 +69,11 @@ public final class ContextAssembler implements ContextPort {
     private static final int REALTIME_TOTAL_BUDGET_TOKENS = 4_000;
     private static final int DEFAULT_CHAT_BUDGET_TOKENS = 16_000;
     private static final long RESOURCE_READ_TIMEOUT_MS = 250L;
-
-    /** 向后兼容旧版返回载体（供尚未迁移至 {@link ContextPort} 的调用方使用）。 */
-    public record AssembledContext(
-            @NonNull String systemPrompt,
-            @NonNull List<AgentMessage> trimmedWorkingTurns,
-            int estimatedTokens) {
-    }
+    private static final long EXACT_TOKEN_COUNT_TIMEOUT_MS = 400L;
+    private static final String CACHE_KEY_PREFIX = "pk_";
 
     private final MemoryService memoryService;
     private final ResourceRegistry resourceRegistry;
-    @Nullable
-    private final SkillRegistry legacySkillRegistry;
     @Nullable
     private final SkillPort skillPort;
     private final HostPersonaOverride defaultHostPersona;
@@ -91,35 +86,6 @@ public final class ContextAssembler implements ContextPort {
     public ContextAssembler(
             @NonNull MemoryService memoryService,
             @NonNull ResourceRegistry resourceRegistry,
-            @NonNull SkillRegistry skillRegistry,
-            @NonNull HostPersonaOverride hostPersona) {
-        this(memoryService, resourceRegistry, skillRegistry, hostPersona, () -> WorkingBeliefSnapshot.EMPTY);
-    }
-
-    public ContextAssembler(
-            @NonNull MemoryService memoryService,
-            @NonNull ResourceRegistry resourceRegistry,
-            @NonNull SkillRegistry skillRegistry,
-            @NonNull HostPersonaOverride hostPersona,
-            @NonNull Supplier<WorkingBeliefSnapshot> beliefSupplier) {
-        this(
-                memoryService,
-                resourceRegistry,
-                skillRegistry,
-                null,
-                hostPersona,
-                beliefSupplier,
-                new CalibratedTokenMeter(),
-                ToolResultCleaner.Config.DEFAULT,
-                CompactionCheckpointStore.inMemory(),
-                null,
-                System::currentTimeMillis);
-    }
-
-    public ContextAssembler(
-            @NonNull MemoryService memoryService,
-            @NonNull ResourceRegistry resourceRegistry,
-            @Nullable SkillRegistry legacySkillRegistry,
             @Nullable SkillPort skillPort,
             @NonNull HostPersonaOverride defaultHostPersona,
             @NonNull Supplier<WorkingBeliefSnapshot> beliefSupplier,
@@ -127,10 +93,10 @@ public final class ContextAssembler implements ContextPort {
             @NonNull ToolResultCleaner.Config cleanerConfig,
             @NonNull CompactionCheckpointStore checkpointStore,
             @Nullable ConversationCompactor.LlmSummaryInvoker llmSummaryInvoker,
+            @Nullable ArtifactSpillPort spillPort,
             @NonNull AgentClock clock) {
         this.memoryService = Objects.requireNonNull(memoryService, "memoryService");
         this.resourceRegistry = Objects.requireNonNull(resourceRegistry, "resourceRegistry");
-        this.legacySkillRegistry = legacySkillRegistry;
         this.skillPort = skillPort;
         this.defaultHostPersona = Objects.requireNonNull(defaultHostPersona, "defaultHostPersona");
         this.beliefSupplier = Objects.requireNonNull(beliefSupplier, "beliefSupplier");
@@ -142,7 +108,9 @@ public final class ContextAssembler implements ContextPort {
                 Objects.requireNonNull(checkpointStore, "checkpointStore"),
                 this.tokenMeter,
                 llmSummaryInvoker,
-                this.clock);
+                spillPort,
+                this.clock,
+                ConversationCompactor.MAX_COMPACTION_SUMMARY_CHARS);
     }
 
     @NonNull
@@ -156,8 +124,6 @@ public final class ContextAssembler implements ContextPort {
         private final MemoryService memoryService;
         private final ResourceRegistry resourceRegistry;
         @Nullable
-        private SkillRegistry legacySkillRegistry;
-        @Nullable
         private SkillPort skillPort;
         private HostPersonaOverride hostPersona = HostPersonaOverride.NONE;
         private Supplier<WorkingBeliefSnapshot> beliefSupplier = () -> WorkingBeliefSnapshot.EMPTY;
@@ -169,6 +135,8 @@ public final class ContextAssembler implements ContextPort {
         private CompactionCheckpointStore checkpointStore = CompactionCheckpointStore.inMemory();
         @Nullable
         private ConversationCompactor.LlmSummaryInvoker llmSummaryInvoker;
+        @Nullable
+        private ArtifactSpillPort spillPort;
         private AgentClock clock = System::currentTimeMillis;
 
         private Builder(
@@ -176,12 +144,6 @@ public final class ContextAssembler implements ContextPort {
                 @NonNull ResourceRegistry resourceRegistry) {
             this.memoryService = Objects.requireNonNull(memoryService, "memoryService");
             this.resourceRegistry = Objects.requireNonNull(resourceRegistry, "resourceRegistry");
-        }
-
-        @NonNull
-        public Builder legacySkillRegistry(@Nullable SkillRegistry registry) {
-            this.legacySkillRegistry = registry;
-            return this;
         }
 
         @NonNull
@@ -233,6 +195,12 @@ public final class ContextAssembler implements ContextPort {
         }
 
         @NonNull
+        public Builder spillPort(@Nullable ArtifactSpillPort spillPort) {
+            this.spillPort = spillPort;
+            return this;
+        }
+
+        @NonNull
         public Builder clock(@NonNull AgentClock clock) {
             this.clock = Objects.requireNonNull(clock, "clock");
             return this;
@@ -246,7 +214,6 @@ public final class ContextAssembler implements ContextPort {
             return new ContextAssembler(
                     memoryService,
                     resourceRegistry,
-                    legacySkillRegistry,
                     skillPort,
                     hostPersona,
                     beliefSupplier,
@@ -254,6 +221,7 @@ public final class ContextAssembler implements ContextPort {
                     cleanerConfig,
                     checkpointStore,
                     llmSummaryInvoker,
+                    spillPort,
                     clock);
         }
     }
@@ -268,35 +236,38 @@ public final class ContextAssembler implements ContextPort {
     public AssembledPrompt assemble(@NonNull AssemblyRequest request) {
         Objects.requireNonNull(request, "request");
         AgentSpec spec = request.agentSpec();
-        boolean isRealtime = spec.descriptor().archetype() == AgentArchetype.REALTIME_STREAM;
+        ChannelType channelType = request.channelType();
+        boolean isRealtimeChannel = channelType == ChannelType.VOICE_REALTIME
+                || channelType == ChannelType.AMBIENT_COMPANION;
+        boolean isStructuredBackground = channelType == ChannelType.BACKGROUND_STRUCTURED;
 
-        int modelWindow = resolveModelWindow(request, isRealtime);
-        int reservedOutput = resolveReservedOutput(request.reservedOutputTokens(), modelWindow, isRealtime);
+        int modelWindow = resolveModelWindow(request, isRealtimeChannel);
+        int reservedOutput = resolveReservedOutput(request.reservedOutputTokens(), modelWindow, isRealtimeChannel);
         int targetBudget = Math.max(512, modelWindow - Math.min(reservedOutput, modelWindow / 2));
 
         Set<ModelCapability> activeCaps = request.activeEndpoint() != null
                 ? request.activeEndpoint().descriptor().capabilities()
                 : Set.of();
         HostPersonaOverride effectivePersona = selectEffectivePersona(request.hostPersona());
-        String baseInstructions = resolveBaseInstructions(spec, activeCaps, effectivePersona);
+        String baseInstructions = resolveBaseInstructions(spec, activeCaps, effectivePersona, channelType);
 
-        // 1. Zone A 技能 Level 1 发现目录（纯静态）
+        // 1. Zone A 技能 Level 1 发现目录（单一数据源：SkillPort；后台结构化任务不注入无关技能目录）
         String renderedSkillCatalog = null;
         List<SkillManifest> availableManifests = List.of();
-        List<SkillDescriptor> legacySkills = List.of();
-        if (skillPort != null) {
+        if (skillPort != null && !isStructuredBackground) {
             Set<String> availableToolNames = extractToolNames(request.visibleTools());
             availableManifests = skillPort.listAvailableForAgent(spec.descriptor().id(), availableToolNames);
             renderedSkillCatalog = skillPort.renderLevel1CatalogPrompt(availableManifests);
-        } else if (legacySkillRegistry != null) {
-            legacySkills = legacySkillRegistry.listDescriptors();
         }
 
-        // 2. Zone B 会话温区输入（Rules / Core Memory / Activated Skills / 持久化 CompactionCheckpoint）
-        String rules = memoryService.isEnabled() ? memoryService.loadRules() : "";
-        int coreBudgetChars = (isRealtime ? 500 : 800) * 3;
-        List<CoreMemoryBlock> coreBlocks = loadBoundedCoreBlocks(spec.memoryPolicy(), coreBudgetChars);
-        List<ActivatedSkillPayload> activatedSkills = skillPort != null
+        // 2. Zone B 会话温区输入（Rules / User Preferences / Core Memory / Activated Skills / 持久化 CompactionCheckpoint）
+        String rules = (!isStructuredBackground && memoryService.isEnabled()) ? memoryService.loadRules() : "";
+        String userCustomInstructions = isStructuredBackground ? null : request.userCustomInstructions();
+        int coreBudgetChars = (isRealtimeChannel ? 500 : 800) * 3;
+        List<CoreMemoryBlock> coreBlocks = isStructuredBackground
+                ? List.of()
+                : loadBoundedCoreBlocks(spec.memoryPolicy(), coreBudgetChars);
+        List<ActivatedSkillPayload> activatedSkills = (!isStructuredBackground && skillPort != null)
                 ? skillPort.listActivatedInSession(request.sessionId())
                 : List.of();
 
@@ -305,70 +276,94 @@ public final class ContextAssembler implements ContextPort {
         CompactionCheckpoint activeCheckpoint = checkpointSlice.checkpoint();
         List<AgentMessage> workingMessages = checkpointSlice.activeMessages();
 
+        // 若存在已持久化的清理锚点，先确定性重放锚点区内的清理状态，保障历史前缀字节一致
+        String persistedAnchor = activeCheckpoint != null ? activeCheckpoint.clearingAnchorMessageId() : null;
+        int clearedToolResultsCount = 0;
+        if (persistedAnchor != null) {
+            ToolResultCleaner.CleaningResult replayed = toolResultCleaner.cleanAnchored(
+                    workingMessages, persistedAnchor);
+            if (replayed.applied()) {
+                workingMessages = replayed.messages();
+                clearedToolResultsCount = replayed.clearedCount();
+            }
+        }
+
         // 3. Zone C 每轮动态输入（Runtime Context / Memory Recall / WorkingBelief / External Resources）
-        int retrievedBudgetTokens = isRealtime ? 700 : 2_000;
-        List<MemoryHit> retrieved = retrieveMemories(spec, request.latestUserText(), retrievedBudgetTokens);
-        String beliefSection = resolveBeliefSection(request.beliefSummary());
-        int resourceBudgetChars = (isRealtime ? 400 : 1_200) * 3;
+        int retrievedBudgetTokens = isRealtimeChannel ? 700 : 2_000;
+        List<MemoryHit> retrieved = isStructuredBackground
+                ? List.of()
+                : retrieveMemories(spec, request.latestUserText(), retrievedBudgetTokens);
+        String beliefSection = isStructuredBackground ? "" : resolveBeliefSection(request.beliefSummary());
+        int resourceBudgetChars = (isRealtimeChannel ? 400 : 1_200) * 3;
         Map<String, String> resources = readBoundedResources(spec.resourceUris(), resourceBudgetChars);
 
-        // 4. 初次三区装配并进入四态压力 FSM MEASURING
+        // 4. 初次三区装配并计入工具 Schema Token 成本
         List<PromptBlock> systemBlocks = buildPromptBlocks(
                 baseInstructions,
                 request.visibleTools(),
                 renderedSkillCatalog,
                 availableManifests,
-                legacySkills,
                 rules,
-                null,
+                userCustomInstructions,
                 coreBlocks,
                 activatedSkills,
-                Map.of(),
                 null,
                 activeCheckpoint,
-                null,
                 request.dynamicContextNote(),
                 retrieved,
                 beliefSection,
                 resources);
 
         int systemTokens = tokenMeter.estimatePromptBlocks(systemBlocks);
+        int toolsTokens = tokenMeter.estimateTools(request.visibleTools());
         int historyTokens = tokenMeter.estimateMessages(workingMessages);
-        int totalTokens = systemTokens + historyTokens;
-        double ratio = (double) totalTokens / (double) targetBudget;
+        int totalTokens = systemTokens + toolsTokens + historyTokens;
 
-        int clearedToolResultsCount = 0;
+        // 非实时高压通道在挂接远端精确计数器时刷新一次精确 Token 估算（失败自动降级本地值）
+        double initialRatio = (double) totalTokens / (double) targetBudget;
+        if (!isRealtimeChannel
+                && initialRatio > GREEN_MAX_RATIO
+                && request.activeEndpoint() != null
+                && tokenMeter.hasRemoteCounter()) {
+            totalTokens = refreshTotalTokensOrEstimate(
+                    request.activeEndpoint(), systemBlocks, workingMessages, request.visibleTools(), totalTokens);
+            initialRatio = (double) totalTokens / (double) targetBudget;
+        }
+
+        double ratio = initialRatio;
         boolean compactedThisTurn = false;
         boolean usedLlmCompactor = false;
         boolean emergencyTrimmed = false;
         ContextBudgetReport.PressureZone pressureZone;
 
-        double initialRatio = ratio;
         if (initialRatio <= GREEN_MAX_RATIO) {
             // ==================== 状态 1：HEALTHY_GREEN (<= 65%) ====================
-            // 直接复用已有 CompactionCheckpoint，零清理、零重算、100% 保护 KV Cache
+            // 直接复用已有 CompactionCheckpoint 与已提交清理锚点，零新清理、零重算、保护 KV Cache
             pressureZone = ContextBudgetReport.PressureZone.HEALTHY_GREEN;
         } else {
             // ==================== 状态 2：CLEARING_TOOL_RESULTS (> 65%) ====================
-            ToolResultCleaner.CleaningResult cleaning = toolResultCleaner.clean(workingMessages);
+            ToolResultCleaner.CleaningResult cleaning =
+                    toolResultCleaner.cleanAnchored(workingMessages, persistedAnchor);
             if (cleaning.applied()) {
                 workingMessages = cleaning.messages();
                 clearedToolResultsCount = cleaning.clearedCount();
                 historyTokens = tokenMeter.estimateMessages(workingMessages);
-                totalTokens = systemTokens + historyTokens;
+                totalTokens = systemTokens + toolsTokens + historyTokens;
                 ratio = (double) totalTokens / (double) targetBudget;
+            }
+            if (cleaning.anchorAdvanced() && cleaning.nextAnchorMessageId() != null) {
+                activeCheckpoint = persistClearingAnchor(
+                        request.sessionId(), activeCheckpoint, cleaning.nextAnchorMessageId());
             }
 
             boolean staysYellow = (initialRatio <= ORANGE_TRIGGER_RATIO && ratio <= ORANGE_TRIGGER_RATIO)
                     || ratio <= YELLOW_POST_CLEAR_TARGET_RATIO;
             if (staysYellow) {
-                // 黄区（65% < initialRatio <= 80%）或通过工具清理成功回落至 <= 75%：
-                // 严格保护单调检查点不重算，进入 CLEARED_YELLOW
                 pressureZone = ContextBudgetReport.PressureZone.CLEARED_YELLOW;
             } else {
                 // ==================== 状态 3：COMPACTED_ORANGE (> 80%) ====================
                 int targetHistoryAfterCompact = Math.max(
-                        128, (int) (targetBudget * GREEN_MAX_RATIO) - systemTokens);
+                        128, (int) (targetBudget * GREEN_MAX_RATIO) - systemTokens - toolsTokens);
                 ConversationCompactor.IncrementalCompactionResult compactResult =
                         compactor.compactIncremental(
                                 request.sessionId(),
@@ -387,37 +382,37 @@ public final class ContextAssembler implements ContextPort {
                             request.visibleTools(),
                             renderedSkillCatalog,
                             availableManifests,
-                            legacySkills,
                             rules,
-                            null,
+                            userCustomInstructions,
                             coreBlocks,
                             activatedSkills,
-                            Map.of(),
                             null,
                             activeCheckpoint,
-                            null,
                             request.dynamicContextNote(),
                             retrieved,
                             beliefSection,
                             resources);
                     systemTokens = tokenMeter.estimatePromptBlocks(systemBlocks);
                     historyTokens = tokenMeter.estimateMessages(workingMessages);
-                    totalTokens = systemTokens + historyTokens;
+                    totalTokens = systemTokens + toolsTokens + historyTokens;
                     ratio = (double) totalTokens / (double) targetBudget;
                 }
-                pressureZone = ContextBudgetReport.PressureZone.COMPACTED_ORANGE;
 
                 // ==================== 状态 4：EMERGENCY_RED (> 85%) ====================
                 if (ratio > RED_TRIGGER_RATIO) {
                     int redMaxHistory = Math.max(
-                            64, (int) (targetBudget * RED_TRIGGER_RATIO) - systemTokens);
+                            64, (int) (targetBudget * RED_TRIGGER_RATIO) - systemTokens - toolsTokens);
                     ConversationCompactor.EmergencyTrimResult trimResult =
                             compactor.emergencyTrim(workingMessages, redMaxHistory);
                     workingMessages = trimResult.messages();
-                    emergencyTrimmed = trimResult.trimmed() || ratio > RED_TRIGGER_RATIO;
+                    emergencyTrimmed = trimResult.trimmed();
                     historyTokens = tokenMeter.estimateMessages(workingMessages);
-                    totalTokens = systemTokens + historyTokens;
+                    totalTokens = systemTokens + toolsTokens + historyTokens;
                     pressureZone = ContextBudgetReport.PressureZone.EMERGENCY_RED;
+                } else if (compactedThisTurn) {
+                    pressureZone = ContextBudgetReport.PressureZone.COMPACTED_ORANGE;
+                } else {
+                    pressureZone = ContextBudgetReport.PressureZone.CLEARED_YELLOW;
                 }
             }
         }
@@ -450,7 +445,8 @@ public final class ContextAssembler implements ContextPort {
         int targetBudget = Math.max(512, modelWindow - Math.min(reservedOutput, modelWindow / 2));
 
         HostPersonaOverride effectivePersona = selectEffectivePersona(request.hostPersona());
-        String baseInstructions = resolveBaseInstructions(subSpec, Set.of(), effectivePersona);
+        String baseInstructions = resolveBaseInstructions(
+                subSpec, request.activeModelCapabilities(), effectivePersona, ChannelType.TEXT);
 
         // 子 Agent 仅解析自身可发现的 Level 1 技能与子会话自身已激活技能，彻底隔离主会话状态
         String renderedSkillCatalog = null;
@@ -472,14 +468,11 @@ public final class ContextAssembler implements ContextPort {
                 request.visibleTools(),
                 renderedSkillCatalog,
                 availableManifests,
-                List.of(),
                 null,
                 null,
                 coreBlocks,
                 childActivatedSkills,
-                Map.of(),
                 request.sharedContextExcerpt(),
-                null,
                 null,
                 null,
                 List.of(),
@@ -502,8 +495,9 @@ public final class ContextAssembler implements ContextPort {
         List<AgentMessage> childMessages = List.of(taskMessage);
 
         int systemTokens = tokenMeter.estimatePromptBlocks(systemBlocks);
+        int toolsTokens = tokenMeter.estimateTools(request.visibleTools());
         int historyTokens = tokenMeter.estimateMessages(childMessages);
-        int totalTokens = systemTokens + historyTokens;
+        int totalTokens = systemTokens + toolsTokens + historyTokens;
         ContextBudgetReport.PressureZone zone = ((double) totalTokens / targetBudget) > RED_TRIGGER_RATIO
                 ? ContextBudgetReport.PressureZone.EMERGENCY_RED
                 : ContextBudgetReport.PressureZone.HEALTHY_GREEN;
@@ -539,101 +533,36 @@ public final class ContextAssembler implements ContextPort {
         compactor.clearSession(sessionId);
     }
 
-    /**
-     * 向后兼容旧版装配接口（供 {@code TurnExecutionLoop} / {@code RealtimeRunner} 及历史测试零修改编译通过）。
-     */
     @NonNull
-    public AssembledContext assemble(
-            @NonNull AgentSpec spec,
-            @NonNull Set<ModelCapability> activeModelCapabilities,
-            @Nullable Integer modelContextWindow,
-            @Nullable String userCustomInstructions,
-            @Nullable String currentQueryText,
-            @NonNull List<AgentMessage> fullHistory,
-            @NonNull Map<String, String> activatedSkills) {
-        boolean isRealtime = spec.descriptor().archetype() == AgentArchetype.REALTIME_STREAM;
-        int totalBudget = isRealtime
-                ? REALTIME_TOTAL_BUDGET_TOKENS
-                : (modelContextWindow != null && modelContextWindow > 2_000
-                ? Math.min(modelContextWindow - 1_024, 32_000)
-                : DEFAULT_CHAT_BUDGET_TOKENS);
-
-        int coreBudgetChars = (isRealtime ? 500 : 800) * 3;
-        int retrievedBudgetTokens = isRealtime ? 700 : 2_000;
-        int resourceBudgetChars = (isRealtime ? 400 : 1_200) * 3;
-
-        String baseInstructions = resolveBaseInstructions(spec, activeModelCapabilities, defaultHostPersona);
-        String rules = memoryService.isEnabled() ? memoryService.loadRules() : "";
-        List<CoreMemoryBlock> coreBlocks = loadBoundedCoreBlocks(spec.memoryPolicy(), coreBudgetChars);
-        List<MemoryHit> retrieved = retrieveMemories(spec, currentQueryText, retrievedBudgetTokens);
-        Map<String, String> resources = readBoundedResources(spec.resourceUris(), resourceBudgetChars);
-        String beliefSection = resolveBeliefSection(null);
-
-        List<SkillDescriptor> legacySkills = legacySkillRegistry != null
-                ? legacySkillRegistry.listDescriptors()
-                : List.of();
-        String renderedSkillCatalog = null;
-        List<SkillManifest> availableManifests = List.of();
-        if (skillPort != null) {
-            availableManifests = skillPort.listAvailableForAgent(spec.descriptor().id(), Set.of());
-            renderedSkillCatalog = skillPort.renderLevel1CatalogPrompt(availableManifests);
-        }
-
-        List<PromptBlock> prelimBlocks = buildPromptBlocks(
-                baseInstructions,
-                List.of(),
-                renderedSkillCatalog,
-                availableManifests,
-                legacySkills,
-                rules,
-                userCustomInstructions,
-                coreBlocks,
-                List.of(),
-                activatedSkills,
-                null,
-                null,
-                null,
-                null,
-                retrieved,
-                beliefSection,
-                resources);
-
-        int prelimSystemTokens = tokenMeter.estimatePromptBlocks(prelimBlocks);
-        int historyBudget = Math.max(400, totalBudget - prelimSystemTokens - 320);
-
-        ConversationCompactor.CompactedHistory compacted =
-                ConversationCompactor.compact(fullHistory, historyBudget);
-
-        List<PromptBlock> finalBlocks = compacted.rollingSummary() != null
-                ? buildPromptBlocks(
-                baseInstructions,
-                List.of(),
-                renderedSkillCatalog,
-                availableManifests,
-                legacySkills,
-                rules,
-                userCustomInstructions,
-                coreBlocks,
-                List.of(),
-                activatedSkills,
-                null,
-                null,
-                compacted.rollingSummary(),
-                null,
-                retrieved,
-                beliefSection,
-                resources)
-                : prelimBlocks;
-
-        String finalSystem = PromptComposer.flatten(finalBlocks);
-        int totalEstimated = tokenMeter.estimatePromptBlocks(finalBlocks)
-                + tokenMeter.estimateMessages(compacted.keptMessages());
-        return new AssembledContext(finalSystem, compacted.keptMessages(), totalEstimated);
+    private CompactionCheckpoint persistClearingAnchor(
+            @NonNull String sessionId,
+            @Nullable CompactionCheckpoint existing,
+            @NonNull String nextAnchorMessageId) {
+        long now = clock.nowMs();
+        CompactionCheckpoint next = existing != null
+                ? existing.withClearingAnchor(nextAnchorMessageId, now)
+                : new CompactionCheckpoint(sessionId, "", 0, "", now, nextAnchorMessageId);
+        compactor.saveCheckpoint(next);
+        return next;
     }
 
-    /** 静态兼容估算入口（内部已升级为 {@link CalibratedTokenMeter#estimateBaseTextTokens(String)}）。 */
-    public static int estimateTokens(@Nullable String text) {
-        return CalibratedTokenMeter.estimateBaseTextTokens(text);
+    private int refreshTotalTokensOrEstimate(
+            @NonNull ResolvedModelEndpoint endpoint,
+            @NonNull List<PromptBlock> systemBlocks,
+            @NonNull List<AgentMessage> messages,
+            @NonNull List<ToolSpec> tools,
+            int fallbackEstimate) {
+        ModelGatewayPort.ChatRequest probeReq = new ModelGatewayPort.ChatRequest(
+                systemBlocks,
+                messages,
+                tools,
+                null,
+                null,
+                ModelGatewayPort.ReasoningConfig.DISABLED,
+                null,
+                null);
+        int counted = tokenMeter.countTokensOrEstimate(endpoint, probeReq, EXACT_TOKEN_COUNT_TIMEOUT_MS);
+        return counted > 0 ? counted : fallbackEstimate;
     }
 
     @NonNull
@@ -642,15 +571,12 @@ public final class ContextAssembler implements ContextPort {
             @NonNull List<ToolSpec> visibleTools,
             @Nullable String renderedSkillCatalog,
             @NonNull List<SkillManifest> availableManifests,
-            @NonNull List<SkillDescriptor> legacySkills,
             @Nullable String rules,
             @Nullable String userCustomInstructions,
             @NonNull List<CoreMemoryBlock> coreBlocks,
             @NonNull List<ActivatedSkillPayload> activatedSkills,
-            @NonNull Map<String, String> legacyActivatedBodies,
             @Nullable String sharedContextExcerpt,
             @Nullable CompactionCheckpoint checkpoint,
-            @Nullable String legacyCompactedSummary,
             @Nullable String dynamicContextNote,
             @NonNull List<MemoryHit> retrieved,
             @Nullable String beliefSection,
@@ -659,15 +585,12 @@ public final class ContextAssembler implements ContextPort {
                 .visibleTools(visibleTools)
                 .renderedSkillCatalog(renderedSkillCatalog)
                 .discoverableSkillManifests(availableManifests)
-                .legacyDiscoverableSkills(legacySkills)
                 .userRulesMarkdown(rules)
                 .userCustomInstructions(userCustomInstructions)
                 .coreBlocks(coreBlocks)
                 .activatedSkills(activatedSkills)
-                .legacyActivatedSkillBodies(legacyActivatedBodies)
                 .sharedContextExcerpt(sharedContextExcerpt)
                 .compactionCheckpoint(checkpoint)
-                .legacyCompactedSummary(legacyCompactedSummary)
                 .dynamicContextNote(dynamicContextNote)
                 .retrievedMemories(retrieved)
                 .workingBeliefSection(beliefSection)
@@ -704,31 +627,62 @@ public final class ContextAssembler implements ContextPort {
 
     @NonNull
     private HostPersonaOverride selectEffectivePersona(@Nullable HostPersonaOverride requestPersona) {
-        if (requestPersona != null && (requestPersona.hasDisplayName() || requestPersona.hasPersonaDirective())) {
+        if (requestPersona != null && requestPersona.hasAny()) {
             return requestPersona;
         }
         return defaultHostPersona;
     }
 
+    /**
+     * 按通道类型精细应用分层人格覆写：
+     * <ul>
+     *   <li>{@link ChannelType#BACKGROUND_STRUCTURED}：零人格指令，保障结构化抽取/JSON 工作流纯净；</li>
+     *   <li>{@link ChannelType#VOICE_REALTIME} / {@link ChannelType#AMBIENT_COMPANION}：仅注入通用层 + {@code voiceChannelStyle}；</li>
+     *   <li>{@link ChannelType#TEXT}：仅注入通用层 + {@code textChannelStyle}。</li>
+     * </ul>
+     */
     @NonNull
     private static String resolveBaseInstructions(
             @NonNull AgentSpec spec,
             @NonNull Set<ModelCapability> capabilities,
-            @NonNull HostPersonaOverride persona) {
+            @NonNull HostPersonaOverride persona,
+            @NonNull ChannelType channelType) {
         String baseInstructions = spec.instructions().resolve(capabilities);
-        if (!persona.hasDisplayName() && !persona.hasPersonaDirective()) {
+        if (channelType == ChannelType.BACKGROUND_STRUCTURED || !persona.hasAny()) {
             return baseInstructions;
         }
-        StringBuilder overrideSb = new StringBuilder(baseInstructions);
+
+        StringBuilder sb = new StringBuilder(baseInstructions);
+        boolean headerAppended = false;
+
         if (persona.hasDisplayName()) {
-            overrideSb.append("\n\nHost Branding Identity: When addressing or introducing yourself to the user, always refer to yourself as \"")
+            sb.append("\n\nHost Branding Identity: When addressing or introducing yourself to the user, always refer to yourself as \"")
                     .append(persona.displayName().trim())
                     .append("\".");
+            headerAppended = true;
         }
-        if (persona.hasPersonaDirective()) {
-            overrideSb.append('\n').append(persona.personaDirective().trim());
+        if (persona.hasBrandIdentity()) {
+            sb.append(headerAppended ? '\n' : "\n\n")
+                    .append(persona.brandIdentity().trim());
+            headerAppended = true;
         }
-        return overrideSb.toString();
+        if (persona.hasCoreStyle()) {
+            sb.append(headerAppended ? '\n' : "\n\n")
+                    .append(persona.coreStyle().trim());
+            headerAppended = true;
+        }
+
+        boolean isVoice = channelType == ChannelType.VOICE_REALTIME
+                || channelType == ChannelType.AMBIENT_COMPANION;
+        if (isVoice && persona.hasVoiceChannelStyle()) {
+            sb.append(headerAppended ? '\n' : "\n\n")
+                    .append(persona.voiceChannelStyle().trim());
+        } else if (!isVoice && persona.hasTextChannelStyle()) {
+            sb.append(headerAppended ? '\n' : "\n\n")
+                    .append(persona.textChannelStyle().trim());
+        }
+
+        return sb.toString();
     }
 
     @NonNull
@@ -828,7 +782,7 @@ public final class ContextAssembler implements ContextPort {
     private String readResourceTextBounded(@NonNull String uri) {
         CountDownLatch latch = new CountDownLatch(1);
         StringBuilder out = new StringBuilder();
-        resourceRegistry.read(uri, new com.yovo.biz_agent.spi.ResourceProvider.ResourceCallback() {
+        resourceRegistry.read(uri, new ResourceProvider.ResourceCallback() {
             @Override
             public void onResult(@NonNull List<ContentPart> parts) {
                 for (ContentPart part : parts) {
@@ -856,8 +810,8 @@ public final class ContextAssembler implements ContextPort {
     }
 
     /**
-     * 基于静态/温区前缀（Zone A + Zone B）生成确定性 Prompt Cache Key；
-     * Zone C 每轮变动不影响缓存路由键。
+     * 基于静态/温区前缀（Zone A + Zone B）生成确定性 Prompt Cache 路由键（显式前缀 {@code pk_}，
+     * 绝不与 Gemini 显式资源路径 {@code cachedContents/...} 混淆）。Zone C 每轮变动不影响此键。
      */
     @NonNull
     private static String buildStableCacheKey(
@@ -870,7 +824,19 @@ public final class ContextAssembler implements ContextPort {
                 prefix.append(block.blockId()).append('\n').append(block.text()).append('\0');
             }
         }
-        return agentId + ":" + sessionId + ":" + shortSha256(prefix.toString());
+        String raw = CACHE_KEY_PREFIX + sanitizeKeySegment(agentId)
+                + ":" + sanitizeKeySegment(sessionId)
+                + ":" + shortSha256(prefix.toString());
+        return raw;
+    }
+
+    @NonNull
+    private static String sanitizeKeySegment(@NonNull String segment) {
+        String trimmed = segment.trim();
+        if (trimmed.startsWith("cachedContents/")) {
+            return trimmed.substring("cachedContents/".length());
+        }
+        return trimmed;
     }
 
     @NonNull

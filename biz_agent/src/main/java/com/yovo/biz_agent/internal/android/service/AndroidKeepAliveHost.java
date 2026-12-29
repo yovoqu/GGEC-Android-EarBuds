@@ -21,6 +21,7 @@ public final class AndroidKeepAliveHost implements KeepAlivePort {
 
     public AndroidKeepAliveHost(@NonNull Context context) {
         this.appContext = Objects.requireNonNull(context, "context").getApplicationContext();
+        AgentForegroundService.setOnDestroyedCallback(this::clearAllLeases);
     }
 
     @Override
@@ -49,6 +50,10 @@ public final class AndroidKeepAliveHost implements KeepAlivePort {
             Lease next = activeLeases.values().iterator().next();
             AgentForegroundService.startOrUpdate(appContext, next.summary(), anyUsesMic());
         }
+    }
+
+    private synchronized void clearAllLeases() {
+        activeLeases.clear();
     }
 
     private boolean anyUsesMic() {

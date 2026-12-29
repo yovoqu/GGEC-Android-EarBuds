@@ -63,12 +63,12 @@ public final class MediaPerceptionHubTest {
         assertEquals(3, emitted.size());
         assertEquals("{\"battery\":88}", emitted.get(2).textSummary());
 
-        // 3. 播报/用户按压背压期间 O(1) 仅覆盖暂存最新 1 帧，退出背压立即刷出
+        // 3. 播报/用户按压背压期间 O(1) 仅覆盖暂存最新 1 帧，退出背压即使未满 minInterval 也立即刷出
         hub.onUserCaptureActiveChanged(true);
-        now.set(17_000L);
-        imgSink.get().accept(MediaFrame.image("src:img", new byte[]{7}, "image/jpeg", 17_000L));
-        now.set(18_000L);
-        imgSink.get().accept(MediaFrame.image("src:img", new byte[]{8, 9}, "image/jpeg", 18_000L));
+        now.set(14_000L);
+        imgSink.get().accept(MediaFrame.image("src:img", new byte[]{7}, "image/jpeg", 14_000L));
+        now.set(14_500L);
+        imgSink.get().accept(MediaFrame.image("src:img", new byte[]{8, 9}, "image/jpeg", 14_500L));
         assertEquals(3, emitted.size());
         hub.onUserCaptureActiveChanged(false);
         assertEquals(4, emitted.size());

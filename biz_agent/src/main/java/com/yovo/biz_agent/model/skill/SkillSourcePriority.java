@@ -8,7 +8,8 @@ public enum SkillSourcePriority {
     AGENT_PLUGIN(20),
     MCP_PROMPT_BRIDGE(30),
     USER_LOCAL(40),
-    HOST_WORKSPACE(50);
+    HOST_WORKSPACE(50),
+    HOST_DYNAMIC_NODE(60);
 
     public final int rank;
 

@@ -87,7 +87,7 @@ public final class NoOpMemoryStore implements MemoryStore {
     }
 
     @Override
-    public void markFactSuperseded(@NonNull String oldFactId, @NonNull String newFactId, long nowMs) {
+    public void markFactSuperseded(@NonNull String priorFactId, @NonNull String replacementFactId, long nowMs) {
     }
 
     @Override
@@ -100,6 +100,14 @@ public final class NoOpMemoryStore implements MemoryStore {
 
     @Override
     public void upsertRelation(@NonNull KnowledgeRelation relation) {
+    }
+
+    @Override
+    public void invalidateRelation(
+            @NonNull String subject,
+            @NonNull String predicate,
+            @NonNull String objectValue,
+            long invalidatedAtMs) {
     }
 
     @NonNull

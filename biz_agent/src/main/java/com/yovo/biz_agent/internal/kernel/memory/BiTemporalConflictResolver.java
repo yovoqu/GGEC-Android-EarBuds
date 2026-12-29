@@ -295,11 +295,18 @@ public final class BiTemporalConflictResolver {
         // 2. 同槽位值矛盾 -> 非破坏性失效旧事实（ACTIVE -> SUPERSEDED），写入新活跃事实
         if (!sameSlot.isEmpty()) {
             List<String> supersededIds = new ArrayList<>();
-            long newValidFrom = incoming.temporal().validFromMs();
-            for (MemoryFact oldFact : sameSlot) {
-                MemoryFact supersededOld = oldFact.withSuperseded(incoming.id(), newValidFrom, now);
-                store.upsertFact(supersededOld);
-                supersededIds.add(oldFact.id());
+            long validFromBoundary = incoming.temporal().validFromMs();
+            for (MemoryFact priorFact : sameSlot) {
+                MemoryFact superseded = priorFact.withSuperseded(incoming.id(), validFromBoundary, now);
+                store.upsertFact(superseded);
+                if (priorFact.hasTriple() && !priorFact.objectValue().isBlank()) {
+                    store.invalidateRelation(
+                            priorFact.subject(),
+                            priorFact.predicate().toUpperCase(Locale.ROOT),
+                            priorFact.objectValue(),
+                            now);
+                }
+                supersededIds.add(priorFact.id());
             }
             store.upsertFact(incoming);
             syncRelationIfTriple(incoming, now);

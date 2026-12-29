@@ -164,6 +164,59 @@ public final class JsonSchemaValidatorTest {
         assertFalse(JsonSchemaValidator.validate(mapSchema, "{\"a\":1} trailing").valid());
     }
 
+    @Test
+    public void rejectsNonStandardJsonUnknownTypeNonStringRequiredAndUnsafeRegex() {
+        String objSchema = "{\"type\":\"object\"}";
+        assertFalse(JsonSchemaValidator.validate(objSchema, "{a:1}").valid());
+        assertFalse(JsonSchemaValidator.validate(objSchema, "{'a':1}").valid());
+        assertFalse(JsonSchemaValidator.validate(objSchema, "{\"a\":1,}").valid());
+        assertFalse(JsonSchemaValidator.validate(objSchema, "{\"a\":1} // comment").valid());
+        assertFalse(JsonSchemaValidator.validate(objSchema, "/* comment */ {\"a\":1}").valid());
+        assertFalse(JsonSchemaValidator.validate(objSchema, "{\"a\":0x10}").valid());
+        assertFalse(JsonSchemaValidator.validate(objSchema, "{\"a\":01}").valid());
+        assertFalse(JsonSchemaValidator.validate("{\"type\":\"array\"}", "[1,2,]").valid());
+
+        assertFalse(JsonSchemaValidator.validate("{\"type\":\"bogus\"}", "\"x\"").valid());
+        assertFalse(JsonSchemaValidator.validate("{\"type\":[\"string\",\"bogus\"]}", "\"x\"").valid());
+
+        String badRequiredSchema = "{\"type\":\"object\",\"required\":[123]}";
+        assertFalse(JsonSchemaValidator.validate(badRequiredSchema, "{\"123\":\"ok\"}").valid());
+
+        String nestedQuantifier = "{\"type\":\"string\",\"pattern\":\"(a+)+$\"}";
+        assertFalse(JsonSchemaValidator.validate(nestedQuantifier, "aaaa").valid());
+
+        String overlongPattern = "{\"type\":\"string\",\"pattern\":\"" + "a".repeat(300) + "\"}";
+        assertFalse(JsonSchemaValidator.validate(overlongPattern, "a").valid());
+
+        String validPattern = "{\"type\":\"string\",\"pattern\":\"^[a-z0-9-]+$\"}";
+        assertTrue(JsonSchemaValidator.validate(validPattern, "\"earbuds-pro-2\"").valid());
+        assertFalse(JsonSchemaValidator.validate(validPattern, "\"BAD_NAME\"").valid());
+    }
+
+    @Test
+    public void supportsConstAllOfAnyOfAndOneOf() {
+        assertTrue(JsonSchemaValidator.validate("{\"const\":\"fixed\"}", "\"fixed\"").valid());
+        assertFalse(JsonSchemaValidator.validate("{\"const\":\"fixed\"}", "\"other\"").valid());
+        assertTrue(JsonSchemaValidator.validate("{\"const\":null}", "null").valid());
+        assertFalse(JsonSchemaValidator.validate("{\"const\":null}", "\"null\"").valid());
+
+        String allOfSchema = "{\"allOf\":[{\"type\":\"integer\",\"minimum\":10},{\"maximum\":20}]}";
+        assertTrue(JsonSchemaValidator.validate(allOfSchema, "15").valid());
+        assertFalse(JsonSchemaValidator.validate(allOfSchema, "5").valid());
+        assertFalse(JsonSchemaValidator.validate(allOfSchema, "25").valid());
+
+        String anyOfSchema = "{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"integer\"}]}";
+        assertTrue(JsonSchemaValidator.validate(anyOfSchema, "\"hi\"").valid());
+        assertTrue(JsonSchemaValidator.validate(anyOfSchema, "42").valid());
+        assertFalse(JsonSchemaValidator.validate(anyOfSchema, "true").valid());
+
+        String oneOfSchema = "{\"oneOf\":[{\"type\":\"number\",\"minimum\":0},{\"type\":\"number\",\"maximum\":10}]}";
+        assertTrue(JsonSchemaValidator.validate(oneOfSchema, "20").valid());
+        assertTrue(JsonSchemaValidator.validate(oneOfSchema, "-5").valid());
+        assertFalse("5 matches both branches and must fail oneOf",
+                JsonSchemaValidator.validate(oneOfSchema, "5").valid());
+    }
+
     private static boolean hasErrorAt(List<ToolSchemaValidationError> errors, String path) {
         for (ToolSchemaValidationError err : errors) {
             if (path.equals(err.path())) {

@@ -65,4 +65,13 @@ public record ApprovalResolution(
                 null,
                 "Approval ticket timed out; safely rejected by default");
     }
+
+    @NonNull
+    public static ApprovalResolution revoked(@NonNull String ticketId, @Nullable String reason) {
+        return new ApprovalResolution(
+                ticketId,
+                ApprovalDecisionKind.REVOKED,
+                null,
+                reason != null && !reason.isBlank() ? reason : "Approval ticket revoked");
+    }
 }

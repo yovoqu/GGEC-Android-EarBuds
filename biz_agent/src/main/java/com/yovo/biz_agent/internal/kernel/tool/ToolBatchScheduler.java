@@ -377,7 +377,16 @@ public final class ToolBatchScheduler {
                     alreadyDone.add(out);
                 }
             }
-            callback.accept(new ToolBatchDispatchResult.SuspendedForApproval(tickets, alreadyDone));
+            List<ToolCallRequest> remainingCalls = new ArrayList<>();
+            for (BarrierSegment segment : segments) {
+                for (IndexedCall ic : segment.calls()) {
+                    if (outputs[ic.index()] == null && suspendedTickets[ic.index()] == null) {
+                        remainingCalls.add(ic.request());
+                    }
+                }
+            }
+            callback.accept(new ToolBatchDispatchResult.SuspendedForApproval(
+                    tickets, alreadyDone, remainingCalls));
         }
     }
 

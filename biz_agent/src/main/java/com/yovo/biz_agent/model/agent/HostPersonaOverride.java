@@ -4,28 +4,54 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 /**
- * 宿主应用级品牌身份覆写配置：
+ * 宿主应用级分层品牌人格覆写配置：
  * <ul>
- *   <li>SDK 内置垂直 Agent 插件（例如 Personal Agent）保留其自身默认身份；</li>
- *   <li>宿主应用可通过该配置统一覆写对外展示名称（如「GGEC Bot」）与可选品牌人格引导。</li>
+ *   <li>SDK 内置垂直 Agent 插件保留其自身默认身份；</li>
+ *   <li>宿主应用可按通用品牌层（{@code displayName} / {@code brandIdentity} / {@code coreStyle}）
+ *       与通道层（{@code voiceChannelStyle} / {@code textChannelStyle}）精细覆写；</li>
+ *   <li>结构化后台任务（{@code BACKGROUND_STRUCTURED}）自动屏蔽全部人格指令。</li>
  * </ul>
  */
 public record HostPersonaOverride(
         @Nullable String displayName,
-        @Nullable String personaDirective) {
+        @Nullable String brandIdentity,
+        @Nullable String coreStyle,
+        @Nullable String voiceChannelStyle,
+        @Nullable String textChannelStyle) {
 
-    public static final HostPersonaOverride NONE = new HostPersonaOverride(null, null);
+    public static final HostPersonaOverride NONE =
+            new HostPersonaOverride(null, null, null, null, null);
 
     @NonNull
     public static HostPersonaOverride named(@NonNull String displayName) {
-        return new HostPersonaOverride(displayName, null);
+        return new HostPersonaOverride(displayName, null, null, null, null);
     }
 
     public boolean hasDisplayName() {
         return displayName != null && !displayName.isBlank();
     }
 
-    public boolean hasPersonaDirective() {
-        return personaDirective != null && !personaDirective.isBlank();
+    public boolean hasBrandIdentity() {
+        return brandIdentity != null && !brandIdentity.isBlank();
+    }
+
+    public boolean hasCoreStyle() {
+        return coreStyle != null && !coreStyle.isBlank();
+    }
+
+    public boolean hasVoiceChannelStyle() {
+        return voiceChannelStyle != null && !voiceChannelStyle.isBlank();
+    }
+
+    public boolean hasTextChannelStyle() {
+        return textChannelStyle != null && !textChannelStyle.isBlank();
+    }
+
+    public boolean hasAny() {
+        return hasDisplayName()
+                || hasBrandIdentity()
+                || hasCoreStyle()
+                || hasVoiceChannelStyle()
+                || hasTextChannelStyle();
     }
 }

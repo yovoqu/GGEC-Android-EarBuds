@@ -3,18 +3,17 @@ package com.yovo.biz_agent.internal.kernel.pipeline;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.api.AudioInputStream;
+import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.model.session.AgentError;
 
 import java.util.List;
 import java.util.Objects;
-import java.util.function.Consumer;
 
 /**
- * Pipecat 风格上行音频帧管线：
- * AudioInputStream -> PcmLevelMeter -> (可选 EnergySpeechGate) -> PcmResampler -> 输出消费者。
+ * 上行音频帧管线：
+ * AudioInputStream -&gt; PcmLevelMeter -&gt; EnergySpeechGate（始终调用以保证 bypass 切换刷出预缓冲）-&gt; 有状态 PcmResampler -&gt; 输出消费者。
  */
 public final class AudioUplinkPipeline {
 
@@ -29,6 +28,7 @@ public final class AudioUplinkPipeline {
     private final AgentClock clock;
     private final PcmLevelMeter levelMeter = new PcmLevelMeter();
     private final EnergySpeechGate speechGate = new EnergySpeechGate();
+    private final PcmResampler resampler = new PcmResampler();
 
     @Nullable
     private AudioInputStream currentStream;
@@ -55,6 +55,7 @@ public final class AudioUplinkPipeline {
         this.levelMeter.reset();
         this.speechGate.reset();
         this.speechGate.setBypass(!enableLocalGate);
+        this.resampler.reset();
 
         this.streamSub = stream.open(new AudioInputStream.AudioFrameConsumer() {
             @Override
@@ -65,13 +66,14 @@ public final class AudioUplinkPipeline {
                 float level = levelMeter.update(pcm16);
                 output.onAudioLevel(level);
                 long ts = timestampMs > 0 ? timestampMs : clock.nowMs();
-                if (localGateEnabled) {
-                    List<byte[]> frames = speechGate.process(pcm16, sampleRateHz, ts);
-                    for (byte[] f : frames) {
-                        output.onAudioFrame(PcmResampler.resampleMonoPcm16(f, sampleRateHz, AudioUplinkPipeline.this.targetSampleRateHz));
+                boolean bypassGate = !localGateEnabled;
+                List<byte[]> frames = speechGate.process(pcm16, sampleRateHz, ts, bypassGate);
+                int outRate = AudioUplinkPipeline.this.targetSampleRateHz;
+                for (byte[] f : frames) {
+                    byte[] resampled = resampler.process(f, sampleRateHz, outRate);
+                    if (resampled.length > 0) {
+                        output.onAudioFrame(resampled);
                     }
-                } else {
-                    output.onAudioFrame(PcmResampler.resampleMonoPcm16(pcm16, sampleRateHz, AudioUplinkPipeline.this.targetSampleRateHz));
                 }
             }
 
@@ -83,8 +85,9 @@ public final class AudioUplinkPipeline {
     }
 
     public void setTargetSampleRateHz(int sampleRateHz) {
-        if (sampleRateHz > 0) {
+        if (sampleRateHz > 0 && sampleRateHz != this.targetSampleRateHz) {
             this.targetSampleRateHz = sampleRateHz;
+            this.resampler.reset();
         }
     }
 
@@ -106,6 +109,9 @@ public final class AudioUplinkPipeline {
 
     public void setPaused(boolean paused) {
         this.paused = paused;
+        if (paused) {
+            resampler.reset();
+        }
     }
 
     public boolean isLocalGateEnabled() {
@@ -129,5 +135,6 @@ public final class AudioUplinkPipeline {
         currentStream = null;
         levelMeter.reset();
         speechGate.reset();
+        resampler.reset();
     }
 }

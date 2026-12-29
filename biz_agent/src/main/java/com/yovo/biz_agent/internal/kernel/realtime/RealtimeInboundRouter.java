@@ -9,10 +9,9 @@ import com.yovo.biz_agent.internal.kernel.pipeline.AudioUplinkPipeline;
 import com.yovo.biz_agent.internal.kernel.pipeline.PcmResampler;
 import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
 import com.yovo.biz_agent.internal.kernel.security.SecretRedactor;
-import com.yovo.biz_agent.internal.kernel.security.ToolDispatcher;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
-import com.yovo.biz_agent.internal.port.ToolRegistry;
+import com.yovo.biz_agent.internal.port.ToolPort;
 import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.model.ModelDescriptor;
 import com.yovo.biz_agent.model.model.ModelRef;
@@ -22,11 +21,12 @@ import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentTurnState;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.ContentPart;
-import com.yovo.biz_agent.model.tool.ToolInvocationContext;
+import com.yovo.biz_agent.model.tool.ToolCallOutput;
+import com.yovo.biz_agent.model.tool.ToolCallRequest;
 import com.yovo.biz_agent.model.tool.ToolOutcome;
+import com.yovo.biz_agent.model.tool.ToolSpec;
 import com.yovo.biz_agent.spi.Guardrail;
 import com.yovo.biz_agent.spi.RealtimeBehaviorHook;
-import com.yovo.biz_agent.spi.ToolExecutor;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -37,7 +37,7 @@ import java.util.Set;
 import java.util.concurrent.Executor;
 
 /**
- * 实时通道下行事件路由器（驱动三层正交内核：LogicalSession × TransportChannelFsm × TurnEngine）。
+ * 实时通道下行事件路由器（统一经由 {@link ToolPort} 执行全部工具，基于 {@code activeTurnEpoch} 精确拦截打断后迟到帧）。
  */
 final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
 
@@ -48,9 +48,13 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
 
         void commitQueuedTurn(@Nullable String instructionsOverride);
 
+        void flushPendingSendContents();
+
         void interruptPlaybackAndModel();
 
         void recordFinalizedTurn(@NonNull AgentMessage.Role role, @NonNull String text);
+
+        void recordActualUsage(@NonNull AgentUsage usage);
 
         boolean allowProactiveResponse();
 
@@ -63,9 +67,9 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
         void deleteAmbientServerItem(@Nullable String itemId);
 
         boolean dispatchAsyncBackgroundTool(
-                @NonNull ToolExecutor tool,
-                @NonNull ToolInvocationContext ctx,
-                @NonNull String argumentsJson);
+                @NonNull ToolSpec toolSpec,
+                @NonNull ToolCallRequest request,
+                @NonNull ToolPort.ExecutionContext context);
 
         @Nullable
         String escalateToReasoner(
@@ -76,6 +80,8 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
         void onHandoffRequested(@NonNull String sessionId, @NonNull String targetCapabilityOrAgentId);
 
         void onGoAwayReceived(long gen, long timeLeftMs);
+
+        void onGoAwayTurnDrained();
 
         void scheduleReconnect(long gen);
 
@@ -103,8 +109,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
     private final AudioUplinkPipeline audioPipeline;
     private final MediaPerceptionPort mediaPerception;
     private final ModelRouter modelRouter;
-    private final ToolRegistry toolRegistry;
-    private final ToolDispatcher toolDispatcher;
+    private final ToolPort toolPort;
     private final GuardrailChain guardrailChain;
     private final AgentLogger logger;
     private final Executor actorExecutor;
@@ -121,8 +126,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             @NonNull AudioUplinkPipeline audioPipeline,
             @NonNull MediaPerceptionPort mediaPerception,
             @NonNull ModelRouter modelRouter,
-            @NonNull ToolRegistry toolRegistry,
-            @NonNull ToolDispatcher toolDispatcher,
+            @NonNull ToolPort toolPort,
             @NonNull GuardrailChain guardrailChain,
             @NonNull AgentLogger logger,
             @NonNull Executor actorExecutor,
@@ -137,8 +141,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
         this.audioPipeline = audioPipeline;
         this.mediaPerception = mediaPerception;
         this.modelRouter = modelRouter;
-        this.toolRegistry = toolRegistry;
-        this.toolDispatcher = toolDispatcher;
+        this.toolPort = toolPort;
         this.guardrailChain = guardrailChain;
         this.logger = logger;
         this.actorExecutor = actorExecutor;
@@ -162,6 +165,21 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             state.audioBytesSinceLastCommit = 0L;
             state.turnHadServerCommit = false;
             state.awaitingPairedResponseAfterCommit = false;
+            state.goAwayDrainPending = false;
+            state.pendingOrphanedResponses = 0;
+            state.lastError = null;
+            state.activeResponseId = null;
+            state.activeResponseItemId = null;
+            state.activeResponseEpoch = -1L;
+            state.inFlightToolCallIds.clear();
+            state.activeToolName = null;
+            state.turnSilenced = false;
+            state.turnHadResponse = false;
+
+            // 重连/换轨后复位遗留的响应态，确保 TurnEngine 绝不会卡死在 SPEAKING/THINKING
+            if (!state.turnEngine.isExplicitHoldActive() && !state.turnEngine.isCommitQueuedPreConnect()) {
+                state.turnEngine.onTurnSettled("transport_opened", "mode=" + state.mode);
+            }
 
             state.transportFsm.onTransportOpened("gen=" + gen
                     + ",inRate=" + state.inputSampleRateHz
@@ -231,8 +249,8 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 String instr = state.pendingCommitInstructions;
                 state.pendingCommitInstructions = null;
                 actions.commitQueuedTurn(instr);
-            } else if (!state.turnEngine.isExplicitHoldActive() && !state.turnEngine.isResponseActive()) {
-                state.turnEngine.onTurnSettled("transport_opened", "mode=" + state.mode);
+            } else if (state.logicalSession.isRunning() && !state.pendingSendContents.isEmpty()) {
+                actions.flushPendingSendContents();
             }
             actions.publishSnapshot();
         });
@@ -315,7 +333,6 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 return;
             }
             if (state.isSilentAmbientObservation()) {
-                // 静默陪伴观察期间检测到环境人声起音：仅清理私有暂存缓冲，绝不触发 UI 切至 LISTENING！
                 state.ambientStagingBuffer.setLength(0);
                 logger.i(TAG, "Ambient background speech started (keeping silent observing UI)");
                 return;
@@ -345,7 +362,6 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                     || state.turnEngine.isDrainingPlayback()
                     || (state.audioSink != null && state.audioSink.isPlaying());
             if (state.isSilentAmbientObservation()) {
-                // 静默陪伴观察期间环境声停止：等待转写完成送入核心语义仲裁器，绝不抢跑切 THINKING！
                 logger.i(TAG, "Ambient background speech stopped (awaiting transcript for core arbitration)");
                 return;
             }
@@ -379,6 +395,10 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                     + " turn=" + state.turnEngine.turnState()
                     + " origin=" + state.turnEngine.origin()
                     + (itemId != null ? " itemId=" + itemId : ""));
+            if (state.turnEngine.turnState() == AgentTurnState.THINKING
+                    && !state.turnEngine.isExplicitHoldActive()) {
+                state.turnEngine.armGenerationWatchdog(actions::onGenerationWatchdogTimeout);
+            }
         });
     }
 
@@ -389,23 +409,36 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
 
     @Override
     public void onResponseCreated(@Nullable String responseId) {
+        final long capturedEpoch = state.currentTurnEpoch();
         actorExecutor.execute(() -> {
-            if (!reconnectPolicy.isCurrent(gen)) {
+            if (!reconnectPolicy.isCurrent(gen) || capturedEpoch != state.currentTurnEpoch()) {
                 return;
             }
             if (state.logicalSession.isPaused()) {
                 state.turnSilenced = true;
                 state.activeResponseId = null;
+                state.activeResponseEpoch = -1L;
                 if (state.isTransportOpened() && state.channel != null) {
                     state.channel.cancelResponse();
                 }
                 return;
             }
-            if (state.isSilentAmbientObservation()) {
-                // 双层核心门控防线：未通过 AmbientCoreArbiter 放行前，任何由服务端自动创建的响应一律立刻取消，
-                // 彻底根治 Qwen / Live 等忽略 create_response=false 的通道因声音大而误开口回复的问题。
+            if (state.pendingOrphanedResponses > 0
+                    && state.turnEngine.origin() == TurnEngine.TurnOrigin.NONE) {
+                state.pendingOrphanedResponses--;
                 state.turnSilenced = true;
                 state.activeResponseId = null;
+                state.activeResponseEpoch = -1L;
+                if (state.isTransportOpened() && state.channel != null) {
+                    state.channel.cancelResponse();
+                }
+                logger.w(TAG, "Discarded orphaned late response after watchdog timeout responseId=" + responseId);
+                return;
+            }
+            if (state.isSilentAmbientObservation()) {
+                state.turnSilenced = true;
+                state.activeResponseId = null;
+                state.activeResponseEpoch = -1L;
                 state.liveAssistantText = null;
                 state.assistantTextBuffer.setLength(0);
                 if (state.isTransportOpened() && state.channel != null) {
@@ -419,6 +452,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                     && !actions.allowProactiveResponse()) {
                 state.turnSilenced = true;
                 state.activeResponseId = null;
+                state.activeResponseEpoch = -1L;
                 if (state.isTransportOpened() && state.channel != null) {
                     state.channel.cancelResponse();
                 }
@@ -431,9 +465,11 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 return;
             }
             state.activeResponseId = responseId;
+            state.activeResponseEpoch = state.currentTurnEpoch();
             state.turnHadResponse = true;
             state.awaitingPairedResponseAfterCommit = false;
             state.turnSilenced = false;
+            state.lastError = null;
             state.proactiveUtteranceRecordedForTurn = false;
             drainController.onResponseStarted();
             state.assistantTextBuffer.setLength(0);
@@ -456,23 +492,38 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             @NonNull String itemId,
             int contentIndex,
             @NonNull byte[] pcm16) {
+        final long capturedEpoch = state.currentTurnEpoch();
         actorExecutor.execute(() -> {
-            if (!reconnectPolicy.isCurrent(gen) || state.turnSilenced
-                    || state.logicalSession.isPaused() || state.isSilentAmbientObservation()) {
+            if (!reconnectPolicy.isCurrent(gen)
+                    || capturedEpoch != state.currentTurnEpoch()
+                    || state.turnSilenced
+                    || state.logicalSession.isPaused()
+                    || state.isSilentAmbientObservation()) {
                 return;
             }
             if (isStaleResponseFrame(responseId)) {
                 return;
             }
-            if (state.nativeFullDuplexChannel && !state.turnEngine.isResponseActive()) {
-                if (state.ambientBackgroundStream && !state.isExplicitInstantTurn()
-                        && !state.ambientTurnPromoted
-                        && !actions.allowProactiveResponse()) {
-                    state.turnSilenced = true;
-                    return;
+            if (state.nativeFullDuplexChannel) {
+                if (!state.turnEngine.isResponseActive()) {
+                    if (state.ambientBackgroundStream && !state.isExplicitInstantTurn()
+                            && !state.ambientTurnPromoted
+                            && !actions.allowProactiveResponse()) {
+                        state.turnSilenced = true;
+                        return;
+                    }
+                    state.activeResponseEpoch = state.currentTurnEpoch();
+                    state.turnHadResponse = true;
+                    drainController.onResponseStarted();
+                } else if (state.activeResponseEpoch == -1L) {
+                    // 原生全双工通道在 ActivityEnd 进入 THINKING 后可能省略 onResponseCreated 直接推音频帧
+                    state.activeResponseEpoch = state.currentTurnEpoch();
+                    state.turnHadResponse = true;
+                    drainController.onResponseStarted();
                 }
-                state.turnHadResponse = true;
-                drainController.onResponseStarted();
+            }
+            if (state.activeResponseEpoch != state.currentTurnEpoch()) {
+                return;
             }
             if (state.ambientBackgroundStream && !state.isExplicitInstantTurn()
                     && !state.proactiveUtteranceRecordedForTurn) {
@@ -494,8 +545,12 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 actions.publishSnapshot();
             }
             if (state.nativeFullDuplexChannel) {
-                state.turnEngine.touchLiveAudioIdleDetector(() ->
-                        finishModelResponseOutput("live_audio_idle"));
+                final long idleEpoch = state.currentTurnEpoch();
+                state.turnEngine.touchLiveAudioIdleDetector(() -> {
+                    if (idleEpoch == state.currentTurnEpoch()) {
+                        finishModelResponseOutput("live_audio_idle");
+                    }
+                });
             }
         });
     }
@@ -507,12 +562,19 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
 
     @Override
     public void onAssistantTranscriptDelta(@Nullable String responseId, @NonNull String delta) {
+        final long capturedEpoch = state.currentTurnEpoch();
         actorExecutor.execute(() -> {
-            if (!reconnectPolicy.isCurrent(gen) || state.turnSilenced
-                    || state.logicalSession.isPaused() || state.isSilentAmbientObservation()) {
+            if (!reconnectPolicy.isCurrent(gen)
+                    || capturedEpoch != state.currentTurnEpoch()
+                    || state.turnSilenced
+                    || state.logicalSession.isPaused()
+                    || state.isSilentAmbientObservation()) {
                 return;
             }
             if (isStaleResponseFrame(responseId)) {
+                return;
+            }
+            if (state.activeResponseEpoch != -1L && state.activeResponseEpoch != state.currentTurnEpoch()) {
                 return;
             }
             state.assistantTextBuffer.append(delta);
@@ -523,9 +585,16 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
 
     @Override
     public void onAssistantTranscriptDone(@NonNull String fullText) {
+        final long capturedEpoch = state.currentTurnEpoch();
         actorExecutor.execute(() -> {
-            if (!reconnectPolicy.isCurrent(gen) || state.turnSilenced
-                    || state.logicalSession.isPaused() || state.isSilentAmbientObservation()) {
+            if (!reconnectPolicy.isCurrent(gen)
+                    || capturedEpoch != state.currentTurnEpoch()
+                    || state.turnSilenced
+                    || state.logicalSession.isPaused()
+                    || state.isSilentAmbientObservation()) {
+                return;
+            }
+            if (state.activeResponseEpoch != -1L && state.activeResponseEpoch != state.currentTurnEpoch()) {
                 return;
             }
             state.assistantTextBuffer.setLength(0);
@@ -545,7 +614,6 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 return;
             }
             if (state.isSilentAmbientObservation()) {
-                // 严格输入输出规范：静默陪伴态识别到的环境语音仅暂存内部缓冲，绝不暴露至 liveUserText 或 APP UI！
                 state.ambientStagingBuffer.append(delta);
                 return;
             }
@@ -567,8 +635,10 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             if (!reconnectPolicy.isCurrent(gen) || state.logicalSession.isPaused()) {
                 return;
             }
+            if (itemId != null && state.suppressedAmbientItemIds.contains(itemId)) {
+                return;
+            }
             if (state.isSilentAmbientObservation()) {
-                // 严格输入输出规范：静默陪伴态绝不直接写入 sessionMessages 与 UI，统一交由核心意图仲裁器决定升格或静默丢弃（并同步清理服务端上下文）！
                 state.ambientStagingBuffer.setLength(0);
                 String clean = SecretRedactor.redact(fullText.trim());
                 if (clean.isEmpty()) {
@@ -622,26 +692,37 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
 
     @Override
     public void onToolCall(@NonNull String callId, @NonNull String name, @NonNull String argumentsJson) {
+        final long capturedEpoch = state.currentTurnEpoch();
         actorExecutor.execute(() -> {
-            if (!reconnectPolicy.isCurrent(gen) || state.activePlugin == null || state.sessionId == null) {
+            if (!reconnectPolicy.isCurrent(gen)
+                    || capturedEpoch != state.currentTurnEpoch()
+                    || state.activePlugin == null
+                    || state.sessionId == null) {
                 return;
             }
             Set<ModelCapability> activeCaps = state.activeEndpoint != null
                     ? state.activeEndpoint.descriptor().capabilities() : Set.of();
-            List<ToolExecutor> currentAllowed = toolRegistry.resolveFor(
+            List<ToolSpec> visibleTools = toolPort.listVisibleTools(
                     state.activePlugin.spec().toolPolicy(),
                     state.activePlugin.spec().privateTools(),
                     activeCaps);
-            ToolInvocationContext ctx = new ToolInvocationContext(
+            ToolCallRequest request = new ToolCallRequest(callId, name, argumentsJson);
+            String runId = "rt_run_" + state.sessionId + "_" + capturedEpoch;
+            ToolPort.ExecutionContext execCtx = new ToolPort.ExecutionContext(
                     state.traceId != null ? state.traceId : "",
+                    runId,
                     state.sessionId,
                     state.activePlugin.spec().descriptor().id(),
-                    callId,
-                    state.activeEndpoint != null ? state.activeEndpoint.descriptor().ref().key() : null);
+                    state.activeEndpoint != null ? state.activeEndpoint.descriptor().ref().key() : null,
+                    state.activePlugin.spec().toolPolicy(),
+                    state.activePlugin.spec().privateTools(),
+                    activeCaps,
+                    state.activePlugin.spec().guardrailIds(),
+                    () -> !reconnectPolicy.isCurrent(gen) || capturedEpoch != state.currentTurnEpoch());
 
-            for (ToolExecutor candidate : currentAllowed) {
-                if (candidate.spec().name().equals(name) && candidate.spec().asyncBackground()) {
-                    if (actions.dispatchAsyncBackgroundTool(candidate, ctx, argumentsJson)) {
+            for (ToolSpec candidate : visibleTools) {
+                if (candidate.name().equals(name) && candidate.asyncBackground()) {
+                    if (actions.dispatchAsyncBackgroundTool(candidate, request, execCtx)) {
                         if (state.channel != null) {
                             state.channel.sendToolOutput(callId,
                                     "{\"accepted\":true,\"status\":\"running_in_background\","
@@ -654,21 +735,25 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 }
             }
 
-            // 登记在途工具调用，保持 AgentTurnState.THINKING（附 activeToolName），屏蔽紧随其后的首个 response.done
             state.inFlightToolCallIds.add(callId);
             state.activeToolName = name;
+            state.activeResponseEpoch = capturedEpoch;
             state.turnEngine.onGenerating("tool_call_started", "callId=" + callId + ",tool=" + name);
             actions.publishSnapshot();
 
-            toolDispatcher.dispatch(currentAllowed, ctx, name, argumentsJson, outcome ->
+            toolPort.executeSingle(request, execCtx, (ToolCallOutput toolOutput) ->
                     actorExecutor.execute(() -> {
-                        if (!reconnectPolicy.isCurrent(gen) || state.channel == null || state.activePlugin == null) {
+                        if (!reconnectPolicy.isCurrent(gen)
+                                || capturedEpoch != state.currentTurnEpoch()
+                                || state.channel == null
+                                || state.activePlugin == null) {
                             return;
                         }
                         state.inFlightToolCallIds.remove(callId);
                         if (state.inFlightToolCallIds.isEmpty()) {
                             state.activeToolName = null;
                         }
+                        ToolOutcome outcome = toolOutput.outcome();
                         if (outcome instanceof ToolOutcome.Silence silence) {
                             state.channel.sendToolOutput(callId, silence.resultJson());
                             actions.recordSilentAmbientObservation(
@@ -676,6 +761,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                             state.turnSilenced = true;
                             state.ambientTurnPromoted = false;
                             state.activeResponseId = null;
+                            state.activeResponseEpoch = -1L;
                             state.liveAssistantText = null;
                             state.liveUserText = null;
                             state.assistantTextBuffer.setLength(0);
@@ -747,10 +833,14 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
 
     @Override
     public void onResponseDone(@NonNull AgentUsage usage) {
+        final long capturedEpoch = state.currentTurnEpoch();
         actorExecutor.execute(() -> {
-            if (!reconnectPolicy.isCurrent(gen) || state.activePlugin == null) {
+            if (!reconnectPolicy.isCurrent(gen)
+                    || capturedEpoch != state.currentTurnEpoch()
+                    || state.activePlugin == null) {
                 return;
             }
+            actions.recordActualUsage(usage);
             if (!state.inFlightToolCallIds.isEmpty()) {
                 state.activeResponseId = null;
                 logger.i(TAG, "Response done with in-flight tools=" + state.inFlightToolCallIds.size()
@@ -764,6 +854,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
     private void finishModelResponseOutput(@NonNull String event) {
         state.turnEngine.cancelAllWatchdogs();
         state.activeResponseId = null;
+        state.activeResponseEpoch = -1L;
         if (state.turnSilenced) {
             state.ambientTurnPromoted = false;
             mediaPerception.onAssistantSpeakingChanged(false);
@@ -772,6 +863,10 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 return;
             }
             state.turnEngine.onTurnSettled(event + "_silenced", "");
+            if (state.goAwayDrainPending) {
+                actions.onGoAwayTurnDrained();
+                return;
+            }
             actions.publishSnapshot();
             return;
         }
@@ -799,6 +894,10 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                         mediaPerception.onAssistantSpeakingChanged(false);
                         if (state.turnEngine.isDrainingPlayback() && state.activePlugin != null) {
                             state.turnEngine.onTurnSettled("playback_drained", "");
+                            if (state.goAwayDrainPending) {
+                                actions.onGoAwayTurnDrained();
+                                return;
+                            }
                             actions.publishSnapshot();
                         }
                     });
@@ -807,6 +906,10 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
         state.ambientTurnPromoted = false;
         mediaPerception.onAssistantSpeakingChanged(false);
         state.turnEngine.onTurnSettled(event, "");
+        if (state.goAwayDrainPending) {
+            actions.onGoAwayTurnDrained();
+            return;
+        }
         actions.publishSnapshot();
     }
 
@@ -832,8 +935,8 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 }
                 state.awaitingPairedResponseAfterCommit = false;
                 logger.w(TAG, "Recoverable realtime turn error (keeping channel open): " + error.detail());
-                state.lastError = error;
                 state.activeResponseId = null;
+                state.activeResponseEpoch = -1L;
                 state.turnEngine.cancelAllWatchdogs();
                 mediaPerception.onAssistantSpeakingChanged(false);
                 if (state.transportFsm.isDrainClosePending() || drainController.isAwaitingDrainClose()) {
@@ -874,7 +977,6 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 return;
             }
             if (state.logicalSession.isPaused()) {
-                // 暂停期间远端超时关闭属于正常休眠，保留 PAUSED 逻辑会话与续传句柄
                 state.transportFsm.onDisconnected("paused_remote_closed", reason);
                 actions.publishSnapshot();
                 return;

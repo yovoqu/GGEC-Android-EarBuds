@@ -11,6 +11,13 @@ public interface EmbeddingPort {
 
     boolean isAvailable();
 
+    /**
+     * 嵌入端点是否已完成配置并可接受首次探测调用（在首次成功响应前 {@link #dimensions()} 允许为 0）。
+     */
+    default boolean isConfigured() {
+        return isAvailable();
+    }
+
     @Nullable
     String activeModelId();
 

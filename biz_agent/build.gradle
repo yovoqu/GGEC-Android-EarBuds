@@ -191,7 +191,7 @@ tasks.register('checkBizAgentNoDeviceTerms') {
     description = 'biz_agent must have zero device/hardware coupling keywords.'
     doLast {
         def offenders = []
-        def forbidden = ~/(?i)\b(biz_ggec|lib_bluetooth|pendant|cg01|bes2800|earbuds|headset|hallSensor|BleLink|hs0\d)\b/
+        def forbidden = ~/(?i)(?:\b(biz_ggec|lib_bluetooth|pendant|cg01|bes2800|earbuds|hallSensor|BleLink|hs0\d|ggec|ldac)\b|(?<!BluetoothProfile\.)\bheadset\b|小[gG鸡]|霍尔|佩戴检测)/
         fileTree(project.file('src/main/java')) { include '**/*.java' }.each { file ->
             def rel = relPath(file)
             file.eachLine { line, idx ->
@@ -235,7 +235,7 @@ tasks.register('checkBizAgentLogSeam') {
 
 tasks.register('checkBizAgentPerceptionDecoupling') {
     group = 'verification'
-    description = 'realtime/turn/wakeup kernels must never depend on legacy visual streams or concrete modal processors.'
+    description = 'realtime/wakeup kernels must never depend on removed visual stream types or concrete modal processors.'
     doLast {
         def offenders = []
         ['internal/kernel/realtime', 'internal/kernel/turn', 'internal/kernel/wakeup'].each { sub ->

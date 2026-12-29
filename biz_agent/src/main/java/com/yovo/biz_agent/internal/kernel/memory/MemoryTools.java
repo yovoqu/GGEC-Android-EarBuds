@@ -2,6 +2,7 @@ package com.yovo.biz_agent.internal.kernel.memory;
 
 import androidx.annotation.NonNull;
 
+import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.internal.port.MemoryService;
 import com.yovo.biz_agent.model.memory.BiTemporalSpan;
 import com.yovo.biz_agent.model.memory.FactLifecycleState;
@@ -47,11 +48,14 @@ public final class MemoryTools {
     }
 
     @NonNull
-    public static List<ToolExecutor> createAll(@NonNull MemoryService memoryService) {
+    public static List<ToolExecutor> createAll(
+            @NonNull MemoryService memoryService,
+            @NonNull AgentClock clock) {
         Objects.requireNonNull(memoryService, "memoryService");
+        Objects.requireNonNull(clock, "clock");
         return List.of(
                 recallTool(memoryService),
-                saveTool(memoryService),
+                saveTool(memoryService, clock),
                 forgetTool(memoryService),
                 updateCoreTool(memoryService),
                 appendCoreTool(memoryService));
@@ -117,7 +121,7 @@ public final class MemoryTools {
         };
     }
 
-    private static ToolExecutor saveTool(MemoryService memoryService) {
+    private static ToolExecutor saveTool(MemoryService memoryService, AgentClock clock) {
         ToolSpec spec = new ToolSpec(
                 TOOL_SAVE,
                 "Save an explicit user fact, preference, procedural rule, or reminder to local long-term memory with bi-temporal conflict resolution.",
@@ -165,7 +169,7 @@ public final class MemoryTools {
                     String objectValue = args.optString("object_value", "").trim();
 
                     if (!subject.isEmpty() && !predicate.isEmpty() && memoryService instanceof DefaultMemoryService dms) {
-                        long now = System.currentTimeMillis();
+                        long now = clock.nowMs();
                         MemoryFact candidate = new MemoryFact(
                                 "fact_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
                                 MemoryScope.GLOBAL,
@@ -178,7 +182,7 @@ public final class MemoryTools {
                                 0.8,
                                 0,
                                 now,
-                                context.sessionId(),
+                                null,
                                 null,
                                 null,
                                 MemoryStatus.ACTIVE,
@@ -192,7 +196,7 @@ public final class MemoryTools {
                                 FactLifecycleState.CANDIDATE,
                                 null,
                                 0,
-                                context.sessionId().isBlank() ? List.of() : List.of(context.sessionId()));
+                                List.of());
                         BiTemporalConflictResolver.ResolutionResult res = dms.saveFactWithResolution(candidate);
                         JSONObject out = new JSONObject()
                                 .put("saved", res.isCommitted())
@@ -205,7 +209,7 @@ public final class MemoryTools {
                     }
 
                     MemoryFact saved = memoryService.saveFact(
-                            MemoryScope.GLOBAL, category, title, content, tags, List.of(), 0.8, context.sessionId());
+                            MemoryScope.GLOBAL, category, title, content, tags, List.of(), 0.8, null);
                     callback.accept(ToolOutcome.Respond.json(
                             new JSONObject().put("saved", true).put("fact_id", saved.id()).toString()));
                 } catch (JSONException ex) {

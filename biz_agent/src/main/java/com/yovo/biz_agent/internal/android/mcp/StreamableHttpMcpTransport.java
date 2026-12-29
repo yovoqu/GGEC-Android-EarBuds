@@ -56,6 +56,7 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
     }
 
     private final Executor ioExecutor;
+    private final Executor sseExecutor;
     private final ConnectionOpener connectionOpener;
     private final AgentLogger logger;
     private final int connectTimeoutMs;
@@ -71,6 +72,7 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
     private volatile InboundMessageListener listener;
     @Nullable
     private volatile String sessionId;
+    private volatile long serverRetryDelayMs;
 
     public StreamableHttpMcpTransport(@NonNull AgentLogger logger) {
         this(
@@ -79,6 +81,7 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
                     t.setDaemon(true);
                     return t;
                 }),
+                defaultSseExecutor(),
                 url -> (HttpURLConnection) url.openConnection(),
                 logger,
                 DEFAULT_CONNECT_TIMEOUT_MS,
@@ -90,6 +93,21 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
             @NonNull AgentLogger logger) {
         this(
                 ioExecutor,
+                defaultSseExecutor(),
+                url -> (HttpURLConnection) url.openConnection(),
+                logger,
+                DEFAULT_CONNECT_TIMEOUT_MS,
+                DEFAULT_READ_TIMEOUT_MS);
+    }
+
+    /** 生产推荐构造函数：将长连 GET SSE 循环隔离到专用 {@code sseExecutor}，防止饥饿通用 HTTP 线程池。 */
+    public StreamableHttpMcpTransport(
+            @NonNull Executor ioExecutor,
+            @NonNull Executor sseExecutor,
+            @NonNull AgentLogger logger) {
+        this(
+                ioExecutor,
+                sseExecutor,
                 url -> (HttpURLConnection) url.openConnection(),
                 logger,
                 DEFAULT_CONNECT_TIMEOUT_MS,
@@ -102,11 +120,36 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
             @NonNull AgentLogger logger,
             int connectTimeoutMs,
             int readTimeoutMs) {
+        this(ioExecutor, defaultSseExecutor(), connectionOpener, logger, connectTimeoutMs, readTimeoutMs);
+    }
+
+    public StreamableHttpMcpTransport(
+            @NonNull Executor ioExecutor,
+            @NonNull Executor sseExecutor,
+            @NonNull ConnectionOpener connectionOpener,
+            @NonNull AgentLogger logger,
+            int connectTimeoutMs,
+            int readTimeoutMs) {
         this.ioExecutor = Objects.requireNonNull(ioExecutor, "ioExecutor");
+        this.sseExecutor = Objects.requireNonNull(sseExecutor, "sseExecutor");
         this.connectionOpener = Objects.requireNonNull(connectionOpener, "connectionOpener");
         this.logger = Objects.requireNonNull(logger, "logger");
         this.connectTimeoutMs = Math.max(500, connectTimeoutMs);
         this.readTimeoutMs = Math.max(1_000, readTimeoutMs);
+    }
+
+    /** 返回最近一次服务端通过 SSE {@code retry:} 字段下发的重连退避毫秒数（0 表示未指定）。 */
+    public long serverRetryDelayMs() {
+        return serverRetryDelayMs;
+    }
+
+    @NonNull
+    private static Executor defaultSseExecutor() {
+        return Executors.newCachedThreadPool(r -> {
+            Thread t = new Thread(r, "mcp-sse-loop");
+            t.setDaemon(true);
+            return t;
+        });
     }
 
     @NonNull
@@ -167,7 +210,7 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
             @NonNull Map<String, String> extraHeaders) {
         Objects.requireNonNull(extraHeaders, "extraHeaders");
         CompletableFuture<Void> opened = new CompletableFuture<>();
-        ioExecutor.execute(() -> runGetEventStream(lastEventId, extraHeaders, opened));
+        sseExecutor.execute(() -> runGetEventStream(lastEventId, extraHeaders, opened));
         return opened;
     }
 
@@ -406,18 +449,20 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
     }
 
     private void consumeSseStream(@NonNull InputStream inputStream) throws IOException {
-        SseFrameParser parser = new SseFrameParser((eventId, eventType, data) -> {
-            InboundMessageListener l = listener;
-            if (closed.get() || l == null) {
-                return;
-            }
-            if (eventId != null && !eventId.isEmpty()) {
-                l.onEventId(eventId);
-            }
-            if (data != null && !data.isBlank()) {
-                l.onJsonRpcMessage(data);
-            }
-        });
+        SseFrameParser parser = new SseFrameParser(
+                (eventId, eventType, data) -> {
+                    InboundMessageListener l = listener;
+                    if (closed.get() || l == null) {
+                        return;
+                    }
+                    if (eventId != null) {
+                        l.onEventId(eventId);
+                    }
+                    if (data != null && !data.isBlank()) {
+                        l.onJsonRpcMessage(data);
+                    }
+                },
+                retryMs -> this.serverRetryDelayMs = retryMs);
 
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(inputStream, StandardCharsets.UTF_8))) {
@@ -548,7 +593,8 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
     }
 
     /**
-     * 符合 WHATWG Server-Sent Events 规范的逐行帧解析器（支持多行 {@code data:}、{@code id:}、{@code event:} 与注释行）。
+     * 符合 WHATWG Server-Sent Events 规范的逐行帧解析器（支持多行 {@code data:}、{@code id:}（含空值清空）、
+     * {@code event:}、{@code retry:} 与注释行）。
      */
     public static final class SseFrameParser {
 
@@ -557,7 +603,14 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
             void onEvent(@Nullable String eventId, @NonNull String eventType, @NonNull String data);
         }
 
+        @FunctionalInterface
+        public interface RetryCallback {
+            void onRetry(long retryDelayMs);
+        }
+
         private final EventCallback callback;
+        @Nullable
+        private final RetryCallback retryCallback;
         private final StringBuilder dataBuffer = new StringBuilder();
         @Nullable
         private String lastEventId;
@@ -566,7 +619,12 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
         private boolean firstLine = true;
 
         public SseFrameParser(@NonNull EventCallback callback) {
+            this(callback, null);
+        }
+
+        public SseFrameParser(@NonNull EventCallback callback, @Nullable RetryCallback retryCallback) {
             this.callback = Objects.requireNonNull(callback, "callback");
+            this.retryCallback = retryCallback;
         }
 
         public void onLine(@NonNull String rawLine) {
@@ -606,15 +664,40 @@ public final class StreamableHttpMcpTransport implements McpTransportPort {
                     hasData = true;
                 }
                 case "id" -> {
+                    // WHATWG SSE: 允许空 id: 值显式清空 lastEventId（拒绝含 NUL 字符的非法值）
                     if (value.indexOf('\0') < 0) {
                         lastEventId = value;
                     }
                 }
                 case "event" -> eventType = value.isEmpty() ? "message" : value;
+                case "retry" -> {
+                    if (isAllAsciiDigits(value) && retryCallback != null) {
+                        try {
+                            long retryMs = Long.parseLong(value);
+                            if (retryMs >= 0L) {
+                                retryCallback.onRetry(retryMs);
+                            }
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                }
                 default -> {
-                    // ignore retry or unknown fields
+                    // ignore unknown fields
                 }
             }
+        }
+
+        private static boolean isAllAsciiDigits(@NonNull String s) {
+            if (s.isEmpty()) {
+                return false;
+            }
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (c < '0' || c > '9') {
+                    return false;
+                }
+            }
+            return true;
         }
 
         public void finish() {

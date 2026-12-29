@@ -31,7 +31,7 @@ import java.util.Set;
  *       仅依赖基座公开 {@code api/spi/model} 契约，零硬件耦合、零视觉硬耦合；</li>
  *   <li>支持三态实时流（主动陪伴 / 直接对话 / 单轮问答）+ 大小脑协同（{@link ModelRole#PRIMARY} Talker +
  *       {@link ModelRole#REASONER} Reasoner + {@link ModelRole#UTILITY_FAST} Utility）；</li>
- *   <li>对外品牌可通过宿主 {@code HostPersonaOverride} 无痛覆写（如 GGEC Bot）。</li>
+ *   <li>对外品牌可通过宿主 {@code HostPersonaOverride} 无痛覆写。</li>
  * </ul>
  * </p>
  */
@@ -40,9 +40,18 @@ public final class YoBotAgentPlugin implements AgentPlugin {
     public static final String AGENT_ID = "agent.yobot";
     public static final String SDK_BRAND_NAME = "YoBot";
     public static final String CAPABILITY_PERSONAL_AGENT = "personal_agent";
+    public static final String CAPABILITY_TEXT_CHAT = "text_chat";
     public static final String CAPABILITY_AMBIENT_COMPANION = "ambient_companion";
     public static final String CAPABILITY_VOICE_DIALOG = "voice_dialog";
+    public static final String CAPABILITY_BACKGROUND_PROACTIVE = "background_proactive";
     public static final String CAPABILITY_DEEP_REASONING = "deep_reasoning";
+
+    /** 统一单 PA 支持的全通道能力矩阵。 */
+    public static final Set<String> SUPPORTED_CHANNELS = Set.of(
+            "TEXT_CONCURRENT",
+            "AUDIO_REALTIME",
+            "AMBIENT_COMPANION",
+            "BACKGROUND_PROACTIVE");
 
     private final AgentSpec spec;
     private final RealtimeBehaviorHook behaviorHook = new YoBotRealtimeBehaviorHook();
@@ -51,16 +60,18 @@ public final class YoBotAgentPlugin implements AgentPlugin {
         AgentDescriptor descriptor = new AgentDescriptor(
                 AGENT_ID,
                 SDK_BRAND_NAME,
-                "YoBot unified multimodal Personal Agent supporting unobtrusive ambient companionship, interactive voice dialog, single-turn Q&A, and System 1/System 2 dual-brain reasoning.",
+                "YoBot unified Personal Agent spanning concurrent text chat, interactive voice dialog, unobtrusive ambient companionship, background proactivity, and dual-brain reasoning.",
                 AgentArchetype.REALTIME_STREAM,
                 ExecutionChannel.AUDIO_REALTIME,
                 80,
                 Set.of(Modality.AUDIO, Modality.IMAGE, Modality.TEXT),
-                Set.of(Modality.AUDIO, Modality.TEXT),
+                Set.of(Modality.AUDIO, Modality.TEXT, Modality.STRUCTURED),
                 Set.of(
                         CAPABILITY_PERSONAL_AGENT,
+                        CAPABILITY_TEXT_CHAT,
                         CAPABILITY_AMBIENT_COMPANION,
                         CAPABILITY_VOICE_DIALOG,
+                        CAPABILITY_BACKGROUND_PROACTIVE,
                         CAPABILITY_DEEP_REASONING));
 
         ModelRequirement primaryRealtimeReq = new ModelRequirement(
@@ -91,19 +102,40 @@ public final class YoBotAgentPlugin implements AgentPlugin {
                 ModelTier.FAST,
                 0);
 
+        ModelRequirement extractionReq = new ModelRequirement(
+                ModelCapabilitySlot.DEFAULT_FAST_UTILITY,
+                Set.of(ModelCapability.TEXT_STREAM),
+                Set.of(ModelCapability.JSON_SCHEMA),
+                ModelTier.FAST,
+                0);
+
+        ModelRequirement embeddingReq = new ModelRequirement(
+                ModelCapabilitySlot.DEFAULT_EMBEDDING,
+                Set.of(ModelCapability.EMBEDDING),
+                Set.of(),
+                ModelTier.FAST,
+                0);
+
         this.spec = new AgentSpec(
                 descriptor,
                 new YoBotPromptPolicy(),
                 Map.of(
                         ModelRole.PRIMARY, primaryRealtimeReq,
                         ModelRole.REASONER, reasonerReq,
-                        ModelRole.UTILITY_FAST, utilityReq),
+                        ModelRole.UTILITY_FAST, utilityReq,
+                        ModelRole.EXTRACTION, extractionReq,
+                        ModelRole.EMBEDDING, embeddingReq),
                 ToolPolicy.PERSONAL_AGENT_FULL,
                 List.of(new YoBotStaySilentTool(), new YoBotEscalateReasonerTool()),
                 List.of("resource://endpoint/skills"),
                 MemoryPolicy.DEFAULT_CONVERSATIONAL,
                 List.of("guardrail.global_enable", "guardrail.network_online", "guardrail.secret_redactor"),
                 WakeupPolicy.PROACTIVE_FULL);
+    }
+
+    @NonNull
+    public Set<String> supportedChannels() {
+        return SUPPORTED_CHANNELS;
     }
 
     @NonNull

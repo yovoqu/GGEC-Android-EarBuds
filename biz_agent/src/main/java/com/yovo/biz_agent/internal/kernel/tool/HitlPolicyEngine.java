@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -62,6 +63,13 @@ public final class HitlPolicyEngine {
             @NonNull T attachment) {
     }
 
+    /** 票据异步终态监听（到期拒签、运行/会话撤销）。 */
+    public interface TicketResolutionListener {
+        void onTicketExpired(@NonNull ResolvedTicket<?> ticket);
+
+        void onTicketRevoked(@NonNull CancelledTicket<?> ticket);
+    }
+
     private enum SessionRule {
         ALLOW_SESSION,
         DENY_ALWAYS
@@ -72,6 +80,7 @@ public final class HitlPolicyEngine {
 
     private static final class PendingEntry<T> {
         final PendingApproval approval;
+        final String runId;
         final long expiresAtMs;
         final T attachment;
         final Consumer<ResolvedTicket<T>> onTimeout;
@@ -80,10 +89,12 @@ public final class HitlPolicyEngine {
 
         PendingEntry(
                 @NonNull PendingApproval approval,
+                @NonNull String runId,
                 long expiresAtMs,
                 @NonNull T attachment,
                 @NonNull Consumer<ResolvedTicket<T>> onTimeout) {
             this.approval = approval;
+            this.runId = runId;
             this.expiresAtMs = expiresAtMs;
             this.attachment = attachment;
             this.onTimeout = onTimeout;
@@ -98,6 +109,12 @@ public final class HitlPolicyEngine {
     private final Map<String, Long> perToolTimeoutsMs = new ConcurrentHashMap<>();
     private final Map<PolicyKey, SessionRule> sessionPolicies = new ConcurrentHashMap<>();
     private final Map<String, PendingEntry<?>> pendingTickets = new ConcurrentHashMap<>();
+    @Nullable
+    private volatile TicketResolutionListener ticketResolutionListener;
+
+    public void setTicketResolutionListener(@Nullable TicketResolutionListener listener) {
+        this.ticketResolutionListener = listener;
+    }
 
     public HitlPolicyEngine(
             @NonNull AgentClock clock,
@@ -184,7 +201,24 @@ public final class HitlPolicyEngine {
             @NonNull String argumentsJson,
             @NonNull T attachment,
             @NonNull Consumer<ResolvedTicket<T>> onTimeout) {
+        return createTicket(sessionId, "", agentId, callId, spec, argumentsJson, attachment, onTimeout);
+    }
+
+    /**
+     * 创建绑定 {@code runId} 的挂起审批票据并启动超时默认安全拒签定时任务。
+     */
+    @NonNull
+    public <T> PendingApproval createTicket(
+            @NonNull String sessionId,
+            @NonNull String runId,
+            @NonNull String agentId,
+            @NonNull String callId,
+            @NonNull ToolSpec spec,
+            @NonNull String argumentsJson,
+            @NonNull T attachment,
+            @NonNull Consumer<ResolvedTicket<T>> onTimeout) {
         Objects.requireNonNull(sessionId, "sessionId");
+        Objects.requireNonNull(runId, "runId");
         Objects.requireNonNull(agentId, "agentId");
         Objects.requireNonNull(callId, "callId");
         Objects.requireNonNull(spec, "spec");
@@ -205,14 +239,18 @@ public final class HitlPolicyEngine {
                 argumentsJson,
                 effectiveRisk,
                 now);
-        PendingEntry<T> entry = new PendingEntry<>(approval, now + timeoutMs, attachment, onTimeout);
+        PendingEntry<T> entry = new PendingEntry<>(approval, runId, now + timeoutMs, attachment, onTimeout);
         pendingTickets.put(ticketId, entry);
 
         if (timerExecutor != null) {
-            entry.timeoutFuture = timerExecutor.schedule(
-                    () -> expireTicketIfStillPending(ticketId),
-                    timeoutMs,
-                    TimeUnit.MILLISECONDS);
+            try {
+                entry.timeoutFuture = timerExecutor.schedule(
+                        () -> expireTicketIfStillPending(ticketId),
+                        timeoutMs,
+                        TimeUnit.MILLISECONDS);
+            } catch (RejectedExecutionException ignored) {
+                // 调度器已关闭时跳过定时任务，避免抛出未捕获异常；可通过 sweepExpired/shutdown 清理
+            }
         }
         return approval;
     }
@@ -299,12 +337,50 @@ public final class HitlPolicyEngine {
                 matchingIds.add(pair.getKey());
             }
         }
+        return cancelMatching(matchingIds);
+    }
+
+    /**
+     * 取消指定运行批次（{@code runId}）下的所有挂起票据并返回供调用方通知撤销终态。
+     */
+    @NonNull
+    public <T> List<CancelledTicket<T>> cancelRun(@NonNull String runId) {
+        Objects.requireNonNull(runId, "runId");
+        if (runId.isEmpty()) {
+            return List.of();
+        }
+        List<String> matchingIds = new ArrayList<>();
+        for (Map.Entry<String, PendingEntry<?>> pair : pendingTickets.entrySet()) {
+            if (runId.equals(pair.getValue().runId)) {
+                matchingIds.add(pair.getKey());
+            }
+        }
+        return cancelMatching(matchingIds);
+    }
+
+    /**
+     * 关闭并撤销全部挂起审批票据及其定时任务，防止定时器泄漏。
+     */
+    @NonNull
+    public <T> List<CancelledTicket<T>> shutdown() {
+        List<String> allIds = new ArrayList<>(pendingTickets.keySet());
+        return cancelMatching(allIds);
+    }
+
+    @NonNull
+    @SuppressWarnings("unchecked")
+    private <T> List<CancelledTicket<T>> cancelMatching(@NonNull List<String> matchingIds) {
         List<CancelledTicket<T>> cancelled = new ArrayList<>(matchingIds.size());
+        TicketResolutionListener listener = ticketResolutionListener;
         for (String id : matchingIds) {
             PendingEntry<T> removed = (PendingEntry<T>) pendingTickets.remove(id);
             if (removed != null) {
                 cancelFuture(removed.timeoutFuture);
-                cancelled.add(new CancelledTicket<>(removed.approval, removed.attachment));
+                CancelledTicket<T> ticket = new CancelledTicket<>(removed.approval, removed.attachment);
+                cancelled.add(ticket);
+                if (listener != null) {
+                    listener.onTicketRevoked(ticket);
+                }
             }
         }
         return List.copyOf(cancelled);
@@ -327,6 +403,10 @@ public final class HitlPolicyEngine {
                 ApprovalResolution.timedOut(entry.approval.approvalId()),
                 entry.attachment);
         entry.onTimeout.accept(resolved);
+        TicketResolutionListener listener = ticketResolutionListener;
+        if (listener != null) {
+            listener.onTicketExpired(resolved);
+        }
         return true;
     }
 

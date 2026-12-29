@@ -22,4 +22,10 @@ public interface AgentPlugin {
     default WorkflowGraph workflowGraph() {
         return null;
     }
+
+    /** 仅 BACKGROUND_WORKFLOW 范式可选提供强类型 Superstep 工作流定义。 */
+    @Nullable
+    default WorkflowDefinition workflowDefinition() {
+        return null;
+    }
 }

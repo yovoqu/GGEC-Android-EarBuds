@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit;
 final class TurnEngine {
 
     private static final String TAG = "RealtimeFSM";
-    static final long DEFAULT_COMMIT_WATCHDOG_MS = 8_000L;
+    static final long DEFAULT_COMMIT_WATCHDOG_MS = 20_000L;
     static final long DEFAULT_GENERATION_WATCHDOG_MS = 25_000L;
     static final long DEFAULT_LIVE_AUDIO_IDLE_MS = 1_200L;
 

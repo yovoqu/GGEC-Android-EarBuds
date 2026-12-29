@@ -10,6 +10,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.internal.kernel.memory.BiTemporalFactStore;
+import com.yovo.biz_agent.internal.kernel.memory.HybridTokenizer;
 import com.yovo.biz_agent.internal.port.MemoryStore;
 import com.yovo.biz_agent.model.agent.Modality;
 import com.yovo.biz_agent.model.memory.BiTemporalSpan;
@@ -31,20 +32,23 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 
 /**
- * 模式 B：完整本地 SQLite 混合记忆引擎（WAL + FTS5 + 触发器同步 + float32 向量 BLOB + 双时态索引 + 知识图谱）。
- * <p>作为 `:biz_agent` SDK 的一等可选后端完整实现；只有当宿主显式选择
+ * 可选本地 SQLite 混合记忆引擎（WAL + 显式事务同步 FTS5 + CJK 分词辅助列 + float32 向量 BLOB + 双时态索引 + 知识图谱）。
+ * <p>与 {@code DocumentVaultMemoryEngine} 保持完全等价的 {@link MemoryStore} 契约；仅在宿主显式选择
  * {@link MemoryBackendMode#SQLITE_HYBRID} 时才会实例化与打开数据库文件。</p>
  */
 public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFactStore, AutoCloseable {
 
     private static final String DB_NAME = "yo_agent_memory.db";
-    private static final int DB_VERSION = 2;
+    private static final int DB_VERSION = 3;
+
+    private static final Set<String> FTS_RESERVED_OPERATORS = Set.of("and", "or", "not", "near");
 
     private final Helper helper;
 
@@ -143,6 +147,9 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
     @NonNull
     @Override
     public synchronized List<MemoryEpisode> listUnconsolidatedEpisodes(int limit) {
+        if (limit <= 0) {
+            return List.of();
+        }
         return queryEpisodes("consolidated=0", null, limit);
     }
 
@@ -168,6 +175,9 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
     @NonNull
     @Override
     public synchronized List<MemoryEpisode> listAllEpisodes(int limit) {
+        if (limit <= 0) {
+            return List.of();
+        }
         return queryEpisodes(null, null, limit);
     }
 
@@ -195,6 +205,11 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
     @Override
     public synchronized void upsertFact(@NonNull MemoryFact fact) {
         SQLiteDatabase db = helper.getWritableDatabase();
+        String tagsCsv = String.join(",", fact.tags());
+        String ftsCjk = buildCjkTokenField(
+                fact.title(), fact.content(), tagsCsv,
+                fact.subject(), fact.predicate(), fact.objectValue());
+
         ContentValues cv = new ContentValues();
         cv.put("fact_id", fact.id());
         cv.put("scope", fact.scope().wireValue());
@@ -204,8 +219,9 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
         cv.put("subject", fact.subject());
         cv.put("predicate", fact.predicate());
         cv.put("object_value", fact.objectValue());
-        cv.put("tags_csv", String.join(",", fact.tags()));
+        cv.put("tags_csv", tagsCsv);
         cv.put("links_csv", String.join(",", fact.links()));
+        cv.put("fts_cjk", ftsCjk);
         cv.put("confidence", fact.confidence());
         cv.put("importance", fact.importance());
         cv.put("evidence_count", fact.evidenceCount());
@@ -240,7 +256,25 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
         }
         cv.put("created_at", fact.createdAtMs());
         cv.put("updated_at", fact.updatedAtMs());
-        db.insertWithOnConflict("memory_facts", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+
+        // 显式事务维护外部内容 FTS5（杜绝 CONFLICT_REPLACE 在 recursive_triggers=OFF 下留下孤儿索引行）
+        db.beginTransaction();
+        try {
+            FtsRow existing = readFtsRow(db, fact.id());
+            long targetRowId;
+            if (existing != null) {
+                deleteFtsEntry(db, existing);
+                db.update("memory_facts", cv, "fact_id=?", new String[]{fact.id()});
+                targetRowId = existing.rowid();
+            } else {
+                targetRowId = db.insertOrThrow("memory_facts", null, cv);
+            }
+            insertFtsEntry(db, targetRowId, fact.title(), fact.content(), tagsCsv,
+                    fact.subject(), fact.predicate(), fact.objectValue(), ftsCjk);
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
     }
 
     @Nullable
@@ -271,6 +305,7 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
 
     /** 返回全部事实（含历史 SUPERSEDED / EXPIRED），用于双时态迁移与级联遗忘。 */
     @NonNull
+    @Override
     public synchronized List<MemoryFact> listAllFacts(@Nullable MemoryScope scopeFilter) {
         SQLiteDatabase db = helper.getReadableDatabase();
         String sel = scopeFilter == null ? null : "scope=?";
@@ -285,21 +320,32 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
     }
 
     @Override
-    public synchronized void markFactSuperseded(@NonNull String oldFactId, @NonNull String newFactId, long nowMs) {
+    public synchronized void markFactSuperseded(@NonNull String priorFactId, @NonNull String replacementFactId, long nowMs) {
         SQLiteDatabase db = helper.getWritableDatabase();
         ContentValues cv = new ContentValues();
         cv.put("status", MemoryStatus.SUPERSEDED.name());
         cv.put("lifecycle_state", FactLifecycleState.SUPERSEDED.name());
-        cv.put("superseded_by_id", newFactId);
+        cv.put("superseded_by_id", replacementFactId);
         cv.put("valid_until", nowMs);
         cv.put("invalidated_at", nowMs);
         cv.put("updated_at", nowMs);
-        db.update("memory_facts", cv, "fact_id=?", new String[]{oldFactId});
+        db.update("memory_facts", cv, "fact_id=?", new String[]{priorFactId});
     }
 
     @Override
     public synchronized void deleteFact(@NonNull String factId) {
-        helper.getWritableDatabase().delete("memory_facts", "fact_id=?", new String[]{factId});
+        SQLiteDatabase db = helper.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            FtsRow existing = readFtsRow(db, factId);
+            if (existing != null) {
+                deleteFtsEntry(db, existing);
+            }
+            db.delete("memory_facts", "fact_id=?", new String[]{factId});
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
     }
 
     /** 级联删除与主题相关的知识图谱边。 */
@@ -336,7 +382,25 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
         cv.put("target_entity", relation.targetEntity());
         cv.put("confidence", relation.confidence());
         cv.put("updated_at", relation.updatedAtMs());
+        cv.putNull("invalidated_at_ms");
         db.insertWithOnConflict("kg_relations", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+    }
+
+    @Override
+    public synchronized void invalidateRelation(
+            @NonNull String subject,
+            @NonNull String predicate,
+            @NonNull String objectValue,
+            long invalidatedAtMs) {
+        SQLiteDatabase db = helper.getWritableDatabase();
+        ContentValues cv = new ContentValues();
+        cv.put("invalidated_at_ms", invalidatedAtMs);
+        db.update(
+                "kg_relations",
+                cv,
+                "LOWER(source_entity)=LOWER(?) AND LOWER(relation_type)=LOWER(?) "
+                        + "AND LOWER(target_entity)=LOWER(?) AND invalidated_at_ms IS NULL",
+                new String[]{subject, predicate, objectValue});
     }
 
     @NonNull
@@ -345,7 +409,7 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
         SQLiteDatabase db = helper.getReadableDatabase();
         List<KnowledgeRelation> out = new ArrayList<>();
         try (Cursor c = db.query("kg_relations", null,
-                "LOWER(source_entity)=LOWER(?) OR LOWER(target_entity)=LOWER(?)",
+                "invalidated_at_ms IS NULL AND (LOWER(source_entity)=LOWER(?) OR LOWER(target_entity)=LOWER(?))",
                 new String[]{entityName, entityName}, null, null, null)) {
             while (c.moveToNext()) {
                 out.add(readRelation(c));
@@ -359,7 +423,7 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
     public synchronized List<KnowledgeRelation> listAllRelations() {
         SQLiteDatabase db = helper.getReadableDatabase();
         List<KnowledgeRelation> out = new ArrayList<>();
-        try (Cursor c = db.query("kg_relations", null, null, null, null, null, null)) {
+        try (Cursor c = db.query("kg_relations", null, "invalidated_at_ms IS NULL", null, null, null, null)) {
             while (c.moveToNext()) {
                 out.add(readRelation(c));
             }
@@ -370,11 +434,14 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
     @NonNull
     @Override
     public synchronized List<MemoryHit> searchLexical(@NonNull MemoryQuery query, int limit) {
-        SQLiteDatabase db = helper.getReadableDatabase();
-        String cleaned = query.queryText().replaceAll("[\"'()*^]", " ").trim();
-        if (cleaned.isEmpty()) {
+        if (limit <= 0) {
             return List.of();
         }
+        String ftsQuery = sanitizeFtsQuery(query.queryText());
+        if (ftsQuery.isEmpty()) {
+            return List.of();
+        }
+        SQLiteDatabase db = helper.getReadableDatabase();
         Long asOf = query.asOfTimestampMs();
         List<MemoryHit> out = new ArrayList<>();
         String temporalWhere = asOf == null
@@ -386,7 +453,7 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
                 + "JOIN memory_facts f ON f.rowid = fts.rowid "
                 + "WHERE memory_facts_fts MATCH ? AND " + temporalWhere + " "
                 + "ORDER BY score LIMIT ?";
-        try (Cursor c = db.rawQuery(sql, new String[]{cleaned, String.valueOf(Math.max(1, limit * 3))})) {
+        try (Cursor c = db.rawQuery(sql, new String[]{ftsQuery, String.valueOf(Math.max(1, limit * 3))})) {
             while (c.moveToNext()) {
                 MemoryFact fact = readFact(c);
                 if (!matchesTemporalFilter(fact, asOf)) {
@@ -395,7 +462,8 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
                 if (!query.scopes().isEmpty() && !query.scopes().contains(fact.scope())) {
                     continue;
                 }
-                double score = Math.abs(c.getDouble(c.getColumnIndexOrThrow("score"))) + 0.01;
+                double rawBm25 = c.getDouble(c.getColumnIndexOrThrow("score"));
+                double score = Math.max(0.0, -rawBm25) + 0.01;
                 out.add(new MemoryHit(fact, score, "sqlite_fts5"));
                 if (out.size() >= limit) {
                     break;
@@ -403,7 +471,7 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
             }
         } catch (RuntimeException ignored) {
             List<MemoryFact> pool = asOf == null ? listActiveFacts(null) : listAllFacts(null);
-            String lower = cleaned.toLowerCase(Locale.ROOT);
+            List<String> tokens = HybridTokenizer.tokenize(query.queryText());
             for (MemoryFact fact : pool) {
                 if (!matchesTemporalFilter(fact, asOf)) {
                     continue;
@@ -411,9 +479,17 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
                 if (!query.scopes().isEmpty() && !query.scopes().contains(fact.scope())) {
                     continue;
                 }
-                String hay = (fact.title() + " " + fact.content() + " " + fact.subject() + " " + fact.objectValue())
+                String hay = (fact.title() + " " + fact.content() + " " + String.join(" ", fact.tags())
+                        + " " + fact.subject() + " " + fact.predicate() + " " + fact.objectValue())
                         .toLowerCase(Locale.ROOT);
-                if (hay.contains(lower)) {
+                boolean matched = false;
+                for (String tok : tokens) {
+                    if (hay.contains(tok)) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (matched) {
                     out.add(new MemoryHit(fact, 1.0, "sqlite_like"));
                     if (out.size() >= limit) {
                         break;
@@ -427,6 +503,9 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
     @NonNull
     @Override
     public synchronized List<MemoryHit> searchVector(@NonNull MemoryQuery query, int limit) {
+        if (limit <= 0) {
+            return List.of();
+        }
         float[] qVec = query.queryEmbeddingCopy();
         if (qVec == null || qVec.length == 0) {
             return List.of();
@@ -461,24 +540,33 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
     @NonNull
     @Override
     public synchronized List<MemoryHit> searchGraph(@NonNull MemoryQuery query, int limit) {
-        if (!query.includeGraphNeighbors()) {
+        if (!query.includeGraphNeighbors() || limit <= 0) {
             return List.of();
         }
         Long asOf = query.asOfTimestampMs();
         List<MemoryHit> seeds = searchLexical(query, 3);
         Set<String> seen = new HashSet<>();
-        Set<String> neighborNames = new HashSet<>();
+        Set<String> seedEntities = new HashSet<>();
         for (MemoryHit h : seeds) {
             seen.add(h.fact().id());
-            for (KnowledgeRelation rel : findNeighbors(h.fact().title())) {
-                neighborNames.add(rel.sourceEntity().toLowerCase(Locale.ROOT));
-                neighborNames.add(rel.targetEntity().toLowerCase(Locale.ROOT));
+            if (!h.fact().title().isBlank()) {
+                seedEntities.add(h.fact().title());
             }
             if (!h.fact().subject().isBlank()) {
-                for (KnowledgeRelation rel : findNeighbors(h.fact().subject())) {
-                    neighborNames.add(rel.sourceEntity().toLowerCase(Locale.ROOT));
-                    neighborNames.add(rel.targetEntity().toLowerCase(Locale.ROOT));
-                }
+                seedEntities.add(h.fact().subject());
+            }
+            if (!h.fact().objectValue().isBlank()) {
+                seedEntities.add(h.fact().objectValue());
+            }
+        }
+        for (String tok : HybridTokenizer.tokenize(query.queryText())) {
+            seedEntities.add(tok);
+        }
+        Set<String> neighborNames = new HashSet<>();
+        for (String entity : seedEntities) {
+            for (KnowledgeRelation rel : findNeighbors(entity)) {
+                neighborNames.add(rel.sourceEntity().toLowerCase(Locale.ROOT));
+                neighborNames.add(rel.targetEntity().toLowerCase(Locale.ROOT));
             }
         }
         if (neighborNames.isEmpty()) {
@@ -516,6 +604,7 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
         SQLiteDatabase db = helper.getWritableDatabase();
         db.beginTransaction();
         try {
+            db.execSQL("INSERT INTO memory_facts_fts(memory_facts_fts) VALUES ('delete-all')");
             db.delete("memory_episodes", null, null);
             db.delete("memory_facts", null, null);
             db.delete("core_memory_blocks", null, null);
@@ -531,6 +620,101 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
     public void close() {
         helper.close();
     }
+
+    // ---- FTS5 Helpers ----
+
+    private record FtsRow(
+            long rowid,
+            @NonNull String title,
+            @NonNull String content,
+            @NonNull String tagsCsv,
+            @NonNull String subject,
+            @NonNull String predicate,
+            @NonNull String objectValue,
+            @NonNull String ftsCjk) {
+    }
+
+    @Nullable
+    private static FtsRow readFtsRow(@NonNull SQLiteDatabase db, @NonNull String factId) {
+        try (Cursor c = db.query(
+                "memory_facts",
+                new String[]{"rowid", "title", "content", "tags_csv", "subject", "predicate", "object_value", "fts_cjk"},
+                "fact_id=?",
+                new String[]{factId},
+                null, null, null)) {
+            if (!c.moveToFirst()) {
+                return null;
+            }
+            return new FtsRow(
+                    c.getLong(0),
+                    c.isNull(1) ? "" : c.getString(1),
+                    c.isNull(2) ? "" : c.getString(2),
+                    c.isNull(3) ? "" : c.getString(3),
+                    c.isNull(4) ? "" : c.getString(4),
+                    c.isNull(5) ? "" : c.getString(5),
+                    c.isNull(6) ? "" : c.getString(6),
+                    c.isNull(7) ? "" : c.getString(7));
+        }
+    }
+
+    private static void deleteFtsEntry(@NonNull SQLiteDatabase db, @NonNull FtsRow row) {
+        db.execSQL(
+                "INSERT INTO memory_facts_fts(memory_facts_fts, rowid, title, content, tags_csv, subject, predicate, object_value, fts_cjk) "
+                        + "VALUES ('delete', ?, ?, ?, ?, ?, ?, ?, ?)",
+                new Object[]{
+                        row.rowid(), row.title(), row.content(), row.tagsCsv(),
+                        row.subject(), row.predicate(), row.objectValue(), row.ftsCjk()
+                });
+    }
+
+    private static void insertFtsEntry(
+            @NonNull SQLiteDatabase db,
+            long rowid,
+            @NonNull String title,
+            @NonNull String content,
+            @NonNull String tagsCsv,
+            @NonNull String subject,
+            @NonNull String predicate,
+            @NonNull String objectValue,
+            @NonNull String ftsCjk) {
+        db.execSQL(
+                "INSERT INTO memory_facts_fts(rowid, title, content, tags_csv, subject, predicate, object_value, fts_cjk) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                new Object[]{rowid, title, content, tagsCsv, subject, predicate, objectValue, ftsCjk});
+    }
+
+    @NonNull
+    static String buildCjkTokenField(
+            @NonNull String title,
+            @NonNull String content,
+            @NonNull String tagsCsv,
+            @NonNull String subject,
+            @NonNull String predicate,
+            @NonNull String objectValue) {
+        String combined = title + " " + content + " " + tagsCsv + " " + subject + " " + predicate + " " + objectValue;
+        List<String> tokens = HybridTokenizer.tokenize(combined);
+        return tokens.isEmpty() ? "" : String.join(" ", tokens);
+    }
+
+    /** 转义并净化 FTS5 查询运算符，过滤保留布尔关键字并融合 CJK 分词词元。 */
+    @NonNull
+    static String sanitizeFtsQuery(@NonNull String rawQuery) {
+        if (rawQuery.isBlank()) {
+            return "";
+        }
+        String stripped = rawQuery.replaceAll("[\\-+:()\"'*^{}~\\\\]", " ");
+        Set<String> uniqueTerms = new LinkedHashSet<>();
+        for (String tok : HybridTokenizer.tokenize(stripped)) {
+            String clean = tok.trim().toLowerCase(Locale.ROOT);
+            if (clean.isEmpty() || FTS_RESERVED_OPERATORS.contains(clean)) {
+                continue;
+            }
+            uniqueTerms.add("\"" + clean.replace("\"", "") + "\"");
+        }
+        return String.join(" OR ", uniqueTerms);
+    }
+
+    // ---- Row Mapping Helpers ----
 
     private static boolean matchesTemporalFilter(@NonNull MemoryFact fact, @Nullable Long asOfTimestampMs) {
         return asOfTimestampMs == null ? fact.isCurrentlyActive() : fact.isValidAt(asOfTimestampMs);
@@ -686,7 +870,7 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
                     + "fact_id TEXT PRIMARY KEY, scope TEXT NOT NULL, category TEXT NOT NULL, "
                     + "title TEXT NOT NULL, content TEXT NOT NULL, "
                     + "subject TEXT DEFAULT '', predicate TEXT DEFAULT '', object_value TEXT DEFAULT '', "
-                    + "tags_csv TEXT, links_csv TEXT, "
+                    + "tags_csv TEXT DEFAULT '', links_csv TEXT DEFAULT '', fts_cjk TEXT DEFAULT '', "
                     + "confidence REAL DEFAULT 0.8, importance REAL DEFAULT 0.5, "
                     + "evidence_count INTEGER DEFAULT 1, access_count INTEGER DEFAULT 0, "
                     + "last_accessed_at INTEGER NOT NULL, source_episode_id TEXT, "
@@ -700,38 +884,27 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
                     + "ON memory_facts(scope, subject, predicate, lifecycle_state)");
             db.execSQL("CREATE INDEX idx_memory_facts_temporal "
                     + "ON memory_facts(valid_from, valid_until)");
-            db.execSQL("CREATE VIRTUAL TABLE memory_facts_fts USING fts5("
-                    + "title, content, tags_csv, content='memory_facts', content_rowid='rowid', tokenize='unicode61')");
-            db.execSQL("CREATE TRIGGER memory_facts_ai AFTER INSERT ON memory_facts BEGIN "
-                    + "INSERT INTO memory_facts_fts(rowid, title, content, tags_csv) VALUES (new.rowid, new.title, new.content, new.tags_csv); END");
-            db.execSQL("CREATE TRIGGER memory_facts_ad AFTER DELETE ON memory_facts BEGIN "
-                    + "INSERT INTO memory_facts_fts(memory_facts_fts, rowid, title, content, tags_csv) "
-                    + "VALUES ('delete', old.rowid, old.title, old.content, old.tags_csv); END");
-            db.execSQL("CREATE TRIGGER memory_facts_au AFTER UPDATE ON memory_facts BEGIN "
-                    + "INSERT INTO memory_facts_fts(memory_facts_fts, rowid, title, content, tags_csv) "
-                    + "VALUES ('delete', old.rowid, old.title, old.content, old.tags_csv); "
-                    + "INSERT INTO memory_facts_fts(rowid, title, content, tags_csv) "
-                    + "VALUES (new.rowid, new.title, new.content, new.tags_csv); END");
+            createFtsTable(db);
             db.execSQL("CREATE TABLE kg_relations ("
                     + "source_entity TEXT NOT NULL, relation_type TEXT NOT NULL, target_entity TEXT NOT NULL, "
-                    + "confidence REAL DEFAULT 0.8, updated_at INTEGER NOT NULL, "
+                    + "confidence REAL DEFAULT 0.8, updated_at INTEGER NOT NULL, invalidated_at_ms INTEGER, "
                     + "PRIMARY KEY(source_entity, relation_type, target_entity))");
         }
 
         @Override
-        public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-            if (oldVersion < 2) {
-                db.execSQL("ALTER TABLE memory_facts ADD COLUMN subject TEXT DEFAULT ''");
-                db.execSQL("ALTER TABLE memory_facts ADD COLUMN predicate TEXT DEFAULT ''");
-                db.execSQL("ALTER TABLE memory_facts ADD COLUMN object_value TEXT DEFAULT ''");
-                db.execSQL("ALTER TABLE memory_facts ADD COLUMN evidence_count INTEGER DEFAULT 1");
-                db.execSQL("ALTER TABLE memory_facts ADD COLUMN source_episode_ids_csv TEXT DEFAULT ''");
-                db.execSQL("ALTER TABLE memory_facts ADD COLUMN embedding_model_id TEXT");
-                db.execSQL("ALTER TABLE memory_facts ADD COLUMN lifecycle_state TEXT DEFAULT 'ACTIVE'");
-                db.execSQL("ALTER TABLE memory_facts ADD COLUMN valid_from INTEGER DEFAULT 0");
-                db.execSQL("ALTER TABLE memory_facts ADD COLUMN valid_until INTEGER");
-                db.execSQL("ALTER TABLE memory_facts ADD COLUMN recorded_at INTEGER DEFAULT 0");
-                db.execSQL("ALTER TABLE memory_facts ADD COLUMN invalidated_at INTEGER");
+        public void onUpgrade(SQLiteDatabase db, int fromVersion, int toVersion) {
+            if (fromVersion < 2) {
+                addColumnIfMissing(db, "memory_facts", "subject", "TEXT DEFAULT ''");
+                addColumnIfMissing(db, "memory_facts", "predicate", "TEXT DEFAULT ''");
+                addColumnIfMissing(db, "memory_facts", "object_value", "TEXT DEFAULT ''");
+                addColumnIfMissing(db, "memory_facts", "evidence_count", "INTEGER DEFAULT 1");
+                addColumnIfMissing(db, "memory_facts", "source_episode_ids_csv", "TEXT DEFAULT ''");
+                addColumnIfMissing(db, "memory_facts", "embedding_model_id", "TEXT");
+                addColumnIfMissing(db, "memory_facts", "lifecycle_state", "TEXT DEFAULT 'ACTIVE'");
+                addColumnIfMissing(db, "memory_facts", "valid_from", "INTEGER DEFAULT 0");
+                addColumnIfMissing(db, "memory_facts", "valid_until", "INTEGER");
+                addColumnIfMissing(db, "memory_facts", "recorded_at", "INTEGER DEFAULT 0");
+                addColumnIfMissing(db, "memory_facts", "invalidated_at", "INTEGER");
                 db.execSQL("UPDATE memory_facts SET valid_from = created_at, recorded_at = created_at, "
                         + "lifecycle_state = CASE status "
                         + "WHEN 'SUPERSEDED' THEN 'SUPERSEDED' "
@@ -745,6 +918,75 @@ public final class SqliteHybridMemoryEngine implements MemoryStore, BiTemporalFa
                 db.execSQL("CREATE INDEX IF NOT EXISTS idx_memory_facts_temporal "
                         + "ON memory_facts(valid_from, valid_until)");
             }
+            if (fromVersion < 3) {
+                addColumnIfMissing(db, "memory_facts", "fts_cjk", "TEXT DEFAULT ''");
+                addColumnIfMissing(db, "kg_relations", "invalidated_at_ms", "INTEGER");
+                db.execSQL("DROP TRIGGER IF EXISTS memory_facts_ai");
+                db.execSQL("DROP TRIGGER IF EXISTS memory_facts_ad");
+                db.execSQL("DROP TRIGGER IF EXISTS memory_facts_au");
+                db.execSQL("DROP TABLE IF EXISTS memory_facts_fts");
+                createFtsTable(db);
+                backfillFtsIndex(db);
+            }
+        }
+
+        private static void createFtsTable(@NonNull SQLiteDatabase db) {
+            db.execSQL("CREATE VIRTUAL TABLE memory_facts_fts USING fts5("
+                    + "title, content, tags_csv, subject, predicate, object_value, fts_cjk, "
+                    + "content='memory_facts', content_rowid='rowid', tokenize='unicode61')");
+        }
+
+        private static void backfillFtsIndex(@NonNull SQLiteDatabase db) {
+            List<FtsRow> rows = new ArrayList<>();
+            try (Cursor c = db.query(
+                    "memory_facts",
+                    new String[]{"rowid", "title", "content", "tags_csv", "subject", "predicate", "object_value"},
+                    null, null, null, null, null)) {
+                while (c.moveToNext()) {
+                    long rowid = c.getLong(0);
+                    String title = c.isNull(1) ? "" : c.getString(1);
+                    String content = c.isNull(2) ? "" : c.getString(2);
+                    String tagsCsv = c.isNull(3) ? "" : c.getString(3);
+                    String subject = c.isNull(4) ? "" : c.getString(4);
+                    String predicate = c.isNull(5) ? "" : c.getString(5);
+                    String objectValue = c.isNull(6) ? "" : c.getString(6);
+                    String ftsCjk = buildCjkTokenField(title, content, tagsCsv, subject, predicate, objectValue);
+                    rows.add(new FtsRow(rowid, title, content, tagsCsv, subject, predicate, objectValue, ftsCjk));
+                }
+            }
+            for (FtsRow row : rows) {
+                ContentValues cv = new ContentValues();
+                cv.put("fts_cjk", row.ftsCjk());
+                db.update("memory_facts", cv, "rowid=?", new String[]{String.valueOf(row.rowid())});
+                insertFtsEntry(db, row.rowid(), row.title(), row.content(), row.tagsCsv(),
+                        row.subject(), row.predicate(), row.objectValue(), row.ftsCjk());
+            }
+        }
+
+        private static void addColumnIfMissing(
+                @NonNull SQLiteDatabase db,
+                @NonNull String table,
+                @NonNull String column,
+                @NonNull String definition) {
+            if (hasColumn(db, table, column)) {
+                return;
+            }
+            db.execSQL("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+        }
+
+        private static boolean hasColumn(
+                @NonNull SQLiteDatabase db,
+                @NonNull String table,
+                @NonNull String column) {
+            try (Cursor c = db.rawQuery("PRAGMA table_info(" + table + ")", null)) {
+                int nameIdx = c.getColumnIndex("name");
+                while (c.moveToNext()) {
+                    if (nameIdx >= 0 && column.equalsIgnoreCase(c.getString(nameIdx))) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
     }
 }

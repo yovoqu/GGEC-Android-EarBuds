@@ -66,11 +66,22 @@ public final class EnergySpeechGate {
             @NonNull byte[] pcm16,
             int sampleRateHz,
             long nowMs) {
+        return process(pcm16, sampleRateHz, nowMs, this.bypass);
+    }
+
+    /** 处理一帧 PCM16 并显式指定旁路直通开关（用于确保切回直通时刷出预缓冲起音音节）。 */
+    @NonNull
+    public synchronized List<byte[]> process(
+            @NonNull byte[] pcm16,
+            int sampleRateHz,
+            long nowMs,
+            boolean bypassFrame) {
         if (pcm16.length < 2) {
             return List.of();
         }
+        this.bypass = bypassFrame;
         long frameMs = Math.max(1L, (pcm16.length / 2L) * 1000L / Math.max(1, sampleRateHz));
-        if (bypass) {
+        if (bypassFrame) {
             List<byte[]> out = new ArrayList<>(preRollQueue.size() + attackBuffer.size() + 1);
             while (!preRollQueue.isEmpty()) {
                 out.add(preRollQueue.pollFirst());

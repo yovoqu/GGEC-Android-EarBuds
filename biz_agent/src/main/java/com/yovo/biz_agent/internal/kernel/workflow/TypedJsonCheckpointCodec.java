@@ -26,15 +26,18 @@ import java.util.Set;
 public final class TypedJsonCheckpointCodec {
 
     private static final int SCHEMA_FORMAT = 1;
+    private static final String TYPED_NUMBER_KEY = "__wfNum";
+    private static final String TYPED_NUMBER_VALUE_KEY = "value";
+    private static final String TYPED_INT_TAG = "int";
 
     @NonNull
     public String encodeCheckpoint(@NonNull WorkflowCheckpoint checkpoint) {
         Objects.requireNonNull(checkpoint, "checkpoint");
         Map<String, Object> root = new LinkedHashMap<>();
-        root.put("schemaFormat", SCHEMA_FORMAT);
+        root.put("schemaFormat", (long) SCHEMA_FORMAT);
         root.put("runId", checkpoint.runId());
         root.put("graphId", checkpoint.graphId());
-        root.put("superstep", checkpoint.superstep());
+        root.put("superstep", (long) checkpoint.superstep());
         root.put("state", checkpoint.state().name());
         root.put("activeNodeIds", new ArrayList<>(checkpoint.activeNodeIds()));
         root.put("typedState", checkpoint.typedState());
@@ -54,6 +57,9 @@ public final class TypedJsonCheckpointCodec {
         root.put("compensationStack", compList);
         root.put("errorMessage", checkpoint.errorMessage());
         root.put("updatedAtMs", checkpoint.updatedAtMs());
+        root.put("parallelForkState", checkpoint.parallelForkState() == null
+                ? null : parallelForkToMap(checkpoint.parallelForkState()));
+        root.put("nodeResumeValues", resumeValuesToMap(checkpoint.nodeResumeValues()));
         return encodeValue(root);
     }
 
@@ -103,6 +109,18 @@ public final class TypedJsonCheckpointCodec {
         String errorMessage = optionalString(root, "errorMessage");
         long updatedAtMs = requireLong(root, "updatedAtMs");
 
+        WorkflowCheckpoint.ParallelForkCheckpoint parallelForkState = null;
+        Object rawFork = root.get("parallelForkState");
+        if (rawFork != null) {
+            parallelForkState = mapToParallelFork(requireMap(rawFork, "parallelForkState"));
+        }
+
+        Map<String, Map<Integer, Object>> nodeResumeValues = Map.of();
+        Object rawResumeValues = root.get("nodeResumeValues");
+        if (rawResumeValues != null) {
+            nodeResumeValues = mapToResumeValues(requireMap(rawResumeValues, "nodeResumeValues"));
+        }
+
         return new WorkflowCheckpoint(
                 runId,
                 graphId,
@@ -114,7 +132,9 @@ public final class TypedJsonCheckpointCodec {
                 nodeStates,
                 compensationStack,
                 errorMessage,
-                updatedAtMs);
+                updatedAtMs,
+                parallelForkState,
+                nodeResumeValues);
     }
 
     @NonNull
@@ -192,7 +212,7 @@ public final class TypedJsonCheckpointCodec {
     private static Map<String, Object> compensationToMap(@NonNull CompensationRecord record) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("nodeId", record.nodeId());
-        map.put("superstep", record.superstep());
+        map.put("superstep", (long) record.superstep());
         map.put("nodeOutputPatch", record.nodeOutputPatch());
         map.put("completedAtMs", record.completedAtMs());
         return map;
@@ -207,6 +227,70 @@ public final class TypedJsonCheckpointCodec {
                 requireLong(map, "completedAtMs"));
     }
 
+    @NonNull
+    private static Map<String, Object> parallelForkToMap(
+            @NonNull WorkflowCheckpoint.ParallelForkCheckpoint fork) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("forkId", fork.forkId());
+        map.put("pendingBranchIds", new ArrayList<>(fork.pendingBranchIds()));
+        Map<String, Object> patches = new LinkedHashMap<>();
+        for (Map.Entry<String, Map<String, Object>> entry : fork.completedBranchPatches().entrySet()) {
+            patches.put(entry.getKey(), entry.getValue());
+        }
+        map.put("completedBranchPatches", patches);
+        return map;
+    }
+
+    @NonNull
+    private static WorkflowCheckpoint.ParallelForkCheckpoint mapToParallelFork(
+            @NonNull Map<String, Object> map) {
+        String forkId = requireString(map, "forkId");
+        List<Object> rawPending = requireList(map.get("pendingBranchIds"), "pendingBranchIds");
+        List<String> pendingBranchIds = new ArrayList<>(rawPending.size());
+        for (Object item : rawPending) {
+            if (!(item instanceof String s)) {
+                throw new IllegalArgumentException("pendingBranchIds element must be String");
+            }
+            pendingBranchIds.add(s);
+        }
+        Map<String, Object> rawPatches = requireMap(map.get("completedBranchPatches"), "completedBranchPatches");
+        Map<String, Map<String, Object>> completedBranchPatches = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> entry : rawPatches.entrySet()) {
+            completedBranchPatches.put(
+                    entry.getKey(), requireMap(entry.getValue(), "completedBranchPatches." + entry.getKey()));
+        }
+        return new WorkflowCheckpoint.ParallelForkCheckpoint(forkId, pendingBranchIds, completedBranchPatches);
+    }
+
+    @NonNull
+    private static Map<String, Object> resumeValuesToMap(
+            @NonNull Map<String, Map<Integer, Object>> nodeResumeValues) {
+        Map<String, Object> outer = new LinkedHashMap<>();
+        for (Map.Entry<String, Map<Integer, Object>> entry : nodeResumeValues.entrySet()) {
+            Map<String, Object> inner = new LinkedHashMap<>();
+            for (Map.Entry<Integer, Object> idxEntry : entry.getValue().entrySet()) {
+                inner.put(String.valueOf(idxEntry.getKey()), idxEntry.getValue());
+            }
+            outer.put(entry.getKey(), inner);
+        }
+        return outer;
+    }
+
+    @NonNull
+    private static Map<String, Map<Integer, Object>> mapToResumeValues(@NonNull Map<String, Object> raw) {
+        Map<String, Map<Integer, Object>> outer = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> entry : raw.entrySet()) {
+            Map<String, Object> rawInner = requireMap(entry.getValue(), "nodeResumeValues." + entry.getKey());
+            Map<Integer, Object> inner = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> idxEntry : rawInner.entrySet()) {
+                int idx = Integer.parseInt(idxEntry.getKey());
+                inner.put(idx, idxEntry.getValue());
+            }
+            outer.put(entry.getKey(), inner);
+        }
+        return outer;
+    }
+
     private static void writeValue(@Nullable Object value, @NonNull StringBuilder sb) {
         if (value == null) {
             sb.append("null");
@@ -214,8 +298,17 @@ public final class TypedJsonCheckpointCodec {
             writeString(s, sb);
         } else if (value instanceof Boolean b) {
             sb.append(b ? "true" : "false");
-        } else if (value instanceof Integer || value instanceof Long
-                || value instanceof Short || value instanceof Byte) {
+        } else if (value instanceof Integer i) {
+            sb.append("{\"");
+            sb.append(TYPED_NUMBER_KEY);
+            sb.append("\":\"");
+            sb.append(TYPED_INT_TAG);
+            sb.append("\",\"");
+            sb.append(TYPED_NUMBER_VALUE_KEY);
+            sb.append("\":");
+            sb.append(i.intValue());
+            sb.append('}');
+        } else if (value instanceof Long || value instanceof Short || value instanceof Byte) {
             sb.append(((Number) value).longValue());
         } else if (value instanceof Double d) {
             if (d.isNaN() || d.isInfinite()) {
@@ -373,7 +466,7 @@ public final class TypedJsonCheckpointCodec {
             }
             char c = peek();
             return switch (c) {
-                case '{' -> parseObject();
+                case '{' -> unwrapTypedValue(parseObject());
                 case '[' -> parseArray();
                 case '"' -> parseString();
                 case 't' -> parseLiteral("true", Boolean.TRUE);
@@ -418,6 +511,16 @@ public final class TypedJsonCheckpointCodec {
                     throw new IllegalArgumentException("Expected ',' or '}' at index " + pos);
                 }
             }
+        }
+
+        @Nullable
+        private Object unwrapTypedValue(@NonNull Map<String, Object> map) {
+            if (map.size() == 2
+                    && TYPED_INT_TAG.equals(map.get(TYPED_NUMBER_KEY))
+                    && map.get(TYPED_NUMBER_VALUE_KEY) instanceof Number n) {
+                return Integer.valueOf(n.intValue());
+            }
+            return map;
         }
 
         @NonNull

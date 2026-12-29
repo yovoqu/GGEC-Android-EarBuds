@@ -164,7 +164,29 @@ public interface ModelGatewayPort {
 
         void onReasoningDelta(@NonNull String delta);
 
+        /** 当模型输出安全拒答增量（如 Responses {@code response.refusal.delta}）时回调，默认透传至文本通道避免丢失。 */
+        default void onRefusalDelta(@NonNull String delta) {
+            onTextDelta(delta);
+        }
+
+        /** 捕获带签名思考块（如 Anthropic {@code thinking}），供多轮对话无损回放。 */
+        default void onThinkingBlock(@NonNull String text, @Nullable String signature) {
+        }
+
+        /** 捕获加密/脱敏思考块（如 Anthropic {@code redacted_thinking}），供多轮对话无损回放。 */
+        default void onRedactedThinkingBlock(@NonNull String data) {
+        }
+
         void onToolCall(@NonNull String callId, @NonNull String name, @NonNull String argumentsJson);
+
+        /** 携带可选 {@code thoughtSignature} 的工具调用回调（用于 Gemini 多轮思考签名回放）。 */
+        default void onToolCall(
+                @NonNull String callId,
+                @NonNull String name,
+                @NonNull String argumentsJson,
+                @Nullable String thoughtSignature) {
+            onToolCall(callId, name, argumentsJson);
+        }
 
         void onComplete(@NonNull AgentMessage.FinishReason finishReason, @NonNull AgentUsage usage);
 

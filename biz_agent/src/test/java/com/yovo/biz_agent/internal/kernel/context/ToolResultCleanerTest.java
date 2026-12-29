@@ -108,6 +108,45 @@ public final class ToolResultCleanerTest {
     }
 
     @Test
+    public void anchoredClearingOnlyAdvancesWhenNewSavingsReachThreshold() {
+        CalibratedTokenMeter meter = new CalibratedTokenMeter();
+        ToolResultCleaner cleaner = new ToolResultCleaner(ToolResultCleaner.Config.DEFAULT, meter);
+
+        List<AgentMessage> history = new ArrayList<>();
+        // Turn 1: 大体积工具结果 -> 触发首次锚点推进至 t1
+        history.add(userMsg("u1", "Fetch big dump 1"));
+        history.add(assistantCall("a1", "c1", "fetch_logs"));
+        history.add(toolMsg("t1", "c1", "fetch_logs", "{\"body\":\"" + "A".repeat(12_000) + "\"}", null, false));
+        history.add(assistantText("a1_f", "Done 1"));
+        // Turns 2-4: 最近 3 条保留
+        for (int i = 2; i <= 4; i++) {
+            history.add(userMsg("u" + i, "Ping " + i));
+            history.add(assistantCall("a" + i, "c" + i, "check_status"));
+            history.add(toolMsg("t" + i, "c" + i, "check_status", "{\"ok\":true,\"note\":\"small " + i + "\"}", null, false));
+            history.add(assistantText("af" + i, "OK " + i));
+        }
+
+        ToolResultCleaner.CleaningResult pass1 = cleaner.cleanAnchored(history, null);
+        assertTrue(pass1.applied());
+        assertTrue(pass1.anchorAdvanced());
+        assertEquals("t1", pass1.nextAnchorMessageId());
+
+        // Turn 5: 新增 1 条小型工具结果，使 t2 离开 keepRecent=3，但 t2 节省远小于 2000 tokens
+        history.add(userMsg("u5", "Ping 5"));
+        history.add(assistantCall("a5", "c5", "check_status"));
+        history.add(toolMsg("t5", "c5", "check_status", "{\"ok\":true,\"note\":\"small 5\"}", null, false));
+        history.add(assistantText("af5", "OK 5"));
+
+        ToolResultCleaner.CleaningResult pass2 = cleaner.cleanAnchored(history, pass1.nextAnchorMessageId());
+        assertTrue(pass2.applied()); // 确定性重放锚点 t1
+        assertFalse("Anchor must NOT advance for small newly eligible output", pass2.anchorAdvanced());
+        assertEquals("t1", pass2.nextAnchorMessageId());
+        // t1 已清理，t2 仍保留原文（零滑动窗口缓存抖动）
+        assertTrue(firstToolOutput(findById(pass2.messages(), "t1")).resultJson().startsWith("[tool_result cleared;"));
+        assertFalse(firstToolOutput(findById(pass2.messages(), "t2")).resultJson().startsWith("[tool_result cleared;"));
+    }
+
+    @Test
     public void triggerRatioMatchesDefault65PercentThreshold() {
         ToolResultCleaner cleaner = new ToolResultCleaner(new CalibratedTokenMeter());
         assertFalse(cleaner.shouldTrigger(650, 1_000));

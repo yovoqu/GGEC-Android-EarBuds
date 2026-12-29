@@ -37,9 +37,85 @@ public final class WakeupAndProactivityEngineTest {
             ring.offer(chunk, 16_000);
         }
         assertTrue(ring.bufferedDurationMs() <= 500);
+        byte[] peeked = ring.peekAll();
+        assertEquals(16_000, peeked.length);
+        assertEquals(500, ring.bufferedDurationMs());
         byte[] drained = ring.drainAll();
         assertEquals(16_000, drained.length);
         assertEquals(0, ring.bufferedDurationMs());
+    }
+
+    @Test
+    public void proactivityEngine_pausedSuppressesEvenUrgentEvents() {
+        long baseTime = ZonedDateTime.of(2026, 12, 25, 14, 0, 0, 0, ZoneOffset.UTC).toInstant().toEpochMilli();
+        AtomicLong now = new AtomicLong(baseTime);
+        ProactivityEngine engine = new ProactivityEngine(now::get);
+        engine.setPolicy(new ProactivityPolicy(true, 30_000L, 2, 8, false, 23, 7));
+
+        engine.setPaused(true);
+        assertTrue(engine.isPaused());
+        ProactivityEngine.Decision urgentSuppressed = engine.evaluate(10, false, true);
+        assertTrue(urgentSuppressed instanceof ProactivityEngine.Decision.Suppress);
+        assertEquals("session_paused", ((ProactivityEngine.Decision.Suppress) urgentSuppressed).reason());
+
+        engine.setPaused(false);
+        assertTrue(engine.evaluate(10, false, true) instanceof ProactivityEngine.Decision.Allow);
+    }
+
+    @Test
+    public void wakeupRouter_globalDisableMovesToDormantAndDoubleTriggerGuardBlocksReentry() {
+        AtomicLong now = new AtomicLong(5_000L);
+        ProactivityEngine proactivity = new ProactivityEngine(now::get, ZoneOffset.UTC);
+        AtomicInteger acceptCount = new AtomicInteger();
+        AtomicBoolean heldLockInDetector = new AtomicBoolean(false);
+        AtomicReferenceHolder engineHolder = new AtomicReferenceHolder();
+
+        WakeupEngine engine = new WakeupEngine(proactivity, now::get, AgentLogger.SILENT,
+                new StubActions(true, false) {
+                    @Override
+                    public void onHybridWakeupAccepted(@NonNull String endpointId, @Nullable String keyword,
+                                                       float confidence, @NonNull byte[] preRollPcm16, int sampleRateHz) {
+                        acceptCount.incrementAndGet();
+                    }
+                });
+        engineHolder.engine = engine;
+        engine.registerEndpoint("ep.mic",
+                new EndpointCapabilities(false, false, false, Set.of(MediaModality.AUDIO), false),
+                WakeupPolicy.HYBRID_VAD_DEFAULT);
+        engine.setDetector(new WakeupDetector() {
+            @NonNull
+            @Override
+            public String id() {
+                return "test.guard";
+            }
+
+            @NonNull
+            @Override
+            public Verdict evaluate(@NonNull AudioSegmentWithPreRoll segment, @NonNull WakeupContext context) {
+                heldLockInDetector.set(Thread.holdsLock(engineHolder.engine));
+                return new Verdict.Accept("wake", 0.99f);
+            }
+        });
+
+        assertEquals(WakeupStandbyStatus.ARMED, engine.standbyStatus());
+        engine.feedStandbyAudio("ep.mic", loudPcm(3_200), 16_000);
+        // Second call before session opens must be blocked by openingSession atomic guard
+        engine.feedStandbyAudio("ep.mic", loudPcm(3_200), 16_000);
+        assertEquals(1, acceptCount.get());
+        assertTrue("Detector must run outside WakeupEngine monitor lock", !heldLockInDetector.get());
+
+        // Global disable immediately moves to DORMANT and clears guard
+        engine.onGlobalEnabledChanged(false);
+        assertEquals(WakeupStandbyStatus.DORMANT, engine.standbyStatus());
+        engine.onGlobalEnabledChanged(true);
+        assertEquals(WakeupStandbyStatus.ARMED, engine.standbyStatus());
+        engine.clearOpeningSessionGuard();
+        engine.feedStandbyAudio("ep.mic", loudPcm(3_200), 16_000);
+        assertEquals(2, acceptCount.get());
+    }
+
+    private static final class AtomicReferenceHolder {
+        WakeupEngine engine;
     }
 
     @Test

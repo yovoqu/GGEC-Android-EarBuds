@@ -17,7 +17,6 @@ import com.yovo.biz_agent.api.ModelPoolPort;
 import com.yovo.biz_agent.api.RealtimeSessionRequest;
 import com.yovo.biz_agent.api.SessionSignal;
 import com.yovo.biz_agent.internal.kernel.context.ContextAssembler;
-import com.yovo.biz_agent.internal.kernel.context.DefaultSkillRegistry;
 import com.yovo.biz_agent.internal.kernel.memory.DefaultMemoryService;
 import com.yovo.biz_agent.internal.kernel.memory.DocumentVaultMemoryEngine;
 import com.yovo.biz_agent.internal.kernel.model.EndpointCircuitBreaker;
@@ -28,9 +27,9 @@ import com.yovo.biz_agent.internal.kernel.runtime.DefaultAgentEventBus;
 import com.yovo.biz_agent.internal.kernel.runtime.DefaultAgentRegistry;
 import com.yovo.biz_agent.internal.kernel.runtime.DefaultResourceRegistry;
 import com.yovo.biz_agent.internal.kernel.runtime.DefaultToolRegistry;
+import com.yovo.biz_agent.internal.kernel.runtime.PlatformExecutors;
 import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
-import com.yovo.biz_agent.internal.kernel.security.ToolDispatcher;
-import com.yovo.biz_agent.internal.kernel.storage.FileCheckpointStore;
+import com.yovo.biz_agent.spi.AmbientPolicySpi;
 import com.yovo.biz_agent.internal.kernel.storage.FileSessionStore;
 import com.yovo.biz_agent.internal.kernel.telemetry.AgentTracer;
 import com.yovo.biz_agent.internal.port.AgentLogger;
@@ -91,7 +90,7 @@ import java.util.function.Consumer;
  *   <li>{@code SINGLE_TURN_QA} 模式下异步工具调用期间提前到达 {@code onResponseDone()} 绝不触发提前关流，
  *       工具返回图像 + JSON 后触发二次 {@code createResponse} 并在最终音频 {@code onResponseDone()} 后干净关流；</li>
  *   <li>实时会话运行期间动态注册/卸载工具立即触发 {@code session.update(tools)}；</li>
- *   <li>文本对话 {@code TurnExecutionLoop} 完整保留工具返回的多模态 {@link ContentPart.Image} 附件。</li>
+ *   <li>文本对话 {@code ReasoningLoop} 完整保留工具返回的多模态 {@link ContentPart.Image} 附件。</li>
  * </ol>
  */
 public final class ToolArchitectureAndSingleTurnTest {
@@ -155,9 +154,9 @@ public final class ToolArchitectureAndSingleTurnTest {
             DocumentVaultMemoryEngine vault = new DocumentVaultMemoryEngine(
                     tempFolder.newFolder("tool_rt_" + System.nanoTime()), now::get, AgentLogger.SILENT);
             DefaultMemoryService memory = new DefaultMemoryService(vault, now::get, false);
-            ContextAssembler assembler = new ContextAssembler(
-                    memory, new DefaultResourceRegistry(), new DefaultSkillRegistry(),
-                    HostPersonaOverride.named("GGEC Bot"));
+            ContextAssembler assembler = ContextAssembler.builder(memory, new DefaultResourceRegistry())
+                    .hostPersona(HostPersonaOverride.named("Assistant"))
+                    .build();
 
             DefaultToolRegistry toolRegistry = new DefaultToolRegistry();
             AtomicReference<Consumer<ToolOutcome>> pendingToolCallback = new AtomicReference<>();
@@ -289,10 +288,10 @@ public final class ToolArchitectureAndSingleTurnTest {
 
             RealtimeRunner runner = new RealtimeRunner(
                     new ModelRouter(pool, new EndpointCircuitBreaker(now::get)),
-                    pool, gateway, toolRegistry,
-                    new ToolDispatcher(Runnable::run, timer, now::get, AgentLogger.SILENT),
+                    gateway, new TestToolPort(toolRegistry),
                     new DefaultResourceRegistry(), new MediaPerceptionHub(now::get), assembler, new GuardrailChain(),
                     memory, KeepAlivePort.NO_OP, HostPersonaOverride.named("GGEC Bot"),
+                    AmbientPolicySpi.DEFAULT,
                     null, null, null, new AgentTracer(now::get, AgentLogger.SILENT),
                     now::get, AgentLogger.SILENT, Runnable::run, timer,
                     new RealtimeRunner.Callback() {
@@ -500,15 +499,15 @@ public final class ToolArchitectureAndSingleTurnTest {
             DocumentVaultMemoryEngine vault = new DocumentVaultMemoryEngine(root, now::get, AgentLogger.SILENT);
             DefaultMemoryService mem = new DefaultMemoryService(vault, now::get, false);
             AgentRuntimeCore core = new AgentRuntimeCore(
-                    agents, tools, new DefaultResourceRegistry(), new DefaultSkillRegistry(),
+                    agents, tools, new DefaultResourceRegistry(),
                     pool, new ModelRouter(pool, new EndpointCircuitBreaker(now::get)), gateway,
                     new FileSessionStore(root, now::get, AgentLogger.SILENT),
-                    new FileCheckpointStore(root, AgentLogger.SILENT),
                     mem, new GuardrailChain(), KeepAlivePort.NO_OP,
                     new DefaultAgentEventBus(AgentLogger.SILENT),
                     new AgentTracer(now::get, AgentLogger.SILENT),
                     now::get, AgentLogger.SILENT,
-                    Runnable::run, Runnable::run, timer, Runnable::run);
+                    PlatformExecutors.wrapShared(Runnable::run, Runnable::run, timer),
+                    Runnable::run, HostPersonaOverride.NONE, AmbientPolicySpi.DEFAULT, root, null);
 
             String sid = core.conversations().create(GeneralChatPlugin.AGENT_ID);
             core.conversations().sendUserMessage(sid, List.of(new ContentPart.Text("What is in front of me?")), null);
@@ -596,7 +595,7 @@ public final class ToolArchitectureAndSingleTurnTest {
         @NonNull
         @Override
         public AudioStreamDescriptor descriptor() {
-            return new AudioStreamDescriptor("test:stream", 16_000, 1, false);
+            return new AudioStreamDescriptor("test:stream", 16_000, 1, false, false, false, false);
         }
 
         @NonNull

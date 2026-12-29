@@ -60,8 +60,10 @@ public final class TypedJsonCheckpointCodecTest {
         Map<String, Object> decodedNested = (Map<String, Object>) decoded.get("nested");
         Assert.assertEquals("hello \"world\"\nline2\\slash\t中文", decodedNested.get("quoted"));
         Assert.assertEquals(Long.valueOf(9_007_199_254_740_991L), decodedNested.get("bigInt"));
-        Assert.assertEquals(Long.valueOf(42L), decodedNested.get("smallInt"));
+        Assert.assertEquals(Integer.valueOf(42), decodedNested.get("smallInt"));
+        Assert.assertTrue(decodedNested.get("smallInt") instanceof Integer);
         Assert.assertEquals(Long.valueOf(-128L), decodedNested.get("negativeInt"));
+        Assert.assertTrue(decodedNested.get("negativeInt") instanceof Long);
         Assert.assertEquals(Double.valueOf(3.1415926535), decodedNested.get("pi"));
         Assert.assertEquals(-1.25e-4, ((Double) decodedNested.get("scientific")).doubleValue(), 1e-12);
         Assert.assertEquals(Boolean.TRUE, decodedNested.get("flagTrue"));
@@ -140,6 +142,47 @@ public final class TypedJsonCheckpointCodecTest {
         Assert.assertEquals(original.errorMessage(), restored.errorMessage());
         Assert.assertEquals(original.updatedAtMs(), restored.updatedAtMs());
         Assert.assertEquals(original.typedState(), restored.typedState());
+    }
+
+    @Test
+    public void roundTripParallelForkCheckpointAndNodeResumeValues() {
+        WorkflowCheckpoint.ParallelForkCheckpoint forkState =
+                new WorkflowCheckpoint.ParallelForkCheckpoint(
+                        "prepare",
+                        List.of("branch_b", "branch_c"),
+                        Map.of("branch_a", Map.of("count", 7, "ratio", 0.5)));
+        Map<String, Map<Integer, Object>> resumeValues = new LinkedHashMap<>();
+        Map<Integer, Object> nodeCursors = new LinkedHashMap<>();
+        nodeCursors.put(0, Map.of("approved", true, "attempt", 2));
+        nodeCursors.put(1, "confirmed");
+        resumeValues.put("branch_b", nodeCursors);
+
+        WorkflowCheckpoint original = new WorkflowCheckpoint(
+                "wfr_fork001",
+                "graph.parallel.hitl",
+                2,
+                WorkflowRunState.SUSPENDED_FOR_INPUT,
+                Set.of("branch_b", "branch_c"),
+                Map.of("seed", 1),
+                new WorkflowInterrupt("wfi_1", "branch_b", "Need approval", null, 1_700_000_000L),
+                Map.of("branch_a", WorkflowNodeState.SUCCEEDED, "branch_b", WorkflowNodeState.INTERRUPTED),
+                List.of(),
+                null,
+                1_700_000_010L,
+                forkState,
+                resumeValues);
+
+        String json = codec.encodeCheckpoint(original);
+        WorkflowCheckpoint restored = codec.decodeCheckpoint(json);
+
+        Assert.assertEquals(forkState, restored.parallelForkState());
+        Assert.assertEquals(Integer.valueOf(7),
+                restored.parallelForkState().completedBranchPatches().get("branch_a").get("count"));
+        Assert.assertEquals(Integer.valueOf(1), restored.typedState().get("seed"));
+        Assert.assertEquals(resumeValues, restored.nodeResumeValues());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> resumedFirst = (Map<String, Object>) restored.nodeResumeValues().get("branch_b").get(0);
+        Assert.assertEquals(Integer.valueOf(2), resumedFirst.get("attempt"));
     }
 
     @Test(expected = IllegalArgumentException.class)

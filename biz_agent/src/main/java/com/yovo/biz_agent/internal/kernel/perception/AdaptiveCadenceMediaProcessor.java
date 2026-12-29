@@ -86,11 +86,9 @@ public final class AdaptiveCadenceMediaProcessor implements MediaProcessor {
         if (!modelSupported || pendingWhilePaused == null) {
             return;
         }
-        if (canEmitNow(nowMs, lowPower)) {
-            PerceivedMediaFrame snap = pendingWhilePaused;
-            pendingWhilePaused = null;
-            emit(snap, nowMs, emitter);
-        }
+        PerceivedMediaFrame snap = pendingWhilePaused;
+        pendingWhilePaused = null;
+        emit(snap, nowMs, emitter);
     }
 
     @Nullable

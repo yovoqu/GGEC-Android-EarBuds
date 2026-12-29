@@ -7,15 +7,16 @@ import androidx.annotation.NonNull;
 
 import com.yovo.biz_agent.agents.yobot.YoBotAgentPlugin;
 import com.yovo.biz_agent.internal.kernel.context.ContextAssembler;
-import com.yovo.biz_agent.internal.kernel.context.DefaultSkillRegistry;
 import com.yovo.biz_agent.internal.kernel.memory.DefaultMemoryService;
 import com.yovo.biz_agent.internal.kernel.memory.DocumentVaultMemoryEngine;
 import com.yovo.biz_agent.internal.kernel.runtime.DefaultResourceRegistry;
 import com.yovo.biz_agent.internal.port.AgentLogger;
+import com.yovo.biz_agent.internal.port.ContextPort;
 import com.yovo.biz_agent.internal.port.MemoryService;
 import com.yovo.biz_agent.model.agent.HostPersonaOverride;
 import com.yovo.biz_agent.model.background.BackgroundTask;
 import com.yovo.biz_agent.model.background.RoutineSpec;
+import com.yovo.biz_agent.model.context.AssembledPrompt;
 import com.yovo.biz_agent.model.memory.CoreMemoryBlock;
 import com.yovo.biz_agent.model.wakeup.WakeupMode;
 
@@ -26,8 +27,12 @@ import org.junit.rules.TemporaryFolder;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -78,6 +83,70 @@ public final class BackgroundLoopAndMemoryTest {
     }
 
     @Test
+    public void routineRunsOnBackgroundExecutorWithHeartbeatAndCronSemantics() throws Exception {
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "timer-thread"));
+        ExecutorService bgPool = Executors.newSingleThreadExecutor(r -> new Thread(r, "bg-worker"));
+        AtomicReference<String> executionThread = new AtomicReference<>();
+        AtomicReference<BackgroundLoopRunner.RoutineExecutionMetadata> capturedMeta = new AtomicReference<>();
+        AtomicInteger triggerCount = new AtomicInteger(0);
+        AtomicBoolean busy = new AtomicBoolean(true);
+        CountDownLatch cronFired = new CountDownLatch(1);
+        try {
+            BackgroundLoopRunner runner = new BackgroundLoopRunner(
+                    System::currentTimeMillis,
+                    AgentLogger.SILENT,
+                    bgPool,
+                    timer,
+                    new BackgroundLoopRunner.Listener() {
+                        @Override
+                        public void onTaskCompleted(@NonNull BackgroundTask task, int urgency) {
+                        }
+
+                        @Override
+                        public void onRoutineTriggered(@NonNull RoutineSpec routine) {
+                        }
+
+                        @Override
+                        public void onRoutineTriggered(
+                                @NonNull RoutineSpec routine,
+                                @NonNull BackgroundLoopRunner.RoutineExecutionMetadata metadata) {
+                            executionThread.set(Thread.currentThread().getName());
+                            capturedMeta.set(metadata);
+                            triggerCount.incrementAndGet();
+                            if (metadata.kind() == BackgroundLoopRunner.RoutineKind.CRON) {
+                                cronFired.countDown();
+                            }
+                        }
+                    });
+            runner.setSkipWhenBusyPredicate(busy::get);
+
+            assertTrue(BackgroundLoopRunner.isHeartbeatOk("HEARTBEAT_OK"));
+            assertTrue(BackgroundLoopRunner.isHeartbeatOk("  heartbeat_ok  "));
+            assertTrue(!BackgroundLoopRunner.isHeartbeatOk("Disk space critical"));
+
+            runner.registerHeartbeat(new RoutineSpec(
+                    "hb_1", YoBotAgentPlugin.AGENT_ID, "Health", 60_000L, "{}", 2, true));
+            runner.triggerHeartbeatNow();
+            // 忙时 Heartbeat 被跳过
+            Thread.sleep(50L);
+            assertEquals(0, triggerCount.get());
+
+            // 注册 Cron 例程：即使忙也按隔离执行元数据在 backgroundExecutor 上运行
+            runner.registerCron(new RoutineSpec(
+                    "cron_1", YoBotAgentPlugin.AGENT_ID, "Report", 60_000L, "{}", 4, true));
+            runner.triggerHeartbeatNow();
+            assertTrue(cronFired.await(2, TimeUnit.SECONDS));
+            assertEquals("bg-worker", executionThread.get());
+            assertEquals(BackgroundLoopRunner.RoutineKind.CRON, capturedMeta.get().kind());
+            assertTrue(capturedMeta.get().isolatedSessionId().startsWith("cron:cron_1:"));
+            runner.shutdown();
+        } finally {
+            timer.shutdownNow();
+            bgPool.shutdownNow();
+        }
+    }
+
+    @Test
     public void coreMemoryAppendAndHostPersonaOverride_workEndToEnd() throws Exception {
         DocumentVaultMemoryEngine vault = new DocumentVaultMemoryEngine(
                 tempFolder.newFolder("vault"), System::currentTimeMillis, AgentLogger.SILENT);
@@ -99,12 +168,25 @@ public final class BackgroundLoopAndMemoryTest {
         assertTrue(yobot.spec().defaultWakeupPolicy().supports(WakeupMode.HYBRID_VAD_WAKEUP));
         assertTrue(yobot.spec().defaultWakeupPolicy().supports(WakeupMode.PROACTIVE_AMBIENT));
 
-        ContextAssembler assembler = new ContextAssembler(
-                memory, new DefaultResourceRegistry(), new DefaultSkillRegistry(),
-                HostPersonaOverride.named("GGEC Bot"));
-        ContextAssembler.AssembledContext assembled = assembler.assemble(
-                yobot.spec(), Set.of(), 8_000, null, null, List.of(), Map.of());
-        assertTrue(assembled.systemPrompt().contains("GGEC Bot"));
-        assertTrue(assembled.systemPrompt().contains("Prefers concise Chinese replies"));
+        ContextAssembler assembler = ContextAssembler.builder(memory, new DefaultResourceRegistry())
+                .hostPersona(HostPersonaOverride.named("Assistant"))
+                .build();
+        AssembledPrompt assembled = assembler.assemble(new ContextPort.AssemblyRequest(
+                yobot.spec(),
+                HostPersonaOverride.named("Assistant"),
+                "sess_bg_test",
+                List.of(),
+                List.of(),
+                null,
+                null,
+                null,
+                null,
+                null,
+                ContextPort.ChannelType.TEXT,
+                8_000,
+                1_024));
+        String systemPrompt = assembled.flatSystemPrompt();
+        assertTrue(systemPrompt.contains("Assistant"));
+        assertTrue(systemPrompt.contains("Prefers concise Chinese replies"));
     }
 }

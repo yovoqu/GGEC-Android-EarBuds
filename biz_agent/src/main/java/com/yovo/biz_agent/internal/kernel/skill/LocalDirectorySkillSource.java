@@ -27,7 +27,7 @@ import java.util.Objects;
  * <ul>
  *   <li>扫描 {@code <rootDir>/<skill-name>/SKILL.md}；</li>
  *   <li>仅枚举 {@code references/} 与 {@code assets/} 相对路径（绝不暴露 {@code scripts/}）；</li>
- *   <li>全部目录与文件访问均通过 {@link File#getCanonicalFile()} 校验边界，彻底拦截符号链接逃逸。</li>
+ *   <li>全部目录与文件访问均通过 {@link Path#toRealPath(java.nio.file.LinkOption...)} 校验边界，彻底拦截符号链接逃逸。</li>
  * </ul>
  */
 public final class LocalDirectorySkillSource implements SkillSource {
@@ -175,12 +175,13 @@ public final class LocalDirectorySkillSource implements SkillSource {
             return null;
         }
         try {
-            File canonicalSkillFile = new File(canonicalSkillDir, SKILL_FILE_NAME).getCanonicalFile();
-            if (!canonicalSkillFile.toPath().startsWith(canonicalSkillDir.toPath())
-                    || !canonicalSkillFile.isFile()) {
+            Path realSkillDir = canonicalSkillDir.toPath().toRealPath();
+            Path realSkillFile = realSkillDir.resolve(SKILL_FILE_NAME).toRealPath();
+            if (!realSkillFile.startsWith(realSkillDir)
+                    || !Files.isRegularFile(realSkillFile)) {
                 return null;
             }
-            String raw = new String(Files.readAllBytes(canonicalSkillFile.toPath()), StandardCharsets.UTF_8);
+            String raw = new String(Files.readAllBytes(realSkillFile), StandardCharsets.UTF_8);
             SkillMarkdownParser.ParseResult parsed = SkillMarkdownParser.parse(raw);
             if (!parsed.success() || parsed.document() == null) {
                 return null;
@@ -230,10 +231,10 @@ public final class LocalDirectorySkillSource implements SkillSource {
             return null;
         }
         try {
-            File canonicalRoot = rootDir.getCanonicalFile();
-            File fallback = new File(canonicalRoot, skillName).getCanonicalFile();
-            if (fallback.toPath().startsWith(canonicalRoot.toPath()) && fallback.isDirectory()) {
-                return fallback;
+            Path realRoot = rootDir.toPath().toRealPath();
+            Path fallback = realRoot.resolve(skillName).toRealPath();
+            if (fallback.startsWith(realRoot) && Files.isDirectory(fallback)) {
+                return fallback.toFile();
             }
         } catch (IOException ignored) {
         }
@@ -257,18 +258,20 @@ public final class LocalDirectorySkillSource implements SkillSource {
         if (!subDir.exists() || !subDir.isDirectory()) {
             return;
         }
-        File canonicalSubRoot;
+        Path realSkillPath;
+        Path realSubRoot;
         try {
-            canonicalSubRoot = subDir.getCanonicalFile();
+            realSkillPath = canonicalSkillDir.toPath().toRealPath();
+            realSubRoot = subDir.toPath().toRealPath();
         } catch (IOException ex) {
             logger.w(TAG, "Skipping unreadable resource directory: " + subDirName);
             return;
         }
-        if (!canonicalSubRoot.toPath().startsWith(canonicalSkillDir.toPath())) {
+        if (!realSubRoot.startsWith(realSkillPath)) {
             logger.w(TAG, "Blocked symlinked resource root escaping skill directory: " + subDirName);
             return;
         }
-        walkDirectory(canonicalSubRoot.toPath(), canonicalSubRoot, subDirName, out);
+        walkDirectory(realSubRoot, realSubRoot.toFile(), subDirName, out);
     }
 
     private void walkDirectory(
@@ -282,21 +285,21 @@ public final class LocalDirectorySkillSource implements SkillSource {
         }
         Arrays.sort(children, Comparator.comparing(File::getName));
         for (File child : children) {
-            File canonicalChild;
+            Path realChild;
             try {
-                canonicalChild = child.getCanonicalFile();
+                realChild = child.toPath().toRealPath();
             } catch (IOException ex) {
                 continue;
             }
-            if (!canonicalChild.toPath().startsWith(allowedRootPath)) {
+            if (!realChild.startsWith(allowedRootPath)) {
                 logger.w(TAG, "Blocked symlink escaping resource root during scan: "
                         + relativePrefix + "/" + child.getName());
                 continue;
             }
             String relPath = relativePrefix + "/" + child.getName();
-            if (canonicalChild.isDirectory()) {
-                walkDirectory(allowedRootPath, canonicalChild, relPath, out);
-            } else if (canonicalChild.isFile()) {
+            if (Files.isDirectory(realChild)) {
+                walkDirectory(allowedRootPath, realChild.toFile(), relPath, out);
+            } else if (Files.isRegularFile(realChild)) {
                 out.add(relPath);
             }
         }

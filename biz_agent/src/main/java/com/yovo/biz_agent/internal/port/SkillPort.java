@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 平台内部核心端口：面向 Context Engine、TurnRunner 与内置激活工具的技能渐进式披露契约。
+ * 平台内部核心端口：面向 Context Engine、ReasoningLoop 与内置激活工具的技能渐进式披露契约。
  */
 public interface SkillPort {
 
@@ -57,6 +57,18 @@ public interface SkillPort {
      */
     @NonNull
     ActivatedSkillPayload activate(@NonNull String sessionId, @NonNull String skillName);
+
+    /**
+     * Level 2 激活（带 Agent 工具与模态兼容性守卫）：统一经过 {@code SkillCompatibilityGuard} 校验。
+     */
+    @NonNull
+    default ActivatedSkillPayload activate(
+            @NonNull String sessionId,
+            @NonNull String skillName,
+            @NonNull Set<String> availableTools,
+            @NonNull Set<Modality> activeModalities) {
+        return activate(sessionId, skillName);
+    }
 
     /** 显式从指定会话卸载已激活技能，返回是否实际发生卸载。 */
     boolean deactivate(@NonNull String sessionId, @NonNull String skillName);

@@ -17,13 +17,21 @@ public sealed interface ToolBatchDispatchResult {
         }
     }
 
-    /** 批次在当前屏障段命中 HITL 审批，已产出挂起票据并保留此前已完成的结果。 */
+    /** 批次在当前屏障段命中 HITL 审批，已产出挂起票据，并保留已完成输出与尚未派发的剩余调用。 */
     record SuspendedForApproval(
             @NonNull List<PendingApproval> tickets,
-            @NonNull List<ToolCallOutput> alreadyDone) implements ToolBatchDispatchResult {
+            @NonNull List<ToolCallOutput> alreadyDone,
+            @NonNull List<ToolCallRequest> remainingCalls) implements ToolBatchDispatchResult {
         public SuspendedForApproval {
             tickets = List.copyOf(Objects.requireNonNull(tickets, "tickets"));
             alreadyDone = List.copyOf(Objects.requireNonNull(alreadyDone, "alreadyDone"));
+            remainingCalls = List.copyOf(Objects.requireNonNull(remainingCalls, "remainingCalls"));
+        }
+
+        public SuspendedForApproval(
+                @NonNull List<PendingApproval> tickets,
+                @NonNull List<ToolCallOutput> alreadyDone) {
+            this(tickets, alreadyDone, List.of());
         }
     }
 }

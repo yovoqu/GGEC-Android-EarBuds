@@ -47,9 +47,9 @@ public final class Bm25InvertedIndex {
     }
 
     public synchronized void remove(@NonNull String docId) {
-        Integer oldLen = docLengths.remove(docId);
-        if (oldLen != null) {
-            totalTokenCount = Math.max(0L, totalTokenCount - oldLen);
+        Integer previousLen = docLengths.remove(docId);
+        if (previousLen != null) {
+            totalTokenCount = Math.max(0L, totalTokenCount - previousLen);
         }
         Set<String> terms = docTerms.remove(docId);
         if (terms != null) {

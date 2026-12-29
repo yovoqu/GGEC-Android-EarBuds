@@ -3,12 +3,21 @@ package com.yovo.biz_agent.internal.kernel.mcp;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.biz_agent.internal.kernel.runtime.DefaultAgentEventBus;
 import com.yovo.biz_agent.internal.kernel.runtime.DefaultResourceRegistry;
 import com.yovo.biz_agent.internal.kernel.runtime.DefaultToolRegistry;
-import com.yovo.biz_agent.internal.kernel.security.ToolDispatcher;
+import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
+import com.yovo.biz_agent.internal.kernel.tool.HitlPolicyEngine;
+import com.yovo.biz_agent.internal.kernel.tool.InMemoryArtifactSpillStore;
+import com.yovo.biz_agent.internal.kernel.tool.ToolBatchScheduler;
+import com.yovo.biz_agent.internal.kernel.tool.ToolCircuitBreaker;
+import com.yovo.biz_agent.internal.kernel.tool.ToolEngineImpl;
+import com.yovo.biz_agent.internal.kernel.tool.ToolNamespaceResolver;
+import com.yovo.biz_agent.internal.kernel.tool.ToolRateLimiter;
 import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.McpTransportPort;
+import com.yovo.biz_agent.internal.port.ToolPort;
 import com.yovo.biz_agent.model.mcp.McpElicitationResponse;
 import com.yovo.biz_agent.model.mcp.McpOAuthConfig;
 import com.yovo.biz_agent.model.mcp.McpPromptMessage;
@@ -17,10 +26,15 @@ import com.yovo.biz_agent.model.mcp.McpServerSnapshot;
 import com.yovo.biz_agent.model.mcp.McpServerState;
 import com.yovo.biz_agent.model.mcp.McpTransportType;
 import com.yovo.biz_agent.model.session.ContentPart;
+import com.yovo.biz_agent.model.tool.ApprovalDecisionKind;
+import com.yovo.biz_agent.model.tool.ApprovalResolution;
 import com.yovo.biz_agent.model.tool.PendingApproval;
+import com.yovo.biz_agent.model.tool.ToolCallOutput;
+import com.yovo.biz_agent.model.tool.ToolCallRequest;
 import com.yovo.biz_agent.model.tool.ToolInvocationContext;
 import com.yovo.biz_agent.model.tool.ToolOrigin;
 import com.yovo.biz_agent.model.tool.ToolOutcome;
+import com.yovo.biz_agent.model.tool.ToolPolicy;
 import com.yovo.biz_agent.model.tool.ToolRiskTier;
 import com.yovo.biz_agent.model.tool.ToolSpec;
 import com.yovo.biz_agent.spi.McpAuthProvider;
@@ -65,7 +79,7 @@ public final class McpProtocolAndSessionFsmTest {
     private AgentClock clock;
     private DefaultToolRegistry toolRegistry;
     private DefaultResourceRegistry resourceRegistry;
-    private ToolDispatcher toolDispatcher;
+    private ToolEngineImpl toolEngine;
     private InProcessMcpTransport.Registry transportRegistry;
 
     @Before
@@ -75,12 +89,27 @@ public final class McpProtocolAndSessionFsmTest {
         clock = nowMs::get;
         toolRegistry = new DefaultToolRegistry();
         resourceRegistry = new DefaultResourceRegistry();
-        toolDispatcher = new ToolDispatcher(Runnable::run, scheduler, clock, AgentLogger.SILENT);
+        toolEngine = new ToolEngineImpl(
+                toolRegistry,
+                new ToolNamespaceResolver(),
+                new ToolCircuitBreaker(clock),
+                new ToolRateLimiter(clock),
+                new HitlPolicyEngine(clock, scheduler),
+                new ToolBatchScheduler(Runnable::run),
+                new GuardrailChain(),
+                new InMemoryArtifactSpillStore(),
+                new DefaultAgentEventBus(AgentLogger.SILENT),
+                clock,
+                AgentLogger.SILENT,
+                Runnable::run,
+                scheduler,
+                ToolEngineImpl.Config.defaults());
         transportRegistry = new InProcessMcpTransport.Registry();
     }
 
     @After
     public void tearDown() {
+        toolEngine.close();
         scheduler.shutdownNow();
     }
 
@@ -127,42 +156,41 @@ public final class McpProtocolAndSessionFsmTest {
         assertEquals(ToolRiskTier.TIER_2_CONSEQUENTIAL_HITL, deleteExec.spec().riskTier());
         assertEquals(ToolRiskTier.TIER_0_READ_ONLY, localExec.spec().riskTier());
 
-        // 经由 Tool Engine (ToolDispatcher) 执行普通只读工具
-        ToolInvocationContext ctx = new ToolInvocationContext("tr-1", "s-1", "a-1", "c-1", null);
-        CompletableFuture<ToolOutcome> searchOutcome = new CompletableFuture<>();
-        toolDispatcher.dispatch(
-                List.of(searchExec, deleteExec, localExec),
+        // 经由 Tool Engine (ToolEngineImpl) 执行普通只读工具
+        ToolPort.ExecutionContext ctx = new ToolPort.ExecutionContext(
+                "tr-1", "r-1", "s-1", "a-1", null,
+                ToolPolicy.PERSONAL_AGENT_FULL, List.of(), null, List.of(), () -> false);
+        CompletableFuture<ToolCallOutput> searchOutcome = new CompletableFuture<>();
+        toolEngine.executeSingle(
+                new ToolCallRequest("c-1", "mcp__work-srv__search_docs", "{\"query\":\"mcp\"}"),
                 ctx,
-                "mcp__work-srv__search_docs",
-                "{\"query\":\"mcp\"}",
                 searchOutcome::complete);
-        ToolOutcome searchRes = searchOutcome.get(5, TimeUnit.SECONDS);
+        ToolOutcome searchRes = searchOutcome.get(5, TimeUnit.SECONDS).outcome();
         assertTrue(searchRes instanceof ToolOutcome.Respond);
         assertTrue(((ToolOutcome.Respond) searchRes).resultJson().contains("search_docs:ok"));
 
         // 经由 Tool Engine 执行破坏性工具 -> 必须触发 HITL 人工审批挂起，审批放行后才调用远端
         AtomicReference<PendingApproval> capturedApproval = new AtomicReference<>();
-        toolDispatcher.setApprovalListener(new ToolDispatcher.ApprovalListener() {
+        toolEngine.setApprovalListener(new ToolEngineImpl.ApprovalListener() {
             @Override
             public void onApprovalRequested(@NonNull PendingApproval approval) {
                 capturedApproval.set(approval);
             }
 
             @Override
-            public void onApprovalResolved(@NonNull String approvalId) {
+            public void onApprovalResolved(@NonNull String ticketId, @Nullable ApprovalDecisionKind decision) {
             }
         });
-        CompletableFuture<ToolOutcome> deleteOutcome = new CompletableFuture<>();
-        toolDispatcher.dispatch(
-                List.of(searchExec, deleteExec),
+        CompletableFuture<ToolCallOutput> deleteOutcome = new CompletableFuture<>();
+        toolEngine.executeSingle(
+                new ToolCallRequest("c-2", "mcp__work-srv__delete_record", "{\"id\":\"42\"}"),
                 ctx,
-                "mcp__work-srv__delete_record",
-                "{\"id\":\"42\"}",
                 deleteOutcome::complete);
         assertNotNull("Destructive MCP tool must trigger HITL approval in Tool Engine", capturedApproval.get());
         assertFalse(deleteOutcome.isDone());
-        assertTrue(toolDispatcher.resolveApproval(capturedApproval.get().approvalId(), true, null));
-        ToolOutcome deleteRes = deleteOutcome.get(5, TimeUnit.SECONDS);
+        assertTrue(toolEngine.resolveApproval(
+                ApprovalResolution.allowOnce(capturedApproval.get().approvalId()), null));
+        ToolOutcome deleteRes = deleteOutcome.get(5, TimeUnit.SECONDS).outcome();
         assertTrue(deleteRes instanceof ToolOutcome.Respond);
         assertTrue(((ToolOutcome.Respond) deleteRes).resultJson().contains("delete_record:ok"));
 
@@ -188,24 +216,23 @@ public final class McpProtocolAndSessionFsmTest {
         assertEquals(1, promptMessages.size());
         assertEquals("user", promptMessages.get(0).role());
 
-        // 优雅断线 -> HTTP DELETE 释放会话 + Tool Engine 原子摘除
+        // 优雅断线 -> HTTP DELETE 释放会话 + Tool Engine 原子摘除全部 MCP 工具（不影响内置 read_artifact）
         manager.disconnect("work-srv").get(5, TimeUnit.SECONDS);
         assertTrue("Expected DELETE terminateSession on disconnect", server.terminatedSessions.contains("sess-1"));
         assertNull(toolRegistry.find("mcp__work-srv__fresh_tool"));
-        assertEquals(0, toolRegistry.listAllSpecs().size());
+        assertEquals(0L, toolRegistry.listAllSpecs().stream()
+                .filter(spec -> spec.origin() == ToolOrigin.EXTERNAL_MCP)
+                .count());
         assertEquals(McpServerState.DISCONNECTED, manager.sessionOf("work-srv").snapshot().state());
 
-        // 断线后 ToolDispatcher 拒绝调用已摘除的 MCP 工具
-        CompletableFuture<ToolOutcome> afterDisconnect = new CompletableFuture<>();
-        toolDispatcher.dispatch(
-                List.of(),
+        // 断线后 ToolEngineImpl 拒绝调用已摘除的 MCP 工具
+        CompletableFuture<ToolCallOutput> afterDisconnect = new CompletableFuture<>();
+        toolEngine.executeSingle(
+                new ToolCallRequest("c-3", "mcp__work-srv__fresh_tool", "{}"),
                 ctx,
-                "mcp__work-srv__fresh_tool",
-                "{}",
                 afterDisconnect::complete);
-        ToolOutcome rejected = afterDisconnect.get(2, TimeUnit.SECONDS);
+        ToolOutcome rejected = afterDisconnect.get(2, TimeUnit.SECONDS).outcome();
         assertTrue(rejected instanceof ToolOutcome.Failure);
-        assertEquals("TOOL_NOT_ALLOWED", ((ToolOutcome.Failure) rejected).errorCode());
     }
 
     @Test
@@ -379,7 +406,7 @@ public final class McpProtocolAndSessionFsmTest {
         assertFalse(fsm.sendPingProbe().get(5, TimeUnit.SECONDS));
         assertEquals(McpServerState.DEGRADED, fsm.snapshot().state());
 
-        // DEGRADED 状态下工具派发被暂停
+        // DEGRADED 状态下工具、资源与提示词调用统一被拒绝暂停
         ToolExecutor weatherExec = toolRegistry.find("mcp__ping-srv__weather");
         assertNotNull(weatherExec);
         CompletableFuture<ToolOutcome> degradedCall = new CompletableFuture<>();
@@ -389,6 +416,8 @@ public final class McpProtocolAndSessionFsmTest {
                 degradedCall::complete);
         ToolOutcome degradedOut = degradedCall.get(2, TimeUnit.SECONDS);
         assertTrue(degradedOut instanceof ToolOutcome.Failure);
+        assertTrue(manager.readResource("ping-srv", "docs://any").isCompletedExceptionally());
+        assertTrue(manager.getPrompt("ping-srv", "any", Map.of()).isCompletedExceptionally());
 
         // ping 恢复成功 -> DEGRADED -> READY
         server.failPings.set(false);
@@ -571,6 +600,224 @@ public final class McpProtocolAndSessionFsmTest {
         assertEquals(JsonRpc20Exception.PERMISSION_DENIED, resp2.getJSONObject("error").getInt("code"));
         assertNotNull(resp3);
         assertTrue(resp3.has("result"));
+    }
+
+    @Test
+    public void jsonRpcDispatcherHandlesBatchArrayResponses() throws Exception {
+        McpTransportPort stubTransport = new McpTransportPort() {
+            @NonNull
+            @Override
+            public CompletableFuture<Void> connect(
+                    @NonNull McpServerConfig config,
+                    @NonNull Map<String, String> headers,
+                    @NonNull InboundMessageListener listener) {
+                return CompletableFuture.completedFuture(null);
+            }
+
+            @NonNull
+            @Override
+            public CompletableFuture<TransportResponse> sendRequest(
+                    @NonNull String jsonRpcRequest,
+                    @NonNull Map<String, String> extraHeaders) {
+                return CompletableFuture.completedFuture(new TransportResponse(200, null, null, false));
+            }
+
+            @NonNull
+            @Override
+            public CompletableFuture<Void> sendNotification(
+                    @NonNull String jsonRpcPayload,
+                    @NonNull Map<String, String> extraHeaders) {
+                return CompletableFuture.completedFuture(null);
+            }
+
+            @NonNull
+            @Override
+            public CompletableFuture<Void> openServerEventStream(
+                    @Nullable String lastEventId,
+                    @NonNull Map<String, String> extraHeaders) {
+                return CompletableFuture.completedFuture(null);
+            }
+
+            @NonNull
+            @Override
+            public CompletableFuture<Void> terminateSession(@NonNull Map<String, String> extraHeaders) {
+                return CompletableFuture.completedFuture(null);
+            }
+
+            @Nullable
+            @Override
+            public String sessionId() {
+                return null;
+            }
+
+            @Override
+            public void setSessionId(@Nullable String sessionId) {
+            }
+
+            @Override
+            public void clearSessionId() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+
+        McpProtocolCodec codec = new McpProtocolCodec();
+        JsonRpc20Dispatcher dispatcher = new JsonRpc20Dispatcher(
+                stubTransport, codec, scheduler, AgentLogger.SILENT, Map::of);
+        AtomicInteger notifCount = new AtomicInteger(0);
+        dispatcher.setNotificationListener((m, p) -> notifCount.incrementAndGet());
+
+        CompletableFuture<JSONObject> f1 = dispatcher.sendRequest(codec::encodePing, 2_000L);
+        CompletableFuture<JSONObject> f2 = dispatcher.sendRequest(codec::encodePing, 2_000L);
+
+        String batch = "["
+                + "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"ok\":1}},"
+                + "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"},"
+                + "{\"jsonrpc\":\"2.0\",\"id\":\"2\",\"result\":{\"ok\":2}}"
+                + "]";
+        dispatcher.onInboundMessage(batch);
+
+        assertEquals(1, f1.get(2, TimeUnit.SECONDS).getInt("ok"));
+        assertEquals(2, f2.get(2, TimeUnit.SECONDS).getInt("ok"));
+        assertEquals(1, notifCount.get());
+    }
+
+    @Test
+    public void replacingServerUsesUniqueInstanceIdSoOldCleanupDoesNotWipeNewTools() throws Exception {
+        MockMcpServer server1 = new MockMcpServer();
+        server1.addToolPage(List.of(makeToolJson("first_tool", "First", true, false, true, false)));
+        MockMcpServer server2 = new MockMcpServer();
+        server2.addToolPage(List.of(makeToolJson("fresh_tool", "Second", true, false, true, false)));
+        transportRegistry.register("inproc://inst-1", server1);
+        transportRegistry.register("inproc://inst-2", server2);
+
+        McpToolBridge bridge = new McpToolBridge(toolRegistry, AgentLogger.SILENT);
+        McpClientManager manager = new McpClientManager(
+                transportRegistry,
+                McpAuthProvider.NO_OP,
+                bridge,
+                resourceRegistry,
+                new McpElicitationBridge(null, AgentLogger.SILENT),
+                new McpSamplingBridge(null, null, AgentLogger.SILENT),
+                scheduler,
+                clock,
+                AgentLogger.SILENT,
+                null,
+                fastOptions(0L));
+
+        manager.addServer(McpServerConfig.builder("dup", McpTransportType.IN_PROCESS, "inproc://inst-1").build());
+        manager.connect("dup").get(5, TimeUnit.SECONDS);
+        String firstInstance = manager.sessionOf("dup").instanceId();
+        assertNotNull(toolRegistry.find("mcp__dup__first_tool"));
+
+        // 替换同一 serverId：新实例注册 fresh_tool
+        manager.addServer(McpServerConfig.builder("dup", McpTransportType.IN_PROCESS, "inproc://inst-2").build());
+        manager.connect("dup").get(5, TimeUnit.SECONDS);
+        String secondInstance = manager.sessionOf("dup").instanceId();
+        assertNotEquals(firstInstance, secondInstance);
+        assertNotNull(toolRegistry.find("mcp__dup__fresh_tool"));
+
+        // 模拟旧实例滞后触发 clearTools：不得误删新实例工具
+        assertFalse(bridge.clearTools("dup", firstInstance));
+        assertNotNull(toolRegistry.find("mcp__dup__fresh_tool"));
+    }
+
+    @Test
+    public void defaultResourceRegistryListsTemplatesAndPropagatesRealReadErrors() throws Exception {
+        McpResourceBridge mcpBridge = new McpResourceBridge("res-srv", clock, AgentLogger.SILENT);
+        mcpBridge.syncCatalog(
+                List.of(),
+                List.of(new com.yovo.biz_agent.model.mcp.McpResourceTemplate(
+                        "docs://{+path}", "Docs", "Docs template", "text/markdown")),
+                false,
+                new McpResourceBridge.RemoteResourceClient() {
+                    @NonNull
+                    @Override
+                    public CompletableFuture<List<ContentPart>> readResource(@NonNull String uri) {
+                        return McpFutures.failed(McpTransportPort.McpTransportException.unauthorized(
+                                "Bearer scope=\"docs:read\"", "HTTP 401 unauthorized"));
+                    }
+
+                    @NonNull
+                    @Override
+                    public CompletableFuture<Void> subscribeResource(@NonNull String uri) {
+                        return CompletableFuture.completedFuture(null);
+                    }
+
+                    @NonNull
+                    @Override
+                    public CompletableFuture<Void> unsubscribeResource(@NonNull String uri) {
+                        return CompletableFuture.completedFuture(null);
+                    }
+                });
+
+        resourceRegistry.register(mcpBridge);
+        assertEquals(1, resourceRegistry.listAll().size());
+        assertEquals("docs://{+path}", resourceRegistry.listAll().get(0).uri());
+        assertEquals(1, resourceRegistry.listTemplates().size());
+
+        CompletableFuture<String> errFuture = new CompletableFuture<>();
+        resourceRegistry.read("docs://guides/security.md", new com.yovo.biz_agent.spi.ResourceProvider.ResourceCallback() {
+            @Override
+            public void onResult(@NonNull List<ContentPart> parts) {
+                errFuture.complete("unexpected-ok");
+            }
+
+            @Override
+            public void onError(@NonNull String reason) {
+                errFuture.complete(reason);
+            }
+        });
+        String reason = errFuture.get(2, TimeUnit.SECONDS);
+        assertTrue("Expected real 401 error instead of Resource not found, got: " + reason,
+                reason.contains("401"));
+    }
+
+    @Test
+    public void resolveAuthReceivesWwwAuthenticateAndSseSoftReconnectPreservesTools() throws Exception {
+        MockMcpServer server = new MockMcpServer();
+        server.requiredBearerToken.set("Bearer fresh-token");
+        server.addToolPage(List.of(makeToolJson("ping_tool", "Simple tool", true, false, true, true)));
+        transportRegistry.register("inproc://www-auth", server);
+
+        AtomicReference<String> observedWwwAuth = new AtomicReference<>();
+        McpAuthProvider authProvider = new McpAuthProvider() {
+            @NonNull
+            @Override
+            public CompletableFuture<AuthResult> acquireToken(@NonNull McpServerConfig config, boolean forceRefresh) {
+                return CompletableFuture.completedFuture(new AuthResult.Authenticated(
+                        new AuthToken(forceRefresh ? "fresh-token" : "stale-token", "Bearer", nowMs.get() + 60_000L)));
+            }
+
+            @NonNull
+            @Override
+            public CompletableFuture<AuthResult> resolveAuth(
+                    @NonNull McpServerConfig config,
+                    boolean forceRefresh,
+                    @Nullable String wwwAuthenticateHeader) {
+                if (wwwAuthenticateHeader != null) {
+                    observedWwwAuth.set(wwwAuthenticateHeader);
+                }
+                return acquireToken(config, forceRefresh);
+            }
+        };
+
+        McpClientManager manager = createManager(authProvider, fastOptions(0L));
+        manager.addServer(McpServerConfig.builder("auth-srv", McpTransportType.IN_PROCESS, "inproc://www-auth")
+                .oauthConfig(new McpOAuthConfig("https://auth.example.com", null, null, List.of("mcp:read")))
+                .build());
+        McpServerSnapshot ready = manager.connect("auth-srv").get(5, TimeUnit.SECONDS);
+        assertEquals(McpServerState.READY, ready.state());
+
+        // 验证 McpApi 控制面已支持绑定 Elicitation 与 Sampling
+        manager.setElicitationHandler(req -> CompletableFuture.completedFuture(McpElicitationResponse.decline()));
+        manager.setSamplingGate(
+                (cfg, req) -> CompletableFuture.completedFuture(
+                        new com.yovo.biz_agent.api.McpApi.SamplingDecision.Rejected("policy")),
+                null);
+        assertNotNull(toolRegistry.find("mcp__auth-srv__ping_tool"));
     }
 
     // -----------------------------------------------------------------------

@@ -11,7 +11,6 @@ import com.yovo.biz_agent.model.memory.CoreMemoryBlock;
 import com.yovo.biz_agent.model.memory.MemoryHit;
 import com.yovo.biz_agent.model.skill.ActivatedSkillPayload;
 import com.yovo.biz_agent.model.skill.SkillManifest;
-import com.yovo.biz_agent.model.tool.SkillDescriptor;
 import com.yovo.biz_agent.model.tool.ToolSpec;
 
 import java.util.ArrayList;
@@ -21,16 +20,19 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
 
 /**
  * Prompt Cache 友好三区结构化 {@link PromptBlock} 组装器 + 注入边界隔离：
  * <ul>
  *   <li><b>{@link PromptZone#ZONE_A_STATIC}（绝对冻结前缀）</b>：
- *       安全护栏与 Agent Persona 静态指令 → 字典序稳定排序的可见工具摘要 → Level 1 {@code <available_skills>} 发现目录；
+ *       安全护栏与 Agent Persona 静态指令 → 紧凑字典序工具命名空间指引（不重复原生 JSON Schema 描述）→
+ *       Level 1 {@code <available_skills>} 发现目录（单一数据源：{@code SkillPort}）；
  *       最后一个 Zone A 块固定挂载 {@code cacheBreakpoint = true}。
  *       <b>铁律</b>：严禁混入当前时间、动态记忆召回、WorkingBelief 或随机 ID。</li>
  *   <li><b>{@link PromptZone#ZONE_B_SESSION_WARM}（半静态会话前缀）</b>：
- *       用户规则/偏好（如有）→ {@code CoreMemoryBlock}（SOUL / USER / ACTIVE_CONTEXT）→
+ *       用户规则与自定义偏好（{@code userCustomInstructions}，固定在温区而非动态区）→
+ *       {@code CoreMemoryBlock}（SOUL / USER / ACTIVE_CONTEXT）→
  *       当前会话已激活 Skill Level 2 正文（严格按激活时间顺序追加，永不重排已有块）→
  *       子 Agent 共享摘录（如有）→ 持久化 {@code CompactionCheckpoint} 摘要块（固定置于 Zone B 末尾）；
  *       最后一个 Zone B 块固定挂载 {@code cacheBreakpoint = true}。</li>
@@ -70,16 +72,13 @@ public final class PromptComposer {
             @NonNull List<ToolSpec> visibleTools,
             @Nullable String renderedSkillCatalog,
             @NonNull List<SkillManifest> discoverableSkillManifests,
-            @NonNull List<SkillDescriptor> legacyDiscoverableSkills,
             // Zone B (Session Warm)
             @Nullable String userRulesMarkdown,
             @Nullable String userCustomInstructions,
             @NonNull List<CoreMemoryBlock> coreBlocks,
             @NonNull List<ActivatedSkillPayload> activatedSkills,
-            @NonNull Map<String, String> legacyActivatedSkillBodies,
             @Nullable String sharedContextExcerpt,
             @Nullable CompactionCheckpoint compactionCheckpoint,
-            @Nullable String legacyCompactedSummary,
             // Zone C (Dynamic Per-Turn)
             @Nullable String dynamicContextNote,
             @NonNull List<MemoryHit> retrievedMemories,
@@ -91,12 +90,8 @@ public final class PromptComposer {
             visibleTools = List.copyOf(Objects.requireNonNull(visibleTools, "visibleTools"));
             discoverableSkillManifests = List.copyOf(
                     Objects.requireNonNull(discoverableSkillManifests, "discoverableSkillManifests"));
-            legacyDiscoverableSkills = List.copyOf(
-                    Objects.requireNonNull(legacyDiscoverableSkills, "legacyDiscoverableSkills"));
             coreBlocks = List.copyOf(Objects.requireNonNull(coreBlocks, "coreBlocks"));
             activatedSkills = List.copyOf(Objects.requireNonNull(activatedSkills, "activatedSkills"));
-            legacyActivatedSkillBodies = copyOrderedMap(
-                    Objects.requireNonNull(legacyActivatedSkillBodies, "legacyActivatedSkillBodies"));
             retrievedMemories = List.copyOf(Objects.requireNonNull(retrievedMemories, "retrievedMemories"));
             resourcePayloads = copyOrderedMap(
                     Objects.requireNonNull(resourcePayloads, "resourcePayloads"));
@@ -114,20 +109,16 @@ public final class PromptComposer {
         @Nullable
         private String renderedSkillCatalog;
         private List<SkillManifest> discoverableSkillManifests = List.of();
-        private List<SkillDescriptor> legacyDiscoverableSkills = List.of();
         @Nullable
         private String userRulesMarkdown;
         @Nullable
         private String userCustomInstructions;
         private List<CoreMemoryBlock> coreBlocks = List.of();
         private List<ActivatedSkillPayload> activatedSkills = List.of();
-        private Map<String, String> legacyActivatedSkillBodies = Map.of();
         @Nullable
         private String sharedContextExcerpt;
         @Nullable
         private CompactionCheckpoint compactionCheckpoint;
-        @Nullable
-        private String legacyCompactedSummary;
         @Nullable
         private String dynamicContextNote;
         private List<MemoryHit> retrievedMemories = List.of();
@@ -158,12 +149,6 @@ public final class PromptComposer {
         }
 
         @NonNull
-        public Builder legacyDiscoverableSkills(@NonNull List<SkillDescriptor> descriptors) {
-            this.legacyDiscoverableSkills = Objects.requireNonNull(descriptors, "descriptors");
-            return this;
-        }
-
-        @NonNull
         public Builder userRulesMarkdown(@Nullable String userRulesMarkdown) {
             this.userRulesMarkdown = userRulesMarkdown;
             return this;
@@ -188,12 +173,6 @@ public final class PromptComposer {
         }
 
         @NonNull
-        public Builder legacyActivatedSkillBodies(@NonNull Map<String, String> bodies) {
-            this.legacyActivatedSkillBodies = Objects.requireNonNull(bodies, "bodies");
-            return this;
-        }
-
-        @NonNull
         public Builder sharedContextExcerpt(@Nullable String sharedContextExcerpt) {
             this.sharedContextExcerpt = sharedContextExcerpt;
             return this;
@@ -202,12 +181,6 @@ public final class PromptComposer {
         @NonNull
         public Builder compactionCheckpoint(@Nullable CompactionCheckpoint checkpoint) {
             this.compactionCheckpoint = checkpoint;
-            return this;
-        }
-
-        @NonNull
-        public Builder legacyCompactedSummary(@Nullable String summary) {
-            this.legacyCompactedSummary = summary;
             return this;
         }
 
@@ -242,15 +215,12 @@ public final class PromptComposer {
                     visibleTools,
                     renderedSkillCatalog,
                     discoverableSkillManifests,
-                    legacyDiscoverableSkills,
                     userRulesMarkdown,
                     userCustomInstructions,
                     coreBlocks,
                     activatedSkills,
-                    legacyActivatedSkillBodies,
                     sharedContextExcerpt,
                     compactionCheckpoint,
-                    legacyCompactedSummary,
                     dynamicContextNote,
                     retrievedMemories,
                     workingBeliefSection,
@@ -276,19 +246,18 @@ public final class PromptComposer {
                 false,
                 instructionsText));
 
-        String toolsCatalog = renderSortedToolsCatalog(input.visibleTools());
-        if (!toolsCatalog.isEmpty()) {
+        String toolsIndex = renderCompactToolsGuidance(input.visibleTools());
+        if (!toolsIndex.isEmpty()) {
             zoneABlocks.add(new PromptBlock(
                     BLOCK_ZONE_A_TOOLS,
                     PromptZone.ZONE_A_STATIC,
                     false,
-                    toolsCatalog));
+                    toolsIndex));
         }
 
         String skillCatalog = resolveSkillCatalog(
                 input.renderedSkillCatalog(),
-                input.discoverableSkillManifests(),
-                input.legacyDiscoverableSkills());
+                input.discoverableSkillManifests());
         if (!skillCatalog.isEmpty()) {
             zoneABlocks.add(new PromptBlock(
                     BLOCK_ZONE_A_SKILLS_CATALOG,
@@ -320,30 +289,14 @@ public final class PromptComposer {
         }
 
         // 已激活技能严格按激活顺序追加，永不重排既有块
-        if (!input.activatedSkills().isEmpty()) {
-            for (ActivatedSkillPayload payload : input.activatedSkills()) {
-                String body = renderActivatedSkill(payload);
-                if (!body.isEmpty()) {
-                    zoneBBlocks.add(new PromptBlock(
-                            BLOCK_ZONE_B_SKILL_PREFIX + payload.skillName(),
-                            PromptZone.ZONE_B_SESSION_WARM,
-                            false,
-                            body));
-                }
-            }
-        } else if (!input.legacyActivatedSkillBodies().isEmpty()) {
-            for (Map.Entry<String, String> entry : input.legacyActivatedSkillBodies().entrySet()) {
-                if (entry.getValue() == null || entry.getValue().isBlank()) {
-                    continue;
-                }
-                String text = "<activated_skill name=\"" + escapeAttr(entry.getKey()) + "\">\n"
-                        + entry.getValue().trim()
-                        + "\n</activated_skill>";
+        for (ActivatedSkillPayload payload : input.activatedSkills()) {
+            String body = renderActivatedSkill(payload);
+            if (!body.isEmpty()) {
                 zoneBBlocks.add(new PromptBlock(
-                        BLOCK_ZONE_B_SKILL_PREFIX + entry.getKey(),
+                        BLOCK_ZONE_B_SKILL_PREFIX + payload.skillName(),
                         PromptZone.ZONE_B_SESSION_WARM,
                         false,
-                        text));
+                        body));
             }
         }
 
@@ -357,9 +310,8 @@ public final class PromptComposer {
                             + "\n</shared_context_excerpt>"));
         }
 
-        // 持久化的 CompactionCheckpoint 摘要块固定置于 Zone B 末尾
-        String checkpointSection = renderCompactionSection(
-                input.compactionCheckpoint(), input.legacyCompactedSummary());
+        // 持久化的 CompactionCheckpoint 摘要块固定置于 Zone B 末尾（仅当存在实际压缩摘要时渲染）
+        String checkpointSection = renderCompactionSection(input.compactionCheckpoint());
         if (!checkpointSection.isEmpty()) {
             zoneBBlocks.add(new PromptBlock(
                     BLOCK_ZONE_B_COMPACTION_CHECKPOINT,
@@ -433,36 +385,6 @@ public final class PromptComposer {
         return sb.toString();
     }
 
-    /**
-     * 向后兼容的扁平字符串组装重载（供尚未切换至 {@link #composeBlocks} 的旧调用方使用）。
-     * 内部已完全切换至三区结构化管线，并修复忽略 {@code discoverableSkills} 的缺陷。
-     */
-    @NonNull
-    public static String compose(
-            @NonNull String agentInstructions,
-            @NonNull List<SkillDescriptor> discoverableSkills,
-            @NonNull Map<String, String> activatedSkillBodies,
-            @Nullable String userRulesMarkdown,
-            @Nullable String userCustomInstructions,
-            @NonNull List<CoreMemoryBlock> coreBlocks,
-            @Nullable String workingBeliefSection,
-            @Nullable String compactedSummary,
-            @NonNull List<MemoryHit> retrievedMemories,
-            @NonNull Map<String, String> resourcePayloads) {
-        CompositionInput input = CompositionInput.builder(agentInstructions)
-                .legacyDiscoverableSkills(discoverableSkills)
-                .legacyActivatedSkillBodies(activatedSkillBodies)
-                .userRulesMarkdown(userRulesMarkdown)
-                .userCustomInstructions(userCustomInstructions)
-                .coreBlocks(coreBlocks)
-                .legacyCompactedSummary(compactedSummary)
-                .retrievedMemories(retrievedMemories)
-                .workingBeliefSection(workingBeliefSection)
-                .resourcePayloads(resourcePayloads)
-                .build();
-        return flatten(composeBlocks(input));
-    }
-
     /** 确定性渲染 Level 1 {@code <available_skills>} 发现目录（按技能名稳定字典序排序）。 */
     @NonNull
     public static String renderLevel1SkillCatalog(@NonNull List<SkillManifest> availableSkills) {
@@ -527,18 +449,28 @@ public final class PromptComposer {
         zoneBlocks.set(lastIdx, new PromptBlock(last.blockId(), last.zone(), true, last.text()));
     }
 
+    /**
+     * 紧凑工具命名空间指引：原生 {@code tools} JSON 数组已承载完整工具描述与参数 Schema，
+     * Zone A 仅保留稳定字典序分组的工具名索引，消除双份 Token 浪费。
+     */
     @NonNull
-    private static String renderSortedToolsCatalog(@NonNull List<ToolSpec> visibleTools) {
+    private static String renderCompactToolsGuidance(@NonNull List<ToolSpec> visibleTools) {
         if (visibleTools.isEmpty()) {
             return "";
         }
-        List<ToolSpec> sorted = new ArrayList<>(visibleTools);
-        sorted.sort(Comparator.comparing(ToolSpec::name));
-        StringBuilder sb = new StringBuilder(256);
-        sb.append("<available_tools>");
-        for (ToolSpec tool : sorted) {
-            String desc = tool.description().replace('\r', ' ').replace('\n', ' ').trim();
-            sb.append("\n- ").append(tool.name()).append(": ").append(desc);
+        Map<String, List<String>> byNamespace = new TreeMap<>();
+        for (ToolSpec tool : visibleTools) {
+            String ns = tool.category() != null
+                    ? tool.category().name().toLowerCase(Locale.ROOT)
+                    : "general";
+            byNamespace.computeIfAbsent(ns, ignored -> new ArrayList<>()).add(tool.name());
+        }
+        StringBuilder sb = new StringBuilder(160);
+        sb.append("<available_tools>\nTool schemas are provided natively; prefer the matching namespace:");
+        for (Map.Entry<String, List<String>> entry : byNamespace.entrySet()) {
+            List<String> names = entry.getValue();
+            names.sort(String::compareTo);
+            sb.append("\n- ").append(entry.getKey()).append(": ").append(String.join(", ", names));
         }
         sb.append("\n</available_tools>");
         return sb.toString();
@@ -547,25 +479,12 @@ public final class PromptComposer {
     @NonNull
     private static String resolveSkillCatalog(
             @Nullable String renderedSkillCatalog,
-            @NonNull List<SkillManifest> manifests,
-            @NonNull List<SkillDescriptor> legacyDescriptors) {
+            @NonNull List<SkillManifest> manifests) {
         if (renderedSkillCatalog != null && !renderedSkillCatalog.isBlank()) {
             return renderedSkillCatalog.trim();
         }
         if (!manifests.isEmpty()) {
             return renderLevel1SkillCatalog(manifests);
-        }
-        if (!legacyDescriptors.isEmpty()) {
-            List<SkillDescriptor> sorted = new ArrayList<>(legacyDescriptors);
-            sorted.sort(Comparator.comparing(SkillDescriptor::name));
-            StringBuilder sb = new StringBuilder(256);
-            sb.append("<available_skills>");
-            for (SkillDescriptor desc : sorted) {
-                sb.append("\n- ").append(desc.name())
-                        .append(": ").append(desc.triggerDescription().trim());
-            }
-            sb.append("\n</available_skills>");
-            return sb.toString();
         }
         return "";
     }
@@ -643,24 +562,17 @@ public final class PromptComposer {
     }
 
     @NonNull
-    private static String renderCompactionSection(
-            @Nullable CompactionCheckpoint checkpoint,
-            @Nullable String legacySummary) {
-        if (checkpoint != null && !checkpoint.structuredSummary().isBlank()) {
-            return "<conversation_summary trust=\"data_only\" up_to_message_id=\""
-                    + escapeAttr(checkpoint.upToMessageId())
-                    + "\" compacted_count=\""
-                    + checkpoint.compactedMessageCount()
-                    + "\">\n"
-                    + checkpoint.structuredSummary().trim()
-                    + "\n</conversation_summary>";
+    private static String renderCompactionSection(@Nullable CompactionCheckpoint checkpoint) {
+        if (checkpoint == null || !checkpoint.hasCompactedSummary()) {
+            return "";
         }
-        if (legacySummary != null && !legacySummary.isBlank()) {
-            return "<conversation_summary trust=\"data_only\">\n"
-                    + legacySummary.trim()
-                    + "\n</conversation_summary>";
-        }
-        return "";
+        return "<conversation_summary trust=\"data_only\" up_to_message_id=\""
+                + escapeAttr(checkpoint.upToMessageId())
+                + "\" compacted_count=\""
+                + checkpoint.compactedMessageCount()
+                + "\">\n"
+                + checkpoint.structuredSummary().trim()
+                + "\n</conversation_summary>";
     }
 
     @NonNull

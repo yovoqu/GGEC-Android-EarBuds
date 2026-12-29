@@ -13,6 +13,7 @@ import com.yovo.biz_agent.spi.ToolExecutor;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -133,14 +134,15 @@ public final class ToolNamespaceResolver {
     }
 
     /**
-     * 计算工具在指定来源下的首选规范化名称（不写入状态，便于预览与单测断言）。
+     * 计算工具在指定来源下的首选规范化名称（幂等：已具备规范前缀或来源带 {@code mcp:}/{@code ep:} 限定符时不会重复拼接）。
      */
     @NonNull
     public static String canonicalName(
             @NonNull ToolOrigin origin,
             @NonNull String sourceOwnerId,
             @NonNull String originalToolName) {
-        String safeOwner = sanitizeSegment(normalizeOwnerId(sourceOwnerId));
+        String normalizedOwner = normalizeOwnerId(sourceOwnerId);
+        String safeOwner = sanitizeSegment(stripOriginQualifier(origin, normalizedOwner));
         String safeTool = sanitizeSegment(originalToolName);
         return switch (origin) {
             case EXTERNAL_MCP -> {
@@ -153,6 +155,26 @@ public final class ToolNamespaceResolver {
             }
             case BUILTIN_CORE, AGENT_PRIVATE -> originalToolName;
         };
+    }
+
+    @NonNull
+    private static String stripOriginQualifier(@NonNull ToolOrigin origin, @NonNull String ownerId) {
+        String current = ownerId.trim();
+        while (true) {
+            String lower = current.toLowerCase(Locale.ROOT);
+            if (origin == ToolOrigin.EXTERNAL_MCP && lower.startsWith("mcp:")) {
+                current = current.substring(4).trim();
+            } else if (origin == ToolOrigin.HOST_ENDPOINT && lower.startsWith("ep:")) {
+                current = current.substring(3).trim();
+            } else if (origin == ToolOrigin.EXTERNAL_MCP && lower.startsWith("mcp__")) {
+                current = current.substring(5).trim();
+            } else if (origin == ToolOrigin.HOST_ENDPOINT && lower.startsWith("ep__")) {
+                current = current.substring(4).trim();
+            } else {
+                break;
+            }
+        }
+        return current.isEmpty() ? "global" : current;
     }
 
     @NonNull

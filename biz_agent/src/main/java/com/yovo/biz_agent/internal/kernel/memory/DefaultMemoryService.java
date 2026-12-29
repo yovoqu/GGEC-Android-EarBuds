@@ -45,6 +45,10 @@ public final class DefaultMemoryService implements MemoryService, AutoCloseable 
     private volatile EmbeddingPort embeddingPort;
     @Nullable
     private volatile AsyncEmbeddingWorker embeddingWorker;
+    @Nullable
+    private volatile SleepTimeConsolidator sleepTimeConsolidator;
+    @Nullable
+    private volatile String defaultSoulContent;
     private volatile boolean enabled;
 
     public DefaultMemoryService(
@@ -72,22 +76,44 @@ public final class DefaultMemoryService implements MemoryService, AutoCloseable 
     }
 
     /** 运行时挂载或切换 EmbeddingPort（自动激活异步向量化并触发旧模型向量重建）。 */
-    public synchronized void attachEmbeddingPort(@Nullable EmbeddingPort newPort) {
-        this.embeddingPort = newPort;
-        if (newPort == null) {
+    public synchronized void attachEmbeddingPort(@Nullable EmbeddingPort targetPort) {
+        this.embeddingPort = targetPort;
+        if (targetPort == null) {
             if (embeddingWorker != null) {
                 embeddingWorker.updateEmbeddingPort(null);
             }
             return;
         }
         if (embeddingWorker == null) {
-            embeddingWorker = new AsyncEmbeddingWorker(store, newPort, clock, logger);
+            embeddingWorker = new AsyncEmbeddingWorker(store, targetPort, clock, logger);
         } else {
-            embeddingWorker.updateEmbeddingPort(newPort);
+            embeddingWorker.updateEmbeddingPort(targetPort);
         }
-        if (isEnabled() && newPort.isAvailable()) {
+        if (isEnabled() && targetPort.isConfigured()) {
             embeddingWorker.checkModelVersionAndReindexIfStale();
         }
+    }
+
+    /** 挂载 Sleep-Time 巩固器以接收情景写入与活动节拍钩子。 */
+    public void attachConsolidator(@Nullable SleepTimeConsolidator consolidator) {
+        this.sleepTimeConsolidator = consolidator;
+    }
+
+    /** 记录用户/会话活动节拍并按策略触发 Sleep-Time 巩固调度。 */
+    public void recordActivity() {
+        SleepTimeConsolidator consolidator = this.sleepTimeConsolidator;
+        if (isEnabled() && consolidator != null) {
+            consolidator.onActivityRecorded();
+        }
+    }
+
+    /** 检查当前空闲时长与未巩固积压是否达标，达标则安排 Sleep-Time 巩固。 */
+    public boolean scheduleConsolidationIfEligible() {
+        SleepTimeConsolidator consolidator = this.sleepTimeConsolidator;
+        if (!isEnabled() || consolidator == null) {
+            return false;
+        }
+        return consolidator.scheduleIfEligible(consolidator.idleDurationMs(), 0L);
     }
 
     @NonNull
@@ -117,8 +143,21 @@ public final class DefaultMemoryService implements MemoryService, AutoCloseable 
     }
 
     @Override
-    public void setEnabled(boolean enabled) {
-        this.enabled = enabled && store.backendMode() != MemoryBackendMode.DISABLED;
+    public synchronized void setEnabled(boolean enabled) {
+        boolean wasEnabled = this.enabled;
+        boolean nextEnabled = enabled && store.backendMode() != MemoryBackendMode.DISABLED;
+        this.enabled = nextEnabled;
+        if (!wasEnabled && nextEnabled) {
+            String cachedSoul = this.defaultSoulContent;
+            if (cachedSoul != null && !cachedSoul.isBlank()) {
+                bootstrapCoreDefaults(cachedSoul);
+            }
+            AsyncEmbeddingWorker worker = this.embeddingWorker;
+            EmbeddingPort port = this.embeddingPort;
+            if (worker != null && port != null && port.isConfigured()) {
+                worker.checkModelVersionAndReindexIfStale();
+            }
+        }
     }
 
     @NonNull
@@ -173,12 +212,16 @@ public final class DefaultMemoryService implements MemoryService, AutoCloseable 
     }
 
     public void bootstrapCoreDefaults(@NonNull String defaultSoulContent) {
-        if (!isEnabled() || defaultSoulContent.isBlank()) {
+        if (defaultSoulContent.isBlank()) {
+            return;
+        }
+        this.defaultSoulContent = defaultSoulContent.trim();
+        if (!isEnabled()) {
             return;
         }
         if (store.loadCoreBlock(CORE_KEY_SOUL) == null) {
             store.saveCoreBlock(new CoreMemoryBlock(
-                    CORE_KEY_SOUL, SecretRedactor.redact(defaultSoulContent.trim()), 1_600, clock.nowMs()));
+                    CORE_KEY_SOUL, SecretRedactor.redact(this.defaultSoulContent), 1_600, clock.nowMs()));
         }
         if (store.loadCoreBlock(CORE_KEY_USER) == null) {
             store.saveCoreBlock(new CoreMemoryBlock(
@@ -200,6 +243,10 @@ public final class DefaultMemoryService implements MemoryService, AutoCloseable 
         AsyncEmbeddingWorker worker = this.embeddingWorker;
         if (worker != null && worker.isEmbeddingAvailable()) {
             worker.enqueueEpisode(safe);
+        }
+        SleepTimeConsolidator consolidator = this.sleepTimeConsolidator;
+        if (consolidator != null) {
+            consolidator.onActivityRecorded();
         }
     }
 
@@ -403,10 +450,18 @@ public final class DefaultMemoryService implements MemoryService, AutoCloseable 
     private void enqueueEmbeddingIfNeeded(@NonNull MemoryFact committed) {
         AsyncEmbeddingWorker worker = this.embeddingWorker;
         EmbeddingPort port = this.embeddingPort;
-        if (worker == null || port == null || !port.isAvailable() || port.dimensions() <= 0) {
+        if (worker == null || port == null || !port.isConfigured()) {
             return;
         }
-        if (!committed.matchesEmbeddingSpace(port.activeModelId(), port.dimensions())) {
+        int dims = port.dimensions();
+        if (dims <= 0) {
+            if (committed.embeddingCopy() == null
+                    || !Objects.equals(committed.embeddingModelId(), port.activeModelId())) {
+                worker.enqueueFact(committed);
+            }
+            return;
+        }
+        if (!committed.matchesEmbeddingSpace(port.activeModelId(), dims)) {
             worker.enqueueFact(committed);
         }
     }
@@ -414,7 +469,7 @@ public final class DefaultMemoryService implements MemoryService, AutoCloseable 
     @NonNull
     private MemoryQuery enrichQueryWithLiveEmbedding(@NonNull MemoryQuery query) {
         EmbeddingPort port = this.embeddingPort;
-        if (port == null || !port.isAvailable() || port.dimensions() <= 0) {
+        if (port == null || !port.isConfigured()) {
             return query;
         }
         if (query.queryEmbeddingCopy() != null) {
@@ -428,7 +483,8 @@ public final class DefaultMemoryService implements MemoryService, AutoCloseable 
                     .get(QUERY_EMBED_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             if (vectors != null && !vectors.isEmpty()) {
                 float[] qVec = vectors.get(0);
-                if (qVec != null && qVec.length == port.dimensions()) {
+                int expectedDims = port.dimensions();
+                if (qVec != null && qVec.length > 0 && (expectedDims <= 0 || qVec.length == expectedDims)) {
                     return query.withQueryEmbedding(qVec, port.activeModelId());
                 }
             }

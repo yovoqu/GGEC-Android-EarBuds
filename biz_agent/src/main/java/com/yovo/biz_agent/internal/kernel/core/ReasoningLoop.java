@@ -5,6 +5,7 @@ import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.internal.kernel.model.ModelRouter;
+import com.yovo.biz_agent.internal.kernel.security.SecretRedactor;
 import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.AgentRegistry;
@@ -31,6 +32,7 @@ import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.ContentPart;
+import com.yovo.biz_agent.model.session.ExecutionChannel;
 import com.yovo.biz_agent.model.tool.ApprovalResolution;
 import com.yovo.biz_agent.model.tool.PendingApproval;
 import com.yovo.biz_agent.model.tool.ToolBatchDispatchResult;
@@ -62,6 +64,9 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
+import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 /**
  * 统一 ReAct + Extended Thinking 推理主循环（纯 Java 21，100% 通过端口通信，零跨引擎实现耦合）：
@@ -81,6 +86,11 @@ public final class ReasoningLoop {
     private static final int DEFAULT_CONTEXT_WINDOW_TOKENS = 32_000;
     private static final int DEFAULT_RESERVED_OUTPUT_TOKENS = 2_048;
 
+    /** 运行时全局开关与网络可达性快照（供输入/输出护栏实时读取）。 */
+    public record RuntimeFlags(boolean globalEnabled, boolean networkAvailable) {
+        public static final RuntimeFlags ALL_ONLINE = new RuntimeFlags(true, true);
+    }
+
     /** 单次 Run 生命周期状态与事件发布回调。 */
     public interface RunSink {
         void onStateChanged(@NonNull AgentRunState previous, @NonNull AgentRunState current, @Nullable String reason);
@@ -92,15 +102,29 @@ public final class ReasoningLoop {
     public static final class ApprovalBridge {
         private final ToolPort toolPort;
         private final Map<String, CompletableFuture<ToolCallOutput>> pendingFutures = new ConcurrentHashMap<>();
+        @Nullable
+        private volatile Function<String, ToolCallOutput> preResolvedLookup;
 
         public ApprovalBridge(@NonNull ToolPort toolPort) {
             this.toolPort = Objects.requireNonNull(toolPort, "toolPort");
+        }
+
+        void setPreResolvedLookup(@Nullable Function<String, ToolCallOutput> lookup) {
+            this.preResolvedLookup = lookup;
         }
 
         @NonNull
         CompletableFuture<ToolCallOutput> registerTicket(@NonNull String approvalId) {
             CompletableFuture<ToolCallOutput> future = new CompletableFuture<>();
             pendingFutures.put(approvalId, future);
+            Function<String, ToolCallOutput> lookup = this.preResolvedLookup;
+            if (lookup != null) {
+                ToolCallOutput early = lookup.apply(approvalId);
+                if (early != null) {
+                    pendingFutures.remove(approvalId);
+                    future.complete(early);
+                }
+            }
             return future;
         }
 
@@ -117,6 +141,22 @@ public final class ReasoningLoop {
             pendingFutures.clear();
         }
 
+        /** 判断本桥接器是否持有指定审批票据。 */
+        public boolean ownsTicket(@NonNull String approvalId) {
+            return pendingFutures.containsKey(approvalId);
+        }
+
+        /** 由 {@link ToolPort.TicketResolutionListener} 异步回调，立即唤醒超时/撤销/终态票据等待方。 */
+        public boolean completeTicket(@NonNull String approvalId, @NonNull ToolCallOutput output) {
+            Objects.requireNonNull(approvalId, "approvalId");
+            Objects.requireNonNull(output, "output");
+            CompletableFuture<ToolCallOutput> future = pendingFutures.remove(approvalId);
+            if (future == null) {
+                return false;
+            }
+            return future.complete(output);
+        }
+
         /** 由外部控制面提交人工审批裁决，驱动挂起的 {@link ReasoningLoop} 恢复执行。 */
         public boolean resolve(@NonNull ApprovalResolution resolution) {
             Objects.requireNonNull(resolution, "resolution");
@@ -131,11 +171,17 @@ public final class ReasoningLoop {
         }
     }
 
+    private record ThinkingBlockData(@NonNull String text, @Nullable String signature) {
+    }
+
     private record ModelStreamOutcome(
             boolean success,
             @NonNull String text,
             @NonNull String reasoning,
+            @NonNull List<ThinkingBlockData> thinkingBlocks,
+            @NonNull List<String> redactedThinkingBlocks,
             @NonNull List<ToolCallRequest> toolCalls,
+            @NonNull Map<String, String> toolThoughtSignatures,
             @Nullable AgentMessage.FinishReason finishReason,
             @NonNull AgentUsage usage,
             @Nullable AgentError error,
@@ -156,6 +202,8 @@ public final class ReasoningLoop {
     @Nullable
     private final ReasonerEscalator reasonerEscalator;
     private final HostPersonaOverride hostPersona;
+    private final Supplier<RuntimeFlags> runtimeFlagsSupplier;
+    private final UnaryOperator<String> textRedactor;
 
     public ReasoningLoop(
             @NonNull ContextPort contextPort,
@@ -170,6 +218,26 @@ public final class ReasoningLoop {
             @NonNull GuardrailEvaluator guardrailEvaluator,
             @Nullable ReasonerEscalator reasonerEscalator,
             @NonNull HostPersonaOverride hostPersona) {
+        this(contextPort, toolPort, modelGateway, modelRouter, agentRegistry, sessionStore,
+                subAgentPort, clock, logger, guardrailEvaluator, reasonerEscalator, hostPersona,
+                () -> RuntimeFlags.ALL_ONLINE, SecretRedactor::redact);
+    }
+
+    public ReasoningLoop(
+            @NonNull ContextPort contextPort,
+            @NonNull ToolPort toolPort,
+            @NonNull ModelGatewayPort modelGateway,
+            @NonNull ModelRouter modelRouter,
+            @NonNull AgentRegistry agentRegistry,
+            @NonNull SessionStore sessionStore,
+            @Nullable SubAgentPort subAgentPort,
+            @NonNull AgentClock clock,
+            @NonNull AgentLogger logger,
+            @NonNull GuardrailEvaluator guardrailEvaluator,
+            @Nullable ReasonerEscalator reasonerEscalator,
+            @NonNull HostPersonaOverride hostPersona,
+            @NonNull Supplier<RuntimeFlags> runtimeFlagsSupplier,
+            @NonNull UnaryOperator<String> textRedactor) {
         this.contextPort = Objects.requireNonNull(contextPort, "contextPort");
         this.toolPort = Objects.requireNonNull(toolPort, "toolPort");
         this.modelGateway = Objects.requireNonNull(modelGateway, "modelGateway");
@@ -182,6 +250,8 @@ public final class ReasoningLoop {
         this.guardrailEvaluator = Objects.requireNonNull(guardrailEvaluator, "guardrailEvaluator");
         this.reasonerEscalator = reasonerEscalator;
         this.hostPersona = Objects.requireNonNull(hostPersona, "hostPersona");
+        this.runtimeFlagsSupplier = Objects.requireNonNull(runtimeFlagsSupplier, "runtimeFlagsSupplier");
+        this.textRedactor = Objects.requireNonNull(textRedactor, "textRedactor");
     }
 
     @Nullable
@@ -226,7 +296,8 @@ public final class ReasoningLoop {
         }
         String activeAgentId = activePlugin.spec().descriptor().id();
 
-        // 输入护栏校验
+        // 输入护栏校验（读取真实全局开关与网络可达性，绝不硬编码 true）
+        RuntimeFlags inputFlags = runtimeFlagsSupplier.get();
         AgentMessage incomingUserMsg = request.userMessage();
         String userText = incomingUserMsg.plainText();
         Guardrail.Result inputCheck = guardrailEvaluator.evaluate(
@@ -236,8 +307,8 @@ public final class ReasoningLoop {
                         activeAgentId,
                         sessionId,
                         userText,
-                        true,
-                        true));
+                        inputFlags.globalEnabled(),
+                        inputFlags.networkAvailable()));
         if (inputCheck instanceof Guardrail.Result.Block block) {
             AgentError err = new AgentError(
                     AgentError.Kind.GUARDRAIL_BLOCKED, block.code(), block.reason(), false);
@@ -369,7 +440,8 @@ public final class ReasoningLoop {
             // 分支 A：无工具调用 -> FINALIZING -> COMPLETED
             if (toolCalls.isEmpty()) {
                 state.transitionTo(AgentRunState.FINALIZING, "Evaluating output guardrails and committing response");
-                String redactedText = CoreTextRedactor.redact(streamOutcome.text());
+                String redactedText = textRedactor.apply(streamOutcome.text());
+                RuntimeFlags outputFlags = runtimeFlagsSupplier.get();
                 Guardrail.Result outCheck = guardrailEvaluator.evaluate(
                         activeSpec.guardrailIds(),
                         new Guardrail.Context(
@@ -377,8 +449,8 @@ public final class ReasoningLoop {
                                 activeAgentId,
                                 sessionId,
                                 redactedText,
-                                true,
-                                true));
+                                outputFlags.globalEnabled(),
+                                outputFlags.networkAvailable()));
                 if (outCheck instanceof Guardrail.Result.Block block) {
                     AgentError err = new AgentError(
                             AgentError.Kind.GUARDRAIL_BLOCKED, block.code(), block.reason(), false);
@@ -389,9 +461,7 @@ public final class ReasoningLoop {
                 }
 
                 List<ContentPart> finalParts = new ArrayList<>();
-                if (!streamOutcome.reasoning().isEmpty()) {
-                    finalParts.add(new ContentPart.Reasoning(streamOutcome.reasoning()));
-                }
+                appendReasoningParts(finalParts, streamOutcome);
                 finalParts.add(new ContentPart.Text(redactedText));
                 long completeNow = clock.nowMs();
                 AgentMessage finalMsg = new AgentMessage(
@@ -441,8 +511,8 @@ public final class ReasoningLoop {
             AgentMessage assistantToolCallMsg = buildAssistantToolCallMessage(
                     activeAgentId,
                     selectedEndpoint.descriptor().displayName(),
-                    streamOutcome.reasoning(),
-                    CoreTextRedactor.redact(streamOutcome.text()),
+                    streamOutcome,
+                    textRedactor.apply(streamOutcome.text()),
                     toolCalls,
                     streamOutcome.usage(),
                     clock.nowMs());
@@ -454,7 +524,7 @@ public final class ReasoningLoop {
 
             try (CancellationScope batchScope = scope.createChild("tools:step-" + stepIndex)) {
                 AgentSubscription cancelPendingSub = batchScope.registerCancelable(() -> {
-                    toolPort.cancelPendingForSession(sessionId);
+                    toolPort.cancelPendingForRun(runId);
                     approvalBridge.cancelAll();
                 });
                 try {
@@ -627,7 +697,8 @@ public final class ReasoningLoop {
                 finalizedOutputs.put(req.callId(), out);
             }
 
-            // Handoff 原子边界：在当前工具批次全部完成后切换目标 Agent 并交接状态
+            // Handoff 原子边界：保留本批次 tool_result 归属原 Agent，仅对后续推理步切换 activeAgentId（每批次最多执行一次）
+            String batchAgentId = activeAgentId;
             AgentError handoffFatalError = null;
             if (deferredHandoff != null && deferredHandoffCallId != null) {
                 state.transitionTo(AgentRunState.DELEGATING, "Handoff to " + deferredHandoff.targetCapabilityOrAgentId());
@@ -640,7 +711,7 @@ public final class ReasoningLoop {
                         clock.nowMs()));
 
                 HandoffRouter.HandoffDecision decision =
-                        handoffRouter.resolveHandoff(activeAgentId, deferredHandoff, budget);
+                        handoffRouter.resolveHandoff(batchAgentId, deferredHandoff, budget);
                 ToolCallOutput origHandoffOut = finalizedOutputs.get(deferredHandoffCallId);
                 if (decision instanceof HandoffRouter.HandoffDecision.Switched switched) {
                     activePlugin = switched.targetPlugin();
@@ -674,12 +745,12 @@ public final class ReasoningLoop {
                 }
             }
 
-            // 原子提交本轮 assistant(tool_calls) 与全部配对 tool_result
+            // 原子提交本轮 assistant(tool_calls) 与全部配对 tool_result（tool_result 保持归属 batchAgentId）
             long commitNow = clock.nowMs();
             committedMessages.add(assistantToolCallMsg);
             for (ToolCallRequest req : toolCalls) {
                 ToolCallOutput out = finalizedOutputs.get(req.callId());
-                committedMessages.add(buildToolResultMessage(activeAgentId, req, out, commitNow));
+                committedMessages.add(buildToolResultMessage(batchAgentId, req, out, commitNow));
             }
             sessionRecord = saveSession(sessionRecord, activeAgentId, committedMessages, sessionMetadata, commitNow);
 
@@ -691,7 +762,7 @@ public final class ReasoningLoop {
             }
             if (allSilence) {
                 state.transitionTo(AgentRunState.FINALIZING, "All tool calls resolved silently");
-                return finishCompleted(runId, sessionId, activeAgentId, assistantToolCallMsg, budget, state);
+                return finishCompleted(runId, sessionId, activeAgentId, null, budget, state);
             }
         }
     }
@@ -754,7 +825,9 @@ public final class ReasoningLoop {
                 endpoint,
                 latestUserText(history),
                 null,
+                null,
                 dynamicContextNote,
+                toContextChannelType(spec.descriptor().channel()),
                 contextWindow,
                 reservedOutput));
 
@@ -770,7 +843,10 @@ public final class ReasoningLoop {
 
         StringBuilder textBuf = new StringBuilder();
         StringBuilder reasoningBuf = new StringBuilder();
+        List<ThinkingBlockData> thinkingBlocks = Collections.synchronizedList(new ArrayList<>());
+        List<String> redactedThinkingBlocks = Collections.synchronizedList(new ArrayList<>());
         List<ToolCallRequest> collectedCalls = Collections.synchronizedList(new ArrayList<>());
+        Map<String, String> toolThoughtSignatures = new ConcurrentHashMap<>();
         AtomicBoolean visibleEmitted = new AtomicBoolean(false);
         CompletableFuture<ModelStreamOutcome> turnFuture = new CompletableFuture<>();
 
@@ -806,15 +882,43 @@ public final class ReasoningLoop {
                     }
 
                     @Override
+                    public void onThinkingBlock(@NonNull String text, @Nullable String signature) {
+                        if (scope.isCancelled() || turnFuture.isDone()) {
+                            return;
+                        }
+                        thinkingBlocks.add(new ThinkingBlockData(text, signature));
+                    }
+
+                    @Override
+                    public void onRedactedThinkingBlock(@NonNull String data) {
+                        if (scope.isCancelled() || turnFuture.isDone()) {
+                            return;
+                        }
+                        redactedThinkingBlocks.add(data);
+                    }
+
+                    @Override
                     public void onToolCall(
                             @NonNull String callId,
                             @NonNull String name,
                             @NonNull String argumentsJson) {
+                        onToolCall(callId, name, argumentsJson, null);
+                    }
+
+                    @Override
+                    public void onToolCall(
+                            @NonNull String callId,
+                            @NonNull String name,
+                            @NonNull String argumentsJson,
+                            @Nullable String thoughtSignature) {
                         if (scope.isCancelled() || turnFuture.isDone()) {
                             return;
                         }
                         visibleEmitted.set(true);
                         collectedCalls.add(new ToolCallRequest(callId, name, argumentsJson));
+                        if (thoughtSignature != null && !thoughtSignature.isBlank()) {
+                            toolThoughtSignatures.put(callId, thoughtSignature);
+                        }
                     }
 
                     @Override
@@ -829,6 +933,14 @@ public final class ReasoningLoop {
                         synchronized (reasoningBuf) {
                             finalReasoning = reasoningBuf.toString();
                         }
+                        List<ThinkingBlockData> tbCopy;
+                        synchronized (thinkingBlocks) {
+                            tbCopy = List.copyOf(thinkingBlocks);
+                        }
+                        List<String> rtbCopy;
+                        synchronized (redactedThinkingBlocks) {
+                            rtbCopy = List.copyOf(redactedThinkingBlocks);
+                        }
                         List<ToolCallRequest> callsCopy;
                         synchronized (collectedCalls) {
                             callsCopy = List.copyOf(collectedCalls);
@@ -837,7 +949,10 @@ public final class ReasoningLoop {
                                 true,
                                 finalText,
                                 finalReasoning,
+                                tbCopy,
+                                rtbCopy,
                                 callsCopy,
+                                Map.copyOf(toolThoughtSignatures),
                                 finishReason,
                                 usage,
                                 null,
@@ -859,6 +974,9 @@ public final class ReasoningLoop {
                                 partialText,
                                 partialReasoning,
                                 List.of(),
+                                List.of(),
+                                List.of(),
+                                Map.of(),
                                 null,
                                 AgentUsage.EMPTY,
                                 error,
@@ -879,12 +997,13 @@ public final class ReasoningLoop {
         } catch (RunCancelledException ex) {
             streamSub.cancel();
             return new ModelStreamOutcome(
-                    false, "", "", List.of(), AgentMessage.FinishReason.CANCELLED,
-                    AgentUsage.EMPTY, null, visibleEmitted.get());
+                    false, "", "", List.of(), List.of(), List.of(), Map.of(),
+                    AgentMessage.FinishReason.CANCELLED, AgentUsage.EMPTY, null, visibleEmitted.get());
         } catch (WallTimeExceededException ex) {
             streamSub.cancel();
             return new ModelStreamOutcome(
-                    false, "", "", List.of(), null, AgentUsage.EMPTY,
+                    false, "", "", List.of(), List.of(), List.of(), Map.of(),
+                    null, AgentUsage.EMPTY,
                     AgentError.of(AgentError.Kind.BUDGET_EXCEEDED, ex.getMessage()),
                     visibleEmitted.get());
         } finally {
@@ -951,7 +1070,7 @@ public final class ReasoningLoop {
                 budget.recordUsage(result.usage());
             }
             if (result != null && result.ok()) {
-                String cleanAnalysis = CoreTextRedactor.redact(result.analysisText());
+                String cleanAnalysis = textRedactor.apply(result.analysisText());
                 String json = encodeEscalationResultJson(escalation.goal(), cleanAnalysis);
                 return replaceOutputPayload(
                         originalOutput,
@@ -1043,7 +1162,7 @@ public final class ReasoningLoop {
             @NonNull String runId,
             @NonNull String sessionId,
             @NonNull String finalAgentId,
-            @NonNull AgentMessage finalAssistantMessage,
+            @Nullable AgentMessage finalAssistantMessage,
             @NonNull BudgetGovernor budget,
             @NonNull StateTracker state) {
         state.transitionTo(AgentRunState.COMPLETED, "Run completed");
@@ -1151,24 +1270,38 @@ public final class ReasoningLoop {
         }
     }
 
+    private static void appendReasoningParts(
+            @NonNull List<ContentPart> parts,
+            @NonNull ModelStreamOutcome outcome) {
+        if (!outcome.thinkingBlocks().isEmpty()) {
+            for (ThinkingBlockData tb : outcome.thinkingBlocks()) {
+                parts.add(new ContentPart.Reasoning(tb.text(), tb.signature()));
+            }
+        } else if (!outcome.reasoning().isEmpty()) {
+            parts.add(new ContentPart.Reasoning(outcome.reasoning()));
+        }
+        for (String redacted : outcome.redactedThinkingBlocks()) {
+            parts.add(new ContentPart.RedactedReasoning(redacted));
+        }
+    }
+
     @NonNull
     private static AgentMessage buildAssistantToolCallMessage(
             @NonNull String agentId,
             @NonNull String modelLabel,
-            @NonNull String reasoningText,
+            @NonNull ModelStreamOutcome streamOutcome,
             @NonNull String assistantText,
             @NonNull List<ToolCallRequest> toolCalls,
             @NonNull AgentUsage usage,
             long nowMs) {
         List<ContentPart> parts = new ArrayList<>();
-        if (!reasoningText.isEmpty()) {
-            parts.add(new ContentPart.Reasoning(reasoningText));
-        }
+        appendReasoningParts(parts, streamOutcome);
         if (!assistantText.isEmpty()) {
             parts.add(new ContentPart.Text(assistantText));
         }
         for (ToolCallRequest call : toolCalls) {
-            parts.add(new ContentPart.ToolInvocation(call.callId(), call.toolName(), call.rawArgumentsJson()));
+            String thoughtSig = streamOutcome.toolThoughtSignatures().get(call.callId());
+            parts.add(new ContentPart.ToolInvocation(call.callId(), call.toolName(), call.rawArgumentsJson(), thoughtSig));
         }
         return new AgentMessage(
                 newMessageId(),
@@ -1182,6 +1315,15 @@ public final class ReasoningLoop {
                 AgentMessage.FinishReason.TOOL_CALLS,
                 nowMs,
                 nowMs);
+    }
+
+    @NonNull
+    private static ContextPort.ChannelType toContextChannelType(@NonNull ExecutionChannel channel) {
+        return switch (channel) {
+            case AUDIO_REALTIME -> ContextPort.ChannelType.VOICE_REALTIME;
+            case BACKGROUND_WORKFLOW -> ContextPort.ChannelType.BACKGROUND_STRUCTURED;
+            case TEXT_CONCURRENT -> ContextPort.ChannelType.TEXT;
+        };
     }
 
     @NonNull

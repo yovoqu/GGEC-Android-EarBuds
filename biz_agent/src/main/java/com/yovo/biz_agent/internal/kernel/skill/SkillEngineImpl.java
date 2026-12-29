@@ -8,6 +8,7 @@ import com.yovo.biz_agent.api.SkillApi;
 import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.SkillPort;
+import com.yovo.biz_agent.model.agent.Modality;
 import com.yovo.biz_agent.model.skill.ActivatedSkillPayload;
 import com.yovo.biz_agent.model.skill.SkillErrorCode;
 import com.yovo.biz_agent.model.skill.SkillException;
@@ -32,18 +33,22 @@ import java.util.TreeMap;
 /**
  * 生产级 Skill Engine 核心实现（同时实现 {@link SkillPort} 与 {@link SkillApi}）：
  * <ul>
- *   <li>多根扫描与优先级仲裁（{@code HOST_WORKSPACE > USER_LOCAL > MCP_PROMPT_BRIDGE > AGENT_PLUGIN > BUILTIN_ASSETS}），
+ *   <li>多根扫描与优先级仲裁（{@code HOST_DYNAMIC_NODE > HOST_WORKSPACE > USER_LOCAL > MCP_PROMPT_BRIDGE > AGENT_PLUGIN > BUILTIN_ASSETS}），
  *       保留被遮蔽技能的 {@link SkillLifecycleState#SHADOWED} 诊断记录；</li>
  *   <li>动态工具集合变更实时翻转 {@link SkillLifecycleState#UNAVAILABLE} <-> {@link SkillLifecycleState#AVAILABLE}；</li>
+ *   <li>{@link SkillCompatibilityGuard} 统一约束 {@link #listAvailableForAgent} 与 {@link #activate} 的工具及模态兼容性；</li>
  *   <li>每会话按激活时间有序追加（{@link LinkedHashMap}），重复激活幂等且不破坏 Zone B Prompt Cache 顺序；</li>
- *   <li>基于 SHA-256 {@code contentHash} 的增量热重载：仅对发生变更的技能原地刷新激活正文。</li>
+ *   <li>基于 SHA-256 {@code contentHash} 的增量热重载：自动订阅动态源变更并仅对变更技能原地刷新激活正文。</li>
  * </ul>
  */
 public final class SkillEngineImpl implements SkillPort, SkillApi {
 
     private static final String TAG = "SkillEngine";
 
-    private record RegisteredSource(SkillSource source, long registrationSeq) {
+    private record RegisteredSource(
+            SkillSource source,
+            long registrationSeq,
+            AgentSubscription changeSubscription) {
     }
 
     private record IndexedCandidate(
@@ -135,28 +140,48 @@ public final class SkillEngineImpl implements SkillPort, SkillApi {
 
     @NonNull
     @Override
-    public synchronized AgentSubscription registerSource(@NonNull SkillSource source) {
+    public AgentSubscription registerSource(@NonNull SkillSource source) {
         Objects.requireNonNull(source, "source");
         String sourceId = source.sourceId();
-        long seq = ++nextRegistrationSeq;
-        sources.put(sourceId, new RegisteredSource(source, seq));
-        reloadAll();
+        AgentSubscription changeSub = source.onChanged(this::reloadAll);
+        RegisteredSource prev;
+        synchronized (this) {
+            long seq = ++nextRegistrationSeq;
+            prev = sources.put(sourceId, new RegisteredSource(source, seq, changeSub));
+            reloadAll();
+        }
+        if (prev != null) {
+            prev.changeSubscription().cancel();
+        }
         return () -> {
+            RegisteredSource removed = null;
             synchronized (SkillEngineImpl.this) {
                 RegisteredSource current = sources.get(sourceId);
                 if (current != null && current.source() == source) {
-                    sources.remove(sourceId);
+                    removed = sources.remove(sourceId);
                     reloadAll();
                 }
+            }
+            if (removed != null) {
+                removed.changeSubscription().cancel();
+            } else {
+                changeSub.cancel();
             }
         };
     }
 
     @Override
-    public synchronized void unregisterSource(@NonNull String sourceId) {
+    public void unregisterSource(@NonNull String sourceId) {
         Objects.requireNonNull(sourceId, "sourceId");
-        if (sources.remove(sourceId) != null) {
-            reloadAll();
+        RegisteredSource removed;
+        synchronized (this) {
+            removed = sources.remove(sourceId);
+            if (removed != null) {
+                reloadAll();
+            }
+        }
+        if (removed != null) {
+            removed.changeSubscription().cancel();
         }
     }
 
@@ -360,15 +385,25 @@ public final class SkillEngineImpl implements SkillPort, SkillApi {
     public synchronized List<SkillManifest> listAvailableForAgent(
             @NonNull String agentId,
             @NonNull Set<String> availableTools) {
+        return listAvailableForAgent(agentId, availableTools, Set.of());
+    }
+
+    @NonNull
+    @Override
+    public synchronized List<SkillManifest> listAvailableForAgent(
+            @NonNull String agentId,
+            @NonNull Set<String> availableTools,
+            @NonNull Set<Modality> supportedModalities) {
         Objects.requireNonNull(agentId, "agentId");
         Objects.requireNonNull(availableTools, "availableTools");
+        Objects.requireNonNull(supportedModalities, "supportedModalities");
         List<SkillManifest> out = new ArrayList<>();
         for (WinnerEntry winner : winnersByName.values()) {
             String name = winner.manifest.name();
             if (disabledSkills.contains(name)) {
                 continue;
             }
-            if (availableTools.containsAll(winner.manifest.requiredTools())) {
+            if (SkillCompatibilityGuard.evaluate(winner.manifest, availableTools, supportedModalities).compatible()) {
                 out.add(winner.manifest);
             }
         }
@@ -404,6 +439,28 @@ public final class SkillEngineImpl implements SkillPort, SkillApi {
     public synchronized ActivatedSkillPayload activate(
             @NonNull String sessionId,
             @NonNull String skillName) {
+        return activateInternal(sessionId, skillName, currentAvailableTools, Set.of(), false);
+    }
+
+    @NonNull
+    @Override
+    public synchronized ActivatedSkillPayload activate(
+            @NonNull String sessionId,
+            @NonNull String skillName,
+            @NonNull Set<String> availableTools,
+            @NonNull Set<Modality> activeModalities) {
+        Objects.requireNonNull(availableTools, "availableTools");
+        Objects.requireNonNull(activeModalities, "activeModalities");
+        return activateInternal(sessionId, skillName, availableTools, activeModalities, true);
+    }
+
+    @NonNull
+    private ActivatedSkillPayload activateInternal(
+            @NonNull String sessionId,
+            @NonNull String skillName,
+            @NonNull Set<String> visibleToolsForAgent,
+            @NonNull Set<Modality> activeModalities,
+            boolean enforceAgentGuard) {
         validateNonBlank(sessionId, "sessionId");
         validateNonBlank(skillName, "skillName");
 
@@ -418,10 +475,26 @@ public final class SkillEngineImpl implements SkillPort, SkillApi {
                     SkillErrorCode.SKILL_DISABLED,
                     "Skill is disabled: " + skillName);
         }
-        if (winner.catalogState == SkillLifecycleState.UNAVAILABLE) {
+        if (enforceAgentGuard) {
+            SkillCompatibilityGuard.CompatibilityResult compat =
+                    SkillCompatibilityGuard.evaluate(winner.manifest, visibleToolsForAgent, activeModalities);
+            if (!compat.compatible()) {
+                throw new SkillException(
+                        SkillErrorCode.SKILL_UNAVAILABLE,
+                        "Skill '" + skillName + "' is incompatible for agent: " + compat.reason());
+            }
+        } else if (winner.catalogState == SkillLifecycleState.UNAVAILABLE) {
             throw new SkillException(
                     SkillErrorCode.SKILL_UNAVAILABLE,
                     "Skill '" + skillName + "' is unavailable; missing required tools: " + winner.missingTools);
+        } else {
+            SkillCompatibilityGuard.CompatibilityResult compat =
+                    SkillCompatibilityGuard.evaluate(winner.manifest, currentAvailableTools, activeModalities);
+            if (!compat.compatible()) {
+                throw new SkillException(
+                        SkillErrorCode.SKILL_UNAVAILABLE,
+                        "Skill '" + skillName + "' is unavailable: " + compat.reason());
+            }
         }
 
         LinkedHashMap<String, SessionSkillState> sessionMap =

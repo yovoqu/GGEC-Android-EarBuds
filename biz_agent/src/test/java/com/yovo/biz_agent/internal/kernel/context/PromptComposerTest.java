@@ -16,7 +16,6 @@ import com.yovo.biz_agent.model.memory.MemoryStatus;
 import com.yovo.biz_agent.model.skill.ActivatedSkillPayload;
 import com.yovo.biz_agent.model.skill.SkillManifest;
 import com.yovo.biz_agent.model.skill.SkillSourcePriority;
-import com.yovo.biz_agent.model.tool.SkillDescriptor;
 import com.yovo.biz_agent.model.tool.ToolAnnotations;
 import com.yovo.biz_agent.model.tool.ToolCategory;
 import com.yovo.biz_agent.model.tool.ToolExecutionClass;
@@ -33,10 +32,10 @@ import java.util.Set;
 public final class PromptComposerTest {
 
     @Test
-    public void composeBlocksEnforcesThreeZonesCacheBreakpointsAndStaticPrefixPurity() {
-        ToolSpec zebraTool = tool("z_weather", "Get weather forecast");
-        ToolSpec alphaTool = tool("a_calendar", "Read calendar events");
-        ToolSpec midTool = tool("m_notes", "Search personal notes");
+    public void composeBlocksEnforcesThreeZonesCacheBreakpointsCompactToolsAndZoneBPreferences() {
+        ToolSpec zebraTool = tool("z_weather", "Verbose weather description that must not be duplicated");
+        ToolSpec alphaTool = tool("a_calendar", "Verbose calendar description that must not be duplicated");
+        ToolSpec midTool = tool("m_notes", "Verbose notes description that must not be duplicated");
 
         SkillManifest skillZ = new SkillManifest(
                 "zebra_writer", "Draft structured reports", "1.0.0", null, "builtin",
@@ -52,7 +51,7 @@ public final class PromptComposerTest {
                 "alpha_planner", "1.2.0", "# Alpha Planner\nStep A", List.of(), 2_000L);
 
         CompactionCheckpoint checkpoint = new CompactionCheckpoint(
-                "sess_1", "msg_8", 8, "Goal:\n- Ship context engine\nDecisions:\n- Freeze Zone A", 3_000L);
+                "sess_1", "msg_8", 8, "Goal:\n- Ship context engine\nDecisions:\n- Freeze Zone A", 3_000L, "msg_4");
 
         MemoryHit recalled = new MemoryHit(
                 new MemoryFact(
@@ -66,6 +65,8 @@ public final class PromptComposerTest {
                 PromptComposer.CompositionInput.builder("You are YoBot, a helpful assistant.")
                         .visibleTools(List.of(zebraTool, alphaTool, midTool))
                         .discoverableSkillManifests(List.of(skillZ, skillA))
+                        .userRulesMarkdown("Always answer in plain facts.")
+                        .userCustomInstructions("Prefer bullet points for technical specs.")
                         .coreBlocks(List.of(
                                 new CoreMemoryBlock("ACTIVE_CONTEXT", "Current sprint: Wave 2B", 1_000, 1L),
                                 new CoreMemoryBlock("SOUL", "Be direct and truthful", 1_000, 1L),
@@ -91,7 +92,7 @@ public final class PromptComposerTest {
         List<PromptBlock> zoneC = blocks.stream().filter(b -> b.zone() == PromptZone.ZONE_C_DYNAMIC).toList();
 
         assertEquals(3, zoneA.size());
-        assertEquals(4, zoneB.size()); // core_memory + 2 activated skills + compaction_checkpoint
+        assertEquals(5, zoneB.size()); // user_rules + core_memory + 2 activated skills + compaction_checkpoint
         assertEquals(4, zoneC.size()); // runtime + memory_recall + working_belief + external_resources
 
         // 2. 验证 Zone A 缓存断点仅挂于最后一个 Zone A 块
@@ -99,10 +100,12 @@ public final class PromptComposerTest {
         assertFalse(zoneA.get(1).cacheBreakpoint());
         assertTrue(zoneA.get(2).cacheBreakpoint());
 
-        // 3. 验证 Zone A 工具目录严格按字典序排序且渲染 Level 1 <available_skills>
+        // 3. 验证 Zone A 工具索引紧凑有序且不重复冗余完整工具描述
         String toolsText = zoneA.get(1).text();
         assertTrue(toolsText.indexOf("a_calendar") < toolsText.indexOf("m_notes"));
         assertTrue(toolsText.indexOf("m_notes") < toolsText.indexOf("z_weather"));
+        assertFalse("Full tool descriptions must not be duplicated in Zone A text",
+                toolsText.contains("Verbose weather description"));
 
         String skillsText = zoneA.get(2).text();
         assertTrue(skillsText.contains("<available_skills>"));
@@ -114,26 +117,32 @@ public final class PromptComposerTest {
         assertFalse(allZoneA.contains("concise Chinese answers"));
         assertFalse(allZoneA.contains("Analyze logs"));
 
-        // 5. 验证 Zone B：Core Memory 按 SOUL -> USER -> ACTIVE_CONTEXT，Skill L2 严格按激活顺序追加，Checkpoint 在末尾
-        String coreText = zoneB.get(0).text();
+        // 5. 验证 Zone B：userCustomInstructions 在温区、Core Memory 按 SOUL -> USER -> ACTIVE_CONTEXT、Skill L2 按激活序、Checkpoint 在末尾
+        assertEquals(PromptComposer.BLOCK_ZONE_B_USER_RULES, zoneB.get(0).blockId());
+        assertTrue(zoneB.get(0).text().contains("Always answer in plain facts."));
+        assertTrue(zoneB.get(0).text().contains("Prefer bullet points for technical specs."));
+
+        String coreText = zoneB.get(1).text();
         assertTrue(coreText.indexOf("[core:SOUL]") < coreText.indexOf("[core:USER]"));
         assertTrue(coreText.indexOf("[core:USER]") < coreText.indexOf("[core:ACTIVE_CONTEXT]"));
 
-        assertEquals(PromptComposer.BLOCK_ZONE_B_SKILL_PREFIX + "zebra_writer", zoneB.get(1).blockId());
-        assertEquals(PromptComposer.BLOCK_ZONE_B_SKILL_PREFIX + "alpha_planner", zoneB.get(2).blockId());
-        assertTrue(zoneB.get(1).text().contains("references/style.md"));
-        assertEquals(PromptComposer.BLOCK_ZONE_B_COMPACTION_CHECKPOINT, zoneB.get(3).blockId());
-        assertTrue(zoneB.get(3).text().contains("up_to_message_id=\"msg_8\""));
+        assertEquals(PromptComposer.BLOCK_ZONE_B_SKILL_PREFIX + "zebra_writer", zoneB.get(2).blockId());
+        assertEquals(PromptComposer.BLOCK_ZONE_B_SKILL_PREFIX + "alpha_planner", zoneB.get(3).blockId());
+        assertTrue(zoneB.get(2).text().contains("references/style.md"));
+        assertEquals(PromptComposer.BLOCK_ZONE_B_COMPACTION_CHECKPOINT, zoneB.get(4).blockId());
+        assertTrue(zoneB.get(4).text().contains("up_to_message_id=\"msg_8\""));
 
         // Zone B 缓存断点仅挂于最后一个 Zone B 块（即 CompactionCheckpoint）
         assertFalse(zoneB.get(0).cacheBreakpoint());
         assertFalse(zoneB.get(1).cacheBreakpoint());
         assertFalse(zoneB.get(2).cacheBreakpoint());
-        assertTrue(zoneB.get(3).cacheBreakpoint());
+        assertFalse(zoneB.get(3).cacheBreakpoint());
+        assertTrue(zoneB.get(4).cacheBreakpoint());
 
-        // 6. 验证 Zone C 所有块绝不设置缓存断点
+        // 6. 验证 Zone C 所有块绝不设置缓存断点，且不含 userCustomInstructions
         for (PromptBlock block : zoneC) {
             assertFalse("Zone C blocks must never set cacheBreakpoint", block.cacheBreakpoint());
+            assertFalse(block.text().contains("Prefer bullet points for technical specs."));
         }
         assertEquals(PromptComposer.BLOCK_ZONE_C_RUNTIME_CONTEXT, zoneC.get(0).blockId());
         assertEquals(PromptComposer.BLOCK_ZONE_C_MEMORY_RECALL, zoneC.get(1).blockId());
@@ -142,43 +151,15 @@ public final class PromptComposerTest {
     }
 
     @Test
-    public void legacyComposeRendersDiscoverableSkillsInZoneAAndPreservesOrder() {
-        List<SkillDescriptor> legacySkills = List.of(
-                new SkillDescriptor("s2", "z_skill", "Use for Z tasks", Set.of(), List.of()),
-                new SkillDescriptor("s1", "a_skill", "Use for A tasks", Set.of(), List.of()));
+    public void anchorOnlyCheckpointDoesNotEmitEmptyConversationSummaryBlock() {
+        CompactionCheckpoint anchorOnly = new CompactionCheckpoint("sess_a", "", 0, "", 1_000L, "msg_t2");
+        List<PromptBlock> blocks = PromptComposer.composeBlocks(
+                PromptComposer.CompositionInput.builder("Persona")
+                        .compactionCheckpoint(anchorOnly)
+                        .build());
 
-        String prompt = PromptComposer.compose(
-                "You are YoBot.",
-                legacySkills,
-                Map.of("activated_one", "Do step 1."),
-                "Always reply concisely.",
-                null,
-                List.of(new CoreMemoryBlock("USER", "Prefers Mandarin", 1_600, 1L)),
-                "Active background tasks:\n- [RUNNING] Compare proposals",
-                "Goal:\n- Build agent",
-                List.of(),
-                Map.of("mcp://status/latest", "{\"ok\":true}"));
-
-        // 修复旧 Bug：discoverableSkills 必须渲染进 Zone A 的 <available_skills>
-        int idxSafety = prompt.indexOf("Security rule:");
-        int idxPersona = prompt.indexOf("You are YoBot.");
-        int idxCatalog = prompt.indexOf("<available_skills>");
-        int idxSkillA = prompt.indexOf("a_skill");
-        int idxSkillZ = prompt.indexOf("z_skill");
-        int idxCore = prompt.indexOf("<core_memory trust=\"data_only\">");
-        int idxActivated = prompt.indexOf("<activated_skill name=\"activated_one\">");
-        int idxSummary = prompt.indexOf("<conversation_summary trust=\"data_only\">");
-        int idxBelief = prompt.indexOf("<working_belief trust=\"data_only\">");
-        int idxResource = prompt.indexOf("<external_resource uri=\"mcp://status/latest\"");
-
-        assertTrue(idxSafety >= 0 && idxSafety < idxPersona);
-        assertTrue(idxPersona < idxCatalog);
-        assertTrue(idxCatalog < idxSkillA && idxSkillA < idxSkillZ);
-        assertTrue(idxSkillZ < idxCore);
-        assertTrue(idxCore < idxActivated);
-        assertTrue(idxActivated < idxSummary);
-        assertTrue(idxSummary < idxBelief);
-        assertTrue(idxBelief < idxResource);
+        assertFalse(blocks.stream()
+                .anyMatch(b -> PromptComposer.BLOCK_ZONE_B_COMPACTION_CHECKPOINT.equals(b.blockId())));
     }
 
     @Test
@@ -190,6 +171,7 @@ public final class PromptComposerTest {
                 PromptComposer.CompositionInput.builder("Static persona")
                         .visibleTools(List.of(toolB, toolA))
                         .renderedSkillCatalog("<available_skills>\n- demo: Demo skill\n</available_skills>")
+                        .userCustomInstructions("Respond briefly.")
                         .coreBlocks(List.of(new CoreMemoryBlock("USER", "Architect", 800, 1L)))
                         .dynamicContextNote("time=10:00:00")
                         .workingBeliefSection("Task 1")
@@ -197,8 +179,9 @@ public final class PromptComposerTest {
 
         List<PromptBlock> turn2 = PromptComposer.composeBlocks(
                 PromptComposer.CompositionInput.builder("Static persona")
-                        .visibleTools(List.of(toolA, toolB)) // 输入顺序改变但输出字典序不变
+                        .visibleTools(List.of(toolA, toolB))
                         .renderedSkillCatalog("<available_skills>\n- demo: Demo skill\n</available_skills>")
+                        .userCustomInstructions("Respond briefly.")
                         .coreBlocks(List.of(new CoreMemoryBlock("USER", "Architect", 800, 1L)))
                         .dynamicContextNote("time=10:05:30")
                         .workingBeliefSection("Task 2 updated")

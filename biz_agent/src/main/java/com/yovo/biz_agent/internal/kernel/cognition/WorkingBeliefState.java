@@ -16,21 +16,36 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 线程安全的大小脑共享信念板（L0 工作记忆 / DeepMind Talker-Reasoner Shared Belief State 模式）：
  * System 1（实时流）与 System 2（深思考/后台任务/Sleep-Time 记忆整理）通过此结构化黑板异步同步，
- * 支持可选的原子文件快照持久化（{@link WorkingBeliefSnapshotStore}），进程重启可无损恢复当前任务与洞见。
+ * 支持可选的异步防抖文件快照持久化（在后台线程写入，绝不阻塞锁或 Actor 主线程）。
  */
-public final class WorkingBeliefState {
+public final class WorkingBeliefState implements AutoCloseable {
 
     private static final int MAX_TASKS = 8;
     private static final int MAX_INSIGHTS = 6;
     private static final int MAX_PERCEPTION_NOTES = 5;
+    private static final long DEFAULT_PERSIST_DEBOUNCE_MS = 250L;
 
     private final AgentClock clock;
     @Nullable
     private final WorkingBeliefSnapshotStore snapshotStore;
+    @Nullable
+    private final Executor persistExecutor;
+    @Nullable
+    private final ScheduledExecutorService debounceScheduler;
+    private final long debounceMs;
+    private final AtomicBoolean dirty = new AtomicBoolean(false);
+    private final Object persistLock = new Object();
+    @Nullable
+    private ScheduledFuture<?> scheduledFlush;
     private long version;
     private long updatedAtMs;
     private final Map<String, WorkingBeliefSnapshot.ActiveTaskBrief> tasks = new LinkedHashMap<>();
@@ -39,31 +54,54 @@ public final class WorkingBeliefState {
 
     /** 默认无参构造器（纯内存模式，兼容无外部依赖场景）。 */
     public WorkingBeliefState() {
-        this(System::currentTimeMillis, null);
+        this(System::currentTimeMillis, null, null, null, DEFAULT_PERSIST_DEBOUNCE_MS);
     }
 
     /** 仅注入时钟的纯内存构造器（兼容既有调用方）。 */
     public WorkingBeliefState(@NonNull AgentClock clock) {
-        this(clock, null);
+        this(clock, null, null, null, DEFAULT_PERSIST_DEBOUNCE_MS);
     }
 
-    /** 支持原子文件快照持久化与启动自动恢复的构造器。 */
+    /** 支持原子文件快照持久化与启动自动恢复的构造器（无后台执行器时同步持久化）。 */
     public WorkingBeliefState(
             @NonNull AgentClock clock,
             @Nullable WorkingBeliefSnapshotStore snapshotStore) {
-        this.clock = Objects.requireNonNull(clock, "clock");
-        this.snapshotStore = snapshotStore;
-        if (this.snapshotStore != null) {
-            restoreFromStore();
-        }
+        this(clock, snapshotStore, null, null, DEFAULT_PERSIST_DEBOUNCE_MS);
     }
 
-    /** 便捷文件持久化构造器。 */
+    /** 便捷文件持久化构造器（兼容同步持久化单测场景）。 */
     public WorkingBeliefState(
             @NonNull AgentClock clock,
             @NonNull File snapshotFile,
             @NonNull AgentLogger logger) {
-        this(clock, new WorkingBeliefSnapshotStore(snapshotFile, logger));
+        this(clock, new WorkingBeliefSnapshotStore(snapshotFile, logger), null, null, DEFAULT_PERSIST_DEBOUNCE_MS);
+    }
+
+    /** 生产推荐构造器：将快照落盘卸载到后台线程池并启用防抖合并，关机时调用 {@link #flush()} 落盘。 */
+    public WorkingBeliefState(
+            @NonNull AgentClock clock,
+            @NonNull File snapshotFile,
+            @NonNull AgentLogger logger,
+            @NonNull Executor persistExecutor,
+            @Nullable ScheduledExecutorService debounceScheduler) {
+        this(clock, new WorkingBeliefSnapshotStore(snapshotFile, logger),
+                persistExecutor, debounceScheduler, DEFAULT_PERSIST_DEBOUNCE_MS);
+    }
+
+    public WorkingBeliefState(
+            @NonNull AgentClock clock,
+            @Nullable WorkingBeliefSnapshotStore snapshotStore,
+            @Nullable Executor persistExecutor,
+            @Nullable ScheduledExecutorService debounceScheduler,
+            long debounceMs) {
+        this.clock = Objects.requireNonNull(clock, "clock");
+        this.snapshotStore = snapshotStore;
+        this.persistExecutor = persistExecutor;
+        this.debounceScheduler = debounceScheduler;
+        this.debounceMs = Math.max(0L, debounceMs);
+        if (this.snapshotStore != null) {
+            restoreFromStore();
+        }
     }
 
     public synchronized boolean restoreFromStore() {
@@ -100,10 +138,29 @@ public final class WorkingBeliefState {
         return true;
     }
 
-    public synchronized void persistSnapshot() {
-        if (snapshotStore != null) {
-            snapshotStore.save(snapshot());
+    public void persistSnapshot() {
+        flush();
+    }
+
+    /** 立即刷新任何待写入的信念板快照（关机前调用确保零丢失）。 */
+    public void flush() {
+        if (snapshotStore == null) {
+            return;
         }
+        synchronized (persistLock) {
+            if (scheduledFlush != null) {
+                scheduledFlush.cancel(false);
+                scheduledFlush = null;
+            }
+        }
+        WorkingBeliefSnapshot toWrite = snapshot();
+        dirty.set(false);
+        snapshotStore.save(toWrite);
+    }
+
+    @Override
+    public void close() {
+        flush();
     }
 
     public synchronized void upsertTask(
@@ -208,9 +265,34 @@ public final class WorkingBeliefState {
     private void touchAndPersist(long now) {
         version++;
         updatedAtMs = now;
-        if (snapshotStore != null) {
-            snapshotStore.save(snapshot());
+        if (snapshotStore == null) {
+            return;
         }
+        if (persistExecutor == null) {
+            snapshotStore.save(snapshot());
+            return;
+        }
+        dirty.set(true);
+        if (debounceScheduler != null && debounceMs > 0L) {
+            synchronized (persistLock) {
+                if (scheduledFlush == null || scheduledFlush.isDone()) {
+                    scheduledFlush = debounceScheduler.schedule(
+                            () -> persistExecutor.execute(this::flushIfDirty),
+                            debounceMs,
+                            TimeUnit.MILLISECONDS);
+                }
+            }
+        } else {
+            persistExecutor.execute(this::flushIfDirty);
+        }
+    }
+
+    private void flushIfDirty() {
+        if (snapshotStore == null || !dirty.compareAndSet(true, false)) {
+            return;
+        }
+        WorkingBeliefSnapshot toWrite = snapshot();
+        snapshotStore.save(toWrite);
     }
 
     @NonNull

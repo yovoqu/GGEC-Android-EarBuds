@@ -113,13 +113,27 @@ public final class McpResourceBridge implements ResourceProvider {
         logger.d(TAG, "Invalidated cached resource uri=" + uri + " server=" + serverId);
     }
 
-    /** 断线或移除 Server 时清空全部资源目录、订阅集与缓存。 */
+    /** 断线或移除 Server 时主动取消已订阅资源并清空全部目录与缓存。 */
     public void clear() {
+        RemoteResourceClient client = remoteClient;
+        List<String> urisToUnsubscribe = new ArrayList<>(subscribedUris);
+        subscribedUris.clear();
+        if (client != null && !urisToUnsubscribe.isEmpty()) {
+            for (String uri : urisToUnsubscribe) {
+                try {
+                    client.unsubscribeResource(uri).exceptionally(ex -> {
+                        logger.d(TAG, "Ignored unsubscribe error on clear uri=" + uri + ": " + ex.getMessage());
+                        return null;
+                    });
+                } catch (RuntimeException ex) {
+                    logger.d(TAG, "Ignored unsubscribe exception on clear uri=" + uri + ": " + ex.getMessage());
+                }
+            }
+        }
         synchronized (lock) {
             exactResources.clear();
             templates.clear();
         }
-        subscribedUris.clear();
         cache.clear();
         remoteClient = null;
         subscribeSupported = false;

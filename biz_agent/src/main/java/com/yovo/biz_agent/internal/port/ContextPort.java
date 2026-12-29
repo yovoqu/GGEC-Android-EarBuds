@@ -6,6 +6,7 @@ import androidx.annotation.Nullable;
 import com.yovo.biz_agent.model.agent.HostPersonaOverride;
 import com.yovo.biz_agent.model.context.AssembledPrompt;
 import com.yovo.biz_agent.model.context.CompactionCheckpoint;
+import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentUsage;
@@ -14,9 +15,18 @@ import com.yovo.biz_agent.spi.AgentSpec;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /** Context Engine 统一对外端口（供 Agent Core 调用，杜绝跨引擎内部类耦合）。 */
 public interface ContextPort {
+
+    /** 推理通道类型：用于驱动分层人格指令裁剪与预算策略选择。 */
+    enum ChannelType {
+        TEXT,
+        VOICE_REALTIME,
+        AMBIENT_COMPANION,
+        BACKGROUND_STRUCTURED
+    }
 
     record AssemblyRequest(
             @NonNull AgentSpec agentSpec,
@@ -27,7 +37,9 @@ public interface ContextPort {
             @Nullable ResolvedModelEndpoint activeEndpoint,
             @Nullable String latestUserText,
             @Nullable String beliefSummary,
+            @Nullable String userCustomInstructions,
             @Nullable String dynamicContextNote,
+            @NonNull ChannelType channelType,
             int modelContextWindowTokens,
             int reservedOutputTokens) {
         public AssemblyRequest {
@@ -36,6 +48,7 @@ public interface ContextPort {
             Objects.requireNonNull(sessionId, "sessionId");
             fullHistory = List.copyOf(Objects.requireNonNull(fullHistory, "fullHistory"));
             visibleTools = List.copyOf(Objects.requireNonNull(visibleTools, "visibleTools"));
+            Objects.requireNonNull(channelType, "channelType");
         }
     }
 
@@ -46,6 +59,7 @@ public interface ContextPort {
             @NonNull String taskBrief,
             @Nullable String sharedContextExcerpt,
             @NonNull List<ToolSpec> visibleTools,
+            @NonNull Set<ModelCapability> activeModelCapabilities,
             int modelContextWindowTokens) {
         public SubAgentForkRequest {
             Objects.requireNonNull(subAgentSpec, "subAgentSpec");
@@ -53,6 +67,8 @@ public interface ContextPort {
             Objects.requireNonNull(childSessionId, "childSessionId");
             Objects.requireNonNull(taskBrief, "taskBrief");
             visibleTools = List.copyOf(Objects.requireNonNull(visibleTools, "visibleTools"));
+            activeModelCapabilities = Set.copyOf(
+                    Objects.requireNonNull(activeModelCapabilities, "activeModelCapabilities"));
         }
     }
 

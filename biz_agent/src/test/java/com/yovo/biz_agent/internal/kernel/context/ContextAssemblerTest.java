@@ -67,6 +67,7 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -108,19 +109,27 @@ public final class ContextAssemblerTest {
                 assistantTextMsg("a1", "Hi there!"));
         AssembledPrompt green = assembler.assemble(new ContextPort.AssemblyRequest(
                 spec, HostPersonaOverride.NONE, "sess_fsm", smallHistory, List.of(toolA),
-                null, "Hello", null, "time=10:00", 8_000, 1_000));
+                null, "Hello", null, "Prefer concise replies.", "time=10:00",
+                ContextPort.ChannelType.TEXT, 8_000, 1_000));
         assertEquals(ContextBudgetReport.PressureZone.HEALTHY_GREEN, green.budgetReport().pressureZone());
         assertEquals(0, green.budgetReport().clearedToolResultsCount());
         assertFalse(green.budgetReport().compactedThisTurn());
         assertFalse(green.budgetReport().emergencyTrimmed());
         assertNotNull(green.promptCacheKey());
+        assertTrue(green.promptCacheKey().startsWith("pk_"));
+        assertFalse(green.promptCacheKey().startsWith("cachedContents/"));
         assertTrue(green.systemBlocks().stream()
                 .anyMatch(b -> b.zone() == PromptZone.ZONE_A_STATIC && b.text().contains("<available_skills>")));
+        assertTrue(green.systemBlocks().stream()
+                .anyMatch(b -> b.zone() == PromptZone.ZONE_B_SESSION_WARM
+                        && PromptComposer.BLOCK_ZONE_B_USER_RULES.equals(b.blockId())
+                        && b.text().contains("Prefer concise replies.")));
 
         // 缓存路由键在 Zone C 变动时保持稳定
         AssembledPrompt greenTurn2 = assembler.assemble(new ContextPort.AssemblyRequest(
                 spec, HostPersonaOverride.NONE, "sess_fsm", smallHistory, List.of(toolA),
-                null, "Hello", "Task running", "time=10:01", 8_000, 1_000));
+                null, "Hello", "Task running", "Prefer concise replies.", "time=10:01",
+                ContextPort.ChannelType.TEXT, 8_000, 1_000));
         assertEquals(green.promptCacheKey(), greenTurn2.promptCacheKey());
 
         // 2. CLEARED_YELLOW (65% < ratio <= 80%): 触发 ToolResultCleaner，绝不触发 Compaction
@@ -142,9 +151,12 @@ public final class ContextAssemblerTest {
         // targetBudget = 2400 - 400 = 2000; 初始约 ~1450 tokens (~72% -> Yellow)
         AssembledPrompt yellow = assembler.assemble(new ContextPort.AssemblyRequest(
                 spec, HostPersonaOverride.NONE, "sess_yellow", yellowHistory, List.of(toolA),
-                null, "Check status 3", null, null, 2_400, 400));
+                null, "Check status 3", null, null, null,
+                ContextPort.ChannelType.TEXT, 2_400, 400));
         assertEquals(ContextBudgetReport.PressureZone.CLEARED_YELLOW, yellow.budgetReport().pressureZone());
         assertEquals(1, yellow.budgetReport().clearedToolResultsCount());
+        assertNotNull(yellow.activeCheckpoint());
+        assertEquals("yt1", yellow.activeCheckpoint().clearingAnchorMessageId());
         assertFalse(yellow.budgetReport().compactedThisTurn());
         assertEquals(0, llmCompactorCalls.get());
 
@@ -156,7 +168,8 @@ public final class ContextAssemblerTest {
         }
         AssembledPrompt orange = assembler.assemble(new ContextPort.AssemblyRequest(
                 spec, HostPersonaOverride.NONE, "sess_orange", orangeHistory, List.of(toolA),
-                null, "Latest", null, null, 2_800, 400));
+                null, "Latest", null, null, null,
+                ContextPort.ChannelType.TEXT, 2_800, 400));
         assertEquals(ContextBudgetReport.PressureZone.COMPACTED_ORANGE, orange.budgetReport().pressureZone());
         assertTrue(orange.budgetReport().compactedThisTurn());
         assertTrue(orange.budgetReport().usedLlmCompactor());
@@ -174,30 +187,33 @@ public final class ContextAssemblerTest {
         nextTurnHistory.add(userMsg("ou9", "Quick confirmation?"));
         AssembledPrompt reused = assembler.assemble(new ContextPort.AssemblyRequest(
                 spec, HostPersonaOverride.NONE, "sess_orange", nextTurnHistory, List.of(toolA),
-                null, "Quick confirmation?", null, null, 6_000, 400));
+                null, "Quick confirmation?", null, null, null,
+                ContextPort.ChannelType.TEXT, 6_000, 400));
         assertEquals(ContextBudgetReport.PressureZone.HEALTHY_GREEN, reused.budgetReport().pressureZone());
         assertFalse(reused.budgetReport().compactedThisTurn());
         assertEquals(orange.activeCheckpoint(), reused.activeCheckpoint());
         assertEquals(callsAfterOrange, llmCompactorCalls.get());
 
-        // 4. EMERGENCY_RED (> 85% 即使压缩后仍超红线): 安全按原子组/成对工具单元裁剪
+        // 4. EMERGENCY_RED (> 85% 即使单组压缩卸载工具输出后仍超红线): 安全按原子组/成对工具单元裁剪
         List<AgentMessage> redHistory = new ArrayList<>();
-        redHistory.add(userMsg("ru1", "Single mega turn " + "M".repeat(200)));
-        redHistory.add(assistantCallMsg("ra1", "rc1", "heavy_tool"));
+        redHistory.add(userMsg("ru1", "Single mega turn " + "M".repeat(600)));
+        redHistory.add(assistantCallMsg("ra1", "rc1", "heavy_tool", "{\"payload\":\"" + "X".repeat(2_000) + "\"}"));
         redHistory.add(toolMsg("rt1", "rc1", "heavy_tool", "{\"data\":\"" + "X".repeat(3_500) + "\"}"));
-        redHistory.add(assistantCallMsg("ra2", "rc2", "heavy_tool"));
+        redHistory.add(assistantCallMsg("ra2", "rc2", "heavy_tool", "{\"payload\":\"" + "Y".repeat(2_000) + "\"}"));
         redHistory.add(toolMsg("rt2", "rc2", "heavy_tool", "{\"data\":\"" + "Y".repeat(3_500) + "\"}"));
-        redHistory.add(assistantTextMsg("ra_final", "Final synthesis."));
+        redHistory.add(assistantTextMsg("ra_final", "Final synthesis. " + "S".repeat(400)));
 
-        // 使用极高 clearAtLeastTokens 禁用清理以直击单回合红区硬裁剪
+        // 使用极高 clearAtLeastTokens 禁用清理，先经单组大工具输出卸载仍超 85%，再触发红区成对工具单元硬裁剪
         ContextAssembler redAssembler = ContextAssembler.builder(memory, new EmptyResourceRegistry())
                 .cleanerConfig(new ToolResultCleaner.Config(
                         0.65, 10, 999_999, ToolResultCleaner.Config.DEFAULT_EXCLUDE_TOOLS, 80))
                 .build();
         AssembledPrompt red = redAssembler.assemble(new ContextPort.AssemblyRequest(
                 spec, HostPersonaOverride.NONE, "sess_red", redHistory, List.of(toolA),
-                null, "Single mega turn", null, null, 1_400, 200));
+                null, "Single mega turn", null, null, null,
+                ContextPort.ChannelType.TEXT, 1_400, 200));
         assertEquals(ContextBudgetReport.PressureZone.EMERGENCY_RED, red.budgetReport().pressureZone());
+        assertTrue(red.budgetReport().compactedThisTurn());
         assertTrue(red.budgetReport().emergencyTrimmed());
         assertTrue("Red emergency trim must never break tool pairing",
                 AtomicTurnGroup.hasValidToolPairing(red.messages()));
@@ -262,6 +278,79 @@ public final class ContextAssemblerTest {
     }
 
     @Test
+    public void hostPersonaOverrideAppliesChannelSpecificStyleAndSkipsBackgroundTasks() {
+        FakeMemoryService memory = new FakeMemoryService();
+        memory.coreBlocks.add(new CoreMemoryBlock("USER", "User likes brief answers", 1_000, 1L));
+        ContextAssembler assembler = ContextAssembler.builder(memory, new EmptyResourceRegistry()).build();
+
+        HostPersonaOverride layered = new HostPersonaOverride(
+                "GGEC Bot",
+                "You represent GGEC Audio.",
+                "Be calm and factual.",
+                "Speak in short oral sentences.",
+                "Format answers with clean markdown.");
+
+        AgentSpec spec = testAgentSpec("agent.persona", "Base spec instructions.", MemoryPolicy.DEFAULT_CONVERSATIONAL);
+        List<AgentMessage> msgs = List.of(userMsg("p1", "Hello"));
+
+        AssembledPrompt textPrompt = assembler.assemble(new ContextPort.AssemblyRequest(
+                spec, layered, "s_txt", msgs, List.of(), null, "Hello", null, null, null,
+                ContextPort.ChannelType.TEXT, 8_000, 1_000));
+        String txt = textPrompt.flatSystemPrompt();
+        assertTrue(txt.contains("GGEC Bot"));
+        assertTrue(txt.contains("You represent GGEC Audio."));
+        assertTrue(txt.contains("Be calm and factual."));
+        assertTrue(txt.contains("Format answers with clean markdown."));
+        assertFalse(txt.contains("Speak in short oral sentences."));
+
+        AssembledPrompt voicePrompt = assembler.assemble(new ContextPort.AssemblyRequest(
+                spec, layered, "s_vc", msgs, List.of(), null, "Hello", null, null, null,
+                ContextPort.ChannelType.VOICE_REALTIME, 8_000, 1_000));
+        String vc = voicePrompt.flatSystemPrompt();
+        assertTrue(vc.contains("GGEC Bot"));
+        assertTrue(vc.contains("Speak in short oral sentences."));
+        assertFalse(vc.contains("Format answers with clean markdown."));
+
+        AssembledPrompt bgPrompt = assembler.assemble(new ContextPort.AssemblyRequest(
+                spec, layered, "s_bg", msgs, List.of(), null, "Hello", null, "Custom pref", null,
+                ContextPort.ChannelType.BACKGROUND_STRUCTURED, 8_000, 1_000));
+        String bg = bgPrompt.flatSystemPrompt();
+        assertTrue(bg.contains("Base spec instructions."));
+        assertFalse(bg.contains("GGEC Bot"));
+        assertFalse(bg.contains("You represent GGEC Audio."));
+        assertFalse(bg.contains("Be calm and factual."));
+        assertFalse(bg.contains("Speak in short oral sentences."));
+        assertFalse(bg.contains("Format answers with clean markdown."));
+        assertFalse(bg.contains("Custom pref"));
+    }
+
+    @Test
+    public void estimatedTotalTokensIncludesToolSchemaTokens() {
+        ContextAssembler assembler = ContextAssembler.builder(new FakeMemoryService(), new EmptyResourceRegistry()).build();
+        AgentSpec spec = testAgentSpec("agent.tools", "Minimal instructions.", MemoryPolicy.DISABLED);
+        List<AgentMessage> msgs = List.of(userMsg("t1", "Hi"));
+        ToolSpec verboseTool = new ToolSpec(
+                "query_catalog",
+                "Search the entire product catalog with detailed filters and pagination.",
+                "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"keywords\"},\"limit\":{\"type\":\"integer\"}}}",
+                ToolCategory.EXTERNAL_SERVICE, ToolExecutionClass.INTERACTIVE_TURN,
+                ToolAnnotations.READ_ONLY_LOCAL, ToolOrigin.BUILTIN_CORE,
+                ToolRiskTier.TIER_0_READ_ONLY, 5_000L, Set.of());
+
+        AssembledPrompt withoutTools = assembler.assemble(new ContextPort.AssemblyRequest(
+                spec, HostPersonaOverride.NONE, "s_no_tools", msgs, List.of(),
+                null, "Hi", null, null, null, ContextPort.ChannelType.TEXT, 8_000, 1_000));
+        AssembledPrompt withTools = assembler.assemble(new ContextPort.AssemblyRequest(
+                spec, HostPersonaOverride.NONE, "s_with_tools", msgs, List.of(verboseTool),
+                null, "Hi", null, null, null, ContextPort.ChannelType.TEXT, 8_000, 1_000));
+
+        int expectedToolTokens = assembler.tokenMeter().estimateTools(List.of(verboseTool));
+        assertTrue("estimatedTotalTokens must include native tool schema tokens",
+                withTools.budgetReport().estimatedTotalTokens()
+                        >= withoutTools.budgetReport().estimatedTotalTokens() + expectedToolTokens);
+    }
+
+    @Test
     public void forkForSubAgentProducesCleanIsolatedContextWithoutParentHistoryPollution() {
         FakeMemoryService memory = new FakeMemoryService();
         memory.coreBlocks.add(new CoreMemoryBlock("USER", "Prefers structured output", 1_000, 1L));
@@ -290,11 +379,31 @@ public final class ContextAssemblerTest {
                 .clock(() -> 2_000L)
                 .build();
 
-        AgentSpec subSpec = testAgentSpec(
-                "agent.sub.researcher",
-                "You are a focused research sub-agent.",
-                MemoryPolicy.DISABLED);
+        Set<ModelCapability> capturedCaps = new LinkedHashSet<>();
+        AgentDescriptor desc = new AgentDescriptor(
+                "agent.sub.researcher", "agent.sub.researcher", "Test agent", AgentArchetype.TURN_BASED,
+                ExecutionChannel.TEXT_CONCURRENT, 10,
+                Set.of(Modality.TEXT), Set.of(Modality.TEXT), Set.of());
+        ModelRequirement req = new ModelRequirement(
+                ModelCapabilitySlot.DEFAULT_CHAT,
+                Set.of(ModelCapability.TEXT_STREAM),
+                Set.of(),
+                ModelTier.BALANCED,
+                8_000);
+        AgentSpec subSpec = new AgentSpec(
+                desc,
+                caps -> {
+                    capturedCaps.addAll(caps);
+                    return "You are a focused research sub-agent.";
+                },
+                Map.of(ModelRole.PRIMARY, req),
+                ToolPolicy.CONVERSATIONAL_STANDARD,
+                List.of(),
+                List.of(),
+                MemoryPolicy.DISABLED,
+                List.of());
         ToolSpec subTool = tool("read_artifact", "Read spilled artifact slice");
+        Set<ModelCapability> actualCaps = Set.of(ModelCapability.TEXT_STREAM, ModelCapability.TOOL_CALLING);
 
         AssembledPrompt forked = assembler.forkForSubAgent(new ContextPort.SubAgentForkRequest(
                 subSpec,
@@ -303,7 +412,10 @@ public final class ContextAssemblerTest {
                 "Inspect artifact://file/s1/r1/1.json and summarize errors.",
                 "Relevant excerpt: build failed at ContextAssemblerTest.",
                 List.of(subTool),
+                actualCaps,
                 16_000));
+
+        assertEquals("forkForSubAgent must pass actual activeModelCapabilities", actualCaps, capturedCaps);
 
         assertEquals(1, forked.messages().size());
         assertEquals(AgentMessage.Role.USER, forked.messages().get(0).role());
@@ -367,8 +479,12 @@ public final class ContextAssemblerTest {
     }
 
     private static AgentMessage assistantCallMsg(String id, String callId, String toolName) {
+        return assistantCallMsg(id, callId, toolName, "{}");
+    }
+
+    private static AgentMessage assistantCallMsg(String id, String callId, String toolName, String argsJson) {
         return new AgentMessage(id, AgentMessage.Role.ASSISTANT,
-                List.of(new ContentPart.ToolInvocation(callId, toolName, "{}")),
+                List.of(new ContentPart.ToolInvocation(callId, toolName, argsJson)),
                 AgentMessage.Status.COMPLETE, "agent.main", null, AgentUsage.EMPTY, null,
                 AgentMessage.FinishReason.TOOL_CALLS, 1L, 1L);
     }

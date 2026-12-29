@@ -8,6 +8,7 @@ import static org.junit.Assert.fail;
 
 import com.yovo.biz_agent.internal.kernel.runtime.DefaultToolRegistry;
 import com.yovo.biz_agent.internal.port.AgentLogger;
+import com.yovo.biz_agent.model.agent.Modality;
 import com.yovo.biz_agent.model.skill.ActivatedSkillPayload;
 import com.yovo.biz_agent.model.skill.SkillErrorCode;
 import com.yovo.biz_agent.model.skill.SkillException;
@@ -15,6 +16,7 @@ import com.yovo.biz_agent.model.skill.SkillInspectionRecord;
 import com.yovo.biz_agent.model.skill.SkillLifecycleState;
 import com.yovo.biz_agent.model.skill.SkillManifest;
 import com.yovo.biz_agent.model.skill.SkillSourcePriority;
+import com.yovo.biz_agent.model.tool.SkillDescriptor;
 import com.yovo.biz_agent.model.tool.ToolCategory;
 import com.yovo.biz_agent.model.tool.ToolInvocationContext;
 import com.yovo.biz_agent.model.tool.ToolOutcome;
@@ -337,6 +339,80 @@ public final class SkillEngineImplTest {
         assertEquals("1.1.0", afterReload.get(0).version());
         assertEquals("Updated instructions.", afterReload.get(0).bodyMarkdown());
         assertEquals(50_000L, afterReload.get(0).activatedAtMs());
+    }
+
+    @Test
+    public void dynamicSkillSourceOverridesWorkspaceAndEnforcesUnifiedCompatibilityGuard() {
+        AtomicLong clock = new AtomicLong(90_000L);
+        SkillEngineImpl engine = new SkillEngineImpl(clock::get, AgentLogger.SILENT);
+
+        InMemorySkillSource workspace = new InMemorySkillSource("workspace:local", SkillSourcePriority.HOST_WORKSPACE)
+                .putSkill("voice-guide", skillMd("voice-guide", "Workspace voice guide.", "1.0.0", List.of(), "WS body"));
+        DynamicSkillSource dynamicNode = new DynamicSkillSource();
+
+        engine.registerSource(workspace);
+        engine.registerSource(dynamicNode);
+
+        // HOST_DYNAMIC_NODE(60) shadows HOST_WORKSPACE(50) and auto-reloads on contentHash change
+        SkillManifest dynamicManifest = new SkillManifest(
+                "voice-guide",
+                "Dynamic voice node skill.",
+                "2.0.0",
+                "Apache-2.0",
+                dynamicNode.sourceId(),
+                SkillSourcePriority.HOST_DYNAMIC_NODE,
+                Set.of("mic_capture"),
+                Set.of(Modality.AUDIO),
+                Set.of("voice"),
+                List.of(),
+                "placeholder");
+        dynamicNode.putSkill(dynamicManifest, "Dynamic body initial");
+
+        List<SkillInspectionRecord> inspections = engine.listAllInspections();
+        SkillInspectionRecord shadowedWs = findInspection(inspections, "voice-guide", "workspace:local");
+        assertEquals(SkillLifecycleState.SHADOWED, shadowedWs.state());
+        assertEquals(dynamicNode.sourceId(), shadowedWs.shadowedBySourceId());
+
+        // Unified SkillCompatibilityGuard checks BOTH visibleTools AND activeModalities
+        assertTrue(engine.listAvailableForAgent("agent.text", Set.of("mic_capture"), Set.of(Modality.TEXT)).isEmpty());
+        assertTrue(engine.listAvailableForAgent("agent.audio", Set.of(), Set.of(Modality.AUDIO)).isEmpty());
+        assertEquals(1,
+                engine.listAvailableForAgent("agent.audio", Set.of("mic_capture"), Set.of(Modality.AUDIO)).size());
+
+        try {
+            engine.activate("s-compat", "voice-guide", Set.of("mic_capture"), Set.of(Modality.TEXT));
+            fail("Expected modality mismatch rejection on activate");
+        } catch (SkillException ex) {
+            assertEquals(SkillErrorCode.SKILL_UNAVAILABLE, ex.errorCode());
+        }
+        try {
+            engine.activate("s-compat", "voice-guide", Set.of(), Set.of(Modality.AUDIO));
+            fail("Expected missing tool rejection on activate");
+        } catch (SkillException ex) {
+            assertEquals(SkillErrorCode.SKILL_UNAVAILABLE, ex.errorCode());
+        }
+
+        ActivatedSkillPayload ok =
+                engine.activate("s-compat", "voice-guide", Set.of("mic_capture"), Set.of(Modality.AUDIO));
+        assertEquals("Dynamic body initial", ok.bodyMarkdown());
+
+        // Updating body changes contentHash and auto-refreshes active session in-place
+        engine.onAvailableToolsChanged(Set.of("mic_capture"));
+        dynamicNode.putSkill(dynamicManifest, "Dynamic body updated");
+        assertEquals("Dynamic body updated", engine.listActivatedInSession("s-compat").get(0).bodyMarkdown());
+
+        // SkillDescriptor programmatic registration + removeSkill + clear
+        dynamicNode.putSkill(
+                new SkillDescriptor("desc-1", "device-status", "Inspect device status", Set.of("status"), List.of()),
+                "Check battery and link quality.");
+        assertEquals(2, dynamicNode.size());
+        assertEquals(1,
+                engine.listAvailableForAgent("agent.any", Set.of(), Set.of(Modality.TEXT)).size());
+        assertTrue(dynamicNode.removeSkill("device-status"));
+        assertEquals(1, dynamicNode.size());
+        dynamicNode.clear();
+        assertEquals(0, dynamicNode.size());
+        assertEquals("workspace:local", engine.listAvailable().get(0).sourceId());
     }
 
     private static String skillMd(

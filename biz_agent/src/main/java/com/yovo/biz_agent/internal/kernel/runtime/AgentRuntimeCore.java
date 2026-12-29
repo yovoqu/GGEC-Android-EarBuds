@@ -3,6 +3,7 @@ package com.yovo.biz_agent.internal.kernel.runtime;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.biz_agent.api.AcpApi;
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.api.ConversationApi;
 import com.yovo.biz_agent.api.ExtensionApi;
@@ -18,12 +19,14 @@ import com.yovo.biz_agent.api.SessionSignal;
 import com.yovo.biz_agent.api.SkillApi;
 import com.yovo.biz_agent.api.WakeupApi;
 import com.yovo.biz_agent.api.WorkflowApi;
+import com.yovo.biz_agent.internal.kernel.acp.InProcessAcpGateway;
 import com.yovo.biz_agent.internal.kernel.background.BackgroundLoopRunner;
 import com.yovo.biz_agent.internal.kernel.cognition.DualBrainCoordinator;
 import com.yovo.biz_agent.internal.kernel.cognition.WorkingBeliefState;
 import com.yovo.biz_agent.internal.kernel.context.CalibratedTokenMeter;
 import com.yovo.biz_agent.internal.kernel.context.CompactionCheckpointStore;
 import com.yovo.biz_agent.internal.kernel.context.ContextAssembler;
+import com.yovo.biz_agent.internal.kernel.context.ConversationCompactor;
 import com.yovo.biz_agent.internal.kernel.context.ToolResultCleaner;
 import com.yovo.biz_agent.internal.kernel.core.GuardrailEvaluator;
 import com.yovo.biz_agent.internal.kernel.core.ReasonerEscalator;
@@ -36,8 +39,10 @@ import com.yovo.biz_agent.internal.kernel.memory.SleepTimeConsolidator;
 import com.yovo.biz_agent.internal.kernel.model.ModelRouter;
 import com.yovo.biz_agent.internal.kernel.perception.MediaPerceptionHub;
 import com.yovo.biz_agent.internal.kernel.realtime.RealtimeRunner;
+import com.yovo.biz_agent.internal.kernel.realtime.RealtimeRuntimeStateView;
 import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
-import com.yovo.biz_agent.internal.kernel.security.ToolDispatcher;
+import com.yovo.biz_agent.internal.kernel.security.SecretRedactor;
+import com.yovo.biz_agent.internal.kernel.skill.DynamicSkillSource;
 import com.yovo.biz_agent.internal.kernel.skill.SkillActivationTools;
 import com.yovo.biz_agent.internal.kernel.skill.SkillEngineImpl;
 import com.yovo.biz_agent.internal.kernel.telemetry.AgentTracer;
@@ -49,32 +54,31 @@ import com.yovo.biz_agent.internal.kernel.tool.ToolCircuitBreaker;
 import com.yovo.biz_agent.internal.kernel.tool.ToolEngineImpl;
 import com.yovo.biz_agent.internal.kernel.tool.ToolNamespaceResolver;
 import com.yovo.biz_agent.internal.kernel.tool.ToolRateLimiter;
-import com.yovo.biz_agent.internal.kernel.turn.TurnRunner;
 import com.yovo.biz_agent.internal.kernel.wakeup.ProactivityEngine;
 import com.yovo.biz_agent.internal.kernel.wakeup.WakeupEngine;
 import com.yovo.biz_agent.internal.kernel.workflow.DurableWorkflowCheckpointStore;
 import com.yovo.biz_agent.internal.kernel.workflow.SuperstepWorkflowEngine;
-import com.yovo.biz_agent.internal.kernel.workflow.WorkflowRunner;
 import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.internal.port.AgentEventBus;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.AgentRegistry;
 import com.yovo.biz_agent.internal.port.ArtifactSpillPort;
-import com.yovo.biz_agent.internal.port.CheckpointStore;
 import com.yovo.biz_agent.internal.port.KeepAlivePort;
 import com.yovo.biz_agent.internal.port.MemoryService;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
 import com.yovo.biz_agent.internal.port.ResourceRegistry;
 import com.yovo.biz_agent.internal.port.SessionStore;
-import com.yovo.biz_agent.internal.port.SkillRegistry;
 import com.yovo.biz_agent.internal.port.TokenCounterPort;
 import com.yovo.biz_agent.internal.port.ToolPort;
 import com.yovo.biz_agent.internal.port.ToolRegistry;
 import com.yovo.biz_agent.model.agent.AgentArchetype;
+import com.yovo.biz_agent.model.agent.AgentDescriptor;
 import com.yovo.biz_agent.model.agent.HostPersonaOverride;
 import com.yovo.biz_agent.model.agent.Modality;
 import com.yovo.biz_agent.model.background.BackgroundTask;
 import com.yovo.biz_agent.model.background.RoutineSpec;
+import com.yovo.biz_agent.model.context.PromptBlock;
+import com.yovo.biz_agent.model.context.PromptZone;
 import com.yovo.biz_agent.model.media.MediaModality;
 import com.yovo.biz_agent.model.media.MediaPerceptionSnapshot;
 import com.yovo.biz_agent.model.memory.CoreMemoryBlock;
@@ -84,18 +88,20 @@ import com.yovo.biz_agent.model.memory.MemoryHit;
 import com.yovo.biz_agent.model.memory.MemoryQuery;
 import com.yovo.biz_agent.model.model.ModelCandidate;
 import com.yovo.biz_agent.model.model.ModelCapability;
+import com.yovo.biz_agent.model.model.ModelCapabilitySlot;
 import com.yovo.biz_agent.model.model.ModelRef;
 import com.yovo.biz_agent.model.model.ModelRequirement;
 import com.yovo.biz_agent.model.model.ModelResolution;
 import com.yovo.biz_agent.model.model.ModelRole;
+import com.yovo.biz_agent.model.model.ModelTier;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
 import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentRuntimeSnapshot;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
-import com.yovo.biz_agent.model.session.AgentSessionSummary;
 import com.yovo.biz_agent.model.session.AgentTurnState;
+import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.AudioGateState;
 import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.ExecutionChannel;
@@ -103,18 +109,14 @@ import com.yovo.biz_agent.model.session.HandoffOptions;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
 import com.yovo.biz_agent.model.session.SessionPhase;
 import com.yovo.biz_agent.model.session.TransportState;
+import com.yovo.biz_agent.model.skill.SkillSourcePriority;
 import com.yovo.biz_agent.model.telemetry.AgentSpan;
 import com.yovo.biz_agent.model.telemetry.EventEnvelope;
 import com.yovo.biz_agent.model.telemetry.TopicId;
 import com.yovo.biz_agent.model.tool.ApprovalDecisionKind;
-import com.yovo.biz_agent.model.tool.ApprovalResolution;
 import com.yovo.biz_agent.model.tool.PendingApproval;
 import com.yovo.biz_agent.model.tool.SkillDescriptor;
-import com.yovo.biz_agent.model.tool.ToolCallOutput;
-import com.yovo.biz_agent.model.tool.ToolCallRequest;
 import com.yovo.biz_agent.model.tool.ToolOrigin;
-import com.yovo.biz_agent.model.tool.ToolOutcome;
-import com.yovo.biz_agent.model.tool.ToolPolicy;
 import com.yovo.biz_agent.model.tool.ToolSpec;
 import com.yovo.biz_agent.model.wakeup.EndpointCapabilities;
 import com.yovo.biz_agent.model.wakeup.EndpointTrigger;
@@ -124,16 +126,14 @@ import com.yovo.biz_agent.model.wakeup.WakeupStandbyStatus;
 import com.yovo.biz_agent.model.workflow.WorkflowCommand;
 import com.yovo.biz_agent.model.workflow.WorkflowStateSnapshot;
 import com.yovo.biz_agent.spi.AgentPlugin;
+import com.yovo.biz_agent.spi.AmbientPolicySpi;
 import com.yovo.biz_agent.spi.Guardrail;
 import com.yovo.biz_agent.spi.ResourceProvider;
-import com.yovo.biz_agent.spi.SubAgentSpec;
 import com.yovo.biz_agent.spi.ToolExecutor;
 import com.yovo.biz_agent.spi.WakeupDetector;
 import com.yovo.biz_agent.spi.WorkflowDefinition;
-import com.yovo.biz_agent.spi.WorkflowExecutionContext;
 
 import java.io.File;
-import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -144,36 +144,49 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * 单线程 Serial Actor 核心引擎（藏于 {@code internal/kernel/runtime}），
- * 对外仅通过 7 个窄职责 ISP 句柄投影，彻底杜绝 God Interface 暴露。
+ * 统一多 Agent 运行时核心引擎（藏于 {@code internal/kernel/runtime}），
+ * 所有文本对话 100% 路由经由 {@link RunCoordinator} + {@link SessionLaneQueue} + {@link ReasoningLoop}；
+ * 所有工具经由 {@link ToolEngineImpl}；所有技能经由 {@link SkillEngineImpl}；
+ * 所有工作流经由 {@link SuperstepWorkflowEngine}；通过 11 个窄职责 ISP 句柄对外投影。
  */
 public final class AgentRuntimeCore {
 
     private static final String TAG = "AgentRuntimeCore";
+    private static final String DEFAULT_EXTENSION_OWNER = "host.extension";
+    private static final String BUILTIN_MEMORY_OWNER = "builtin.memory";
+    private static final String MEMORY_CONSOLIDATION_ROUTINE_ID = "routine.memory_consolidation";
+    private static final long FAST_UTILITY_TIMEOUT_MS = 20_000L;
+
+    private static final ModelRequirement FAST_UTILITY_REQUIREMENT = new ModelRequirement(
+            ModelCapabilitySlot.DEFAULT_FAST_UTILITY,
+            Set.of(ModelCapability.TEXT_STREAM),
+            Set.of(ModelCapability.JSON_SCHEMA),
+            ModelTier.FAST,
+            0);
 
     private final AgentRegistry agentRegistry;
     private final ToolRegistry toolRegistry;
     private final ResourceRegistry resourceRegistry;
-    private final SkillRegistry skillRegistry;
     private final ModelPoolPort modelPool;
     private final ModelRouter modelRouter;
-    private final SessionStore sessionStore;
-    private final CheckpointStore checkpointStore;
     private final MemoryService memoryService;
     private final GuardrailChain guardrailChain;
-    private final ToolDispatcher toolDispatcher;
     private final ToolEngineImpl toolEngine;
     private final SkillEngineImpl skillEngine;
     private final SuperstepWorkflowEngine superstepWorkflowEngine;
     private final RunCoordinator runCoordinator;
+    private final RuntimeApprovalRouter approvalRouter;
+    private final RuntimeConversationService conversationService;
+    private final WorkflowRuntimeBridge workflowBridge;
+    private final InProcessAcpGateway acpGateway;
     @Nullable
     private final SleepTimeConsolidator sleepTimeConsolidator;
-    private final Map<String, PendingApproval> workflowPendingApprovals = new ConcurrentHashMap<>();
     private final AgentEventBus eventBus;
     private final AgentTracer tracer;
     private final AgentClock clock;
@@ -183,8 +196,6 @@ public final class AgentRuntimeCore {
     private final ChannelArbiter channelArbiter = new ChannelArbiter();
 
     private final RealtimeRunner realtimeRunner;
-    private final TurnRunner turnRunner;
-    private final WorkflowRunner workflowRunner;
     private final ProactivityEngine proactivityEngine;
     private final WakeupEngine wakeupEngine;
     private final BackgroundLoopRunner backgroundLoop;
@@ -192,6 +203,8 @@ public final class AgentRuntimeCore {
     private final DualBrainCoordinator dualBrainCoordinator;
     private final MediaPerceptionHub mediaPerceptionHub;
 
+    private final Map<String, DynamicSkillSource> dynamicSkillSources = new ConcurrentHashMap<>();
+    private final Map<String, Set<String>> dynamicSkillNamesByOwner = new ConcurrentHashMap<>();
     private final CopyOnWriteArrayList<RuntimeObserver> observers = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<WakeupApi.WakeupListener> wakeupListeners = new CopyOnWriteArrayList<>();
 
@@ -203,13 +216,11 @@ public final class AgentRuntimeCore {
     @Nullable
     private AgentSessionSnapshot realtimeSnapshot;
     @Nullable
-    private AgentSessionSnapshot textSnapshot;
-    private List<AgentSessionSummary> sessionHistory = List.of();
+    private String suspendedRealtimeAgentId;
     private long revision;
 
-    // 10 个窄职责 ISP 对外投影句柄
+    // 11 个窄职责 ISP 对外投影句柄
     private final RealtimeChannelApi realtimeApi;
-    private final ConversationApi conversationApi;
     private final WorkflowApi workflowApi;
     private final ModelRoutingApi modelRoutingApi;
     private final ExtensionApi extensionApi;
@@ -223,12 +234,10 @@ public final class AgentRuntimeCore {
             @NonNull AgentRegistry agentRegistry,
             @NonNull ToolRegistry toolRegistry,
             @NonNull ResourceRegistry resourceRegistry,
-            @NonNull SkillRegistry skillRegistry,
             @NonNull ModelPoolPort modelPool,
             @NonNull ModelRouter modelRouter,
             @NonNull ModelGatewayPort modelGateway,
             @NonNull SessionStore sessionStore,
-            @NonNull CheckpointStore checkpointStore,
             @NonNull MemoryService memoryService,
             @NonNull GuardrailChain guardrailChain,
             @NonNull KeepAlivePort keepAlivePort,
@@ -236,88 +245,32 @@ public final class AgentRuntimeCore {
             @NonNull AgentTracer tracer,
             @NonNull AgentClock clock,
             @NonNull AgentLogger logger,
-            @NonNull Executor actorExecutor,
-            @NonNull Executor ioExecutor,
-            @NonNull ScheduledExecutorService timerExecutor,
-            @NonNull Executor callbackExecutor) {
-        this(agentRegistry, toolRegistry, resourceRegistry, skillRegistry,
-                modelPool, modelRouter, modelGateway, sessionStore, checkpointStore,
-                memoryService, guardrailChain, keepAlivePort, eventBus, tracer,
-                clock, logger, actorExecutor, ioExecutor, timerExecutor, callbackExecutor,
-                HostPersonaOverride.NONE);
-    }
-
-    public AgentRuntimeCore(
-            @NonNull AgentRegistry agentRegistry,
-            @NonNull ToolRegistry toolRegistry,
-            @NonNull ResourceRegistry resourceRegistry,
-            @NonNull SkillRegistry skillRegistry,
-            @NonNull ModelPoolPort modelPool,
-            @NonNull ModelRouter modelRouter,
-            @NonNull ModelGatewayPort modelGateway,
-            @NonNull SessionStore sessionStore,
-            @NonNull CheckpointStore checkpointStore,
-            @NonNull MemoryService memoryService,
-            @NonNull GuardrailChain guardrailChain,
-            @NonNull KeepAlivePort keepAlivePort,
-            @NonNull AgentEventBus eventBus,
-            @NonNull AgentTracer tracer,
-            @NonNull AgentClock clock,
-            @NonNull AgentLogger logger,
-            @NonNull Executor actorExecutor,
-            @NonNull Executor ioExecutor,
-            @NonNull ScheduledExecutorService timerExecutor,
-            @NonNull Executor callbackExecutor,
-            @NonNull HostPersonaOverride hostPersona) {
-        this(agentRegistry, toolRegistry, resourceRegistry, skillRegistry,
-                modelPool, modelRouter, modelGateway, sessionStore, checkpointStore,
-                memoryService, guardrailChain, keepAlivePort, eventBus, tracer,
-                clock, logger, actorExecutor, ioExecutor, timerExecutor, callbackExecutor,
-                hostPersona, null, null);
-    }
-
-    public AgentRuntimeCore(
-            @NonNull AgentRegistry agentRegistry,
-            @NonNull ToolRegistry toolRegistry,
-            @NonNull ResourceRegistry resourceRegistry,
-            @NonNull SkillRegistry skillRegistry,
-            @NonNull ModelPoolPort modelPool,
-            @NonNull ModelRouter modelRouter,
-            @NonNull ModelGatewayPort modelGateway,
-            @NonNull SessionStore sessionStore,
-            @NonNull CheckpointStore checkpointStore,
-            @NonNull MemoryService memoryService,
-            @NonNull GuardrailChain guardrailChain,
-            @NonNull KeepAlivePort keepAlivePort,
-            @NonNull AgentEventBus eventBus,
-            @NonNull AgentTracer tracer,
-            @NonNull AgentClock clock,
-            @NonNull AgentLogger logger,
-            @NonNull Executor actorExecutor,
-            @NonNull Executor ioExecutor,
-            @NonNull ScheduledExecutorService timerExecutor,
+            @NonNull PlatformExecutors executors,
             @NonNull Executor callbackExecutor,
             @NonNull HostPersonaOverride hostPersona,
+            @NonNull AmbientPolicySpi ambientPolicy,
             @Nullable File storageRootDir,
             @Nullable TokenCounterPort tokenCounterPort) {
         this.agentRegistry = Objects.requireNonNull(agentRegistry, "agentRegistry");
         this.toolRegistry = Objects.requireNonNull(toolRegistry, "toolRegistry");
         this.resourceRegistry = Objects.requireNonNull(resourceRegistry, "resourceRegistry");
-        this.skillRegistry = Objects.requireNonNull(skillRegistry, "skillRegistry");
         this.modelPool = Objects.requireNonNull(modelPool, "modelPool");
         this.modelRouter = Objects.requireNonNull(modelRouter, "modelRouter");
-        this.sessionStore = Objects.requireNonNull(sessionStore, "sessionStore");
-        this.checkpointStore = Objects.requireNonNull(checkpointStore, "checkpointStore");
+        Objects.requireNonNull(modelGateway, "modelGateway");
+        Objects.requireNonNull(sessionStore, "sessionStore");
         this.memoryService = Objects.requireNonNull(memoryService, "memoryService");
         this.guardrailChain = Objects.requireNonNull(guardrailChain, "guardrailChain");
         this.eventBus = Objects.requireNonNull(eventBus, "eventBus");
         this.tracer = Objects.requireNonNull(tracer, "tracer");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.logger = Objects.requireNonNull(logger, "logger");
-        this.actorExecutor = Objects.requireNonNull(actorExecutor, "actorExecutor");
+        Objects.requireNonNull(executors, "executors");
+        this.actorExecutor = executors.actorExecutor();
         this.callbackExecutor = Objects.requireNonNull(callbackExecutor, "callbackExecutor");
+        Objects.requireNonNull(hostPersona, "hostPersona");
+        Objects.requireNonNull(ambientPolicy, "ambientPolicy");
 
-        // Engine 05: 统一 Tool Engine 治理中枢（Schema 校验 / 因果读写屏障 / 熔断限流 / HITL / 产物溢出）
+        // Engine 05: 统一 Tool Engine 治理中枢
         ArtifactSpillPort spillPort = storageRootDir != null
                 ? new FileArtifactSpillStore(new File(storageRootDir, "artifacts"), logger)
                 : new InMemoryArtifactSpillStore();
@@ -326,15 +279,15 @@ public final class AgentRuntimeCore {
                 new ToolNamespaceResolver(),
                 new ToolCircuitBreaker(clock),
                 new ToolRateLimiter(clock),
-                new HitlPolicyEngine(clock, timerExecutor),
-                new ToolBatchScheduler(ioExecutor),
+                new HitlPolicyEngine(clock, executors.timerExecutor()),
+                new ToolBatchScheduler(executors.toolExecutor()),
                 guardrailChain,
                 spillPort,
                 eventBus,
                 clock,
                 logger,
-                ioExecutor,
-                timerExecutor,
+                executors.toolExecutor(),
+                executors.timerExecutor(),
                 ToolEngineImpl.Config.defaults());
         this.toolEngine.setApprovalListener(new ToolEngineImpl.ApprovalListener() {
             @Override
@@ -351,23 +304,7 @@ public final class AgentRuntimeCore {
             }
         });
 
-        this.toolDispatcher = new ToolDispatcher(ioExecutor, timerExecutor, clock, logger);
-        this.toolDispatcher.setApprovalListener(new ToolDispatcher.ApprovalListener() {
-            @Override
-            public void onApprovalRequested(@NonNull PendingApproval approval) {
-                actorExecutor.execute(() -> {
-                    publishEvent(TopicId.TOOL, approval.sessionId(), approval.agentId(), approval);
-                    publishRuntimeSnapshot();
-                });
-            }
-
-            @Override
-            public void onApprovalResolved(@NonNull String approvalId) {
-                actorExecutor.execute(AgentRuntimeCore.this::publishRuntimeSnapshot);
-            }
-        });
-
-        // Engine 04: Skill Engine（agentskills.io 三阶渐进式披露 + 动态工具依赖联动）
+        // Engine 04: Skill Engine（三阶渐进式披露 + 动态工具依赖联动）
         this.skillEngine = new SkillEngineImpl(clock, logger);
         this.toolEngine.registerSourceTools(
                 SkillActivationTools.OWNER_ID,
@@ -383,22 +320,30 @@ public final class AgentRuntimeCore {
         this.toolEngine.onToolCatalogChanged(syncSkillTools);
         syncSkillTools.run();
 
-        // Engine 03: 持久化 L0 WorkingBeliefState + Sleep-Time 潜意识异步巩固器
+        // Engine 03: 异步防抖 L0 WorkingBeliefState + Sleep-Time 巩固器
         this.workingBeliefState = storageRootDir != null
-                ? new WorkingBeliefState(clock, new File(storageRootDir, "working_belief.json"), logger)
+                ? new WorkingBeliefState(
+                        clock,
+                        new File(storageRootDir, "working_belief.json"),
+                        logger,
+                        executors.backgroundExecutor(),
+                        executors.timerExecutor())
                 : new WorkingBeliefState(clock);
         if (memoryService instanceof DefaultMemoryService defaultMem) {
+            SleepTimeConsolidator.ConsolidationLlmInvoker consolidationLlm =
+                    buildConsolidationLlmInvoker(modelRouter, modelGateway, clock);
             this.sleepTimeConsolidator = new SleepTimeConsolidator(
                     defaultMem.underlyingStore(),
                     defaultMem.conflictResolver(),
                     defaultMem.embeddingWorker(),
-                    null,
+                    consolidationLlm,
                     clock,
                     logger,
-                    timerExecutor,
+                    executors.timerExecutor(),
                     180_000L,
                     10,
                     50);
+            defaultMem.attachConsolidator(this.sleepTimeConsolidator);
         } else {
             this.sleepTimeConsolidator = null;
         }
@@ -412,34 +357,36 @@ public final class AgentRuntimeCore {
             workingBeliefState.recordPerceptionNote(note);
         });
 
-        // Engine 02: Context Engine（三区结构化 PromptBlock / 校准计量 / 工具清理 / 持久化增量压缩）
+        // Engine 02: Context Engine（统一 SkillPort，接入真实 COMPACTOR LLM 摘要器与 ArtifactSpillPort）
         CompactionCheckpointStore compactionStore = storageRootDir != null
                 ? CompactionCheckpointStore.fileBacked(storageRootDir, logger)
                 : CompactionCheckpointStore.inMemory();
         CalibratedTokenMeter tokenMeter = new CalibratedTokenMeter(tokenCounterPort);
+        ConversationCompactor.LlmSummaryInvoker compactorInvoker = ConversationCompactor.gatewayInvoker(
+                modelGateway,
+                () -> resolveFastUtilityEndpoint(modelRouter),
+                FAST_UTILITY_TIMEOUT_MS);
         ContextAssembler contextAssembler = ContextAssembler.builder(memoryService, resourceRegistry)
-                .hostPersona(Objects.requireNonNull(hostPersona, "hostPersona"))
-                .legacySkillRegistry(skillRegistry)
+                .hostPersona(hostPersona)
                 .skillPort(this.skillEngine)
                 .beliefSupplier(workingBeliefState::snapshot)
                 .tokenMeter(tokenMeter)
                 .cleanerConfig(ToolResultCleaner.Config.DEFAULT)
                 .checkpointStore(compactionStore)
+                .llmSummaryInvoker(compactorInvoker)
+                .spillPort(spillPort)
                 .clock(clock)
                 .build();
 
-        this.workflowRunner = new WorkflowRunner(checkpointStore, memoryService, tracer, clock, logger, ioExecutor);
         this.proactivityEngine = new ProactivityEngine(clock);
-        this.backgroundLoop = new BackgroundLoopRunner(clock, logger, ioExecutor, timerExecutor,
+        this.backgroundLoop = new BackgroundLoopRunner(
+                clock,
+                logger,
+                executors.backgroundExecutor(),
+                executors.timerExecutor(),
                 new BackgroundLoopRunner.Listener() {
                     @Override
                     public void onTaskCompleted(@NonNull BackgroundTask task, int urgency) {
-                        workingBeliefState.upsertTask(task.taskId(), task.description(), task.status().name());
-                        if (task.status() == BackgroundTask.Status.COMPLETED
-                                && task.resultSummary() != null && !task.resultSummary().isBlank()) {
-                            workingBeliefState.addInsight(task.taskId(), "background:" + task.agentId(),
-                                    task.resultSummary(), urgency);
-                        }
                         String payload = "{\"taskId\":\"" + task.taskId()
                                 + "\",\"status\":\"" + task.status().name()
                                 + "\",\"summary\":\"" + (task.resultSummary() != null ? task.resultSummary() : "") + "\"}";
@@ -451,8 +398,10 @@ public final class AgentRuntimeCore {
                     @Override
                     public void onRoutineTriggered(@NonNull RoutineSpec routine) {
                         AgentPlugin plugin = agentRegistry.find(routine.agentId());
-                        if (plugin != null && plugin.workflowGraph() != null) {
-                            workflowRunner.launch(plugin, Map.of("routineId", routine.routineId()));
+                        if (plugin != null && plugin.workflowDefinition() != null) {
+                            superstepWorkflowEngine.start(
+                                    plugin.workflowDefinition().graphId(),
+                                    Map.of("routineId", routine.routineId()));
                             return;
                         }
                         wakeupEngine.dispatch(new EndpointTrigger.ProactiveEvent(
@@ -462,7 +411,7 @@ public final class AgentRuntimeCore {
         this.dualBrainCoordinator = new DualBrainCoordinator(
                 workingBeliefState, backgroundLoop, modelRouter, modelGateway, memoryService, logger);
 
-        // Engine 01: Agent Core（10 态统一 ReasoningLoop + SubAgentRunner + RunCoordinator）
+        // Engine 01: 唯一执行核心（ReasoningLoop + SubAgentRunner + RunCoordinator + SessionLaneQueue）
         GuardrailEvaluator coreGuardrail = guardrailChain::evaluateChain;
         ReasonerEscalator coreEscalator = escReq -> {
             String taskId = dualBrainCoordinator.escalateGoal(
@@ -476,36 +425,50 @@ public final class AgentRuntimeCore {
             return CompletableFuture.completedFuture(
                     ReasonerEscalator.EscalationResult.success(
                             "Escalated asynchronously to System 2 reasoner (taskId=" + taskId + ")",
-                            com.yovo.biz_agent.model.session.AgentUsage.EMPTY));
+                            AgentUsage.EMPTY));
         };
         SubAgentRunner subAgentRunner = new SubAgentRunner(
                 contextAssembler, this.toolEngine, modelGateway, modelRouter, agentRegistry,
-                clock, logger, coreGuardrail, coreEscalator, hostPersona, ioExecutor);
+                clock, logger, coreGuardrail, coreEscalator, hostPersona, executors.orchestrationExecutor());
         ReasoningLoop reasoningLoop = new ReasoningLoop(
                 contextAssembler, this.toolEngine, modelGateway, modelRouter, agentRegistry,
-                sessionStore, subAgentRunner, clock, logger, coreGuardrail, coreEscalator, hostPersona);
-        this.runCoordinator = new RunCoordinator(reasoningLoop, this.toolEngine, clock, logger, ioExecutor);
+                sessionStore, subAgentRunner, clock, logger, coreGuardrail, coreEscalator, hostPersona,
+                () -> new ReasoningLoop.RuntimeFlags(globalEnabled, networkAvailable),
+                SecretRedactor::redact);
+        this.runCoordinator = new RunCoordinator(
+                reasoningLoop, this.toolEngine, clock, logger, executors.orchestrationExecutor());
 
-        this.turnRunner = new TurnRunner(
-                modelRouter, modelPool, modelGateway, this.toolEngine, contextAssembler,
-                this.skillEngine, agentRegistry, hostPersona, guardrailChain, sessionStore, memoryService,
-                tracer, clock, logger, actorExecutor,
-                (snap, historyChanged) -> {
-                    this.textSnapshot = snap;
-                    if (historyChanged) {
-                        this.sessionHistory = sessionStore.listSummaries();
+        // 文本对话会话状态机与 ConversationApi 协作者
+        this.conversationService = new RuntimeConversationService(
+                agentRegistry,
+                modelPool,
+                sessionStore,
+                memoryService,
+                sleepTimeConsolidator,
+                runCoordinator,
+                clock,
+                logger,
+                actorExecutor,
+                new RuntimeConversationService.Host() {
+                    @Override
+                    public void onStateChanged() {
+                        publishRuntimeSnapshot();
                     }
-                    publishRuntimeSnapshot();
-                },
-                (sessId, agId, goal, extraCtx, urgency) ->
-                        dualBrainCoordinator.escalateGoal(sessId, agId, goal, extraCtx, null, urgency),
-                () -> {
-                    if (sleepTimeConsolidator != null) {
-                        sleepTimeConsolidator.onUserActivityResumed();
+
+                    @Override
+                    public void onPublishEvent(
+                            @NonNull TopicId topic,
+                            @Nullable String sessionId,
+                            @Nullable String sourceAgentId,
+                            @NonNull Object payload) {
+                        publishEvent(topic, sessionId, sourceAgentId, payload);
                     }
                 });
+        this.runCoordinator.subscribeAll(this.conversationService::onCoreRunEvent);
 
-        // Engine 07: Superstep Workflow Engine（强类型 Checkpointer + 并行扇出扇入 + Saga + 一等 interrupt()）
+        // Engine 07: Superstep Workflow Engine + 可取消桥接器 + 统一审批路由器
+        this.workflowBridge = new WorkflowRuntimeBridge(
+                modelRouter, modelGateway, this.toolEngine, subAgentRunner, clock);
         DurableWorkflowCheckpointStore wfStore = storageRootDir != null
                 ? DurableWorkflowCheckpointStore.atomicFile(new File(storageRootDir, "workflow_checkpoints").toPath())
                 : DurableWorkflowCheckpointStore.inMemory();
@@ -516,22 +479,45 @@ public final class AgentRuntimeCore {
                 .logger(logger)
                 .eventBus(eventBus)
                 .memoryApi(this.memoryApi)
-                .modelInvoker(req -> invokeWorkflowModel(modelRouter, modelGateway, req))
-                .toolInvoker((toolName, argsJson) -> invokeWorkflowTool(this.toolEngine, toolName, argsJson))
-                .subAgentInvoker(req -> invokeWorkflowSubAgent(subAgentRunner, req))
-                .approvalPublisher(approval -> {
-                    workflowPendingApprovals.put(approval.approvalId(), approval);
-                    actorExecutor.execute(() -> {
-                        publishEvent(TopicId.TOOL, approval.sessionId(), approval.agentId(), approval);
-                        publishRuntimeSnapshot();
-                    });
-                })
+                .modelInvoker(workflowBridge::invokeModel)
+                .toolInvoker(workflowBridge::invokeTool)
+                .subAgentInvoker(workflowBridge::invokeSubAgent)
+                .approvalPublisher(this::onWorkflowApprovalRequested)
                 .build();
+        this.approvalRouter = new RuntimeApprovalRouter(runCoordinator, superstepWorkflowEngine, this.toolEngine);
 
+        // 自动注册所有插件声明的强类型 Superstep WorkflowDefinition
+        for (AgentDescriptor desc : agentRegistry.listAll()) {
+            AgentPlugin plugin = agentRegistry.find(desc.id());
+            if (plugin != null) {
+                WorkflowDefinition wf = plugin.workflowDefinition();
+                if (wf != null) {
+                    superstepWorkflowEngine.registerGraph(wf);
+                }
+            }
+        }
+
+        // Realtime 通道内核（通过 ToolPort + ContextPort + AmbientPolicySpi 彻底解耦）
         this.realtimeRunner = new RealtimeRunner(
-                modelRouter, modelPool, modelGateway, toolRegistry, toolDispatcher,
-                resourceRegistry, mediaPerceptionHub, contextAssembler, guardrailChain, memoryService, keepAlivePort,
-                hostPersona, proactivityEngine, backgroundLoop, dualBrainCoordinator, tracer, clock, logger, actorExecutor, timerExecutor,
+                modelRouter,
+                modelGateway,
+                this.toolEngine,
+                resourceRegistry,
+                mediaPerceptionHub,
+                contextAssembler,
+                guardrailChain,
+                memoryService,
+                keepAlivePort,
+                hostPersona,
+                ambientPolicy,
+                proactivityEngine,
+                backgroundLoop,
+                dualBrainCoordinator,
+                tracer,
+                clock,
+                logger,
+                actorExecutor,
+                executors.timerExecutor(),
                 new RealtimeRunner.Callback() {
                     @Override
                     public void onRealtimeSnapshot(@Nullable AgentSessionSnapshot snapshot) {
@@ -541,7 +527,7 @@ public final class AgentRuntimeCore {
 
                     @Override
                     public void onFinalizedTurns(@NonNull String agentId, @NonNull List<AgentMessage> messages) {
-                        turnRunner.appendExternalTurns(agentId, messages, null);
+                        conversationService.appendExternalTurns(agentId, messages);
                     }
 
                     @Override
@@ -556,6 +542,7 @@ public final class AgentRuntimeCore {
                     }
                 });
 
+        // WakeupEngine 无锁读取 RealtimeRuntimeStateView
         this.wakeupEngine = new WakeupEngine(proactivityEngine, clock, logger, new WakeupEngine.Actions() {
             @Override
             public boolean isGlobalEnabled() {
@@ -564,24 +551,24 @@ public final class AgentRuntimeCore {
 
             @Override
             public boolean isRealtimeActive() {
-                return realtimeRunner.isRunning();
+                return realtimeRunner.runtimeStateView().running();
             }
 
             @Override
             public boolean isUserInActiveTurn() {
-                // 暂停态下视为抑制主动打扰，防止后台任务唤醒已暂停会话
-                return realtimeRunner.isPaused() || realtimeRunner.isTurnInFlight();
+                RealtimeRuntimeStateView view = realtimeRunner.runtimeStateView();
+                return view.paused() || view.turnInFlight();
             }
 
             @Override
             public void onExplicitSessionRequested(@NonNull String endpointId, boolean singleTurn, boolean interactiveUi) {
-                publishEvent(TopicId.SESSION, realtimeRunner.activeSessionId(), endpointId,
+                publishEvent(TopicId.SESSION, realtimeRunner.runtimeStateView().activeSessionId(), endpointId,
                         "TRIGGER_EXPLICIT_START:" + singleTurn);
             }
 
             @Override
             public void onExplicitSessionStopped(@NonNull String endpointId, @NonNull EndpointTrigger.StopReason reason) {
-                publishEvent(TopicId.SESSION, realtimeRunner.activeSessionId(), endpointId,
+                publishEvent(TopicId.SESSION, realtimeRunner.runtimeStateView().activeSessionId(), endpointId,
                         "TRIGGER_EXPLICIT_STOP:" + reason.name());
             }
 
@@ -592,7 +579,7 @@ public final class AgentRuntimeCore {
                     float confidence,
                     @NonNull byte[] preRollPcm16,
                     int sampleRateHz) {
-                publishEvent(TopicId.SESSION, realtimeRunner.activeSessionId(), endpointId,
+                publishEvent(TopicId.SESSION, realtimeRunner.runtimeStateView().activeSessionId(), endpointId,
                         "HYBRID_WAKEUP_ACCEPTED:" + (keyword != null ? keyword : "semantic"));
                 for (WakeupApi.WakeupListener l : wakeupListeners) {
                     callbackExecutor.execute(() -> l.onHybridWakeupAccepted(
@@ -606,7 +593,7 @@ public final class AgentRuntimeCore {
                     boolean standaloneAudio,
                     boolean allowEphemeral,
                     @Nullable String turnToken) {
-                publishEvent(TopicId.SESSION, realtimeRunner.activeSessionId(), endpointId,
+                publishEvent(TopicId.SESSION, realtimeRunner.runtimeStateView().activeSessionId(), endpointId,
                         "PHYSICAL_ACTIVITY_START:standalone=" + standaloneAudio
                                 + (turnToken != null ? ":token=" + turnToken : ""));
                 for (WakeupApi.WakeupListener l : wakeupListeners) {
@@ -620,7 +607,7 @@ public final class AgentRuntimeCore {
                     @NonNull String endpointId,
                     boolean standaloneAudio,
                     @Nullable String turnToken) {
-                publishEvent(TopicId.SESSION, realtimeRunner.activeSessionId(), endpointId,
+                publishEvent(TopicId.SESSION, realtimeRunner.runtimeStateView().activeSessionId(), endpointId,
                         "PHYSICAL_ACTIVITY_END:standalone=" + standaloneAudio
                                 + (turnToken != null ? ":token=" + turnToken : ""));
                 for (WakeupApi.WakeupListener l : wakeupListeners) {
@@ -633,14 +620,15 @@ public final class AgentRuntimeCore {
             public void onAmbientStreamChanged(
                     @NonNull String endpointId,
                     @NonNull Set<MediaModality> activeModalities) {
-                publishEvent(TopicId.SYSTEM, realtimeRunner.activeSessionId(), endpointId,
+                publishEvent(TopicId.SYSTEM, realtimeRunner.runtimeStateView().activeSessionId(), endpointId,
                         "AMBIENT_STREAM:" + activeModalities);
             }
 
             @Override
             public void onProactiveEventAllowed(@NonNull String source, @NonNull String payloadJson, int urgency) {
                 actorExecutor.execute(() -> {
-                    if (realtimeRunner.isActivelyRunning()) {
+                    RealtimeRuntimeStateView view = realtimeRunner.runtimeStateView();
+                    if (view.activelyRunning()) {
                         realtimeRunner.handleSignal(new SessionSignal.SendContent(
                                 "proactive:" + source,
                                 "[Proactive Event from " + source + "] " + payloadJson));
@@ -656,7 +644,7 @@ public final class AgentRuntimeCore {
                                 false,
                                 clock.nowMs()));
                     }
-                    publishEvent(TopicId.SYSTEM, realtimeRunner.activeSessionId(), source,
+                    publishEvent(TopicId.SYSTEM, view.activeSessionId(), source,
                             "PROACTIVE_ALLOWED:" + urgency);
                 });
             }
@@ -664,7 +652,6 @@ public final class AgentRuntimeCore {
             @Override
             public void onProactiveEventSuppressed(@NonNull String source, @NonNull String payloadJson, @NonNull String reason) {
                 if (memoryService.isEnabled()) {
-                    long now = clock.nowMs();
                     memoryService.recordEpisode(new MemoryEpisode(
                             "ep_pro_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
                             "proactive_ambient",
@@ -674,13 +661,14 @@ public final class AgentRuntimeCore {
                             "[Suppressed:" + reason + "] " + payloadJson,
                             0.35,
                             false,
-                            now));
+                            clock.nowMs()));
                 }
             }
 
             @Override
             public void onEndpointDisconnected(@NonNull String endpointId) {
-                publishEvent(TopicId.SYSTEM, realtimeRunner.activeSessionId(), endpointId, "ENDPOINT_DISCONNECTED");
+                publishEvent(TopicId.SYSTEM, realtimeRunner.runtimeStateView().activeSessionId(), endpointId,
+                        "ENDPOINT_DISCONNECTED");
             }
         });
 
@@ -689,7 +677,6 @@ public final class AgentRuntimeCore {
                 null, null, List.of(), List.of(), workingBeliefState.snapshot(), 0L);
 
         this.realtimeApi = buildRealtimeApi();
-        this.conversationApi = buildConversationApi();
         this.workflowApi = buildWorkflowApi();
         this.modelRoutingApi = buildModelRoutingApi();
         this.extensionApi = buildExtensionApi();
@@ -698,14 +685,22 @@ public final class AgentRuntimeCore {
         this.skillApi = this.skillEngine;
         this.runApi = this.runCoordinator;
 
-        this.toolRegistry.addChangeListener(() -> actorExecutor.execute(() -> {
-            if (realtimeRunner.isRunning()) {
+        this.acpGateway = new InProcessAcpGateway(
+                this.conversationService,
+                this.runCoordinator,
+                this.workflowApi,
+                sessionStore,
+                this.logger,
+                this.conversationService.resolveDefaultTextAgentId());
+
+        this.toolEngine.onToolCatalogChanged(() -> actorExecutor.execute(() -> {
+            if (realtimeRunner.runtimeStateView().running()) {
                 realtimeRunner.onToolsChanged();
             }
         }));
 
         actorExecutor.execute(() -> {
-            this.sessionHistory = sessionStore.listSummaries();
+            this.conversationService.refreshHistorySync();
             publishRuntimeSnapshot();
         });
     }
@@ -717,7 +712,7 @@ public final class AgentRuntimeCore {
 
     @NonNull
     public ConversationApi conversations() {
-        return conversationApi;
+        return conversationService;
     }
 
     @NonNull
@@ -761,6 +756,11 @@ public final class AgentRuntimeCore {
     }
 
     @NonNull
+    public AcpApi acp() {
+        return acpGateway;
+    }
+
+    @NonNull
     public ToolPort toolPort() {
         return toolEngine;
     }
@@ -771,16 +771,19 @@ public final class AgentRuntimeCore {
     }
 
     public void shutdown() {
+        acpGateway.close();
         backgroundLoop.shutdown();
         superstepWorkflowEngine.shutdown();
         runCoordinator.shutdown("Platform shutdown");
         if (sleepTimeConsolidator != null) {
             sleepTimeConsolidator.close();
         }
+        workingBeliefState.flush();
+        toolEngine.close();
+        mediaPerceptionHub.detachAll();
         wakeupListeners.clear();
         actorExecutor.execute(() -> {
             realtimeRunner.close();
-            turnRunner.stopGeneration();
             observers.clear();
         });
     }
@@ -800,7 +803,7 @@ public final class AgentRuntimeCore {
         }
     }
 
-    // ---- 7 个窄职责 ISP 句柄构造 ----
+    // ---- 窄职责 ISP 句柄构造 ----
 
     private RealtimeChannelApi buildRealtimeApi() {
         return new RealtimeChannelApi() {
@@ -813,7 +816,7 @@ public final class AgentRuntimeCore {
             @Override
             public void sendSignal(@NonNull String sessionId, @NonNull SessionSignal signal) {
                 actorExecutor.execute(() -> {
-                    if (sessionId.equals(realtimeRunner.activeSessionId())) {
+                    if (sessionId.equals(realtimeRunner.runtimeStateView().activeSessionId())) {
                         realtimeRunner.handleSignal(signal);
                     }
                 });
@@ -827,151 +830,11 @@ public final class AgentRuntimeCore {
             @Override
             public void close(@NonNull String sessionId) {
                 actorExecutor.execute(() -> {
-                    if (sessionId.equals(realtimeRunner.activeSessionId())) {
+                    if (sessionId.equals(realtimeRunner.runtimeStateView().activeSessionId())) {
                         realtimeRunner.close();
                         publishEvent(TopicId.SESSION, sessionId, null, "REALTIME_CLOSED");
+                        resumeSuspendedRealtimeIfAny();
                     }
-                });
-            }
-        };
-    }
-
-    private ConversationApi buildConversationApi() {
-        return new ConversationApi() {
-            @NonNull
-            @Override
-            public String create(@NonNull String agentId) {
-                String id = "sess_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-                actorExecutor.execute(() -> {
-                    AgentPlugin plugin = agentRegistry.find(agentId);
-                    if (plugin != null) {
-                        turnRunner.openOrLoad(id, plugin);
-                    }
-                });
-                return id;
-            }
-
-            @Override
-            public void openOrLoad(@NonNull String sessionId, @NonNull String defaultAgentId) {
-                actorExecutor.execute(() -> {
-                    AgentPlugin plugin = agentRegistry.find(defaultAgentId);
-                    if (plugin != null) {
-                        turnRunner.openOrLoad(sessionId, plugin);
-                    }
-                });
-            }
-
-            @Override
-            public void sendUserMessage(@NonNull String sessionId, @NonNull List<ContentPart> parts, @Nullable ModelRef modelOverride) {
-                actorExecutor.execute(() -> {
-                    AgentSessionSnapshot snap = turnRunner.currentSnapshot();
-                    String agentId = snap != null ? snap.activeAgentId() : null;
-                    AgentPlugin plugin = agentId != null ? agentRegistry.find(agentId) : null;
-                    if (plugin == null) {
-                        plugin = agentRegistry.findByCapability("text_chat");
-                    }
-                    if (plugin == null) {
-                        logger.w(TAG, "No text chat agent registered");
-                        return;
-                    }
-                    if (snap == null || !snap.sessionId().equals(sessionId)) {
-                        turnRunner.openOrLoad(sessionId, plugin);
-                    }
-                    turnRunner.submitUserMessage(plugin, parts, modelOverride, globalEnabled, networkAvailable);
-                });
-            }
-
-            @Override
-            public void stopGeneration(@NonNull String sessionId) {
-                actorExecutor.execute(turnRunner::stopGeneration);
-            }
-
-            @Override
-            public void regenerateLastTurn(@NonNull String sessionId, @Nullable ModelRef modelOverride) {
-                actorExecutor.execute(() -> {
-                    AgentPlugin plugin = resolveActiveTextPlugin();
-                    if (plugin != null) {
-                        turnRunner.regenerateLastTurn(plugin, modelOverride);
-                    }
-                });
-            }
-
-            @Override
-            public void continueGeneration(@NonNull String sessionId, @Nullable ModelRef modelOverride) {
-                actorExecutor.execute(() -> {
-                    AgentPlugin plugin = resolveActiveTextPlugin();
-                    if (plugin != null) {
-                        turnRunner.continueGeneration(plugin, modelOverride);
-                    }
-                });
-            }
-
-            @Override
-            public void editAndBranch(@NonNull String sessionId, @NonNull String userMessageId,
-                                      @NonNull List<ContentPart> newParts, @Nullable ModelRef modelOverride) {
-                actorExecutor.execute(() -> {
-                    AgentPlugin plugin = resolveActiveTextPlugin();
-                    if (plugin != null) {
-                        turnRunner.editAndBranch(plugin, userMessageId, newParts, modelOverride);
-                    }
-                });
-            }
-
-            @Override
-            public void deleteMessage(@NonNull String sessionId, @NonNull String messageId) {
-                actorExecutor.execute(() -> {
-                    turnRunner.deleteMessage(sessionId, messageId);
-                    sessionHistory = sessionStore.listSummaries();
-                    publishRuntimeSnapshot();
-                });
-            }
-
-            @Override
-            public void rename(@NonNull String sessionId, @NonNull String newTitle) {
-                actorExecutor.execute(() -> {
-                    turnRunner.renameSession(sessionId, newTitle);
-                    sessionHistory = sessionStore.listSummaries();
-                    publishRuntimeSnapshot();
-                });
-            }
-
-            @Override
-            public void delete(@NonNull String sessionId) {
-                actorExecutor.execute(() -> {
-                    AgentPlugin fallback = resolveActiveTextPlugin();
-                    if (fallback != null) {
-                        turnRunner.deleteSession(sessionId, fallback);
-                    } else {
-                        sessionStore.delete(sessionId);
-                    }
-                    sessionHistory = sessionStore.listSummaries();
-                    publishRuntimeSnapshot();
-                });
-            }
-
-            @Override
-            public void clearAll(@NonNull String defaultAgentId) {
-                actorExecutor.execute(() -> {
-                    for (AgentSessionSummary s : sessionStore.listSummaries()) {
-                        sessionStore.delete(s.sessionId());
-                    }
-                    AgentPlugin plugin = agentRegistry.find(defaultAgentId);
-                    if (plugin == null) {
-                        plugin = resolveActiveTextPlugin();
-                    }
-                    if (plugin != null) {
-                        turnRunner.createSession(plugin);
-                    }
-                    sessionHistory = sessionStore.listSummaries();
-                    publishRuntimeSnapshot();
-                });
-            }
-
-            @Override
-            public void refreshHistory() {
-                actorExecutor.execute(() -> {
-                    sessionHistory = sessionStore.listSummaries();
-                    publishRuntimeSnapshot();
                 });
             }
         };
@@ -979,65 +842,11 @@ public final class AgentRuntimeCore {
 
     private WorkflowApi buildWorkflowApi() {
         return new WorkflowApi() {
-            @NonNull
-            @Override
-            public String launch(@NonNull String agentId, @NonNull Map<String, Object> inputs) {
-                AgentPlugin plugin = agentRegistry.find(agentId);
-                if (plugin == null) {
-                    throw new IllegalArgumentException("Unknown workflow agent: " + agentId);
-                }
-                return workflowRunner.launch(plugin, inputs);
-            }
-
-            @Override
-            public void resume(@NonNull String runId, @NonNull Map<String, Object> approvalDelta) {
-                CheckpointStore.Checkpoint cp = checkpointStore.load(runId);
-                if (cp == null) {
-                    logger.w(TAG, "No checkpoint for workflow resume runId=" + runId);
-                    return;
-                }
-                AgentPlugin plugin = agentRegistry.find(cp.agentId());
-                if (plugin == null) {
-                    logger.w(TAG, "Workflow agent not found for resume: " + cp.agentId());
-                    return;
-                }
-                workflowRunner.resume(runId, plugin, approvalDelta);
-            }
-
             @Override
             public void resolveToolApproval(@NonNull String approvalId, boolean approved, @Nullable String modifiedArgsJson) {
                 actorExecutor.execute(() -> {
-                    PendingApproval wfPending = workflowPendingApprovals.remove(approvalId);
-                    if (wfPending != null) {
-                        if (approved) {
-                            Object payload = modifiedArgsJson != null ? modifiedArgsJson : Boolean.TRUE;
-                            superstepWorkflowEngine.resume(
-                                    wfPending.sessionId(),
-                                    new WorkflowCommand.Resume(approvalId, payload));
-                        } else {
-                            superstepWorkflowEngine.cancel(wfPending.sessionId(), "Approval rejected by user");
-                        }
-                        publishRuntimeSnapshot();
-                        return;
-                    }
-                    ApprovalResolution resolution = approved
-                            ? new ApprovalResolution(approvalId, ApprovalDecisionKind.ALLOW_ONCE, modifiedArgsJson, null)
-                            : ApprovalResolution.denyOnce(approvalId, "Rejected by user");
-                    if (turnRunner.resolveApproval(resolution)) {
-                        return;
-                    }
-                    boolean resolvedByRun = false;
-                    for (com.yovo.biz_agent.model.run.RunHandle activeRun : runCoordinator.listActiveRuns()) {
-                        if (runCoordinator.resolveApproval(activeRun.runId(), resolution)) {
-                            resolvedByRun = true;
-                            break;
-                        }
-                    }
-                    if (!resolvedByRun) {
-                        if (!toolEngine.resolveApproval(resolution, null)) {
-                            toolDispatcher.resolveApproval(approvalId, approved, modifiedArgsJson);
-                        }
-                    }
+                    approvalRouter.resolve(approvalId, approved, modifiedArgsJson);
+                    publishRuntimeSnapshot();
                 });
             }
 
@@ -1054,14 +863,16 @@ public final class AgentRuntimeCore {
 
             @Override
             public void resumeGraph(@NonNull String runId, @NonNull WorkflowCommand.Resume command) {
-                workflowPendingApprovals.remove(command.interruptId());
+                approvalRouter.removeWorkflowApproval(command.interruptId());
                 superstepWorkflowEngine.resume(runId, command);
                 actorExecutor.execute(AgentRuntimeCore.this::publishRuntimeSnapshot);
             }
 
             @Override
             public void cancelGraph(@NonNull String runId, @NonNull String reason) {
+                approvalRouter.clearWorkflowApprovalsForRun(runId);
                 superstepWorkflowEngine.cancel(runId, reason);
+                actorExecutor.execute(AgentRuntimeCore.this::publishRuntimeSnapshot);
             }
 
             @Nullable
@@ -1129,24 +940,24 @@ public final class AgentRuntimeCore {
             @NonNull
             @Override
             public AgentSubscription registerTool(@NonNull ToolExecutor tool) {
-                return toolRegistry.register(tool);
+                return toolEngine.registerSourceTools(DEFAULT_EXTENSION_OWNER, ToolOrigin.HOST_ENDPOINT, List.of(tool));
             }
 
             @NonNull
             @Override
             public AgentSubscription registerTool(@NonNull String ownerId, @NonNull ToolExecutor tool) {
-                return toolRegistry.register(ownerId, tool);
+                return toolEngine.registerSourceTools(ownerId, ToolOrigin.HOST_ENDPOINT, List.of(tool));
             }
 
             @NonNull
             @Override
             public AgentSubscription registerTools(@NonNull String ownerId, @NonNull List<ToolExecutor> tools) {
-                return toolRegistry.replaceOwnerTools(ownerId, tools);
+                return toolEngine.registerSourceTools(ownerId, ToolOrigin.HOST_ENDPOINT, tools);
             }
 
             @Override
             public void unregisterToolsByOwner(@NonNull String ownerId) {
-                toolRegistry.unregisterOwner(ownerId);
+                toolEngine.detachSourceTools(ownerId);
             }
 
             @NonNull
@@ -1158,7 +969,37 @@ public final class AgentRuntimeCore {
             @NonNull
             @Override
             public AgentSubscription registerSkill(@NonNull SkillDescriptor skill, @NonNull String bodyMarkdown) {
-                return skillRegistry.register(skill, bodyMarkdown);
+                return registerSkill(DEFAULT_EXTENSION_OWNER, skill, bodyMarkdown);
+            }
+
+            @NonNull
+            @Override
+            public AgentSubscription registerSkill(
+                    @NonNull String ownerId,
+                    @NonNull SkillDescriptor skill,
+                    @NonNull String bodyMarkdown) {
+                DynamicSkillSource source = getOrCreateDynamicSkillSource(ownerId);
+                String name = source.putSkill(skill, bodyMarkdown);
+                dynamicSkillNamesByOwner
+                        .computeIfAbsent(ownerId, k -> ConcurrentHashMap.newKeySet())
+                        .add(name);
+                return () -> {
+                    source.removeSkill(name);
+                    Set<String> tracked = dynamicSkillNamesByOwner.get(ownerId);
+                    if (tracked != null) {
+                        tracked.remove(name);
+                    }
+                };
+            }
+
+            @Override
+            public void unregisterSkillsByOwner(@NonNull String ownerId) {
+                DynamicSkillSource source = dynamicSkillSources.remove(ownerId);
+                dynamicSkillNamesByOwner.remove(ownerId);
+                if (source != null) {
+                    skillEngine.unregisterSource(source.sourceId());
+                    source.clear();
+                }
             }
 
             @NonNull
@@ -1174,8 +1015,9 @@ public final class AgentRuntimeCore {
             @Override
             public void setGlobalEnabled(boolean enabled) {
                 globalEnabled = enabled;
+                wakeupEngine.onGlobalEnabledChanged(enabled);
                 actorExecutor.execute(() -> {
-                    if (!enabled && realtimeRunner.isRunning()) {
+                    if (!enabled && realtimeRunner.runtimeStateView().running()) {
                         realtimeRunner.close();
                     }
                     publishEvent(TopicId.SYSTEM, null, null, "GLOBAL_ENABLED=" + enabled);
@@ -1192,7 +1034,7 @@ public final class AgentRuntimeCore {
             public void setNetworkAvailable(boolean available) {
                 networkAvailable = available;
                 actorExecutor.execute(() -> {
-                    if (realtimeRunner.isRunning()) {
+                    if (realtimeRunner.runtimeStateView().running()) {
                         realtimeRunner.onNetworkChanged(available);
                     }
                     publishEvent(TopicId.SYSTEM, null, null, "NETWORK_ONLINE=" + available);
@@ -1203,7 +1045,7 @@ public final class AgentRuntimeCore {
             @Override
             public void setAudioFocus(boolean focused) {
                 actorExecutor.execute(() -> {
-                    if (realtimeRunner.isRunning()) {
+                    if (realtimeRunner.runtimeStateView().running()) {
                         realtimeRunner.handleSignal(new SessionSignal.AudioFocusChanged(focused));
                     }
                 });
@@ -1212,7 +1054,7 @@ public final class AgentRuntimeCore {
             @Override
             public void setPowerSaveMode(boolean lowPower) {
                 actorExecutor.execute(() -> {
-                    if (realtimeRunner.isRunning()) {
+                    if (realtimeRunner.runtimeStateView().running()) {
                         realtimeRunner.handleSignal(new SessionSignal.PowerModeChanged(lowPower));
                     }
                 });
@@ -1259,11 +1101,14 @@ public final class AgentRuntimeCore {
             public void setEnabled(boolean enabled) {
                 memoryService.setEnabled(enabled);
                 if (enabled) {
-                    toolRegistry.replaceOwnerTools("builtin.memory", MemoryTools.createAll(memoryService));
+                    toolEngine.registerSourceTools(
+                            BUILTIN_MEMORY_OWNER,
+                            ToolOrigin.BUILTIN_CORE,
+                            MemoryTools.createAll(memoryService, clock));
                     AgentPlugin curator = agentRegistry.findByCapability("memory_consolidation");
-                    if (curator != null && curator.workflowGraph() != null) {
+                    if (curator != null && curator.workflowDefinition() != null) {
                         backgroundLoop.registerRoutine(new RoutineSpec(
-                                "routine.memory_consolidation",
+                                MEMORY_CONSOLIDATION_ROUTINE_ID,
                                 curator.spec().descriptor().id(),
                                 "Periodic Memory Consolidation",
                                 30 * 60_000L,
@@ -1272,8 +1117,8 @@ public final class AgentRuntimeCore {
                                 true));
                     }
                 } else {
-                    toolRegistry.unregisterOwner("builtin.memory");
-                    backgroundLoop.unregisterRoutine("routine.memory_consolidation");
+                    toolEngine.detachSourceTools(BUILTIN_MEMORY_OWNER);
+                    backgroundLoop.unregisterRoutine(MEMORY_CONSOLIDATION_ROUTINE_ID);
                 }
                 actorExecutor.execute(AgentRuntimeCore.this::publishRuntimeSnapshot);
             }
@@ -1462,33 +1307,48 @@ public final class AgentRuntimeCore {
                 return;
             }
             ChannelArbiter.ActiveOccupancy current = null;
-            if (realtimeRunner.isRunning()
-                    && realtimeRunner.activePlugin() != null
-                    && realtimeRunner.activeSessionId() != null) {
+            RealtimeRuntimeStateView view = realtimeRunner.runtimeStateView();
+            if (view.running() && realtimeRunner.activePlugin() != null && view.activeSessionId() != null) {
                 current = new ChannelArbiter.ActiveOccupancy(
-                        realtimeRunner.activeSessionId(),
+                        view.activeSessionId(),
                         realtimeRunner.activePlugin().spec().descriptor(),
                         normalized.reuseSessionId() != null
-                                && normalized.reuseSessionId().equals(realtimeRunner.activeSessionId()));
+                                && normalized.reuseSessionId().equals(view.activeSessionId()));
             }
             ChannelArbiter.Decision decision = channelArbiter.arbitrate(plugin.spec().descriptor(), current);
             if (decision instanceof ChannelArbiter.Decision.HotSwapSameSession) {
                 realtimeRunner.hotSwapPlugin(plugin, new HandoffOptions(
                         true, normalized.modelOverride(), normalized.initialDuplex(), null));
-                publishEvent(TopicId.AGENT, realtimeRunner.activeSessionId(), normalized.agentId(), "HOT_SWAP");
+                publishEvent(TopicId.AGENT, view.activeSessionId(), normalized.agentId(), "HOT_SWAP");
                 return;
             }
-            if (decision instanceof ChannelArbiter.Decision.RejectBusy busy) {
+            if (decision instanceof ChannelArbiter.Decision.PreemptAndSuspend preempt) {
+                AgentPlugin occupying = realtimeRunner.activePlugin();
+                suspendedRealtimeAgentId = occupying != null ? occupying.spec().descriptor().id() : null;
+                logger.i(TAG, "Preempting realtime session=" + preempt.suspendedSessionId()
+                        + " suspendedAgent=" + suspendedRealtimeAgentId);
+                realtimeRunner.close();
+                publishEvent(TopicId.SESSION, preempt.suspendedSessionId(), suspendedRealtimeAgentId, "PREEMPTED_AND_SUSPENDED");
+            } else if (decision instanceof ChannelArbiter.Decision.RejectBusy busy) {
                 logger.w(TAG, "Channel busy occupied by " + busy.occupyingAgentId());
                 emitRealtimeOpenFailure(preAllocatedId, normalized.agentId(), normalized.initialDuplex(),
                         AgentError.of(AgentError.Kind.TURN_REJECTED, "Channel occupied by " + busy.occupyingAgentId()));
                 return;
             }
-            List<AgentMessage> seed = textSnapshot != null ? recentTail(textSnapshot.messages(), 8) : List.of();
+            List<AgentMessage> seed = conversationService.recentSeedMessages(8);
             String openedId = realtimeRunner.open(plugin, normalized, seed);
             publishEvent(TopicId.SESSION, openedId, normalized.agentId(), "REALTIME_OPENED");
         });
         return preAllocatedId;
+    }
+
+    private void resumeSuspendedRealtimeIfAny() {
+        String agentId = suspendedRealtimeAgentId;
+        if (agentId == null) {
+            return;
+        }
+        suspendedRealtimeAgentId = null;
+        publishEvent(TopicId.AGENT, null, agentId, "PREEMPTED_AGENT_RESUME_ELIGIBLE");
     }
 
     private void emitRealtimeOpenFailure(
@@ -1496,7 +1356,7 @@ public final class AgentRuntimeCore {
             @NonNull String agentId,
             @NonNull AgentDuplex duplex,
             @NonNull AgentError error) {
-        if (realtimeRunner.isRunning()) {
+        if (realtimeRunner.runtimeStateView().running()) {
             return;
         }
         long now = clock.nowMs();
@@ -1539,188 +1399,41 @@ public final class AgentRuntimeCore {
                 logger.w(TAG, "Handoff target agent not found: " + targetAgentId);
                 return;
             }
-            if (realtimeRunner.isRunning() && sessionId.equals(realtimeRunner.activeSessionId())) {
+            RealtimeRuntimeStateView view = realtimeRunner.runtimeStateView();
+            if (view.running() && sessionId.equals(view.activeSessionId())) {
                 realtimeRunner.hotSwapPlugin(target, options);
                 publishEvent(TopicId.AGENT, sessionId, targetAgentId, "HANDOFF_COMPLETED");
             }
         });
     }
 
-    @Nullable
-    private AgentPlugin resolveActiveTextPlugin() {
-        AgentSessionSnapshot snap = turnRunner.currentSnapshot();
-        if (snap != null) {
-            AgentPlugin found = agentRegistry.find(snap.activeAgentId());
-            if (found != null) {
-                return found;
-            }
-        }
-        return agentRegistry.findByCapability("text_chat");
+    @NonNull
+    private DynamicSkillSource getOrCreateDynamicSkillSource(@NonNull String ownerId) {
+        return dynamicSkillSources.computeIfAbsent(ownerId, id -> {
+            DynamicSkillSource created = new DynamicSkillSource(
+                    "host-dynamic:" + id,
+                    SkillSourcePriority.HOST_DYNAMIC_NODE);
+            skillEngine.registerSource(created);
+            return created;
+        });
     }
 
     private void publishRuntimeSnapshot() {
         revision++;
-        List<PendingApproval> mergedApprovals = new ArrayList<>();
-        mergedApprovals.addAll(toolEngine.listPendingApprovals());
-        mergedApprovals.addAll(toolDispatcher.listPendingApprovals());
-        mergedApprovals.addAll(workflowPendingApprovals.values());
         AgentRuntimeSnapshot next = new AgentRuntimeSnapshot(
                 globalEnabled,
                 networkAvailable,
                 memoryService.mode(),
                 wakeupEngine.standbyStatus(),
                 realtimeSnapshot,
-                textSnapshot,
-                sessionHistory,
-                List.copyOf(mergedApprovals),
+                conversationService.textSnapshot(),
+                conversationService.sessionHistory(),
+                approvalRouter.listAllPending(),
                 workingBeliefState.snapshot(),
                 revision);
         currentSnapshot = next;
         for (RuntimeObserver observer : observers) {
             callbackExecutor.execute(() -> observer.onSnapshot(next));
-        }
-    }
-
-    @NonNull
-    private static WorkflowExecutionContext.ModelInvocationResult invokeWorkflowModel(
-            @NonNull ModelRouter router,
-            @NonNull ModelGatewayPort gateway,
-            @NonNull WorkflowExecutionContext.ModelInvocationRequest req) {
-        ModelRequirement requirement = new ModelRequirement(
-                com.yovo.biz_agent.model.model.ModelCapabilitySlot.DEFAULT_CHAT,
-                Set.of(ModelCapability.TEXT_STREAM),
-                Set.of(),
-                null,
-                0);
-        ModelResolution resolution = router.resolveForRole(req.role(), requirement);
-        if (!(resolution instanceof ModelResolution.Resolved resolved)) {
-            throw new IllegalStateException("No compatible model available for workflow LLM node");
-        }
-        ResolvedModelEndpoint endpoint = resolved.endpoint();
-        long now = System.currentTimeMillis();
-        AgentMessage userMsg = new AgentMessage(
-                "wf_u_" + UUID.randomUUID().toString().substring(0, 8),
-                AgentMessage.Role.USER,
-                List.of(new ContentPart.Text(req.userPrompt())),
-                AgentMessage.Status.COMPLETE,
-                null,
-                null,
-                com.yovo.biz_agent.model.session.AgentUsage.EMPTY,
-                null,
-                null,
-                now,
-                now);
-        ModelGatewayPort.StructuredOutputSchema schema = req.outputSchemaJson() != null
-                ? new ModelGatewayPort.StructuredOutputSchema("workflow_output", req.outputSchemaJson(), true)
-                : null;
-        ModelGatewayPort.ChatRequest chatRequest = new ModelGatewayPort.ChatRequest(
-                req.systemPrompt().isBlank()
-                        ? List.of()
-                        : List.of(new com.yovo.biz_agent.model.context.PromptBlock(
-                                "workflow.system",
-                                com.yovo.biz_agent.model.context.PromptZone.ZONE_A_STATIC,
-                                true,
-                                req.systemPrompt())),
-                List.of(userMsg),
-                List.of(),
-                req.temperature(),
-                req.maxOutputTokens(),
-                ModelGatewayPort.ReasoningConfig.DISABLED,
-                schema,
-                null);
-        CompletableFuture<WorkflowExecutionContext.ModelInvocationResult> future = new CompletableFuture<>();
-        StringBuilder text = new StringBuilder();
-        StringBuilder reasoning = new StringBuilder();
-        gateway.streamChat(endpoint, chatRequest, new ModelGatewayPort.ChatListener() {
-            @Override
-            public void onTextDelta(@NonNull String delta) {
-                text.append(delta);
-            }
-
-            @Override
-            public void onReasoningDelta(@NonNull String delta) {
-                reasoning.append(delta);
-            }
-
-            @Override
-            public void onToolCall(@NonNull String callId, @NonNull String name, @NonNull String argumentsJson) {
-            }
-
-            @Override
-            public void onComplete(
-                    @NonNull AgentMessage.FinishReason finishReason,
-                    @NonNull com.yovo.biz_agent.model.session.AgentUsage usage) {
-                future.complete(new WorkflowExecutionContext.ModelInvocationResult(
-                        text.toString(),
-                        reasoning.length() > 0 ? reasoning.toString() : null,
-                        finishReason.name()));
-            }
-
-            @Override
-            public void onError(@NonNull AgentError error) {
-                future.completeExceptionally(new IllegalStateException(
-                        error.kind() + ": " + (error.detail() != null ? error.detail() : error.code())));
-            }
-        });
-        try {
-            return future.get(60_000L, TimeUnit.MILLISECONDS);
-        } catch (Exception ex) {
-            throw new IllegalStateException("Workflow model invocation failed: " + ex.getMessage(), ex);
-        }
-    }
-
-    @NonNull
-    private static ToolOutcome invokeWorkflowTool(
-            @NonNull ToolPort toolPort,
-            @NonNull String toolName,
-            @NonNull String argsJson) {
-        CompletableFuture<ToolCallOutput> future = new CompletableFuture<>();
-        ToolPort.ExecutionContext ctx = new ToolPort.ExecutionContext(
-                "wf_trace_" + UUID.randomUUID().toString().substring(0, 8),
-                "wf_run",
-                "workflow_session",
-                "workflow_engine",
-                null,
-                ToolPolicy.PERSONAL_AGENT_FULL,
-                List.of(),
-                Set.of(ModelCapability.TOOL_CALLING),
-                List.of(),
-                () -> false);
-        toolPort.executeSingle(
-                new ToolCallRequest("wf_call_" + UUID.randomUUID().toString().substring(0, 8), toolName, argsJson),
-                ctx,
-                future::complete);
-        try {
-            ToolCallOutput out = future.get(30_000L, TimeUnit.MILLISECONDS);
-            return out.outcome();
-        } catch (Exception ex) {
-            return new ToolOutcome.Failure("WORKFLOW_TOOL_ERROR", ex.getMessage() != null ? ex.getMessage() : "Tool failed");
-        }
-    }
-
-    @NonNull
-    private static WorkflowExecutionContext.SubAgentInvocationResult invokeWorkflowSubAgent(
-            @NonNull SubAgentRunner runner,
-            @NonNull WorkflowExecutionContext.SubAgentInvocationRequest req) {
-        SubAgentSpec spec = new SubAgentSpec(
-                "wf_sub_" + req.targetAgentIdOrCapability(),
-                req.targetAgentIdOrCapability(),
-                "Workflow sub-agent delegation",
-                null,
-                true);
-        try {
-            com.yovo.biz_agent.internal.port.SubAgentPort.SubAgentResult res = runner.delegate(
-                    "wf_parent", null, spec, req.prompt(),
-                    req.inputs().isEmpty() ? null : req.inputs().toString())
-                    .get(60_000L, TimeUnit.MILLISECONDS);
-            return new WorkflowExecutionContext.SubAgentInvocationResult(
-                    res.isSuccess(),
-                    res.summaryText(),
-                    Map.of("childRunId", res.childRunId()),
-                    res.error() != null ? res.error().detail() : null);
-        } catch (Exception ex) {
-            return new WorkflowExecutionContext.SubAgentInvocationResult(
-                    false, "", Map.of(), ex.getMessage());
         }
     }
 
@@ -1739,10 +1452,109 @@ public final class AgentRuntimeCore {
                 payload));
     }
 
-    private static List<AgentMessage> recentTail(List<AgentMessage> msgs, int max) {
-        if (msgs.size() <= max) {
-            return List.copyOf(msgs);
-        }
-        return List.copyOf(msgs.subList(msgs.size() - max, msgs.size()));
+    @Nullable
+    private static ResolvedModelEndpoint resolveFastUtilityEndpoint(@NonNull ModelRouter router) {
+        ModelResolution res = router.resolveForRole(ModelRole.UTILITY_FAST, FAST_UTILITY_REQUIREMENT);
+        return res instanceof ModelResolution.Resolved r ? r.endpoint() : null;
+    }
+
+    @NonNull
+    private static SleepTimeConsolidator.ConsolidationLlmInvoker buildConsolidationLlmInvoker(
+            @NonNull ModelRouter router,
+            @NonNull ModelGatewayPort gateway,
+            @NonNull AgentClock clock) {
+        return new SleepTimeConsolidator.ConsolidationLlmInvoker() {
+            @Override
+            public boolean isAvailable() {
+                return resolveFastUtilityEndpoint(router) != null;
+            }
+
+            @NonNull
+            @Override
+            public String extractJson(
+                    @NonNull List<MemoryEpisode> episodes,
+                    @NonNull String existingCoreContext) throws Exception {
+                ResolvedModelEndpoint endpoint = resolveFastUtilityEndpoint(router);
+                if (endpoint == null) {
+                    throw new IllegalStateException("Fast utility model unavailable");
+                }
+                StringBuilder prompt = new StringBuilder(
+                        "Extract concise bi-temporal facts and procedural rules from these episodes as JSON.\n");
+                if (!existingCoreContext.isBlank()) {
+                    prompt.append("Existing core context:\n").append(existingCoreContext).append('\n');
+                }
+                prompt.append("Episodes:\n");
+                for (MemoryEpisode ep : episodes) {
+                    prompt.append("- [").append(ep.role()).append("] ").append(ep.content()).append('\n');
+                }
+                long now = clock.nowMs();
+                AgentMessage msg = new AgentMessage(
+                        "sleep_ext_" + UUID.randomUUID().toString().substring(0, 8),
+                        AgentMessage.Role.USER,
+                        List.of(new ContentPart.Text(prompt.toString())),
+                        AgentMessage.Status.COMPLETE,
+                        null,
+                        null,
+                        AgentUsage.EMPTY,
+                        null,
+                        null,
+                        now,
+                        now);
+                ModelGatewayPort.ChatRequest req = new ModelGatewayPort.ChatRequest(
+                        List.of(new PromptBlock("sleep.system", PromptZone.ZONE_A_STATIC, true,
+                                "Return only valid JSON containing extracted facts and core block updates.")),
+                        List.of(msg),
+                        List.of(),
+                        0.0,
+                        1_024,
+                        ModelGatewayPort.ReasoningConfig.DISABLED,
+                        null,
+                        null);
+                CountDownLatch latch = new CountDownLatch(1);
+                StringBuilder buf = new StringBuilder();
+                AtomicReference<AgentError> errRef = new AtomicReference<>();
+                AgentSubscription sub = gateway.streamChat(endpoint, req, new ModelGatewayPort.ChatListener() {
+                    @Override
+                    public void onTextDelta(@NonNull String delta) {
+                        buf.append(delta);
+                    }
+
+                    @Override
+                    public void onReasoningDelta(@NonNull String delta) {
+                    }
+
+                    @Override
+                    public void onToolCall(@NonNull String callId, @NonNull String name, @NonNull String argumentsJson) {
+                    }
+
+                    @Override
+                    public void onComplete(@NonNull AgentMessage.FinishReason finishReason, @NonNull AgentUsage usage) {
+                        latch.countDown();
+                    }
+
+                    @Override
+                    public void onError(@NonNull AgentError error) {
+                        errRef.set(error);
+                        latch.countDown();
+                    }
+                });
+                if (!latch.await(FAST_UTILITY_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                    sub.cancel();
+                    throw new IllegalStateException("Sleep-time extraction timed out");
+                }
+                if (errRef.get() != null) {
+                    throw new IllegalStateException(errRef.get().code());
+                }
+                return buf.toString();
+            }
+        };
+    }
+
+    private void onWorkflowApprovalRequested(@NonNull PendingApproval approval) {
+        approvalRouter.recordWorkflowApproval(approval);
+        actorExecutor.execute(() -> {
+            publishEvent(TopicId.TOOL, approval.sessionId(), approval.agentId(), approval);
+            publishRuntimeSnapshot();
+        });
     }
 }

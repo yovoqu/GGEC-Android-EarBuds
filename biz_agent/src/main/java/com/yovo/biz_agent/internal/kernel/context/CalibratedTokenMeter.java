@@ -112,6 +112,20 @@ public final class CalibratedTokenMeter {
         return imageTokens;
     }
 
+    public boolean hasRemoteCounter() {
+        return tokenCounterPort != null;
+    }
+
+    /** 估算完整请求输入 Token（System Blocks + 对话消息 + 工具 Schema 定义），确保 EMA 校准不被系统性拉偏。 */
+    public int estimateTotalTokens(
+            @NonNull List<PromptBlock> systemBlocks,
+            @NonNull List<AgentMessage> messages,
+            @NonNull List<ToolSpec> visibleTools) {
+        return estimatePromptBlocks(systemBlocks)
+                + estimateMessages(messages)
+                + estimateTools(visibleTools);
+    }
+
     /** 基于中英字符差异估算单段文本 Token，并应用当前 EMA 校准系数。 */
     public int estimateText(@Nullable String text) {
         if (text == null || text.isEmpty()) {

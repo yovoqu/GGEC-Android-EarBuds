@@ -8,18 +8,24 @@ public enum WorkflowRunState {
     RUNNING,
     /** 节点触发一等 interrupt()，已原子落盘并等待外部 Command.Resume。 */
     SUSPENDED_FOR_INPUT,
-    /** 节点重试耗尽失败且开启 Saga 回滚，正在逆序执行补偿栈。 */
+    /** 节点重试耗尽或取消且开启 Saga 回滚，正在逆序执行补偿栈。 */
     COMPENSATING,
     /** Saga 逆序补偿栈全部执行成功。 */
     COMPENSATED,
+    /** Saga 逆序补偿过程中发生失败或超时，保留剩余未执行补偿栈供人工或重试恢复。 */
+    COMPENSATION_FAILED,
     /** 到达 END 终态节点正常完成。 */
     COMPLETED,
-    /** 发生不可恢复失败、超出 maxSupersteps 或补偿失败。 */
+    /** 发生不可恢复失败或超出 maxSupersteps。 */
     FAILED,
     /** 被 cancel(runId) 级联中断取消。 */
     CANCELLED;
 
     public boolean isTerminal() {
-        return this == COMPLETED || this == COMPENSATED || this == FAILED || this == CANCELLED;
+        return this == COMPLETED
+                || this == COMPENSATED
+                || this == COMPENSATION_FAILED
+                || this == FAILED
+                || this == CANCELLED;
     }
 }

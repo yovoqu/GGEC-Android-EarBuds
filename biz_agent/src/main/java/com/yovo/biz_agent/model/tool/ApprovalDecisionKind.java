@@ -13,7 +13,9 @@ public enum ApprovalDecisionKind {
     /** 本会话内同类工具始终拒绝 */
     DENY_ALWAYS,
     /** 等待超时触发默认安全拒签 */
-    TIMED_OUT;
+    TIMED_OUT,
+    /** 会话或运行取消导致票据被撤销 */
+    REVOKED;
 
     public boolean isApproved() {
         return this == ALLOW_ONCE || this == ALLOW_SESSION;

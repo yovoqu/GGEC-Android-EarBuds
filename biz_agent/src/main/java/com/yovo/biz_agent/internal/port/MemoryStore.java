@@ -58,7 +58,7 @@ public interface MemoryStore {
     @NonNull
     List<MemoryFact> listActiveFacts(@Nullable MemoryScope scopeFilter);
 
-    void markFactSuperseded(@NonNull String oldFactId, @NonNull String newFactId, long nowMs);
+    void markFactSuperseded(@NonNull String priorFactId, @NonNull String replacementFactId, long nowMs);
 
     void deleteFact(@NonNull String factId);
 
@@ -66,6 +66,12 @@ public interface MemoryStore {
 
     // ---- Tier 3: Knowledge Graph ----
     void upsertRelation(@NonNull KnowledgeRelation relation);
+
+    void invalidateRelation(
+            @NonNull String subject,
+            @NonNull String predicate,
+            @NonNull String objectValue,
+            long invalidatedAtMs);
 
     @NonNull
     List<KnowledgeRelation> findNeighbors(@NonNull String entityName);

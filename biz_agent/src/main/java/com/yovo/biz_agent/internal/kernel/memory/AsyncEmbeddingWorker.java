@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -27,9 +28,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * 异步实时向量化引擎：
  * <ul>
- *   <li>基于单线程低优先级队列 + 批量合并（batch coalescing），消费 {@link EmbeddingPort} 异步生成向量并回写 {@link MemoryStore}；</li>
- *   <li>严格校验 {@code (embeddingModelId, embeddingDimensions)}：检测到切换模型或维度变化时，自动将旧模型向量标记为 {@code STALE} 并排队后台重建；</li>
- *   <li>绝不拿不同模型或维度的向量混算余弦相似度。</li>
+ *   <li>基于单线程低优先级队列 + 批量合并（batch coalescing）与 O(1) 在途去重集合，
+ *       消费 {@link EmbeddingPort} 异步生成向量并回写 {@link MemoryStore}；</li>
+ *   <li>以 {@link EmbeddingPort#isConfigured()} 作为入队门禁，支持首次响应前 {@code dimensions() == 0} 的延迟探测；</li>
+ *   <li>严格校验 {@code (embeddingModelId, embeddingDimensions)}：仅在模型/维度变更或显式启动/重开时执行全量过期扫描重建，
+ *       绝不混算不同模型或维度的余弦相似度。</li>
  * </ul>
  */
 public final class AsyncEmbeddingWorker implements AutoCloseable {
@@ -38,6 +41,8 @@ public final class AsyncEmbeddingWorker implements AutoCloseable {
     private static final int DEFAULT_MAX_BATCH_SIZE = 16;
     private static final long DEFAULT_COALESCE_WINDOW_MS = 25L;
     private static final long EMBED_TIMEOUT_MS = 10_000L;
+    private static final int MAX_IN_FLIGHT_IDS = 2_048;
+    private static final int MAX_EPISODE_VECTOR_CACHE = 512;
 
     public enum EmbeddingState {
         PENDING,
@@ -59,6 +64,11 @@ public final class AsyncEmbeddingWorker implements AutoCloseable {
             @Nullable CountDownLatch barrier) {
     }
 
+    private record CachedEpisodeVector(
+            @Nullable String modelId,
+            @NonNull float[] vector) {
+    }
+
     private final MemoryStore store;
     private final AgentClock clock;
     private final AgentLogger logger;
@@ -66,12 +76,20 @@ public final class AsyncEmbeddingWorker implements AutoCloseable {
     private final long coalesceWindowMs;
 
     private final BlockingQueue<WorkItem> queue = new LinkedBlockingQueue<>();
+    private final Set<String> inFlightFactIds = ConcurrentHashMap.newKeySet();
+    private final Set<String> inFlightEpisodeIds = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, EmbeddingState> factStates = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, float[]> episodeVectors = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, String> episodeVectorModels = new ConcurrentHashMap<>();
+    private final Map<String, CachedEpisodeVector> episodeVectorLru =
+            new LinkedHashMap<>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, CachedEpisodeVector> eldest) {
+                    return size() > MAX_EPISODE_VECTOR_CACHE;
+                }
+            };
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicInteger processedBatches = new AtomicInteger(0);
     private final AtomicInteger staleReindexTriggers = new AtomicInteger(0);
+    private final AtomicInteger stalenessScanCount = new AtomicInteger(0);
 
     private volatile EmbeddingPort embeddingPort;
     private volatile String lastObservedModelId;
@@ -111,9 +129,11 @@ public final class AsyncEmbeddingWorker implements AutoCloseable {
     }
 
     /** 运行时切换 EmbeddingPort（模型或维度变更时自动将旧向量标为 STALE 并触发后台重建）。 */
-    public void updateEmbeddingPort(@Nullable EmbeddingPort newPort) {
-        this.embeddingPort = newPort;
-        checkModelVersionAndReindexIfStale();
+    public void updateEmbeddingPort(@Nullable EmbeddingPort targetPort) {
+        this.embeddingPort = targetPort;
+        if (targetPort != null && targetPort.isConfigured()) {
+            checkModelVersionAndReindexIfStale();
+        }
     }
 
     @Nullable
@@ -123,56 +143,93 @@ public final class AsyncEmbeddingWorker implements AutoCloseable {
 
     public boolean isEmbeddingAvailable() {
         EmbeddingPort port = this.embeddingPort;
-        return port != null && port.isAvailable() && port.dimensions() > 0;
+        return port != null && port.isConfigured();
     }
 
+    /**
+     * O(1) 去重投递事实向量化任务（绝不在常规入队路径执行全表扫描）。
+     */
     public void enqueueFact(@NonNull MemoryFact fact) {
         Objects.requireNonNull(fact, "fact");
         if (!isEmbeddingAvailable()) {
             return;
         }
+        String factId = fact.id();
+        if (inFlightFactIds.size() >= MAX_IN_FLIGHT_IDS && !inFlightFactIds.contains(factId)) {
+            logger.w(TAG, "Embedding queue saturated; dropping fact id=" + factId);
+            return;
+        }
+        if (!inFlightFactIds.add(factId)) {
+            return;
+        }
         start();
-        checkModelVersionAndReindexIfStale();
-        factStates.put(fact.id(), EmbeddingState.PENDING);
-        queue.offer(new WorkItem(ItemKind.FACT, fact.id(), buildEmbeddingText(fact), null));
+        factStates.put(factId, EmbeddingState.PENDING);
+        if (!queue.offer(new WorkItem(ItemKind.FACT, factId, buildEmbeddingText(fact), null))) {
+            inFlightFactIds.remove(factId);
+        }
     }
 
     public void enqueueFactId(@NonNull String factId) {
+        if (inFlightFactIds.contains(factId) || !isEmbeddingAvailable()) {
+            return;
+        }
         MemoryFact fact = store.loadFact(factId);
         if (fact != null) {
             enqueueFact(fact);
         }
     }
 
+    /**
+     * O(1) 去重投递情景向量化任务（绝不在常规入队路径执行全表扫描）。
+     */
     public void enqueueEpisode(@NonNull MemoryEpisode episode) {
         Objects.requireNonNull(episode, "episode");
         if (!isEmbeddingAvailable() || episode.content().isBlank()) {
             return;
         }
+        String episodeId = episode.id();
+        if (inFlightEpisodeIds.size() >= MAX_IN_FLIGHT_IDS && !inFlightEpisodeIds.contains(episodeId)) {
+            return;
+        }
+        if (!inFlightEpisodeIds.add(episodeId)) {
+            return;
+        }
         start();
-        checkModelVersionAndReindexIfStale();
-        queue.offer(new WorkItem(ItemKind.EPISODE, episode.id(), episode.content().trim(), null));
+        if (!queue.offer(new WorkItem(ItemKind.EPISODE, episodeId, episode.content().trim(), null))) {
+            inFlightEpisodeIds.remove(episodeId);
+        }
     }
 
     /**
      * 检查当前激活的 {@code (embeddingModelId, embeddingDimensions)} 是否与已有事实一致；
-     * 若发生模型切换或维度变化，将全部过期向量标记为 {@code STALE}、清空旧向量防止混算并排队重建。
+     * 仅在启动、重启用、切换模型或显式调用时运行。若维度尚未探测完成（0），则等待首次成功探测后再判定。
      */
     public synchronized int checkModelVersionAndReindexIfStale() {
         EmbeddingPort port = this.embeddingPort;
-        if (port == null || !port.isAvailable() || port.dimensions() <= 0) {
+        if (port == null || !port.isConfigured()) {
             return 0;
         }
         String currentModel = port.activeModelId();
         int currentDim = port.dimensions();
-        boolean modelChanged = !Objects.equals(lastObservedModelId, currentModel)
-                || lastObservedDimensions != currentDim;
+        boolean modelIdChanged = !Objects.equals(lastObservedModelId, currentModel);
 
-        if (modelChanged) {
-            episodeVectors.clear();
-            episodeVectorModels.clear();
+        if (currentDim <= 0) {
+            if (modelIdChanged) {
+                clearEpisodeVectorCache();
+                lastObservedModelId = currentModel;
+                lastObservedDimensions = 0;
+            }
+            return 0;
         }
 
+        boolean spaceChanged = modelIdChanged || lastObservedDimensions != currentDim;
+        int priorDimensions = lastObservedDimensions;
+        String priorModel = lastObservedModelId;
+        if (spaceChanged) {
+            clearEpisodeVectorCache();
+        }
+
+        stalenessScanCount.incrementAndGet();
         List<MemoryFact> facts = store instanceof BiTemporalFactStore biStore
                 ? biStore.listAllFacts(null)
                 : store.listActiveFacts(null);
@@ -184,25 +241,23 @@ public final class AsyncEmbeddingWorker implements AutoCloseable {
             }
             boolean hasValidVec = fact.matchesEmbeddingSpace(currentModel, currentDim);
             if (!hasValidVec) {
-                boolean hadOldVector = fact.embeddingCopy() != null;
-                if (hadOldVector) {
-                    // 立即剥离旧模型向量，确保在重建完成前绝不会与新模型查询向量混算余弦相似度
+                if (fact.embeddingCopy() != null) {
+                    // 立即剥离过期模型向量，确保重建完成前绝不会与当前模型查询向量混算余弦相似度
                     MemoryFact cleared = fact.withEmbedding(null, null, 0, clock.nowMs());
                     store.upsertFact(cleared);
                 }
                 factStates.put(fact.id(), EmbeddingState.STALE);
-                start();
-                queue.offer(new WorkItem(ItemKind.FACT, fact.id(), buildEmbeddingText(fact), null));
+                enqueueFact(fact);
                 staleCount++;
             } else {
                 factStates.put(fact.id(), EmbeddingState.FRESH);
             }
         }
 
-        if (staleCount > 0 && modelChanged && lastObservedDimensions > 0) {
+        if (staleCount > 0 && spaceChanged && priorDimensions > 0) {
             staleReindexTriggers.incrementAndGet();
-            logger.i(TAG, "Embedding model/dimension changed (" + lastObservedModelId + "/"
-                    + lastObservedDimensions + " -> " + currentModel + "/" + currentDim
+            logger.i(TAG, "Embedding space changed (" + priorModel + "/" + priorDimensions
+                    + " -> " + currentModel + "/" + currentDim
                     + "), marked " + staleCount + " facts STALE for rebuild");
         }
         lastObservedModelId = currentModel;
@@ -233,18 +288,39 @@ public final class AsyncEmbeddingWorker implements AutoCloseable {
     @Nullable
     public float[] episodeEmbeddingCopy(@NonNull String episodeId) {
         EmbeddingPort port = this.embeddingPort;
-        if (port == null || !port.isAvailable()) {
+        if (port == null || !port.isConfigured()) {
             return null;
         }
-        String storedModel = episodeVectorModels.get(episodeId);
-        float[] vec = episodeVectors.get(episodeId);
-        if (vec == null || vec.length != port.dimensions()) {
+        CachedEpisodeVector cached;
+        synchronized (episodeVectorLru) {
+            cached = episodeVectorLru.get(episodeId);
+        }
+        if (cached == null || cached.vector().length == 0) {
             return null;
         }
-        if (port.activeModelId() != null && !port.activeModelId().equals(storedModel)) {
+        int expectedDim = port.dimensions();
+        if (expectedDim > 0 && cached.vector().length != expectedDim) {
             return null;
         }
-        return vec.clone();
+        String activeModel = port.activeModelId();
+        if (activeModel != null && !activeModel.equals(cached.modelId())) {
+            return null;
+        }
+        return cached.vector().clone();
+    }
+
+    public int cachedEpisodeVectorCount() {
+        synchronized (episodeVectorLru) {
+            return episodeVectorLru.size();
+        }
+    }
+
+    public int inFlightFactCount() {
+        return inFlightFactIds.size();
+    }
+
+    public int inFlightEpisodeCount() {
+        return inFlightEpisodeIds.size();
     }
 
     public int processedBatchCount() {
@@ -255,6 +331,10 @@ public final class AsyncEmbeddingWorker implements AutoCloseable {
         return staleReindexTriggers.get();
     }
 
+    public int stalenessScanCount() {
+        return stalenessScanCount.get();
+    }
+
     public synchronized void shutdown() {
         running.set(false);
         if (workerThread != null) {
@@ -263,10 +343,13 @@ public final class AsyncEmbeddingWorker implements AutoCloseable {
         }
         WorkItem pending;
         while ((pending = queue.poll()) != null) {
+            releaseInFlight(pending);
             if (pending.barrier() != null) {
                 pending.barrier().countDown();
             }
         }
+        inFlightFactIds.clear();
+        inFlightEpisodeIds.clear();
     }
 
     @Override
@@ -319,7 +402,13 @@ public final class AsyncEmbeddingWorker implements AutoCloseable {
                 }
 
                 if (!drained.isEmpty()) {
-                    processBatch(drained);
+                    try {
+                        processBatch(drained);
+                    } finally {
+                        for (WorkItem item : drained) {
+                            releaseInFlight(item);
+                        }
+                    }
                 }
                 for (CountDownLatch latch : barriers) {
                     latch.countDown();
@@ -332,6 +421,14 @@ public final class AsyncEmbeddingWorker implements AutoCloseable {
             } catch (RuntimeException ex) {
                 logger.e(TAG, "Unexpected error in async embedding loop", ex);
             }
+        }
+    }
+
+    private void releaseInFlight(@NonNull WorkItem item) {
+        if (item.kind() == ItemKind.FACT) {
+            inFlightFactIds.remove(item.id());
+        } else if (item.kind() == ItemKind.EPISODE) {
+            inFlightEpisodeIds.remove(item.id());
         }
     }
 
@@ -350,10 +447,9 @@ public final class AsyncEmbeddingWorker implements AutoCloseable {
 
     private void processBatch(@NonNull List<WorkItem> rawItems) {
         EmbeddingPort port = this.embeddingPort;
-        if (port == null || !port.isAvailable() || port.dimensions() <= 0) {
+        if (port == null || !port.isConfigured()) {
             return;
         }
-        // 同批去重合并（保留同 id 最新文本）
         Map<String, WorkItem> dedup = new LinkedHashMap<>();
         for (WorkItem item : rawItems) {
             dedup.put(item.kind().name() + ":" + item.id(), item);
@@ -365,7 +461,7 @@ public final class AsyncEmbeddingWorker implements AutoCloseable {
         }
 
         String modelId = port.activeModelId();
-        int expectedDim = port.dimensions();
+        int declaredDimBefore = port.dimensions();
 
         try {
             CompletableFuture<List<float[]>> future = port.embedBatch(texts);
@@ -376,14 +472,29 @@ public final class AsyncEmbeddingWorker implements AutoCloseable {
                 markFailed(items);
                 return;
             }
-            // 在写回前再次校验模型未被中途切换
-            if (!Objects.equals(modelId, port.activeModelId()) || expectedDim != port.dimensions()) {
+            if (!Objects.equals(modelId, port.activeModelId())) {
                 logger.w(TAG, "Embedding model switched mid-batch; discarding stale batch results");
                 markStale(items);
                 return;
             }
+            int declaredDimAfter = port.dimensions();
+            if (declaredDimBefore > 0 && declaredDimAfter > 0 && declaredDimBefore != declaredDimAfter) {
+                logger.w(TAG, "Embedding dimensions changed mid-batch; discarding stale batch results");
+                markStale(items);
+                return;
+            }
+
+            int expectedDim = declaredDimAfter > 0 ? declaredDimAfter : inferFirstValidDim(vectors);
+            if (expectedDim <= 0) {
+                logger.w(TAG, "Embedding batch returned empty vector dimensions");
+                markFailed(items);
+                return;
+            }
 
             long now = clock.nowMs();
+            boolean firstProbeOrChangedSpace = lastObservedDimensions != expectedDim
+                    || !Objects.equals(lastObservedModelId, modelId);
+
             for (int i = 0; i < items.size(); i++) {
                 WorkItem item = items.get(i);
                 float[] vec = vectors.get(i);
@@ -404,17 +515,45 @@ public final class AsyncEmbeddingWorker implements AutoCloseable {
                         factStates.put(item.id(), EmbeddingState.FRESH);
                     }
                 } else if (item.kind() == ItemKind.EPISODE) {
-                    episodeVectors.put(item.id(), vec.clone());
-                    if (modelId != null) {
-                        episodeVectorModels.put(item.id(), modelId);
-                    }
+                    putEpisodeVector(item.id(), modelId, vec);
                 }
             }
             processedBatches.incrementAndGet();
+
+            if (firstProbeOrChangedSpace) {
+                boolean hadPriorSpace = lastObservedDimensions > 0;
+                if (hadPriorSpace) {
+                    checkModelVersionAndReindexIfStale();
+                } else {
+                    lastObservedModelId = modelId;
+                    lastObservedDimensions = expectedDim;
+                }
+            }
         } catch (Exception ex) {
             logger.e(TAG, "Failed to embed batch size=" + items.size(), ex);
             markFailed(items);
         }
+    }
+
+    private void putEpisodeVector(@NonNull String episodeId, @Nullable String modelId, @NonNull float[] vec) {
+        synchronized (episodeVectorLru) {
+            episodeVectorLru.put(episodeId, new CachedEpisodeVector(modelId, vec.clone()));
+        }
+    }
+
+    private void clearEpisodeVectorCache() {
+        synchronized (episodeVectorLru) {
+            episodeVectorLru.clear();
+        }
+    }
+
+    private static int inferFirstValidDim(@NonNull List<float[]> vectors) {
+        for (float[] vec : vectors) {
+            if (vec != null && vec.length > 0) {
+                return vec.length;
+            }
+        }
+        return 0;
     }
 
     private void markFailed(@NonNull List<WorkItem> items) {

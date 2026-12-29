@@ -41,6 +41,7 @@ final class YoBotRealtimeBehaviorHook implements RealtimeBehaviorHook {
             boolean explicitHoldActive) {
         return mode == RealtimeSessionMode.AMBIENT_COMPANION
                 && !stream.vadEmbedded()
+                && !stream.hardwareGated()
                 && !explicitHoldActive;
     }
 

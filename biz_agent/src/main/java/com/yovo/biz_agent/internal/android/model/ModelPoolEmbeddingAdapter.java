@@ -15,6 +15,7 @@ import com.yovo.biz_agent.model.model.ModelRequirement;
 import com.yovo.biz_agent.model.model.ModelResolution;
 import com.yovo.biz_agent.model.model.ModelTier;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
+import com.yovo.biz_agent.model.session.AgentError;
 
 import java.util.List;
 import java.util.Objects;
@@ -25,6 +26,7 @@ import java.util.function.Supplier;
 /**
  * {@link EmbeddingPort} 适配器：通过 {@link ModelRouter} / {@link ModelPoolPort}
  * 解析具备 {@link ModelCapability#EMBEDDING} 能力的端点，并委托 {@link ModelGatewayPort#embed} 完成批量向量化。
+ * <p>支持首次探测动态锁定向量维度，并在激活 {@code modelId} 变化时自动重置维度。</p>
  */
 public final class ModelPoolEmbeddingAdapter implements EmbeddingPort {
 
@@ -40,6 +42,7 @@ public final class ModelPoolEmbeddingAdapter implements EmbeddingPort {
     private final ModelRouter modelRouter;
     private final Supplier<ResolvedModelEndpoint> endpointResolver;
     private final ModelGatewayPort modelGateway;
+    private final Object stateLock = new Object();
 
     @Nullable
     private volatile String lastModelId;
@@ -69,13 +72,18 @@ public final class ModelPoolEmbeddingAdapter implements EmbeddingPort {
     }
 
     @Override
-    public boolean isAvailable() {
+    public boolean isConfigured() {
         ResolvedModelEndpoint endpoint = endpointResolver.get();
         if (endpoint != null) {
-            lastModelId = endpoint.descriptor().ref().modelId();
+            syncActiveModel(endpoint.descriptor().ref().modelId());
             return true;
         }
         return false;
+    }
+
+    @Override
+    public boolean isAvailable() {
+        return isConfigured();
     }
 
     @Nullable
@@ -84,7 +92,7 @@ public final class ModelPoolEmbeddingAdapter implements EmbeddingPort {
         ResolvedModelEndpoint endpoint = endpointResolver.get();
         if (endpoint != null) {
             String modelId = endpoint.descriptor().ref().modelId();
-            lastModelId = modelId;
+            syncActiveModel(modelId);
             return modelId;
         }
         return lastModelId;
@@ -92,6 +100,10 @@ public final class ModelPoolEmbeddingAdapter implements EmbeddingPort {
 
     @Override
     public int dimensions() {
+        ResolvedModelEndpoint endpoint = endpointResolver.get();
+        if (endpoint != null) {
+            syncActiveModel(endpoint.descriptor().ref().modelId());
+        }
         return lastDimensions;
     }
 
@@ -108,14 +120,15 @@ public final class ModelPoolEmbeddingAdapter implements EmbeddingPort {
             failed.completeExceptionally(new IllegalStateException("No configured embedding model available"));
             return failed;
         }
-        lastModelId = endpoint.descriptor().ref().modelId();
+        String modelId = endpoint.descriptor().ref().modelId();
+        syncActiveModel(modelId);
         CompletableFuture<List<float[]>> future = new CompletableFuture<>();
         modelGateway.embed(
                 endpoint,
                 texts,
                 vectors -> {
-                    if (!vectors.isEmpty() && vectors.get(0).length > 0) {
-                        lastDimensions = vectors.get(0).length;
+                    if (!vectors.isEmpty() && vectors.get(0) != null && vectors.get(0).length > 0) {
+                        recordProbedDimensions(modelId, vectors.get(0).length);
                     }
                     if (modelRouter != null) {
                         modelRouter.recordSuccess(endpoint.descriptor().ref());
@@ -123,8 +136,12 @@ public final class ModelPoolEmbeddingAdapter implements EmbeddingPort {
                     future.complete(vectors);
                 },
                 error -> {
-                    if (modelRouter != null && error.retryable()) {
-                        modelRouter.recordFailure(endpoint.descriptor().ref());
+                    if (modelRouter != null) {
+                        if (error.kind() == AgentError.Kind.RATE_LIMITED) {
+                            modelRouter.recordRateLimit(endpoint.descriptor().ref(), error.retryAfterMs());
+                        } else if (error.retryable()) {
+                            modelRouter.recordFailure(endpoint.descriptor().ref());
+                        }
                     }
                     String message = error.detail() != null && !error.detail().isBlank()
                             ? error.code() + ": " + error.detail()
@@ -132,6 +149,23 @@ public final class ModelPoolEmbeddingAdapter implements EmbeddingPort {
                     future.completeExceptionally(new IllegalStateException(message));
                 });
         return future;
+    }
+
+    private void syncActiveModel(@NonNull String modelId) {
+        synchronized (stateLock) {
+            if (!Objects.equals(lastModelId, modelId)) {
+                lastModelId = modelId;
+                lastDimensions = 0;
+            }
+        }
+    }
+
+    private void recordProbedDimensions(@NonNull String modelId, int probedDimensions) {
+        synchronized (stateLock) {
+            if (Objects.equals(lastModelId, modelId) && probedDimensions > 0 && lastDimensions == 0) {
+                lastDimensions = probedDimensions;
+            }
+        }
     }
 
     @Nullable

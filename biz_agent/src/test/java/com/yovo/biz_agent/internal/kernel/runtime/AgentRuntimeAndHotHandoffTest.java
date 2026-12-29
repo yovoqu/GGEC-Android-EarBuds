@@ -19,7 +19,6 @@ import com.yovo.biz_agent.api.MediaInputSource;
 import com.yovo.biz_agent.api.ModelPoolPort;
 import com.yovo.biz_agent.api.RealtimeSessionRequest;
 import com.yovo.biz_agent.api.SessionSignal;
-import com.yovo.biz_agent.internal.kernel.context.DefaultSkillRegistry;
 import com.yovo.biz_agent.internal.kernel.memory.DefaultMemoryService;
 import com.yovo.biz_agent.internal.kernel.memory.DocumentVaultMemoryEngine;
 import com.yovo.biz_agent.internal.kernel.model.EndpointCircuitBreaker;
@@ -27,7 +26,6 @@ import com.yovo.biz_agent.internal.kernel.model.ModelRouter;
 import com.yovo.biz_agent.internal.kernel.perception.MediaPerceptionHub;
 import com.yovo.biz_agent.internal.kernel.pipeline.EnergySpeechGate;
 import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
-import com.yovo.biz_agent.internal.kernel.storage.FileCheckpointStore;
 import com.yovo.biz_agent.internal.kernel.storage.FileSessionStore;
 import com.yovo.biz_agent.internal.kernel.telemetry.AgentTracer;
 import com.yovo.biz_agent.internal.port.AgentLogger;
@@ -35,7 +33,9 @@ import com.yovo.biz_agent.internal.port.KeepAlivePort;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
 import com.yovo.biz_agent.model.agent.AgentArchetype;
 import com.yovo.biz_agent.model.agent.AgentDescriptor;
+import com.yovo.biz_agent.model.agent.HostPersonaOverride;
 import com.yovo.biz_agent.model.agent.Modality;
+import com.yovo.biz_agent.model.context.PromptBlock;
 import com.yovo.biz_agent.model.media.AudioOutputProfile;
 import com.yovo.biz_agent.model.media.AudioStreamDescriptor;
 import com.yovo.biz_agent.model.media.MediaFrame;
@@ -71,11 +71,14 @@ import com.yovo.biz_agent.model.tool.ToolOutcome;
 import com.yovo.biz_agent.model.tool.ToolPolicy;
 import com.yovo.biz_agent.model.tool.ToolRiskTier;
 import com.yovo.biz_agent.model.tool.ToolSpec;
+import com.yovo.biz_agent.model.workflow.WorkflowCommand;
 import com.yovo.biz_agent.spi.AgentPlugin;
 import com.yovo.biz_agent.spi.AgentSpec;
+import com.yovo.biz_agent.spi.AmbientPolicySpi;
 import com.yovo.biz_agent.spi.RealtimeBehaviorHook;
 import com.yovo.biz_agent.spi.ToolExecutor;
-import com.yovo.biz_agent.spi.WorkflowGraph;
+import com.yovo.biz_agent.spi.WorkflowDefinition;
+import com.yovo.biz_agent.spi.WorkflowNode;
 
 import org.junit.Rule;
 import org.junit.Test;
@@ -87,8 +90,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -103,6 +108,11 @@ public final class AgentRuntimeAndHotHandoffTest {
     public void hotHandoffNetworkSuspendDeleteMessageWorkflowResumeAndCuratorWorkEndToEnd() throws Exception {
         AtomicLong clock = new AtomicLong(1_000_000L);
         Executor directExec = Runnable::run;
+        ExecutorService orchExec = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "test-orch-lane");
+            t.setDaemon(true);
+            return t;
+        });
         ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
         try {
             File root = tempFolder.newFolder("agent_rt");
@@ -145,15 +155,15 @@ public final class AgentRuntimeAndHotHandoffTest {
             DocumentVaultMemoryEngine vault = new DocumentVaultMemoryEngine(root, clock::get, AgentLogger.SILENT);
             DefaultMemoryService mem = new DefaultMemoryService(vault, clock::get, true);
             AgentRuntimeCore core = new AgentRuntimeCore(
-                    agents, tools, new DefaultResourceRegistry(), new DefaultSkillRegistry(),
+                    agents, tools, new DefaultResourceRegistry(),
                     pool, new ModelRouter(pool, new EndpointCircuitBreaker(clock::get)), gateway,
                     new FileSessionStore(root, clock::get, AgentLogger.SILENT),
-                    new FileCheckpointStore(root, AgentLogger.SILENT),
                     mem, new GuardrailChain(), KeepAlivePort.NO_OP,
                     new DefaultAgentEventBus(AgentLogger.SILENT),
                     new AgentTracer(clock::get, AgentLogger.SILENT),
                     clock::get, AgentLogger.SILENT,
-                    directExec, directExec, timer, directExec);
+                    PlatformExecutors.wrapWithOrchestration(directExec, directExec, orchExec, timer),
+                    directExec, HostPersonaOverride.NONE, AmbientPolicySpi.DEFAULT, root, null);
 
             // 1. Open ProactiveCompanionAgent while still CONNECTING; capture 200ms audio & release DirectTurn BEFORE Opened!
             FakeAudioSink sink = new FakeAudioSink();
@@ -208,13 +218,18 @@ public final class AgentRuntimeAndHotHandoffTest {
             String chatSid = core.conversations().create("agent.test.hitl_chat");
             gateway.nextChatTriggersDangerTool = true;
             core.conversations().sendUserMessage(chatSid, List.of(new ContentPart.Text("Run danger tool")), null);
+            assertTrue("HITL approval ticket must appear while run awaits human decision",
+                    awaitCondition(() -> core.governance().snapshot().pendingApprovals().size() == 1, 3_000L));
             assertFalse("HITL tool must NOT run before approval", dangerousExecuted.get());
-            assertEquals(1, core.governance().snapshot().pendingApprovals().size());
 
             String approvalId = core.governance().snapshot().pendingApprovals().get(0).approvalId();
             core.workflows().resolveToolApproval(approvalId, true, null);
-            assertTrue("HITL tool must execute after approval", dangerousExecuted.get());
-            assertTrue(core.governance().snapshot().pendingApprovals().isEmpty());
+            assertTrue("HITL tool must execute and finish run after approval",
+                    awaitCondition(() -> dangerousExecuted.get()
+                            && core.governance().snapshot().pendingApprovals().isEmpty()
+                            && core.governance().snapshot().activeTextSession() != null
+                            && core.governance().snapshot().activeTextSession().turnState() == AgentTurnState.IDLE,
+                            3_000L));
 
             List<AgentMessage> msgs = core.governance().snapshot().activeTextSession().messages();
             AgentMessage lastAssistant = msgs.get(msgs.size() - 1);
@@ -226,25 +241,45 @@ public final class AgentRuntimeAndHotHandoffTest {
             assertEquals(countBeforeDelete - 1,
                     core.governance().snapshot().activeTextSession().messages().size());
 
-            // 6. WorkflowApi checkpoint pause + resume!
-            String wfRunId = core.workflows().launch("agent.test.approval_wf", Map.of("step", "start"));
+            // 6. WorkflowApi Superstep checkpoint interrupt + resume!
+            String wfRunId = core.workflows().startGraph("wf.test.approval", Map.of("step", "start"));
             assertFalse(workflowResumedAndFinished.get());
-            core.workflows().resume(wfRunId, Map.of("approved", true));
-            assertTrue("Workflow must resume from persisted checkpoint", workflowResumedAndFinished.get());
+            assertTrue("Workflow interrupt must publish PendingApproval to governance snapshot",
+                    awaitCondition(() -> core.governance().snapshot().pendingApprovals().size() == 1, 3_000L));
+            String interruptId = core.governance().snapshot().pendingApprovals().get(0).approvalId();
+            core.workflows().resumeGraph(wfRunId, new WorkflowCommand.Resume(interruptId, Boolean.TRUE));
+            assertTrue("Workflow must resume from persisted checkpoint",
+                    awaitCondition(workflowResumedAndFinished::get, 3_000L));
+            assertTrue("Resolved workflow interrupt must be cleared from pendingApprovals",
+                    awaitCondition(() -> core.governance().snapshot().pendingApprovals().isEmpty(), 3_000L));
 
-            // 7. MemoryCuratorPlugin 3-stage consolidation workflow!
+            // 7. MemoryCuratorPlugin delegates to SleepTimeConsolidator!
             mem.recordEpisode(new MemoryEpisode(
                     "ep_pref_1", chatSid, GeneralChatPlugin.AGENT_ID,
                     Modality.TEXT, "user", "我喜欢喝美式咖啡，不加糖", 0.8, false, clock.get()));
-            core.workflows().launch(MemoryCuratorPlugin.AGENT_ID, Map.of());
-            assertFalse("Curator must consolidate durable preference facts",
-                    mem.listActiveFacts(null).isEmpty());
+            core.memory().triggerSleepConsolidation();
+            assertTrue("Curator must consolidate durable preference facts",
+                    awaitCondition(() -> !mem.listActiveFacts(null).isEmpty(), 3_000L));
 
             core.realtime().close(sid);
             assertNull(core.governance().snapshot().activeRealtimeSession());
         } finally {
+            orchExec.shutdownNow();
             timer.shutdownNow();
         }
+    }
+
+    private static boolean awaitCondition(
+            java.util.function.BooleanSupplier condition,
+            long timeoutMs) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (System.nanoTime() < deadline) {
+            if (condition.getAsBoolean()) {
+                return true;
+            }
+            Thread.sleep(10L);
+        }
+        return condition.getAsBoolean();
     }
 
     @Test
@@ -324,15 +359,15 @@ public final class AgentRuntimeAndHotHandoffTest {
             DocumentVaultMemoryEngine vault = new DocumentVaultMemoryEngine(root, clock::get, AgentLogger.SILENT);
             DefaultMemoryService mem = new DefaultMemoryService(vault, clock::get, false);
             AgentRuntimeCore core = new AgentRuntimeCore(
-                    agents, new DefaultToolRegistry(), new DefaultResourceRegistry(), new DefaultSkillRegistry(),
+                    agents, new DefaultToolRegistry(), new DefaultResourceRegistry(),
                     pool, new ModelRouter(pool, new EndpointCircuitBreaker(clock::get)), gateway,
                     new FileSessionStore(root, clock::get, AgentLogger.SILENT),
-                    new FileCheckpointStore(root, AgentLogger.SILENT),
                     mem, new GuardrailChain(), KeepAlivePort.NO_OP,
                     new DefaultAgentEventBus(AgentLogger.SILENT),
                     new AgentTracer(clock::get, AgentLogger.SILENT),
                     clock::get, AgentLogger.SILENT,
-                    directExec, directExec, timer, directExec);
+                    PlatformExecutors.wrapShared(directExec, directExec, timer),
+                    directExec, HostPersonaOverride.NONE, AmbientPolicySpi.DEFAULT, root, null);
 
             ControllableAudioStream audioStream = new ControllableAudioStream();
             String sid = core.realtime().open(new RealtimeSessionRequest(
@@ -376,6 +411,8 @@ public final class AgentRuntimeAndHotHandoffTest {
             assertEquals("Channel must remain open on TURN_REJECTED", 0, gateway.closeCount.get());
             assertEquals(SessionPhase.RUNNING, core.governance().snapshot().activeRealtimeSession().sessionPhase());
             assertEquals(AgentTurnState.IDLE, core.governance().snapshot().activeRealtimeSession().turnState());
+            assertNull("Recoverable TURN_REJECTED must not pollute session-level error",
+                    core.governance().snapshot().activeRealtimeSession().error());
 
             // 5. Normal explicit turn with >=120ms audio commits & requests response cleanly
             core.realtime().sendSignal(sid, new SessionSignal.ActivityStart("test", null, true));
@@ -478,49 +515,24 @@ public final class AgentRuntimeAndHotHandoffTest {
                         ModelCapabilitySlot.DEFAULT_FAST_UTILITY, Set.of(ModelCapability.TEXT_STREAM),
                         Set.of(), ModelTier.FAST, 0)),
                 ToolPolicy.NONE, List.of(), List.of(), MemoryPolicy.DISABLED, List.of());
-        WorkflowGraph graph = new WorkflowGraph() {
-            @NonNull
-            @Override
-            public String startNodeId() {
-                return "step1";
-            }
-
-            @NonNull
-            @Override
-            public Node findNode(@NonNull String nodeId) {
-                if ("step1".equals(nodeId)) {
-                    return new Node() {
-                        @NonNull
-                        @Override
-                        public String id() {
-                            return "step1";
-                        }
-
-                        @NonNull
-                        @Override
-                        public StepResult execute(@NonNull Map<String, Object> state, @NonNull WorkflowContext ctx) {
-                            return new StepResult.AwaitApproval("Confirm action", "step2", Map.of("step1Done", "yes"));
-                        }
-                    };
-                }
-                return new Node() {
-                    @NonNull
-                    @Override
-                    public String id() {
-                        return "step2";
+        WorkflowDefinition def = WorkflowDefinition.builder("wf.test.approval")
+                .addNode("step1", ctx -> {
+                    Object approved = ctx.interrupt("Confirm action");
+                    return WorkflowNode.StatePatch.of(Map.of(
+                            "step1Done", "yes",
+                            "approved", Boolean.TRUE.equals(approved)));
+                })
+                .addNode("step2", ctx -> {
+                    if (Boolean.TRUE.equals(ctx.state().get("approved"))
+                            && "yes".equals(ctx.state().get("step1Done"))) {
+                        finishedFlag.set(true);
                     }
-
-                    @NonNull
-                    @Override
-                    public StepResult execute(@NonNull Map<String, Object> state, @NonNull WorkflowContext ctx) {
-                        if (Boolean.TRUE.equals(state.get("approved")) && "yes".equals(state.get("step1Done"))) {
-                            finishedFlag.set(true);
-                        }
-                        return new StepResult.Complete(Map.of("ok", true));
-                    }
-                };
-            }
-        };
+                    return WorkflowNode.StatePatch.of("ok", true);
+                })
+                .setEntry("step1")
+                .addEdge("step1", "step2")
+                .addEdge("step2", WorkflowDefinition.END)
+                .build();
         return new AgentPlugin() {
             @NonNull
             @Override
@@ -530,8 +542,8 @@ public final class AgentRuntimeAndHotHandoffTest {
 
             @NonNull
             @Override
-            public WorkflowGraph workflowGraph() {
-                return graph;
+            public WorkflowDefinition workflowDefinition() {
+                return def;
             }
         };
     }
@@ -543,7 +555,7 @@ public final class AgentRuntimeAndHotHandoffTest {
         @NonNull
         @Override
         public AudioStreamDescriptor descriptor() {
-            return new AudioStreamDescriptor("test_audio", 16_000, 1, false);
+            return new AudioStreamDescriptor("test_audio", 16_000, 1, false, false, false, false);
         }
 
         @NonNull
@@ -566,7 +578,7 @@ public final class AgentRuntimeAndHotHandoffTest {
             @NonNull
             @Override
             public AudioStreamDescriptor descriptor() {
-                return new AudioStreamDescriptor("test_audio", 16_000, 1, false);
+                return new AudioStreamDescriptor("test_audio", 16_000, 1, false, false, false, false);
             }
 
             @NonNull
@@ -679,6 +691,15 @@ public final class AgentRuntimeAndHotHandoffTest {
                 @NonNull ResolvedModelEndpoint endpoint,
                 @NonNull ChatRequest request,
                 @NonNull ChatListener listener) {
+            for (PromptBlock block : request.systemBlocks()) {
+                if ("sleep.system".equals(block.blockId())) {
+                    listener.onTextDelta("{\"facts\":[{\"title\":\"咖啡偏好\",\"content\":\"用户喜欢喝美式咖啡，不加糖\","
+                            + "\"category\":\"PREFERENCE\",\"subject\":\"user\",\"predicate\":\"coffee_preference\","
+                            + "\"objectValue\":\"美式咖啡，不加糖\",\"confidence\":0.9,\"importance\":0.85}]}");
+                    listener.onComplete(AgentMessage.FinishReason.STOP, new AgentUsage(10, 15, 25, 0));
+                    return AgentSubscription.NO_OP;
+                }
+            }
             if (nextChatTriggersDangerTool) {
                 nextChatTriggersDangerTool = false;
                 listener.onToolCall("c1", "danger_reset", "{}");

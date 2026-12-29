@@ -58,6 +58,7 @@ import java.util.function.Function;
 public final class McpServerSessionFsm {
 
     private static final String TAG = "McpServerSessionFsm";
+    private static final int MAX_SSE_SOFT_RECONNECT_ATTEMPTS = 3;
 
     /** 会话超时、心跳、退避与抖动参数配置（默认值对齐生产基线，亦支持单测注入快速参数）。 */
     public record SessionOptions(
@@ -106,6 +107,7 @@ public final class McpServerSessionFsm {
     }
 
     private final McpServerConfig config;
+    private final String instanceId;
     private final McpTransportPort.Factory transportFactory;
     private final McpAuthProvider authProvider;
     private final McpProtocolCodec codec;
@@ -124,6 +126,7 @@ public final class McpServerSessionFsm {
     private final Object stateLock = new Object();
     private final AtomicLong generationSeq = new AtomicLong(0L);
     private final AtomicInteger reconnectAttempts = new AtomicInteger(0);
+    private final AtomicInteger sseSoftReconnectAttempts = new AtomicInteger(0);
     private final AtomicInteger consecutivePingFailures = new AtomicInteger(0);
     private final CopyOnWriteArrayList<Consumer<McpServerSnapshot>> snapshotListeners = new CopyOnWriteArrayList<>();
 
@@ -134,6 +137,7 @@ public final class McpServerSessionFsm {
     private volatile String mcpSessionId;
     @Nullable
     private volatile String lastEventId;
+    private volatile long sseRetryDelayMs;
     @Nullable
     private volatile String lastError;
     private volatile McpServerCapabilities capabilities = McpServerCapabilities.EMPTY;
@@ -157,6 +161,8 @@ public final class McpServerSessionFsm {
     @Nullable
     private volatile ScheduledFuture<?> backoffFuture;
     @Nullable
+    private volatile ScheduledFuture<?> sseReconnectFuture;
+    @Nullable
     private CompletableFuture<McpServerSnapshot> pendingConnectFuture;
 
     public McpServerSessionFsm(
@@ -173,7 +179,40 @@ public final class McpServerSessionFsm {
             @NonNull AgentLogger logger,
             @Nullable AgentEventBus eventBus,
             @NonNull SessionOptions options) {
+        this(
+                config,
+                UUID.randomUUID().toString(),
+                transportFactory,
+                authProvider,
+                toolBridge,
+                resourceBridge,
+                promptBridge,
+                elicitationBridge,
+                samplingBridge,
+                scheduler,
+                clock,
+                logger,
+                eventBus,
+                options);
+    }
+
+    public McpServerSessionFsm(
+            @NonNull McpServerConfig config,
+            @NonNull String instanceId,
+            @NonNull McpTransportPort.Factory transportFactory,
+            @NonNull McpAuthProvider authProvider,
+            @NonNull McpToolBridge toolBridge,
+            @NonNull McpResourceBridge resourceBridge,
+            @NonNull McpPromptBridge promptBridge,
+            @NonNull McpElicitationBridge elicitationBridge,
+            @NonNull McpSamplingBridge samplingBridge,
+            @NonNull ScheduledExecutorService scheduler,
+            @NonNull AgentClock clock,
+            @NonNull AgentLogger logger,
+            @Nullable AgentEventBus eventBus,
+            @NonNull SessionOptions options) {
         this.config = Objects.requireNonNull(config, "config");
+        this.instanceId = Objects.requireNonNull(instanceId, "instanceId");
         this.transportFactory = Objects.requireNonNull(transportFactory, "transportFactory");
         this.authProvider = Objects.requireNonNull(authProvider, "authProvider");
         this.codec = new McpProtocolCodec();
@@ -193,6 +232,17 @@ public final class McpServerSessionFsm {
     @NonNull
     public McpServerConfig config() {
         return config;
+    }
+
+    /** 当前会话实例全局唯一标识，防止替换 serverId 时旧实例清理误伤新实例。 */
+    @NonNull
+    public String instanceId() {
+        return instanceId;
+    }
+
+    /** 更新服务端下发的 SSE {@code retry:} 退避毫秒数（0 表示使用本地退避）。 */
+    public void onSseRetryDelayMs(long retryMs) {
+        this.sseRetryDelayMs = Math.max(0L, retryMs);
     }
 
     @NonNull
@@ -267,7 +317,7 @@ public final class McpServerSessionFsm {
         }
 
         if (requiresAuth) {
-            acquireAuthAndConnect(generation, false);
+            acquireAuthAndConnect(generation, false, null);
         } else {
             connectTransport(generation);
         }
@@ -302,7 +352,9 @@ public final class McpServerSessionFsm {
     public CompletableFuture<McpServerSnapshot> refreshCapabilities() {
         long generation;
         synchronized (stateLock) {
-            if (state != McpServerState.READY && state != McpServerState.DEGRADED) {
+            if (state != McpServerState.READY
+                    && state != McpServerState.DEGRADED
+                    && state != McpServerState.SSE_SOFT_RECONNECTING) {
                 return McpFutures.failed(new IllegalStateException(
                         "Cannot refresh capabilities in state=" + state));
             }
@@ -388,7 +440,9 @@ public final class McpServerSessionFsm {
         long generation;
         JsonRpc20Dispatcher dispatcher;
         synchronized (stateLock) {
-            if (state != McpServerState.READY && state != McpServerState.DEGRADED) {
+            if (state != McpServerState.READY
+                    && state != McpServerState.DEGRADED
+                    && state != McpServerState.SSE_SOFT_RECONNECTING) {
                 return CompletableFuture.completedFuture(false);
             }
             generation = generationSeq.get();
@@ -463,8 +517,11 @@ public final class McpServerSessionFsm {
     // Internal FSM Transitions
     // -----------------------------------------------------------------------
 
-    private void acquireAuthAndConnect(long generation, boolean forceRefresh) {
-        authProvider.acquireToken(config, forceRefresh)
+    private void acquireAuthAndConnect(
+            long generation,
+            boolean forceRefresh,
+            @Nullable String wwwAuthenticateHeader) {
+        authProvider.resolveAuth(config, forceRefresh, wwwAuthenticateHeader)
                 .whenComplete((result, error) -> handleAuthResult(generation, result, error));
     }
 
@@ -518,7 +575,6 @@ public final class McpServerSessionFsm {
     }
 
     private void failAuth(long generation, @NonNull String code, @NonNull String message) {
-        clearBridgedCapabilities();
         CompletableFuture<McpServerSnapshot> toFail;
         synchronized (stateLock) {
             if (!isCurrentGeneration(generation)) {
@@ -526,6 +582,7 @@ public final class McpServerSessionFsm {
             }
             cancelTimersLocked();
             closeActiveTransportLocked();
+            clearBridgedCapabilitiesLocked();
             transitionLocked(McpServerState.AUTH_FAILED, code + ": " + message);
             toFail = pendingConnectFuture;
             pendingConnectFuture = null;
@@ -576,7 +633,8 @@ public final class McpServerSessionFsm {
             @Override
             public void onEventId(@NonNull String eventId) {
                 if (isCurrentGeneration(generation)) {
-                    lastEventId = eventId;
+                    // WHATWG SSE: 空 id: 显式清空 lastEventId
+                    lastEventId = eventId.isEmpty() ? null : eventId;
                 }
             }
 
@@ -593,9 +651,11 @@ public final class McpServerSessionFsm {
                     return;
                 }
                 if (httpStatus == 401) {
-                    handleUnauthorized(generation, reason != null ? reason : "SSE unauthorized");
+                    handleUnauthorized(generation, reason != null ? reason : "SSE unauthorized", null);
                 } else if (httpStatus == 404) {
                     handleSessionExpired(generation, reason != null ? reason : "SSE session expired");
+                } else if (httpStatus == 0 && isCleanSseEof(reason)) {
+                    enterSseSoftReconnect(generation, reason != null ? reason : "Server closed idle SSE stream");
                 } else {
                     enterReconnectBackoff(generation, reason != null ? reason : "Transport closed unexpectedly");
                 }
@@ -779,7 +839,7 @@ public final class McpServerSessionFsm {
                     List<McpResourceTemplate> templates = templatesFuture.join();
                     List<McpPromptDefinition> prompts = promptsFuture.join();
 
-                    toolBridge.syncTools(config, tools, this::invokeRemoteTool);
+                    toolBridge.syncTools(config, instanceId, tools, this::invokeRemoteTool);
                     resourceBridge.syncCatalog(resources, templates, caps.resourcesSubscribe(), buildResourceClient());
                     promptBridge.syncPrompts(prompts, buildPromptClient());
 
@@ -794,6 +854,7 @@ public final class McpServerSessionFsm {
                         resourceTemplateCount = templates.size();
                         promptCount = prompts.size();
                         reconnectAttempts.set(0);
+                        sseSoftReconnectAttempts.set(0);
                         consecutivePingFailures.set(0);
                         authRefreshAttemptedInCycle = false;
                         transitionLocked(McpServerState.READY, null);
@@ -873,9 +934,9 @@ public final class McpServerSessionFsm {
         long generation;
         JsonRpc20Dispatcher dispatcher;
         synchronized (stateLock) {
-            if (state != McpServerState.READY) {
+            if (!isOperationalLocked()) {
                 return McpFutures.failed(new IllegalStateException(
-                        "MCP server '" + config.serverId() + "' is not READY (state=" + state + ")"));
+                        "MCP server '" + config.serverId() + "' is not operational (state=" + state + ")"));
             }
             generation = generationSeq.get();
             dispatcher = activeDispatcher;
@@ -918,9 +979,9 @@ public final class McpServerSessionFsm {
                 long generation;
                 JsonRpc20Dispatcher dispatcher;
                 synchronized (stateLock) {
-                    if (state != McpServerState.READY && state != McpServerState.DEGRADED) {
+                    if (!isOperationalLocked()) {
                         return McpFutures.failed(new IllegalStateException(
-                                "MCP server '" + config.serverId() + "' is offline (state=" + state + ")"));
+                                "MCP server '" + config.serverId() + "' is not operational (state=" + state + ")"));
                     }
                     generation = generationSeq.get();
                     dispatcher = activeDispatcher;
@@ -971,9 +1032,9 @@ public final class McpServerSessionFsm {
             long generation;
             JsonRpc20Dispatcher dispatcher;
             synchronized (stateLock) {
-                if (state != McpServerState.READY && state != McpServerState.DEGRADED) {
+                if (!isOperationalLocked()) {
                     return McpFutures.failed(new IllegalStateException(
-                            "MCP server '" + config.serverId() + "' is offline (state=" + state + ")"));
+                            "MCP server '" + config.serverId() + "' is not operational (state=" + state + ")"));
                 }
                 generation = generationSeq.get();
                 dispatcher = activeDispatcher;
@@ -1064,7 +1125,10 @@ public final class McpServerSessionFsm {
             return false;
         }
         if (transportEx.isUnauthorized()) {
-            handleUnauthorized(generation, transportEx.getMessage() != null ? transportEx.getMessage() : "HTTP 401");
+            handleUnauthorized(
+                    generation,
+                    transportEx.getMessage() != null ? transportEx.getMessage() : "HTTP 401",
+                    transportEx.wwwAuthenticate());
             return true;
         }
         if (transportEx.isSessionExpired()) {
@@ -1074,7 +1138,10 @@ public final class McpServerSessionFsm {
         return false;
     }
 
-    private void handleUnauthorized(long generation, @NonNull String reason) {
+    private void handleUnauthorized(
+            long generation,
+            @NonNull String reason,
+            @Nullable String wwwAuthenticateHeader) {
         boolean canRefresh;
         synchronized (stateLock) {
             if (!isCurrentGeneration(generation)) {
@@ -1096,7 +1163,7 @@ public final class McpServerSessionFsm {
 
         logger.i(TAG, "HTTP 401 received; triggering silent token refresh for server=" + config.serverId());
         authProvider.invalidateToken(config.serverId());
-        acquireAuthAndConnect(generation, true);
+        acquireAuthAndConnect(generation, true, wwwAuthenticateHeader);
     }
 
     private void handleSessionExpired(long generation, @NonNull String reason) {
@@ -1115,8 +1182,75 @@ public final class McpServerSessionFsm {
         enterReconnectBackoff(generation, "HTTP 404 Session Expired: " + reason);
     }
 
+    private void enterSseSoftReconnect(long generation, @NonNull String reason) {
+        int attempt;
+        long delayMs;
+        synchronized (stateLock) {
+            if (!isCurrentGeneration(generation)
+                    || (state != McpServerState.READY && state != McpServerState.SSE_SOFT_RECONNECTING)) {
+                return;
+            }
+            attempt = sseSoftReconnectAttempts.incrementAndGet();
+            if (attempt > MAX_SSE_SOFT_RECONNECT_ATTEMPTS) {
+                logger.w(TAG, "SSE soft-reconnect exhausted (" + MAX_SSE_SOFT_RECONNECT_ATTEMPTS
+                        + " attempts); escalating to full reconnect server=" + config.serverId());
+                // Fall through outside lock to avoid double-locking clarity (stateLock is reentrant anyway)
+            } else {
+                if (sseReconnectFuture != null) {
+                    sseReconnectFuture.cancel(false);
+                    sseReconnectFuture = null;
+                }
+                delayMs = sseRetryDelayMs > 0L ? sseRetryDelayMs : computeBackoffDelayMs(attempt);
+                transitionLocked(McpServerState.SSE_SOFT_RECONNECTING, reason);
+                sseReconnectFuture = scheduler.schedule(
+                        () -> performSseSoftReconnect(generation), delayMs, TimeUnit.MILLISECONDS);
+                logger.d(TAG, "Scheduled SSE soft reconnect attempt=" + attempt
+                        + " delayMs=" + delayMs + " server=" + config.serverId());
+                return;
+            }
+        }
+        enterReconnectBackoff(generation, "SSE soft reconnect exhausted: " + reason);
+    }
+
+    private void performSseSoftReconnect(long generation) {
+        McpTransportPort transport;
+        String eventId;
+        Map<String, String> headers;
+        synchronized (stateLock) {
+            if (!isCurrentGeneration(generation) || state != McpServerState.SSE_SOFT_RECONNECTING) {
+                return;
+            }
+            sseReconnectFuture = null;
+            transport = activeTransport;
+            if (transport == null) {
+                enterReconnectBackoff(generation, "No active transport during SSE soft reconnect");
+                return;
+            }
+            eventId = lastEventId;
+            headers = buildDynamicHeaders();
+        }
+        transport.openServerEventStream(eventId, headers).whenComplete((ignored, err) -> {
+            if (!isCurrentGeneration(generation)) {
+                return;
+            }
+            if (err != null) {
+                Throwable cause = unwrap(err);
+                if (handleHttpSessionSignals(generation, cause)) {
+                    return;
+                }
+                enterSseSoftReconnect(generation, "SSE reopen failed: " + cause.getMessage());
+                return;
+            }
+            synchronized (stateLock) {
+                if (isCurrentGeneration(generation) && state == McpServerState.SSE_SOFT_RECONNECTING) {
+                    sseSoftReconnectAttempts.set(0);
+                    transitionLocked(McpServerState.READY, null);
+                }
+            }
+        });
+    }
+
     private void enterReconnectBackoff(long generation, @NonNull String reason) {
-        clearBridgedCapabilities();
         long delayMs;
         synchronized (stateLock) {
             if (!isCurrentGeneration(generation)
@@ -1127,6 +1261,8 @@ public final class McpServerSessionFsm {
             }
             cancelTimersLocked();
             closeActiveTransportLocked();
+            clearBridgedCapabilitiesLocked();
+            sseSoftReconnectAttempts.set(0);
             transitionLocked(McpServerState.RECONNECT_BACKOFF, reason);
             int attempt = reconnectAttempts.incrementAndGet();
             delayMs = computeBackoffDelayMs(attempt);
@@ -1148,14 +1284,13 @@ public final class McpServerSessionFsm {
             transitionLocked(needAuth ? McpServerState.AUTHENTICATING : McpServerState.CONNECTING, null);
         }
         if (needAuth) {
-            acquireAuthAndConnect(generation, false);
+            acquireAuthAndConnect(generation, false, null);
         } else {
             connectTransport(generation);
         }
     }
 
     private void failPermanent(long generation, @NonNull String reason) {
-        clearBridgedCapabilities();
         CompletableFuture<McpServerSnapshot> toFail;
         synchronized (stateLock) {
             if (!isCurrentGeneration(generation)) {
@@ -1163,6 +1298,7 @@ public final class McpServerSessionFsm {
             }
             cancelTimersLocked();
             closeActiveTransportLocked();
+            clearBridgedCapabilitiesLocked();
             transitionLocked(McpServerState.FAILED_PERMANENT, reason);
             toFail = pendingConnectFuture;
             pendingConnectFuture = null;
@@ -1197,6 +1333,10 @@ public final class McpServerSessionFsm {
             backoffFuture.cancel(false);
             backoffFuture = null;
         }
+        if (sseReconnectFuture != null) {
+            sseReconnectFuture.cancel(false);
+            sseReconnectFuture = null;
+        }
     }
 
     private void closeActiveTransportLocked() {
@@ -1216,13 +1356,31 @@ public final class McpServerSessionFsm {
     }
 
     private void clearBridgedCapabilities() {
-        toolBridge.clearTools(config.serverId());
+        synchronized (stateLock) {
+            clearBridgedCapabilitiesLocked();
+        }
+    }
+
+    private void clearBridgedCapabilitiesLocked() {
+        toolBridge.clearTools(config.serverId(), instanceId);
         resourceBridge.clear();
         promptBridge.clear();
         toolCount = 0;
         resourceCount = 0;
         resourceTemplateCount = 0;
         promptCount = 0;
+    }
+
+    private boolean isOperationalLocked() {
+        return state == McpServerState.READY || state == McpServerState.SSE_SOFT_RECONNECTING;
+    }
+
+    private static boolean isCleanSseEof(@Nullable String reason) {
+        if (reason == null) {
+            return false;
+        }
+        String lower = reason.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("closed sse stream") || lower.contains("eof");
     }
 
     private void transitionLocked(@NonNull McpServerState nextState, @Nullable String error) {

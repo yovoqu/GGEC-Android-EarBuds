@@ -14,33 +14,50 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 纯 Java 21 RFC 6570 Level 1 / Level 2 URI 模板解析、匹配与展开器。
- * <p>支持：
+ * 纯 Java 21 RFC 6570 Level 1–4 URI 模板解析、匹配与展开器。
+ * <p>完整支持全部标准操作符：
  * <ul>
  *   <li>Level 1 简单变量：{@code calendar://events/{date}}、{@code item://{a,b}}</li>
- *   <li>Level 2 保留字符展开：{@code docs://{+path}}</li>
- *   <li>Level 2 片段展开：{@code manual://guide{#section}}</li>
+ *   <li>Level 2 保留字符与片段展开：{@code docs://{+path}}、{@code manual://guide{#section}}</li>
+ *   <li>Level 3 标签/路径/矩阵/查询/继续展开：{@code {.ext}}、{@code {/path}}、{@code {;k}}、{@code {?a,b}}、{@code {&c,d}}</li>
+ *   <li>Level 4 修饰符：explode {@code *}（展开列表/多值参数）与前缀截断 {@code :maxLen}</li>
  * </ul>
  */
 public final class Rfc6570UriTemplateMatcher {
 
     private enum Operator {
-        SIMPLE('\0'),
-        RESERVED('+'),
-        FRAGMENT('#');
+        SIMPLE('\0', "", ",", false, false),
+        RESERVED('+', "", ",", false, true),
+        FRAGMENT('#', "#", ",", false, true),
+        LABEL('.', ".", ".", false, false),
+        PATH('/', "/", "/", false, false),
+        MATRIX(';', ";", ";", true, false),
+        QUERY('?', "?", "&", true, false),
+        CONTINUATION('&', "&", "&", true, false);
 
         final char symbol;
+        final String prefix;
+        final String separator;
+        final boolean named;
+        final boolean allowReserved;
 
-        Operator(char symbol) {
+        Operator(char symbol, String prefix, String separator, boolean named, boolean allowReserved) {
             this.symbol = symbol;
+            this.prefix = prefix;
+            this.separator = separator;
+            this.named = named;
+            this.allowReserved = allowReserved;
         }
+    }
+
+    private record VarSpec(@NonNull String name, boolean explode, int maxLength) {
     }
 
     private sealed interface Token {
         record Literal(@NonNull String text) implements Token {
         }
 
-        record Expression(@NonNull Operator operator, @NonNull List<String> variables) implements Token {
+        record Expression(@NonNull Operator operator, @NonNull List<VarSpec> variables) implements Token {
         }
     }
 
@@ -95,43 +112,20 @@ public final class Rfc6570UriTemplateMatcher {
                 throw new IllegalArgumentException("Empty expression in URI template: " + template);
             }
 
-            Operator operator = Operator.SIMPLE;
-            char first = exprBody.charAt(0);
-            if (first == '+') {
-                operator = Operator.RESERVED;
-                exprBody = exprBody.substring(1);
-            } else if (first == '#') {
-                operator = Operator.FRAGMENT;
+            Operator operator = parseOperator(exprBody.charAt(0));
+            if (operator != Operator.SIMPLE) {
                 exprBody = exprBody.substring(1);
             }
 
             String[] rawVars = exprBody.split(",");
-            List<String> exprVars = new ArrayList<>(rawVars.length);
+            List<VarSpec> exprVars = new ArrayList<>(rawVars.length);
             for (String raw : rawVars) {
-                String name = raw.trim();
-                if (name.isEmpty()) {
-                    throw new IllegalArgumentException("Invalid variable in URI template: " + template);
-                }
-                exprVars.add(name);
-                varNames.add(name);
+                VarSpec spec = parseVarSpec(raw.trim(), template);
+                exprVars.add(spec);
+                varNames.add(spec.name());
             }
             tokens.add(new Token.Expression(operator, List.copyOf(exprVars)));
-
-            if (operator == Operator.FRAGMENT) {
-                regex.append('#');
-            }
-            for (int v = 0; v < exprVars.size(); v++) {
-                if (v > 0) {
-                    regex.append(',');
-                }
-                if (operator == Operator.SIMPLE) {
-                    regex.append(exprVars.size() > 1 ? "([^/?#&,]+)" : "([^/?#]+)");
-                } else if (operator == Operator.RESERVED) {
-                    regex.append(exprVars.size() > 1 ? "([^#,]+)" : "([^#]+)");
-                } else {
-                    regex.append(exprVars.size() > 1 ? "([^,]+)" : "(.+)");
-                }
-            }
+            appendExpressionRegex(regex, operator, exprVars);
 
             idx = close + 1;
         }
@@ -142,6 +136,80 @@ public final class Rfc6570UriTemplateMatcher {
                 tokens,
                 varNames,
                 Pattern.compile(regex.toString()));
+    }
+
+    @NonNull
+    private static Operator parseOperator(char first) {
+        return switch (first) {
+            case '+' -> Operator.RESERVED;
+            case '#' -> Operator.FRAGMENT;
+            case '.' -> Operator.LABEL;
+            case '/' -> Operator.PATH;
+            case ';' -> Operator.MATRIX;
+            case '?' -> Operator.QUERY;
+            case '&' -> Operator.CONTINUATION;
+            default -> Operator.SIMPLE;
+        };
+    }
+
+    @NonNull
+    private static VarSpec parseVarSpec(@NonNull String raw, @NonNull String template) {
+        if (raw.isEmpty()) {
+            throw new IllegalArgumentException("Invalid variable in URI template: " + template);
+        }
+        boolean explode = false;
+        int maxLength = -1;
+        String name = raw;
+        if (name.endsWith("*")) {
+            explode = true;
+            name = name.substring(0, name.length() - 1);
+        } else {
+            int colon = name.indexOf(':');
+            if (colon >= 0) {
+                String lenPart = name.substring(colon + 1);
+                name = name.substring(0, colon);
+                try {
+                    maxLength = Integer.parseInt(lenPart);
+                    if (maxLength <= 0 || maxLength > 9999) {
+                        throw new IllegalArgumentException("Invalid prefix length in URI template: " + template);
+                    }
+                } catch (NumberFormatException ex) {
+                    throw new IllegalArgumentException("Invalid prefix length in URI template: " + template, ex);
+                }
+            }
+        }
+        if (name.isEmpty()) {
+            throw new IllegalArgumentException("Invalid variable name in URI template: " + template);
+        }
+        return new VarSpec(name, explode, maxLength);
+    }
+
+    private static void appendExpressionRegex(
+            @NonNull StringBuilder regex,
+            @NonNull Operator operator,
+            @NonNull List<VarSpec> exprVars) {
+        if (!operator.prefix.isEmpty()) {
+            regex.append(Pattern.quote(operator.prefix));
+        }
+        for (int v = 0; v < exprVars.size(); v++) {
+            VarSpec spec = exprVars.get(v);
+            if (v > 0) {
+                regex.append(Pattern.quote(operator.separator));
+            }
+            if (operator.named) {
+                regex.append(Pattern.quote(spec.name())).append('=');
+            }
+            String valueClass = switch (operator) {
+                case SIMPLE -> exprVars.size() > 1 ? "([^/?#&,]+)" : "([^/?#]+)";
+                case RESERVED -> exprVars.size() > 1 ? "([^#,]+)" : "([^#]+)";
+                case FRAGMENT -> exprVars.size() > 1 ? "([^,]+)" : "(.+)";
+                case LABEL -> spec.explode() ? "([^/?#]+)" : "([^/?#.,]+)";
+                case PATH -> spec.explode() ? "([^?#]+)" : "([^/?#]+)";
+                case MATRIX -> spec.explode() ? "([^?#]+)" : "([^/?#;]+)";
+                case QUERY, CONTINUATION -> spec.explode() ? "([^#]+)" : "([^&#]+)";
+            };
+            regex.append(valueClass);
+        }
     }
 
     @NonNull
@@ -177,27 +245,63 @@ public final class Rfc6570UriTemplateMatcher {
     @NonNull
     public String expand(@NonNull Map<String, String> variables) {
         Objects.requireNonNull(variables, "variables");
+        Map<String, List<String>> listMap = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : variables.entrySet()) {
+            if (entry.getValue() != null) {
+                listMap.put(entry.getKey(), List.of(entry.getValue()));
+            }
+        }
+        return expandValues(listMap);
+    }
+
+    /** Level 4 扩展展开入口：支持多值列表与 {@code *} explode 修饰符。 */
+    @NonNull
+    public String expandValues(@NonNull Map<String, List<String>> variables) {
+        Objects.requireNonNull(variables, "variables");
         StringBuilder out = new StringBuilder();
         for (Token token : tokens) {
             if (token instanceof Token.Literal lit) {
                 out.append(lit.text());
             } else if (token instanceof Token.Expression expr) {
-                List<String> values = new ArrayList<>();
-                for (String varName : expr.variables()) {
-                    String val = variables.get(varName);
-                    if (val != null) {
-                        values.add(encodeValue(val, expr.operator()));
+                Operator op = expr.operator();
+                List<String> rendered = new ArrayList<>();
+                for (VarSpec spec : expr.variables()) {
+                    List<String> rawList = variables.get(spec.name());
+                    if (rawList == null || rawList.isEmpty()) {
+                        continue;
+                    }
+                    if (spec.explode() && rawList.size() > 1) {
+                        for (String item : rawList) {
+                            String enc = encodeValue(applyMaxLen(item, spec.maxLength()), op);
+                            rendered.add(op.named ? formatNamedItem(spec.name(), enc, op) : enc);
+                        }
+                    } else if (rawList.size() > 1) {
+                        StringBuilder joined = new StringBuilder();
+                        for (int i = 0; i < rawList.size(); i++) {
+                            if (i > 0) {
+                                joined.append(',');
+                            }
+                            joined.append(encodeValue(applyMaxLen(rawList.get(i), spec.maxLength()), op));
+                        }
+                        rendered.add(op.named
+                                ? formatNamedItem(spec.name(), joined.toString(), op)
+                                : joined.toString());
+                    } else {
+                        String single = rawList.get(0);
+                        if (single == null) {
+                            continue;
+                        }
+                        String enc = encodeValue(applyMaxLen(single, spec.maxLength()), op);
+                        rendered.add(op.named ? formatNamedItem(spec.name(), enc, op) : enc);
                     }
                 }
-                if (!values.isEmpty()) {
-                    if (expr.operator() == Operator.FRAGMENT) {
-                        out.append('#');
-                    }
-                    for (int i = 0; i < values.size(); i++) {
+                if (!rendered.isEmpty()) {
+                    out.append(op.prefix);
+                    for (int i = 0; i < rendered.size(); i++) {
                         if (i > 0) {
-                            out.append(',');
+                            out.append(op.separator);
                         }
-                        out.append(values.get(i));
+                        out.append(rendered.get(i));
                     }
                 }
             }
@@ -206,8 +310,24 @@ public final class Rfc6570UriTemplateMatcher {
     }
 
     @NonNull
+    private static String applyMaxLen(@NonNull String value, int maxLength) {
+        if (maxLength > 0 && value.length() > maxLength) {
+            return value.substring(0, maxLength);
+        }
+        return value;
+    }
+
+    @NonNull
+    private static String formatNamedItem(@NonNull String name, @NonNull String encodedValue, @NonNull Operator op) {
+        if (encodedValue.isEmpty() && op == Operator.MATRIX) {
+            return name;
+        }
+        return name + "=" + encodedValue;
+    }
+
+    @NonNull
     private static String encodeValue(@NonNull String value, @NonNull Operator operator) {
-        boolean allowReserved = (operator == Operator.RESERVED || operator == Operator.FRAGMENT);
+        boolean allowReserved = operator.allowReserved;
         byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
         StringBuilder sb = new StringBuilder(bytes.length);
         for (byte b : bytes) {

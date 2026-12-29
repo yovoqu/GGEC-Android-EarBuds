@@ -11,6 +11,7 @@ import androidx.annotation.NonNull;
 import com.yovo.biz_agent.internal.kernel.runtime.DefaultAgentEventBus;
 import com.yovo.biz_agent.internal.kernel.runtime.DefaultToolRegistry;
 import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
+import com.yovo.biz_agent.internal.kernel.security.SecretRedactor;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.ArtifactSpillPort;
 import com.yovo.biz_agent.internal.port.ToolPort;
@@ -18,6 +19,7 @@ import com.yovo.biz_agent.model.tool.ApprovalDecisionKind;
 import com.yovo.biz_agent.model.tool.ApprovalResolution;
 import com.yovo.biz_agent.model.tool.PendingApproval;
 import com.yovo.biz_agent.model.tool.ToolAnnotations;
+import com.yovo.biz_agent.model.tool.ToolBatchDispatchResult;
 import com.yovo.biz_agent.model.tool.ToolCategory;
 import com.yovo.biz_agent.model.tool.ToolCallOutput;
 import com.yovo.biz_agent.model.tool.ToolCallRequest;
@@ -29,6 +31,7 @@ import com.yovo.biz_agent.model.tool.ToolOutcome;
 import com.yovo.biz_agent.model.tool.ToolPolicy;
 import com.yovo.biz_agent.model.tool.ToolRiskTier;
 import com.yovo.biz_agent.model.tool.ToolSpec;
+import com.yovo.biz_agent.spi.Guardrail;
 import com.yovo.biz_agent.spi.ToolExecutor;
 
 import org.json.JSONObject;
@@ -37,7 +40,10 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -425,6 +431,254 @@ public final class ToolEngineImplTest {
         } finally {
             timer.shutdownNow();
         }
+    }
+
+    @Test
+    public void namespaceResolverIsIdempotentWithOriginQualifiers() {
+        assertEquals("mcp__github__search",
+                ToolNamespaceResolver.canonicalName(ToolOrigin.EXTERNAL_MCP, "mcp:github", "mcp__github__search"));
+        assertEquals("mcp__github__search",
+                ToolNamespaceResolver.canonicalName(ToolOrigin.EXTERNAL_MCP, "github", "search"));
+        assertEquals("ep__earbuds__battery",
+                ToolNamespaceResolver.canonicalName(ToolOrigin.HOST_ENDPOINT, "ep:earbuds", "ep__earbuds__battery"));
+        assertEquals("mcp__github__mcp__gitlab__search",
+                ToolNamespaceResolver.canonicalName(ToolOrigin.EXTERNAL_MCP, "mcp:github", "mcp__gitlab__search"));
+    }
+
+    @Test
+    public void batchHitlTimeoutAndRunCancelNotifyResolutionListenerAndReadOnlySandboxBlocksMutations() {
+        AtomicLong now = new AtomicLong(500_000L);
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        try (ToolEngineImpl engine = createEngine(now, timer, new InMemoryArtifactSpillStore(), 60_000L)) {
+            List<ApprovalDecisionKind> observedDecisions = new ArrayList<>();
+            List<ToolCallOutput> observedOutputs = new ArrayList<>();
+            engine.setTicketResolutionListener((approval, resolution, output) -> {
+                observedDecisions.add(resolution.decision());
+                observedOutputs.add(output);
+            });
+
+            ToolExecutor writeTool = simpleExecutor(
+                    new ToolSpec(
+                            "delete_item",
+                            "Delete item",
+                            ToolSpec.EMPTY_OBJECT_SCHEMA,
+                            ToolCategory.PERSONAL_DATA,
+                            ToolExecutionClass.INTERACTIVE_TURN,
+                            ToolAnnotations.DESTRUCTIVE_LOCAL,
+                            ToolOrigin.BUILTIN_CORE,
+                            ToolRiskTier.TIER_2_CONSEQUENTIAL_HITL,
+                            5_000L,
+                            Set.of()),
+                    args -> ToolOutcome.Respond.json("{\"deleted\":true}"));
+            ToolExecutor readTool = simpleExecutor(
+                    new ToolSpec(
+                            "read_item",
+                            "Read item",
+                            ToolSpec.EMPTY_OBJECT_SCHEMA,
+                            ToolCategory.PERSONAL_DATA,
+                            ToolExecutionClass.REFLEX_INLINE,
+                            ToolAnnotations.READ_ONLY_LOCAL,
+                            ToolOrigin.BUILTIN_CORE,
+                            ToolRiskTier.TIER_0_READ_ONLY,
+                            5_000L,
+                            Set.of()),
+                    args -> ToolOutcome.Respond.json("{\"ok\":true}"));
+            engine.registerSourceTools("core.items", ToolOrigin.BUILTIN_CORE, List.of(writeTool, readTool));
+
+            // readOnlyMode=true deterministically blocks mutating/destructive tools while allowing reads
+            ToolPort.ExecutionContext roCtx = new ToolPort.ExecutionContext(
+                    "t-ro", "run-ro", "s-ro", "agent.bg", null,
+                    ToolPolicy.PERSONAL_AGENT_FULL, List.of(), null,
+                    List.of(GuardrailChain.ID_SECRET_REDACTOR), () -> false, true);
+            AtomicReference<ToolCallOutput> roWriteOut = new AtomicReference<>();
+            engine.executeSingle(new ToolCallRequest("ro-w", "delete_item", "{}"), roCtx, roWriteOut::set);
+            assertEquals(ToolInvocationState.POLICY_DENIED, roWriteOut.get().state());
+            assertEquals("READ_ONLY_SANDBOX_DENIED", ((ToolOutcome.Failure) roWriteOut.get().outcome()).errorCode());
+
+            AtomicReference<ToolCallOutput> roReadOut = new AtomicReference<>();
+            engine.executeSingle(new ToolCallRequest("ro-r", "read_item", "{}"), roCtx, roReadOut::set);
+            assertEquals(ToolInvocationState.SUCCEEDED, roReadOut.get().state());
+
+            // Batch-mode timeout notifies TicketResolutionListener immediately
+            AtomicReference<ToolBatchDispatchResult> batchRef1 = new AtomicReference<>();
+            engine.executeBatch(
+                    List.of(new ToolCallRequest("b1", "delete_item", "{}")),
+                    execContextWithRun("s-batch-1", "run-timeout", ToolPolicy.PERSONAL_AGENT_FULL),
+                    batchRef1::set);
+            assertTrue(batchRef1.get() instanceof ToolBatchDispatchResult.SuspendedForApproval);
+            now.addAndGet(61_000L);
+            assertEquals(1, engine.sweepExpiredApprovals());
+            assertEquals(1, observedDecisions.size());
+            assertEquals(ApprovalDecisionKind.TIMED_OUT, observedDecisions.get(0));
+            assertEquals(ToolInvocationState.HUMAN_REJECTED, observedOutputs.get(0).state());
+
+            // cancelPendingForRun revokes only tickets matching runId and notifies listener with REVOKED
+            AtomicReference<ToolBatchDispatchResult> batchRef2 = new AtomicReference<>();
+            engine.executeBatch(
+                    List.of(new ToolCallRequest("b2", "delete_item", "{}")),
+                    execContextWithRun("s-batch-2", "run-cancel-me", ToolPolicy.PERSONAL_AGENT_FULL),
+                    batchRef2::set);
+            assertTrue(batchRef2.get() instanceof ToolBatchDispatchResult.SuspendedForApproval);
+            assertEquals(1, engine.cancelPendingForRun("run-cancel-me"));
+            assertEquals(2, observedDecisions.size());
+            assertEquals(ApprovalDecisionKind.REVOKED, observedDecisions.get(1));
+            assertEquals(ToolInvocationState.CANCELLED, observedOutputs.get(1).state());
+        } finally {
+            timer.shutdownNow();
+        }
+    }
+
+    @Test
+    public void guardrailChainFailClosedSecretRedactorAndOutcomeRebuildAndCrossSessionArtifactGuard() throws Exception {
+        // GuardrailChain fail-closed on unregistered id
+        GuardrailChain chain = new GuardrailChain();
+        Guardrail.Result missingGuard = chain.evaluateChain(
+                List.of("guardrail.does_not_exist"),
+                new Guardrail.Context(Guardrail.Phase.INPUT, "a", "s", "hello", true, true));
+        assertTrue(missingGuard instanceof Guardrail.Result.Block);
+        assertEquals("GUARDRAIL_UNREGISTERED", ((Guardrail.Result.Block) missingGuard).code());
+
+        // SecretRedactor patterns
+        String rawSecrets = "openai=sk-proj_1234567890abcdef_xyz "
+                + "gemini=AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz01234 "
+                + "{\"api_key\":\"my_secret_json_key_123\"} "
+                + "api_key=my_query_key_987654";
+        String redacted = SecretRedactor.redact(rawSecrets);
+        assertFalse(redacted.contains("sk-proj_1234567890abcdef_xyz"));
+        assertFalse(redacted.contains("AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz01234"));
+        assertFalse(redacted.contains("my_secret_json_key_123"));
+        assertFalse(redacted.contains("my_query_key_987654"));
+
+        // FileArtifactSpillStore: no double artifacts/artifacts nesting, TTL + LRU eviction, cross-session read denied
+        AtomicLong now = new AtomicLong(600_000L);
+        File artifactsDir = new File(tempFolder.newFolder("spill_root_" + System.nanoTime()), "artifacts");
+        FileArtifactSpillStore store = new FileArtifactSpillStore(
+                artifactsDir, AgentLogger.SILENT, 64, 5_000L, 1_500L, now::get);
+        ArtifactSpillPort.SpilledArtifact first = store.spill(
+                "sess-owner", "r1", "lbl", "application/json",
+                "A".repeat(800).getBytes(StandardCharsets.UTF_8));
+        assertFalse("Must not double-nest artifacts/artifacts/",
+                new File(artifactsDir, "artifacts").exists());
+        now.addAndGet(1_000L);
+        ArtifactSpillPort.SpilledArtifact second = store.spill(
+                "sess-owner", "r1", "lbl", "application/json",
+                "B".repeat(900).getBytes(StandardCharsets.UTF_8));
+        assertNull("LRU cap must evict oldest artifact", store.readSlice(first.uri(), 0, 100));
+        assertNotNull(store.readSlice(second.uri(), 0, 100));
+
+        // Cross-session read denied by ReadArtifactToolFactory
+        ToolExecutor readArtifactTool = ReadArtifactToolFactory.create(store);
+        AtomicReference<ToolOutcome> crossRef = new AtomicReference<>();
+        readArtifactTool.execute(
+                new ToolInvocationContext("t", "sess-attacker", "agent", "c1", null),
+                new JSONObject().put("uri", second.uri()).toString(),
+                crossRef::set);
+        assertTrue(crossRef.get() instanceof ToolOutcome.Failure);
+        assertEquals("ARTIFACT_ACCESS_DENIED", ((ToolOutcome.Failure) crossRef.get()).errorCode());
+
+        // TTL expiry
+        now.addAndGet(10_000L);
+        assertEquals(1, store.cleanupIfNeeded());
+        assertNull(store.readSlice(second.uri(), 0, 100));
+
+        // rebuildOutcome consistency for Handoff and EscalateToReasoner + edited approval guardrail recheck
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        try {
+            GuardrailChain editedGuardChain = new GuardrailChain();
+            editedGuardChain.register(new Guardrail() {
+                @NonNull
+                @Override
+                public String id() {
+                    return "guardrail.block_forbidden";
+                }
+
+                @NonNull
+                @Override
+                public Result evaluate(@NonNull Context context) {
+                    if (context.textContent().contains("FORBIDDEN")) {
+                        return new Result.Block("FORBIDDEN_EDIT", "Forbidden keyword in edited arguments");
+                    }
+                    return Result.Allow.PASS;
+                }
+            });
+            ToolEngineImpl engine = new ToolEngineImpl(
+                    new DefaultToolRegistry(),
+                    new ToolNamespaceResolver(),
+                    new ToolCircuitBreaker(now::get),
+                    new ToolRateLimiter(now::get),
+                    new HitlPolicyEngine(now::get, timer),
+                    new ToolBatchScheduler(Runnable::run, 4),
+                    editedGuardChain,
+                    new InMemoryArtifactSpillStore(),
+                    new DefaultAgentEventBus(AgentLogger.SILENT),
+                    now::get,
+                    AgentLogger.SILENT,
+                    Runnable::run,
+                    timer,
+                    ToolEngineImpl.Config.defaults());
+
+            ToolExecutor handoffTool = simpleExecutor(
+                    new ToolSpec(
+                            "do_handoff", "Handoff", ToolSpec.EMPTY_OBJECT_SCHEMA,
+                            ToolCategory.AGENT_ORCHESTRATION, ToolExecutionClass.REFLEX_INLINE,
+                            ToolAnnotations.READ_ONLY_LOCAL, ToolOrigin.BUILTIN_CORE,
+                            ToolRiskTier.TIER_0_READ_ONLY, 5_000L, Set.of()),
+                    args -> new ToolOutcome.Handoff(
+                            "agent.target",
+                            "token=sk-proj_1234567890abcdef_xyz",
+                            Map.of("k", "api_key=my_secret_value_1234")));
+            ToolExecutor hitlTool = simpleExecutor(
+                    new ToolSpec(
+                            "sensitive_op", "Sensitive op", TARGET_SCHEMA,
+                            ToolCategory.PERSONAL_DATA, ToolExecutionClass.INTERACTIVE_TURN,
+                            ToolAnnotations.DESTRUCTIVE_LOCAL, ToolOrigin.BUILTIN_CORE,
+                            ToolRiskTier.TIER_2_CONSEQUENTIAL_HITL, 5_000L, Set.of()),
+                    args -> ToolOutcome.Respond.json("{\"ok\":true}"));
+            engine.registerSourceTools("core.test", ToolOrigin.BUILTIN_CORE, List.of(handoffTool, hitlTool));
+
+            AtomicReference<ToolCallOutput> handoffOut = new AtomicReference<>();
+            engine.executeSingle(
+                    new ToolCallRequest("h1", "do_handoff", "{}"),
+                    execContext("s-ho", ToolPolicy.PERSONAL_AGENT_FULL),
+                    handoffOut::set);
+            ToolOutcome.Handoff ho = (ToolOutcome.Handoff) handoffOut.get().outcome();
+            assertFalse("Handoff summary must be redacted", ho.summary().contains("sk-proj_1234567890abcdef_xyz"));
+            assertFalse("Handoff delta must be redacted", ho.stateDelta().get("k").contains("my_secret_value_1234"));
+
+            // Edited approval args must also pass GuardrailChain
+            ToolPort.ExecutionContext guardedCtx = new ToolPort.ExecutionContext(
+                    "t-g", "r-g", "s-g", "agent.test", "model:test",
+                    ToolPolicy.PERSONAL_AGENT_FULL, List.of(), null,
+                    List.of("guardrail.block_forbidden"), () -> false, false);
+            AtomicReference<ToolCallOutput> editedOut = new AtomicReference<>();
+            engine.executeSingle(
+                    new ToolCallRequest("g1", "sensitive_op", "{\"target\":\"safe\",\"count\":1}"),
+                    guardedCtx,
+                    editedOut::set);
+            PendingApproval tk = engine.listPendingApprovals("s-g").get(0);
+            assertTrue(engine.resolveApproval(ApprovalResolution.allowWithEditedArguments(
+                    tk.approvalId(), ApprovalDecisionKind.ALLOW_ONCE, "{\"target\":\"FORBIDDEN\",\"count\":1}")));
+            assertEquals(ToolInvocationState.POLICY_DENIED, editedOut.get().state());
+            assertEquals("TOOL_GUARDRAIL_BLOCKED", ((ToolOutcome.Failure) editedOut.get().outcome()).errorCode());
+            engine.close();
+        } finally {
+            timer.shutdownNow();
+        }
+    }
+
+    private static ToolPort.ExecutionContext execContextWithRun(String sessionId, String runId, ToolPolicy policy) {
+        return new ToolPort.ExecutionContext(
+                "trace-1",
+                runId,
+                sessionId,
+                "agent.test",
+                "model:test",
+                policy,
+                List.of(),
+                null,
+                List.of(GuardrailChain.ID_SECRET_REDACTOR),
+                () -> false,
+                false);
     }
 
     private static ToolEngineImpl createEngine(

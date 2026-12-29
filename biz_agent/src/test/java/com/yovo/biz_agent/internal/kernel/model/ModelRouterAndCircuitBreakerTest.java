@@ -153,5 +153,12 @@ public final class ModelRouterAndCircuitBreakerTest {
         assertEquals(2, candidates.size());
         assertEquals(gptRealtime, candidates.get(0).descriptor().ref());
         assertTrue(candidates.get(0).activeForAgent());
+
+        // When ALL compatible endpoints are in cooldown, resolveCandidates falls back to the single shortest-cooldown endpoint
+        router.recordRateLimit(gptRealtime, 1_500L);
+        router.recordRateLimit(qwenRealtime, 8_000L);
+        List<ResolvedModelEndpoint> fallbackCandidates = router.resolveCandidates(rtReq);
+        assertEquals(1, fallbackCandidates.size());
+        assertEquals(gptRealtime, fallbackCandidates.get(0).descriptor().ref());
     }
 }

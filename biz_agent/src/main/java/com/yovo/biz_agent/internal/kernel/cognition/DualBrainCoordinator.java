@@ -3,6 +3,7 @@ package com.yovo.biz_agent.internal.kernel.cognition;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.internal.kernel.background.BackgroundLoopRunner;
 import com.yovo.biz_agent.internal.kernel.model.ModelRouter;
 import com.yovo.biz_agent.internal.port.AgentLogger;
@@ -10,6 +11,8 @@ import com.yovo.biz_agent.internal.port.MemoryService;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
 import com.yovo.biz_agent.model.agent.Modality;
 import com.yovo.biz_agent.model.cognition.WorkingBeliefSnapshot;
+import com.yovo.biz_agent.model.context.PromptBlock;
+import com.yovo.biz_agent.model.context.PromptZone;
 import com.yovo.biz_agent.model.memory.MemoryEpisode;
 import com.yovo.biz_agent.model.memory.MemoryHit;
 import com.yovo.biz_agent.model.memory.MemoryQuery;
@@ -18,6 +21,7 @@ import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.model.ModelCapabilitySlot;
 import com.yovo.biz_agent.model.model.ModelRequirement;
 import com.yovo.biz_agent.model.model.ModelResolution;
+import com.yovo.biz_agent.model.model.ModelRole;
 import com.yovo.biz_agent.model.model.ModelTier;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
 import com.yovo.biz_agent.model.session.AgentError;
@@ -85,8 +89,14 @@ public final class DualBrainCoordinator {
         return beliefState;
     }
 
+    /** 洞见已成功投递至用户/主会话后调用，标记对应 {@code taskId} 已消费。 */
+    public void consumeInsight(@NonNull String taskId) {
+        beliefState.consumeInsight(taskId);
+    }
+
     /**
      * 将复杂思考/总结/规划目标从 System 1 异步升级至 System 2 独立上下文执行。
+     * <p>本协调器为 {@link WorkingBeliefState} 的唯一任务状态写者，使用统一 {@code taskId} 消除双写。</p>
      */
     @NonNull
     public String escalateGoal(
@@ -99,18 +109,19 @@ public final class DualBrainCoordinator {
         Objects.requireNonNull(agentId, "agentId");
         Objects.requireNonNull(goal, "goal");
         ModelRequirement req = customRequirement != null ? customRequirement : DEFAULT_REASONER_REQUIREMENT;
-        String trackingId = "s2_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
-        beliefState.upsertTask(trackingId, goal, "QUEUED");
+        String taskId = "s2_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        // 在提交后台任务之前先写入 QUEUED，确保无论同步或异步执行器均严格按 QUEUED -> RUNNING -> COMPLETED/FAILED 单调推进
+        beliefState.upsertTask(taskId, goal, "QUEUED");
 
-        return backgroundLoop.submitTask(sessionId, agentId, "System2: " + goal, urgency, () -> {
-            beliefState.upsertTask(trackingId, goal, "RUNNING");
+        return backgroundLoop.submitTask(taskId, sessionId, agentId, "System2: " + goal, urgency, () -> {
+            beliefState.upsertTask(taskId, goal, "RUNNING");
             try {
                 String answer = runIsolatedReasoner(agentId, goal, extraContext, req);
-                beliefState.upsertTask(trackingId, goal, "COMPLETED");
-                beliefState.addInsight(trackingId, "reasoner", answer, urgency);
+                beliefState.upsertTask(taskId, goal, "COMPLETED");
+                beliefState.addInsight(taskId, "reasoner", answer, urgency);
                 if (memoryService.isEnabled() && sessionId != null) {
                     memoryService.recordEpisode(new MemoryEpisode(
-                            "ep_" + trackingId,
+                            "ep_" + taskId,
                             sessionId,
                             agentId,
                             Modality.TEXT,
@@ -123,8 +134,8 @@ public final class DualBrainCoordinator {
                 return answer;
             } catch (Exception ex) {
                 String err = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
-                beliefState.upsertTask(trackingId, goal, "FAILED");
-                logger.w(TAG, "System 2 reasoning failed id=" + trackingId + " err=" + err);
+                beliefState.upsertTask(taskId, goal, "FAILED");
+                logger.w(TAG, "System 2 reasoning failed id=" + taskId + " err=" + err);
                 throw ex;
             }
         });
@@ -136,7 +147,10 @@ public final class DualBrainCoordinator {
             @NonNull String goal,
             @Nullable String extraContext,
             @NonNull ModelRequirement requirement) throws Exception {
-        ModelResolution resolution = modelRouter.resolve(agentId, requirement, null);
+        ModelResolution resolution = modelRouter.resolveForRole(ModelRole.REASONER, requirement);
+        if (!(resolution instanceof ModelResolution.Resolved)) {
+            resolution = modelRouter.resolve(agentId, requirement, null);
+        }
         if (!(resolution instanceof ModelResolution.Resolved resolved)) {
             throw new IllegalStateException("Reasoner model unavailable for System 2 escalation");
         }
@@ -172,13 +186,22 @@ public final class DualBrainCoordinator {
                 now,
                 now);
 
+        ModelGatewayPort.ReasoningConfig reasoningCfg =
+                ModelGatewayPort.ReasoningConfig.of(ModelGatewayPort.ReasoningEffort.MEDIUM);
         ModelGatewayPort.ChatRequest req = new ModelGatewayPort.ChatRequest(
-                sysPrompt.toString(), List.of(msg), List.of(), 0.3, 1_024, false);
+                List.of(new PromptBlock("system2.core", PromptZone.ZONE_A_STATIC, true, sysPrompt.toString())),
+                List.of(msg),
+                List.of(),
+                0.3,
+                1_024,
+                reasoningCfg,
+                null,
+                null);
         CountDownLatch latch = new CountDownLatch(1);
         StringBuilder out = new StringBuilder();
         AtomicReference<AgentError> errorRef = new AtomicReference<>();
 
-        modelGateway.streamChat(endpoint, req, new ModelGatewayPort.ChatListener() {
+        AgentSubscription sub = modelGateway.streamChat(endpoint, req, new ModelGatewayPort.ChatListener() {
             @Override
             public void onTextDelta(@NonNull String delta) {
                 out.append(delta);
@@ -208,8 +231,15 @@ public final class DualBrainCoordinator {
             }
         });
 
-        if (!latch.await(REASONER_TIMEOUT_SEC, TimeUnit.SECONDS)) {
-            throw new IllegalStateException("System 2 reasoning timed out");
+        try {
+            if (!latch.await(REASONER_TIMEOUT_SEC, TimeUnit.SECONDS)) {
+                sub.cancel();
+                throw new IllegalStateException("System 2 reasoning timed out");
+            }
+        } catch (InterruptedException ex) {
+            sub.cancel();
+            Thread.currentThread().interrupt();
+            throw ex;
         }
         AgentError err = errorRef.get();
         if (err != null) {

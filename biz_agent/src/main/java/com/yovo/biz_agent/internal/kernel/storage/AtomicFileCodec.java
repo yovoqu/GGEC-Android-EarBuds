@@ -23,16 +23,27 @@ public final class AtomicFileCodec {
         }
         File tmp = new File(parent, target.getName() + ".tmp." + System.nanoTime());
         byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
-        try (FileOutputStream fos = new FileOutputStream(tmp)) {
-            fos.write(bytes);
-            fos.flush();
-            fos.getFD().sync();
-        }
+        boolean moved = false;
         try {
-            Files.move(tmp.toPath(), target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException atomicUnsupported) {
-            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(bytes);
+                fos.flush();
+                fos.getFD().sync();
+            }
+            try {
+                Files.move(tmp.toPath(), target.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException atomicUnsupported) {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
+            moved = true;
+        } finally {
+            if (!moved && tmp.exists()) {
+                try {
+                    Files.deleteIfExists(tmp.toPath());
+                } catch (IOException ignored) {
+                }
+            }
         }
     }
 

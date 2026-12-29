@@ -91,6 +91,7 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
 
     private final ConcurrentHashMap<String, WorkflowDefinition> graphs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ActiveRunControl> activeRuns = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Object> runLocks = new ConcurrentHashMap<>();
     private final CopyOnWriteArrayList<EventSubscriptionEntry> eventListeners = new CopyOnWriteArrayList<>();
 
     private SuperstepWorkflowEngine(@NonNull Builder builder) {
@@ -132,7 +133,7 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
             this.ownsExecutors = true;
         }
         this.retryAndSagaController = new RetryAndSagaController(
-                this.nodeWorkerExecutor, this.clock, this.logger);
+                this.nodeWorkerExecutor, this.clock, this.logger, builder.compensationTimeoutMs);
     }
 
     @NonNull
@@ -183,49 +184,89 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
         Objects.requireNonNull(runId, "runId");
         Objects.requireNonNull(command, "command");
 
-        WorkflowCheckpoint latest = checkpointStore.loadLatest(runId);
-        if (latest == null) {
-            throw new IllegalArgumentException("Workflow checkpoint not found for runId=" + runId);
-        }
-        if (latest.state() != WorkflowRunState.SUSPENDED_FOR_INPUT) {
-            throw new IllegalStateException(
-                    "Workflow runId=" + runId + " is not suspended for input; current state=" + latest.state());
-        }
-        WorkflowInterrupt pending = latest.pendingInterrupt();
-        if (pending == null) {
-            throw new IllegalStateException("Suspended workflow runId=" + runId + " has no pendingInterrupt");
-        }
-        if (!pending.interruptId().equals(command.interruptId())) {
-            throw new IllegalArgumentException(
-                    "Interrupt ID mismatch for runId=" + runId + ": expected="
-                            + pending.interruptId() + ", actual=" + command.interruptId());
-        }
+        Object runLock = runLocks.computeIfAbsent(runId, k -> new Object());
+        WorkflowDefinition graph;
+        WorkflowCheckpoint runningCheckpoint;
+        WorkflowInterrupt pending;
+        ActiveRunControl control;
+        Map<String, Map<Integer, Object>> updatedResumeValues;
+        WorkflowCheckpoint.ParallelForkCheckpoint forkCheckpoint;
 
-        WorkflowDefinition graph = requireGraph(latest.graphId());
-        ActiveRunControl control = activeRuns.computeIfAbsent(runId, k -> new ActiveRunControl());
-        control.prepareForResume();
+        synchronized (runLock) {
+            WorkflowCheckpoint latest = checkpointStore.loadLatest(runId);
+            if (latest == null) {
+                throw new IllegalArgumentException("Workflow checkpoint not found for runId=" + runId);
+            }
+            if (latest.state() != WorkflowRunState.SUSPENDED_FOR_INPUT) {
+                throw new IllegalStateException(
+                        "Workflow runId=" + runId + " is not suspended for input; current state=" + latest.state());
+            }
+            pending = latest.pendingInterrupt();
+            if (pending == null) {
+                throw new IllegalStateException("Suspended workflow runId=" + runId + " has no pendingInterrupt");
+            }
+            if (!pending.interruptId().equals(command.interruptId())) {
+                throw new IllegalArgumentException(
+                        "Interrupt ID mismatch for runId=" + runId + ": expected="
+                                + pending.interruptId() + ", actual=" + command.interruptId());
+            }
+
+            graph = requireGraph(latest.graphId());
+            updatedResumeValues = copyResumeValues(latest.nodeResumeValues());
+            Map<Integer, Object> perNode = updatedResumeValues.computeIfAbsent(
+                    pending.nodeId(), k -> new LinkedHashMap<>());
+            perNode.put(perNode.size(), command.payload());
+
+            forkCheckpoint = latest.parallelForkState();
+            Set<String> active = new LinkedHashSet<>(latest.activeNodeIds());
+            if (active.isEmpty()) {
+                active.add(pending.nodeId());
+            }
+            Map<String, WorkflowNodeState> nodeStatesCopy = new LinkedHashMap<>(latest.nodeStates());
+            List<CompensationRecord> compStackCopy = new ArrayList<>(latest.compensationStack());
+
+            long now = clock.nowMs();
+            runningCheckpoint = new WorkflowCheckpoint(
+                    runId,
+                    graph.graphId(),
+                    latest.superstep(),
+                    WorkflowRunState.RUNNING,
+                    active,
+                    latest.typedState(),
+                    null,
+                    nodeStatesCopy,
+                    compStackCopy,
+                    null,
+                    now,
+                    forkCheckpoint,
+                    updatedResumeValues);
+            // 在提交执行前原子落盘 RUNNING 状态，杜绝并发双重 resume 竞态
+            checkpointStore.save(runningCheckpoint);
+
+            control = activeRuns.computeIfAbsent(runId, k -> new ActiveRunControl());
+            control.prepareForResume();
+        }
 
         emitEvent(new WorkflowRunEvent.RunResumed(
-                runId, graph.graphId(), latest.superstep(),
+                runId, graph.graphId(), runningCheckpoint.superstep(),
                 pending.interruptId(), pending.nodeId(), clock.nowMs()));
 
-        ResumeSlot resumeSlot = new ResumeSlot(pending.nodeId(), command.payload());
-        Set<String> active = new LinkedHashSet<>(latest.activeNodeIds());
-        if (active.isEmpty()) {
-            active.add(pending.nodeId());
-        }
-        Map<String, WorkflowNodeState> nodeStates = new LinkedHashMap<>(latest.nodeStates());
-        List<CompensationRecord> compStack = new ArrayList<>(latest.compensationStack());
+        Set<String> active = new LinkedHashSet<>(runningCheckpoint.activeNodeIds());
+        Map<String, WorkflowNodeState> nodeStates = new LinkedHashMap<>(runningCheckpoint.nodeStates());
+        List<CompensationRecord> compStack = new ArrayList<>(runningCheckpoint.compensationStack());
+        Map<String, Map<Integer, Object>> resumeValuesForRun = copyResumeValues(updatedResumeValues);
+        WorkflowCheckpoint.ParallelForkCheckpoint resumeFork = forkCheckpoint;
 
         workflowExecutor.submit(() -> executeLoop(
                 runId,
                 graph,
-                latest.superstep(),
+                runningCheckpoint.superstep(),
                 active,
-                latest.typedState(),
+                runningCheckpoint.typedState(),
                 nodeStates,
                 compStack,
-                resumeSlot,
+                resumeValuesForRun,
+                resumeFork,
                 control));
     }
 
@@ -240,34 +281,64 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
             return;
         }
 
-        WorkflowCheckpoint latest = checkpointStore.loadLatest(runId);
-        if (latest == null || latest.state().isTerminal()) {
-            return;
-        }
+        Object runLock = runLocks.computeIfAbsent(runId, k -> new Object());
+        WorkflowStateSnapshot finalSnap = null;
+        synchronized (runLock) {
+            WorkflowCheckpoint latest = checkpointStore.loadLatest(runId);
+            if (latest == null || latest.state().isTerminal()) {
+                if (control != null) {
+                    activeRuns.remove(runId, control);
+                }
+                runLocks.remove(runId, runLock);
+                return;
+            }
 
-        long now = clock.nowMs();
-        Map<String, WorkflowNodeState> nodeStates = new LinkedHashMap<>(latest.nodeStates());
-        for (String activeId : latest.activeNodeIds()) {
-            nodeStates.put(activeId, WorkflowNodeState.CANCELLED);
+            Map<String, WorkflowNodeState> nodeStates = new LinkedHashMap<>(latest.nodeStates());
+            for (String activeId : latest.activeNodeIds()) {
+                nodeStates.put(activeId, WorkflowNodeState.CANCELLED);
+            }
+            int cancelStep = latest.superstep() + 1;
+            WorkflowDefinition graph = graphs.get(latest.graphId());
+            if (graph != null && graph.sagaRollbackEnabled() && !latest.compensationStack().isEmpty()) {
+                ActiveRunControl sagaControl = control != null ? control : new ActiveRunControl();
+                sagaControl.requestCancel(reason);
+                finalSnap = finishCancelledWithOptionalSaga(
+                        runId,
+                        graph,
+                        cancelStep,
+                        latest.activeNodeIds(),
+                        latest.typedState(),
+                        nodeStates,
+                        latest.compensationStack(),
+                        reason,
+                        sagaControl,
+                        new Object());
+            } else {
+                long now = clock.nowMs();
+                WorkflowCheckpoint cancelled = new WorkflowCheckpoint(
+                        runId,
+                        latest.graphId(),
+                        cancelStep,
+                        WorkflowRunState.CANCELLED,
+                        Set.of(),
+                        latest.typedState(),
+                        null,
+                        nodeStates,
+                        latest.compensationStack(),
+                        reason,
+                        now);
+                checkpointStore.save(cancelled);
+                emitEvent(new WorkflowRunEvent.RunFinished(
+                        runId, latest.graphId(), cancelStep, WorkflowRunState.CANCELLED, reason, now));
+                finalSnap = cancelled.toSnapshot();
+            }
         }
-        int cancelStep = latest.superstep() + 1;
-        WorkflowCheckpoint cancelled = new WorkflowCheckpoint(
-                runId,
-                latest.graphId(),
-                cancelStep,
-                WorkflowRunState.CANCELLED,
-                Set.of(),
-                latest.typedState(),
-                null,
-                nodeStates,
-                latest.compensationStack(),
-                reason,
-                now);
-        checkpointStore.save(cancelled);
-        emitEvent(new WorkflowRunEvent.RunFinished(
-                runId, latest.graphId(), cancelStep, WorkflowRunState.CANCELLED, reason, now));
-        if (control != null) {
-            control.markQuiescent(cancelled.toSnapshot());
+        if (control != null && finalSnap != null) {
+            activeRuns.remove(runId, control);
+            runLocks.remove(runId, runLock);
+            control.markQuiescent(finalSnap);
+        } else {
+            runLocks.remove(runId, runLock);
         }
     }
 
@@ -321,6 +392,8 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
         emitEvent(new WorkflowRunEvent.RunStarted(forkedRunId, graph.graphId(), now));
 
         Map<String, Object> startState = forkedState;
+        WorkflowCheckpoint.ParallelForkCheckpoint forkState = source.parallelForkState();
+        Map<String, Map<Integer, Object>> resumeValues = copyResumeValues(source.nodeResumeValues());
         workflowExecutor.submit(() -> executeLoop(
                 forkedRunId,
                 graph,
@@ -329,7 +402,8 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
                 startState,
                 nodeStates,
                 compStack,
-                null,
+                resumeValues,
+                forkState,
                 control));
         return forkedRunId;
     }
@@ -391,6 +465,11 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
         return result;
     }
 
+    /** 内部测试观测：当前尚未进入终态的活跃运行实例数量。 */
+    int activeRunCount() {
+        return activeRuns.size();
+    }
+
     @Override
     public void shutdown() {
         if (ownsExecutors) {
@@ -442,6 +521,7 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
                 immutableInput,
                 initialNodeStates,
                 new ArrayList<>(),
+                new LinkedHashMap<>(),
                 null,
                 control));
         return runId;
@@ -455,28 +535,31 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
             @NonNull Map<String, Object> startingState,
             @NonNull Map<String, WorkflowNodeState> nodeStates,
             @NonNull List<CompensationRecord> compensationStack,
-            @Nullable ResumeSlot initialResumeSlot,
+            @NonNull Map<String, Map<Integer, Object>> nodeResumeValues,
+            @Nullable WorkflowCheckpoint.ParallelForkCheckpoint initialForkCheckpoint,
             @NonNull ActiveRunControl control) {
         int currentSuperstep = startingSuperstep;
         Set<String> activeNodes = new LinkedHashSet<>(startingActiveNodes);
         Map<String, Object> currentState = reducerEngine.deepImmutableMap(startingState);
-        ResumeSlot resumeSlot = initialResumeSlot;
+        WorkflowCheckpoint.ParallelForkCheckpoint pendingForkResume = initialForkCheckpoint;
+        final Object nodeStateLock = new Object();
         WorkflowStateSnapshot finalSnapshot = null;
 
         control.attachLoopThread(Thread.currentThread());
         try {
             while (true) {
                 if (control.isCancelled() || Thread.currentThread().isInterrupted()) {
-                    finalSnapshot = finishCancelled(
-                            runId, graph.graphId(), currentSuperstep + 1,
-                            activeNodes, currentState, nodeStates, compensationStack, control.cancelReason());
+                    finalSnapshot = finishCancelledWithOptionalSaga(
+                            runId, graph, currentSuperstep + 1,
+                            activeNodes, currentState, nodeStates, compensationStack,
+                            control.cancelReason(), control, nodeStateLock);
                     return;
                 }
 
                 if (activeNodes.isEmpty()) {
                     finalSnapshot = finishCompleted(
                             runId, graph.graphId(), currentSuperstep,
-                            currentState, nodeStates, compensationStack);
+                            currentState, nodeStates, compensationStack, nodeStateLock);
                     return;
                 }
 
@@ -485,26 +568,34 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
                     String err = "Max supersteps exceeded (" + graph.maxSupersteps() + ") in graph " + graph.graphId();
                     finalSnapshot = finishFailedWithOptionalSaga(
                             runId, graph, nextSuperstep, "MAX_SUPERSTEPS",
-                            err, currentState, nodeStates, compensationStack, control);
+                            err, currentState, nodeStates, compensationStack, control, nodeStateLock);
                     return;
                 }
 
-                // 判定当前活跃集合是否为 ParallelFork
-                WorkflowDefinition.ParallelForkSpec forkSpec = resolveActiveParallelFork(graph, activeNodes);
+                // 判定当前活跃集合是否为 ParallelFork（支持从中断的并行扇出断点续跑）
+                WorkflowDefinition.ParallelForkSpec forkSpec = pendingForkResume != null
+                        ? graph.parallelForks().get(pendingForkResume.forkId())
+                        : resolveActiveParallelFork(graph, activeNodes);
                 if (forkSpec != null) {
+                    WorkflowCheckpoint.ParallelForkCheckpoint resumeFork = pendingForkResume;
+                    pendingForkResume = null;
                     ParallelStepResult forkResult = executeParallelFork(
                             runId, graph, forkSpec, nextSuperstep,
-                            currentState, nodeStates, compensationStack, control);
+                            currentState, nodeStates, compensationStack,
+                            nodeResumeValues, resumeFork, control, nodeStateLock);
                     if (forkResult instanceof ParallelStepResult.Completed completed) {
                         currentState = completed.nextState();
                         currentSuperstep = nextSuperstep;
                         Set<String> nextActive = new LinkedHashSet<>();
                         nextActive.add(forkSpec.joinNodeId());
 
+                        Map<String, WorkflowNodeState> nodeStatesCopy = snapshotNodeStates(nodeStates, nodeStateLock);
+                        List<CompensationRecord> compCopy = snapshotCompStack(compensationStack, nodeStateLock);
                         WorkflowCheckpoint cp = new WorkflowCheckpoint(
                                 runId, graph.graphId(), nextSuperstep,
                                 WorkflowRunState.RUNNING, nextActive, currentState,
-                                null, nodeStates, compensationStack, null, clock.nowMs());
+                                null, nodeStatesCopy, compCopy, null, clock.nowMs(),
+                                null, copyResumeValues(nodeResumeValues));
                         checkpointStore.save(cp);
                         emitEvent(new WorkflowRunEvent.SuperstepCompleted(
                                 runId, graph.graphId(), nextSuperstep,
@@ -526,12 +617,15 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
                 // 单节点执行路径
                 String nodeId = activeNodes.iterator().next();
                 WorkflowDefinition.NodeSpec nodeSpec = graph.requireNode(nodeId);
-                WorkflowNodeState prevNodeState = nodeStates.getOrDefault(nodeId, WorkflowNodeState.PENDING);
-                ResumeSlot activeResume = (resumeSlot != null && resumeSlot.matches(nodeId)) ? resumeSlot : null;
-                resumeSlot = null;
+                WorkflowNodeState prevNodeState;
+                synchronized (nodeStateLock) {
+                    prevNodeState = nodeStates.getOrDefault(nodeId, WorkflowNodeState.PENDING);
+                }
+                NodeResumeCursor resumeCursor = new NodeResumeCursor(
+                        nodeResumeValues.getOrDefault(nodeId, Map.of()));
 
                 WorkflowExecutionContext nodeCtx = buildExecutionContext(
-                        runId, graph.graphId(), nodeId, nextSuperstep, currentState, control, activeResume);
+                        runId, graph.graphId(), nodeId, nextSuperstep, currentState, control, resumeCursor);
 
                 RetryAndSagaController.NodeExecutionOutcome outcome = retryAndSagaController.executeNode(
                         nodeSpec,
@@ -539,17 +633,22 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
                         prevNodeState,
                         control,
                         (id, prev, next, attempt, detail) -> {
-                            nodeStates.put(id, next);
+                            synchronized (nodeStateLock) {
+                                nodeStates.put(id, next);
+                            }
                             emitEvent(new WorkflowRunEvent.NodeStateChanged(
                                     runId, graph.graphId(), nextSuperstep, id, prev, next,
                                     attempt, detail, clock.nowMs()));
                         });
 
                 if (outcome instanceof RetryAndSagaController.NodeExecutionOutcome.Succeeded succeeded) {
+                    nodeResumeValues.remove(nodeId);
                     currentState = reducerEngine.applyPatch(currentState, succeeded.patch(), graph);
                     if (nodeSpec.compensationHandler() != null) {
-                        compensationStack.add(new CompensationRecord(
-                                nodeId, nextSuperstep, succeeded.patch().updates(), clock.nowMs()));
+                        synchronized (nodeStateLock) {
+                            compensationStack.add(new CompensationRecord(
+                                    nodeId, nextSuperstep, succeeded.patch().updates(), clock.nowMs()));
+                        }
                     }
                     Set<String> nextActive;
                     try {
@@ -558,7 +657,7 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
                         String err = "Routing failed after node '" + nodeId + "': " + routeEx.getMessage();
                         finalSnapshot = finishFailedWithOptionalSaga(
                                 runId, graph, nextSuperstep, nodeId, err,
-                                currentState, nodeStates, compensationStack, control);
+                                currentState, nodeStates, compensationStack, control, nodeStateLock);
                         return;
                     }
 
@@ -567,10 +666,13 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
                     WorkflowRunState nextRunState = nextActive.isEmpty()
                             ? WorkflowRunState.COMPLETED
                             : WorkflowRunState.RUNNING;
+                    Map<String, WorkflowNodeState> nodeStatesCopy = snapshotNodeStates(nodeStates, nodeStateLock);
+                    List<CompensationRecord> compCopy = snapshotCompStack(compensationStack, nodeStateLock);
                     WorkflowCheckpoint cp = new WorkflowCheckpoint(
                             runId, graph.graphId(), nextSuperstep,
                             nextRunState, nextActive, currentState,
-                            null, nodeStates, compensationStack, null, now);
+                            null, nodeStatesCopy, compCopy, null, now,
+                            null, copyResumeValues(nodeResumeValues));
                     checkpointStore.save(cp);
                     emitEvent(new WorkflowRunEvent.SuperstepCompleted(
                             runId, graph.graphId(), nextSuperstep, Set.of(nodeId), nextActive, now));
@@ -585,17 +687,19 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
                 } else if (outcome instanceof RetryAndSagaController.NodeExecutionOutcome.Interrupted interrupted) {
                     finalSnapshot = finishSuspended(
                             runId, graph.graphId(), nextSuperstep, nodeId,
-                            interrupted.interrupt(), currentState, nodeStates, compensationStack);
+                            interrupted.interrupt(), currentState, nodeStates, compensationStack,
+                            nodeResumeValues, null, nodeStateLock);
                     return;
                 } else if (outcome instanceof RetryAndSagaController.NodeExecutionOutcome.Cancelled cancelled) {
-                    finalSnapshot = finishCancelled(
-                            runId, graph.graphId(), nextSuperstep, activeNodes,
-                            currentState, nodeStates, compensationStack, cancelled.reason());
+                    finalSnapshot = finishCancelledWithOptionalSaga(
+                            runId, graph, nextSuperstep, activeNodes,
+                            currentState, nodeStates, compensationStack, cancelled.reason(),
+                            control, nodeStateLock);
                     return;
                 } else if (outcome instanceof RetryAndSagaController.NodeExecutionOutcome.Failed failed) {
                     finalSnapshot = finishFailedWithOptionalSaga(
                             runId, graph, nextSuperstep, nodeId, failed.errorMessage(),
-                            currentState, nodeStates, compensationStack, control);
+                            currentState, nodeStates, compensationStack, control, nodeStateLock);
                     return;
                 }
             }
@@ -604,7 +708,7 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
             finalSnapshot = finishFailedWithOptionalSaga(
                     runId, graph, currentSuperstep + 1, "ENGINE",
                     "Unexpected engine failure: " + unexpected.getMessage(),
-                    currentState, nodeStates, compensationStack, control);
+                    currentState, nodeStates, compensationStack, control, nodeStateLock);
         } finally {
             control.detachLoopThread();
             Thread.interrupted();
@@ -614,6 +718,10 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
                 snapshotToPublish = loaded != null ? loaded.toSnapshot() : null;
             }
             if (snapshotToPublish != null) {
+                if (snapshotToPublish.state().isTerminal()) {
+                    activeRuns.remove(runId, control);
+                    runLocks.remove(runId);
+                }
                 control.markQuiescent(snapshotToPublish);
             }
         }
@@ -657,7 +765,10 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
             @NonNull Map<String, Object> snapshotState,
             @NonNull Map<String, WorkflowNodeState> nodeStates,
             @NonNull List<CompensationRecord> compensationStack,
-            @NonNull ActiveRunControl control) {
+            @NonNull Map<String, Map<Integer, Object>> nodeResumeValues,
+            @Nullable WorkflowCheckpoint.ParallelForkCheckpoint resumeFork,
+            @NonNull ActiveRunControl control,
+            @NonNull Object nodeStateLock) {
         List<String> branches = fork.branchNodeIds();
         int total = branches.size();
         int targetSuccesses = switch (fork.joinPolicy()) {
@@ -666,18 +777,43 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
             case QUORUM -> fork.quorum();
         };
 
+        Map<String, WorkflowNode.StatePatch> succeededPatches = new LinkedHashMap<>();
+        Set<String> preCompletedBranches = new LinkedHashSet<>();
+        List<String> branchesToRun;
+        if (resumeFork != null) {
+            for (Map.Entry<String, Map<String, Object>> entry : resumeFork.completedBranchPatches().entrySet()) {
+                succeededPatches.put(entry.getKey(), WorkflowNode.StatePatch.of(entry.getValue()));
+                preCompletedBranches.add(entry.getKey());
+            }
+            branchesToRun = new ArrayList<>();
+            for (String branchId : resumeFork.pendingBranchIds()) {
+                if (!succeededPatches.containsKey(branchId)) {
+                    branchesToRun.add(branchId);
+                }
+            }
+        } else {
+            branchesToRun = new ArrayList<>(branches);
+        }
+
+        // 若恢复后已达成 Join 条件，直接按声明顺序归约完成
+        if (succeededPatches.size() >= targetSuccesses) {
+            return completeParallelFork(graph, branches, succeededPatches, preCompletedBranches, superstep,
+                    snapshotState, nodeResumeValues, compensationStack, nodeStateLock);
+        }
+
         BlockingQueue<RetryAndSagaController.NodeExecutionOutcome> completionQueue = new LinkedBlockingQueue<>();
         Map<String, Future<?>> branchFutures = new LinkedHashMap<>();
-        Object nodeStateLock = new Object();
 
-        for (String branchId : branches) {
+        for (String branchId : branchesToRun) {
             WorkflowDefinition.NodeSpec branchSpec = graph.requireNode(branchId);
             WorkflowNodeState prevState;
             synchronized (nodeStateLock) {
                 prevState = nodeStates.getOrDefault(branchId, WorkflowNodeState.PENDING);
             }
+            NodeResumeCursor branchCursor = new NodeResumeCursor(
+                    nodeResumeValues.getOrDefault(branchId, Map.of()));
             WorkflowExecutionContext branchCtx = buildExecutionContext(
-                    runId, graph.graphId(), branchId, superstep, snapshotState, control, null);
+                    runId, graph.graphId(), branchId, superstep, snapshotState, control, branchCursor);
 
             Future<?> branchFuture = branchExecutor.submit(() -> {
                 RetryAndSagaController.NodeExecutionOutcome outcome = retryAndSagaController.executeNode(
@@ -699,17 +835,19 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
             control.trackFuture(branchFuture);
         }
 
-        Map<String, WorkflowNode.StatePatch> succeededPatches = new LinkedHashMap<>();
-        int completedCount = 0;
         int failedCount = 0;
+        int remainingToAwait = branchesToRun.size();
+        int awaited = 0;
 
         try {
-            while (completedCount < total) {
+            while (awaited < remainingToAwait) {
                 if (control.isCancelled() || Thread.currentThread().isInterrupted()) {
                     cancelBranchFutures(branchFutures, control);
-                    WorkflowStateSnapshot cancelled = finishCancelled(
-                            runId, graph.graphId(), superstep, new LinkedHashSet<>(branches),
-                            snapshotState, nodeStates, compensationStack, control.cancelReason());
+                    recordPartialBranchCompensations(graph, branches, succeededPatches, preCompletedBranches, superstep, compensationStack, nodeStateLock);
+                    WorkflowStateSnapshot cancelled = finishCancelledWithOptionalSaga(
+                            runId, graph, superstep, new LinkedHashSet<>(branches),
+                            snapshotState, nodeStates, compensationStack, control.cancelReason(),
+                            control, nodeStateLock);
                     return new ParallelStepResult.Cancelled(cancelled);
                 }
 
@@ -718,79 +856,97 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
                     outcome = completionQueue.take();
                 } catch (InterruptedException ex) {
                     cancelBranchFutures(branchFutures, control);
+                    recordPartialBranchCompensations(graph, branches, succeededPatches, preCompletedBranches, superstep, compensationStack, nodeStateLock);
                     String reason = control.isCancelled() ? control.cancelReason() : "interrupted";
-                    WorkflowStateSnapshot cancelled = finishCancelled(
-                            runId, graph.graphId(), superstep, new LinkedHashSet<>(branches),
-                            snapshotState, nodeStates, compensationStack, reason);
+                    WorkflowStateSnapshot cancelled = finishCancelledWithOptionalSaga(
+                            runId, graph, superstep, new LinkedHashSet<>(branches),
+                            snapshotState, nodeStates, compensationStack, reason,
+                            control, nodeStateLock);
                     return new ParallelStepResult.Cancelled(cancelled);
                 }
-                completedCount++;
+                awaited++;
 
                 if (outcome instanceof RetryAndSagaController.NodeExecutionOutcome.Succeeded s) {
                     succeededPatches.put(s.nodeId(), s.patch());
+                    nodeResumeValues.remove(s.nodeId());
                     if (succeededPatches.size() >= targetSuccesses) {
                         cancelRemainingBranches(branchFutures, succeededPatches.keySet(), nodeStates, nodeStateLock, control);
-                        // 按声明顺序确定性归约状态补丁
-                        List<WorkflowNode.StatePatch> orderedPatches = new ArrayList<>();
-                        Set<String> succeededInOrder = new LinkedHashSet<>();
+                        return completeParallelFork(graph, branches, succeededPatches, preCompletedBranches, superstep,
+                                snapshotState, nodeResumeValues, compensationStack, nodeStateLock);
+                    }
+                } else if (outcome instanceof RetryAndSagaController.NodeExecutionOutcome.Interrupted inter) {
+                    // 原子快照已完成分支补丁、已压栈补偿记录和待恢复分支列表（保留被中断节点及未完成分支）
+                    Map<String, WorkflowNodeState> nodeStatesSnapshot;
+                    Map<String, Map<String, Object>> completedPatchesSnapshot = new LinkedHashMap<>();
+                    List<String> pendingBranchIds = new ArrayList<>();
+                    synchronized (nodeStateLock) {
+                        nodeStates.put(inter.nodeId(), WorkflowNodeState.INTERRUPTED);
+                        nodeStatesSnapshot = new LinkedHashMap<>(nodeStates);
                         for (String branchId : branches) {
                             WorkflowNode.StatePatch patch = succeededPatches.get(branchId);
                             if (patch != null) {
-                                orderedPatches.add(patch);
-                                succeededInOrder.add(branchId);
-                                WorkflowDefinition.NodeSpec spec = graph.requireNode(branchId);
-                                if (spec.compensationHandler() != null) {
-                                    compensationStack.add(new CompensationRecord(
-                                            branchId, superstep, patch.updates(), clock.nowMs()));
-                                }
+                                completedPatchesSnapshot.put(branchId, patch.updates());
+                            } else {
+                                pendingBranchIds.add(branchId);
                             }
                         }
-                        Map<String, Object> reduced = reducerEngine.applyPatches(snapshotState, orderedPatches, graph);
-                        return new ParallelStepResult.Completed(reduced, succeededInOrder);
                     }
-                } else if (outcome instanceof RetryAndSagaController.NodeExecutionOutcome.Interrupted inter) {
-                    cancelBranchFutures(branchFutures, control);
+                    // 确保已完成分支的补偿记录压栈一次（避免恢复后重复压栈）
+                    recordPartialBranchCompensations(graph, branches, succeededPatches, preCompletedBranches, superstep, compensationStack, nodeStateLock);
+                    // 取消其余未完成的并发分支，但不覆写中断节点与已完成节点的状态
+                    for (Map.Entry<String, Future<?>> entry : branchFutures.entrySet()) {
+                        if (!entry.getKey().equals(inter.nodeId()) && !succeededPatches.containsKey(entry.getKey())) {
+                            entry.getValue().cancel(true);
+                            control.untrackFuture(entry.getValue());
+                        }
+                    }
+                    WorkflowCheckpoint.ParallelForkCheckpoint forkCheckpoint =
+                            new WorkflowCheckpoint.ParallelForkCheckpoint(
+                                    fork.forkId(), pendingBranchIds, completedPatchesSnapshot);
                     WorkflowStateSnapshot suspended = finishSuspended(
                             runId, graph.graphId(), superstep, inter.nodeId(),
-                            inter.interrupt(), snapshotState, nodeStates, compensationStack);
+                            inter.interrupt(), snapshotState, nodeStatesSnapshot, compensationStack,
+                            nodeResumeValues, forkCheckpoint, nodeStateLock);
                     return new ParallelStepResult.Suspended(suspended);
                 } else if (outcome instanceof RetryAndSagaController.NodeExecutionOutcome.Cancelled c) {
                     if (control.isCancelled()) {
                         cancelBranchFutures(branchFutures, control);
-                        WorkflowStateSnapshot cancelled = finishCancelled(
-                                runId, graph.graphId(), superstep, new LinkedHashSet<>(branches),
-                                snapshotState, nodeStates, compensationStack, c.reason());
+                        recordPartialBranchCompensations(graph, branches, succeededPatches, preCompletedBranches, superstep, compensationStack, nodeStateLock);
+                        WorkflowStateSnapshot cancelled = finishCancelledWithOptionalSaga(
+                                runId, graph, superstep, new LinkedHashSet<>(branches),
+                                snapshotState, nodeStates, compensationStack, c.reason(),
+                                control, nodeStateLock);
                         return new ParallelStepResult.Cancelled(cancelled);
                     }
                     failedCount++;
                     if (total - failedCount < targetSuccesses) {
                         cancelBranchFutures(branchFutures, control);
-                        recordPartialBranchCompensations(graph, branches, succeededPatches, superstep, compensationStack);
+                        recordPartialBranchCompensations(graph, branches, succeededPatches, preCompletedBranches, superstep, compensationStack, nodeStateLock);
                         WorkflowStateSnapshot failed = finishFailedWithOptionalSaga(
                                 runId, graph, superstep, c.nodeId(),
                                 "Parallel branch '" + c.nodeId() + "' cancelled",
-                                snapshotState, nodeStates, compensationStack, control);
+                                snapshotState, nodeStates, compensationStack, control, nodeStateLock);
                         return new ParallelStepResult.Failed(failed);
                     }
                 } else if (outcome instanceof RetryAndSagaController.NodeExecutionOutcome.Failed f) {
                     failedCount++;
                     if (total - failedCount < targetSuccesses) {
                         cancelBranchFutures(branchFutures, control);
-                        recordPartialBranchCompensations(graph, branches, succeededPatches, superstep, compensationStack);
+                        recordPartialBranchCompensations(graph, branches, succeededPatches, preCompletedBranches, superstep, compensationStack, nodeStateLock);
                         WorkflowStateSnapshot failed = finishFailedWithOptionalSaga(
                                 runId, graph, superstep, f.nodeId(), f.errorMessage(),
-                                snapshotState, nodeStates, compensationStack, control);
+                                snapshotState, nodeStates, compensationStack, control, nodeStateLock);
                         return new ParallelStepResult.Failed(failed);
                     }
                 }
             }
 
             // 防御性兜底：若循环退出仍未满足目标
-            recordPartialBranchCompensations(graph, branches, succeededPatches, superstep, compensationStack);
+            recordPartialBranchCompensations(graph, branches, succeededPatches, preCompletedBranches, superstep, compensationStack, nodeStateLock);
             WorkflowStateSnapshot failed = finishFailedWithOptionalSaga(
                     runId, graph, superstep, fork.forkId(),
                     "Parallel fork '" + fork.forkId() + "' failed to reach join policy " + fork.joinPolicy(),
-                    snapshotState, nodeStates, compensationStack, control);
+                    snapshotState, nodeStates, compensationStack, control, nodeStateLock);
             return new ParallelStepResult.Failed(failed);
         } finally {
             for (Future<?> f : branchFutures.values()) {
@@ -799,19 +955,57 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
         }
     }
 
+    @NonNull
+    private ParallelStepResult.Completed completeParallelFork(
+            @NonNull WorkflowDefinition graph,
+            @NonNull List<String> branches,
+            @NonNull Map<String, WorkflowNode.StatePatch> succeededPatches,
+            @NonNull Set<String> preCompletedBranches,
+            int superstep,
+            @NonNull Map<String, Object> snapshotState,
+            @NonNull Map<String, Map<Integer, Object>> nodeResumeValues,
+            @NonNull List<CompensationRecord> compensationStack,
+            @NonNull Object nodeStateLock) {
+        // 按声明顺序确定性归约状态补丁
+        List<WorkflowNode.StatePatch> orderedPatches = new ArrayList<>();
+        Set<String> succeededInOrder = new LinkedHashSet<>();
+        for (String branchId : branches) {
+            WorkflowNode.StatePatch patch = succeededPatches.get(branchId);
+            if (patch != null) {
+                orderedPatches.add(patch);
+                succeededInOrder.add(branchId);
+                nodeResumeValues.remove(branchId);
+            }
+        }
+        recordPartialBranchCompensations(graph, branches, succeededPatches, preCompletedBranches, superstep, compensationStack, nodeStateLock);
+        Map<String, Object> reduced = reducerEngine.applyPatches(snapshotState, orderedPatches, graph);
+        return new ParallelStepResult.Completed(reduced, succeededInOrder);
+    }
+
     private void recordPartialBranchCompensations(
             @NonNull WorkflowDefinition graph,
             @NonNull List<String> branches,
             @NonNull Map<String, WorkflowNode.StatePatch> succeededPatches,
+            @NonNull Set<String> preCompletedBranches,
             int superstep,
-            @NonNull List<CompensationRecord> compensationStack) {
-        for (String branchId : branches) {
-            WorkflowNode.StatePatch patch = succeededPatches.get(branchId);
-            if (patch != null) {
-                WorkflowDefinition.NodeSpec spec = graph.requireNode(branchId);
-                if (spec.compensationHandler() != null) {
-                    compensationStack.add(new CompensationRecord(
-                            branchId, superstep, patch.updates(), clock.nowMs()));
+            @NonNull List<CompensationRecord> compensationStack,
+            @NonNull Object nodeStateLock) {
+        synchronized (nodeStateLock) {
+            Set<String> alreadyRecorded = new LinkedHashSet<>(preCompletedBranches);
+            for (CompensationRecord rec : compensationStack) {
+                if (rec.superstep() == superstep) {
+                    alreadyRecorded.add(rec.nodeId());
+                }
+            }
+            for (String branchId : branches) {
+                WorkflowNode.StatePatch patch = succeededPatches.get(branchId);
+                if (patch != null && !alreadyRecorded.contains(branchId)) {
+                    WorkflowDefinition.NodeSpec spec = graph.requireNode(branchId);
+                    if (spec.compensationHandler() != null) {
+                        compensationStack.add(new CompensationRecord(
+                                branchId, superstep, patch.updates(), clock.nowMs()));
+                        alreadyRecorded.add(branchId);
+                    }
                 }
             }
         }
@@ -904,11 +1098,14 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
             int superstep,
             @NonNull Map<String, Object> currentState,
             @NonNull Map<String, WorkflowNodeState> nodeStates,
-            @NonNull List<CompensationRecord> compensationStack) {
+            @NonNull List<CompensationRecord> compensationStack,
+            @NonNull Object nodeStateLock) {
         long now = clock.nowMs();
+        Map<String, WorkflowNodeState> nodeStatesCopy = snapshotNodeStates(nodeStates, nodeStateLock);
+        List<CompensationRecord> compCopy = snapshotCompStack(compensationStack, nodeStateLock);
         WorkflowCheckpoint cp = new WorkflowCheckpoint(
                 runId, graphId, superstep, WorkflowRunState.COMPLETED,
-                Set.of(), currentState, null, nodeStates, compensationStack, null, now);
+                Set.of(), currentState, null, nodeStatesCopy, compCopy, null, now);
         checkpointStore.save(cp);
         emitEvent(new WorkflowRunEvent.RunFinished(
                 runId, graphId, superstep, WorkflowRunState.COMPLETED, null, now));
@@ -924,18 +1121,31 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
             @NonNull WorkflowInterruptException interruptEx,
             @NonNull Map<String, Object> currentState,
             @NonNull Map<String, WorkflowNodeState> nodeStates,
-            @NonNull List<CompensationRecord> compensationStack) {
+            @NonNull List<CompensationRecord> compensationStack,
+            @NonNull Map<String, Map<Integer, Object>> nodeResumeValues,
+            @Nullable WorkflowCheckpoint.ParallelForkCheckpoint parallelForkCheckpoint,
+            @NonNull Object nodeStateLock) {
         long now = clock.nowMs();
         WorkflowInterrupt interrupt = interruptBridge.createInterrupt(
                 interruptedNodeId, interruptEx.prompt(), interruptEx.inputSchemaJson(), now);
-        nodeStates.put(interruptedNodeId, WorkflowNodeState.INTERRUPTED);
+        Map<String, WorkflowNodeState> nodeStatesCopy;
+        synchronized (nodeStateLock) {
+            nodeStates.put(interruptedNodeId, WorkflowNodeState.INTERRUPTED);
+            nodeStatesCopy = new LinkedHashMap<>(nodeStates);
+        }
+        List<CompensationRecord> compCopy = snapshotCompStack(compensationStack, nodeStateLock);
 
         Set<String> active = new LinkedHashSet<>();
-        active.add(interruptedNodeId);
+        if (parallelForkCheckpoint != null) {
+            active.addAll(parallelForkCheckpoint.pendingBranchIds());
+        } else {
+            active.add(interruptedNodeId);
+        }
 
         WorkflowCheckpoint cp = new WorkflowCheckpoint(
                 runId, graphId, superstep, WorkflowRunState.SUSPENDED_FOR_INPUT,
-                active, currentState, interrupt, nodeStates, compensationStack, null, now);
+                active, currentState, interrupt, nodeStatesCopy, compCopy, null, now,
+                parallelForkCheckpoint, copyResumeValues(nodeResumeValues));
         checkpointStore.save(cp);
         interruptBridge.publishApproval(runId, graphId, superstep, interrupt);
         emitEvent(new WorkflowRunEvent.RunSuspended(runId, graphId, superstep, interrupt, now));
@@ -943,28 +1153,40 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
     }
 
     @NonNull
-    private WorkflowStateSnapshot finishCancelled(
+    private WorkflowStateSnapshot finishCancelledWithOptionalSaga(
             @NonNull String runId,
-            @NonNull String graphId,
+            @NonNull WorkflowDefinition graph,
             int superstep,
             @NonNull Set<String> activeNodes,
             @NonNull Map<String, Object> currentState,
             @NonNull Map<String, WorkflowNodeState> nodeStates,
             @NonNull List<CompensationRecord> compensationStack,
-            @NonNull String reason) {
+            @NonNull String reason,
+            @NonNull ActiveRunControl control,
+            @NonNull Object nodeStateLock) {
         long now = clock.nowMs();
-        for (String id : activeNodes) {
-            WorkflowNodeState st = nodeStates.get(id);
-            if (st == null || !st.isTerminal()) {
-                nodeStates.put(id, WorkflowNodeState.CANCELLED);
+        Map<String, WorkflowNodeState> nodeStatesCopy;
+        synchronized (nodeStateLock) {
+            for (String id : activeNodes) {
+                WorkflowNodeState st = nodeStates.get(id);
+                if (st == null || !st.isTerminal()) {
+                    nodeStates.put(id, WorkflowNodeState.CANCELLED);
+                }
             }
+            nodeStatesCopy = new LinkedHashMap<>(nodeStates);
+        }
+        List<CompensationRecord> compCopy = snapshotCompStack(compensationStack, nodeStateLock);
+        if (graph.sagaRollbackEnabled() && !compCopy.isEmpty()) {
+            return executeCompensationWithSaga(
+                    runId, graph, superstep, "CANCEL", reason,
+                    currentState, nodeStatesCopy, compCopy, control);
         }
         WorkflowCheckpoint cp = new WorkflowCheckpoint(
-                runId, graphId, superstep, WorkflowRunState.CANCELLED,
-                Set.of(), currentState, null, nodeStates, compensationStack, reason, now);
+                runId, graph.graphId(), superstep, WorkflowRunState.CANCELLED,
+                Set.of(), currentState, null, nodeStatesCopy, compCopy, reason, now);
         checkpointStore.save(cp);
         emitEvent(new WorkflowRunEvent.RunFinished(
-                runId, graphId, superstep, WorkflowRunState.CANCELLED, reason, now));
+                runId, graph.graphId(), superstep, WorkflowRunState.CANCELLED, reason, now));
         return cp.toSnapshot();
     }
 
@@ -978,52 +1200,78 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
             @NonNull Map<String, Object> currentState,
             @NonNull Map<String, WorkflowNodeState> nodeStates,
             @NonNull List<CompensationRecord> compensationStack,
-            @NonNull ActiveRunControl control) {
-        long now = clock.nowMs();
-        if (graph.sagaRollbackEnabled() && !compensationStack.isEmpty()) {
-            List<String> reverseOrder = new ArrayList<>(compensationStack.size());
-            for (int i = compensationStack.size() - 1; i >= 0; i--) {
-                reverseOrder.add(compensationStack.get(i).nodeId());
-            }
-
-            WorkflowCheckpoint compensatingCp = new WorkflowCheckpoint(
-                    runId, graph.graphId(), superstep, WorkflowRunState.COMPENSATING,
-                    Set.of(), currentState, null, nodeStates, compensationStack, errorMessage, now);
-            checkpointStore.save(compensatingCp);
-            emitEvent(new WorkflowRunEvent.CompensationTriggered(
-                    runId, graph.graphId(), superstep, failedNodeId, reverseOrder, errorMessage, now));
-
-            int finalStep = superstep + 1;
-            RetryAndSagaController.SagaRollbackResult rollbackResult =
-                    retryAndSagaController.executeCompensationStack(
-                            graph,
-                            compensationStack,
-                            compNodeId -> buildExecutionContext(
-                                    runId, graph.graphId(), compNodeId, finalStep, currentState, control, null));
-
-            long endNow = clock.nowMs();
-            WorkflowRunState finalState = rollbackResult.allSucceeded()
-                    ? WorkflowRunState.COMPENSATED
-                    : WorkflowRunState.FAILED;
-            String finalError = rollbackResult.allSucceeded()
-                    ? errorMessage
-                    : rollbackResult.failureMessage();
-            WorkflowCheckpoint finalCp = new WorkflowCheckpoint(
-                    runId, graph.graphId(), finalStep, finalState,
-                    Set.of(), currentState, null, nodeStates, List.of(), finalError, endNow);
-            checkpointStore.save(finalCp);
-            emitEvent(new WorkflowRunEvent.RunFinished(
-                    runId, graph.graphId(), finalStep, finalState, finalError, endNow));
-            return finalCp.toSnapshot();
+            @NonNull ActiveRunControl control,
+            @NonNull Object nodeStateLock) {
+        Map<String, WorkflowNodeState> nodeStatesCopy = snapshotNodeStates(nodeStates, nodeStateLock);
+        List<CompensationRecord> compCopy = snapshotCompStack(compensationStack, nodeStateLock);
+        if (graph.sagaRollbackEnabled() && !compCopy.isEmpty()) {
+            return executeCompensationWithSaga(
+                    runId, graph, superstep, failedNodeId, errorMessage,
+                    currentState, nodeStatesCopy, compCopy, control);
         }
 
+        long now = clock.nowMs();
         WorkflowCheckpoint failedCp = new WorkflowCheckpoint(
                 runId, graph.graphId(), superstep, WorkflowRunState.FAILED,
-                Set.of(), currentState, null, nodeStates, compensationStack, errorMessage, now);
+                Set.of(), currentState, null, nodeStatesCopy, compCopy, errorMessage, now);
         checkpointStore.save(failedCp);
         emitEvent(new WorkflowRunEvent.RunFinished(
                 runId, graph.graphId(), superstep, WorkflowRunState.FAILED, errorMessage, now));
         return failedCp.toSnapshot();
+    }
+
+    @NonNull
+    private WorkflowStateSnapshot executeCompensationWithSaga(
+            @NonNull String runId,
+            @NonNull WorkflowDefinition graph,
+            int superstep,
+            @NonNull String triggerNodeId,
+            @NonNull String triggerReason,
+            @NonNull Map<String, Object> currentState,
+            @NonNull Map<String, WorkflowNodeState> nodeStatesCopy,
+            @NonNull List<CompensationRecord> compStackCopy,
+            @NonNull ActiveRunControl control) {
+        long now = clock.nowMs();
+        List<String> reverseOrder = new ArrayList<>(compStackCopy.size());
+        for (int i = compStackCopy.size() - 1; i >= 0; i--) {
+            reverseOrder.add(compStackCopy.get(i).nodeId());
+        }
+
+        WorkflowCheckpoint compensatingCp = new WorkflowCheckpoint(
+                runId, graph.graphId(), superstep, WorkflowRunState.COMPENSATING,
+                Set.of(), currentState, null, nodeStatesCopy, compStackCopy, triggerReason, now);
+        checkpointStore.save(compensatingCp);
+        emitEvent(new WorkflowRunEvent.CompensationTriggered(
+                runId, graph.graphId(), superstep, triggerNodeId, reverseOrder, triggerReason, now));
+
+        int finalStep = superstep + 1;
+        // 补偿阶段属于不可被取消中断的终态回滚：解绑 loopThread 并清除上游取消残留的中断标记
+        control.detachLoopThread();
+        Thread.interrupted();
+        RetryAndSagaController.SagaRollbackResult rollbackResult =
+                retryAndSagaController.executeCompensationStack(
+                        graph,
+                        compStackCopy,
+                        compNodeId -> buildExecutionContext(
+                                runId, graph.graphId(), compNodeId, finalStep, currentState, control, null));
+
+        long endNow = clock.nowMs();
+        WorkflowRunState finalState = rollbackResult.allSucceeded()
+                ? WorkflowRunState.COMPENSATED
+                : WorkflowRunState.COMPENSATION_FAILED;
+        List<CompensationRecord> remainingStack = rollbackResult.allSucceeded()
+                ? List.of()
+                : rollbackResult.remainingStackInExecutionOrder();
+        String finalError = rollbackResult.allSucceeded()
+                ? triggerReason
+                : rollbackResult.failureMessage();
+        WorkflowCheckpoint finalCp = new WorkflowCheckpoint(
+                runId, graph.graphId(), finalStep, finalState,
+                Set.of(), currentState, null, nodeStatesCopy, remainingStack, finalError, endNow);
+        checkpointStore.save(finalCp);
+        emitEvent(new WorkflowRunEvent.RunFinished(
+                runId, graph.graphId(), finalStep, finalState, finalError, endNow));
+        return finalCp.toSnapshot();
     }
 
     @NonNull
@@ -1034,7 +1282,7 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
             int superstep,
             @NonNull Map<String, Object> immutableState,
             @NonNull ActiveRunControl control,
-            @Nullable ResumeSlot resumeSlot) {
+            @Nullable NodeResumeCursor resumeCursor) {
         return new WorkflowExecutionContext() {
             @NonNull
             @Override
@@ -1106,8 +1354,11 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
             @SuppressWarnings("unchecked")
             public <T> T interrupt(@NonNull String prompt, @Nullable String inputSchemaJson) {
                 Objects.requireNonNull(prompt, "prompt");
-                if (resumeSlot != null && resumeSlot.tryConsume(nodeId)) {
-                    return (T) resumeSlot.payload();
+                if (resumeCursor != null) {
+                    int idx = resumeCursor.nextCallIndex();
+                    if (resumeCursor.hasValue(idx)) {
+                        return (T) resumeCursor.valueAt(idx);
+                    }
                 }
                 throw new WorkflowInterruptException(prompt, inputSchemaJson);
             }
@@ -1174,28 +1425,54 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
             @NonNull Consumer<WorkflowRunEvent> listener) {
     }
 
-    private static final class ResumeSlot {
-        private final String targetNodeId;
+    @NonNull
+    private static Map<String, WorkflowNodeState> snapshotNodeStates(
+            @NonNull Map<String, WorkflowNodeState> nodeStates,
+            @NonNull Object nodeStateLock) {
+        synchronized (nodeStateLock) {
+            return new LinkedHashMap<>(nodeStates);
+        }
+    }
+
+    @NonNull
+    private static List<CompensationRecord> snapshotCompStack(
+            @NonNull List<CompensationRecord> compensationStack,
+            @NonNull Object nodeStateLock) {
+        synchronized (nodeStateLock) {
+            return new ArrayList<>(compensationStack);
+        }
+    }
+
+    @NonNull
+    private static Map<String, Map<Integer, Object>> copyResumeValues(
+            @NonNull Map<String, Map<Integer, Object>> source) {
+        Map<String, Map<Integer, Object>> copy = new LinkedHashMap<>();
+        for (Map.Entry<String, Map<Integer, Object>> entry : source.entrySet()) {
+            copy.put(entry.getKey(), new LinkedHashMap<>(entry.getValue()));
+        }
+        return copy;
+    }
+
+    /** 节点级有序多中断游标：每次 interrupt() 按调用序号匹配已恢复值，避免多中断死循环。 */
+    private static final class NodeResumeCursor {
+        private final Map<Integer, Object> resumeValues;
+        private final AtomicInteger callCursor = new AtomicInteger(0);
+
+        NodeResumeCursor(@NonNull Map<Integer, Object> resumeValues) {
+            this.resumeValues = new LinkedHashMap<>(resumeValues);
+        }
+
+        int nextCallIndex() {
+            return callCursor.getAndIncrement();
+        }
+
+        boolean hasValue(int index) {
+            return resumeValues.containsKey(index);
+        }
+
         @Nullable
-        private final Object payload;
-        private final AtomicBoolean consumed = new AtomicBoolean(false);
-
-        ResumeSlot(@NonNull String targetNodeId, @Nullable Object payload) {
-            this.targetNodeId = targetNodeId;
-            this.payload = payload;
-        }
-
-        boolean matches(@NonNull String nodeId) {
-            return targetNodeId.equals(nodeId);
-        }
-
-        boolean tryConsume(@NonNull String nodeId) {
-            return targetNodeId.equals(nodeId) && consumed.compareAndSet(false, true);
-        }
-
-        @Nullable
-        Object payload() {
-            return payload;
+        Object valueAt(int index) {
+            return resumeValues.get(index);
         }
     }
 
@@ -1212,14 +1489,18 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
         private WorkflowStateSnapshot latestQuiescentSnapshot;
 
         void attachLoopThread(@NonNull Thread thread) {
-            this.loopThread.set(thread);
-            if (cancelled.get()) {
-                thread.interrupt();
+            synchronized (monitor) {
+                this.loopThread.set(thread);
+                if (cancelled.get()) {
+                    thread.interrupt();
+                }
             }
         }
 
         void detachLoopThread() {
-            this.loopThread.set(null);
+            synchronized (monitor) {
+                this.loopThread.set(null);
+            }
         }
 
         void prepareForResume() {
@@ -1239,9 +1520,11 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
             for (Future<?> f : inFlightFutures) {
                 f.cancel(true);
             }
-            Thread running = this.loopThread.get();
-            if (running != null) {
-                running.interrupt();
+            synchronized (monitor) {
+                Thread running = this.loopThread.get();
+                if (running != null) {
+                    running.interrupt();
+                }
             }
         }
 
@@ -1369,6 +1652,7 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
         private ExecutorService branchExecutor;
         @Nullable
         private ExecutorService nodeWorkerExecutor;
+        private long compensationTimeoutMs = RetryAndSagaController.DEFAULT_COMPENSATION_TIMEOUT_MS;
 
         @NonNull
         public Builder checkpointStore(@NonNull DurableWorkflowCheckpointStore checkpointStore) {
@@ -1432,6 +1716,12 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
             this.workflowExecutor = Objects.requireNonNull(workflowExecutor, "workflowExecutor");
             this.branchExecutor = Objects.requireNonNull(branchExecutor, "branchExecutor");
             this.nodeWorkerExecutor = Objects.requireNonNull(nodeWorkerExecutor, "nodeWorkerExecutor");
+            return this;
+        }
+
+        @NonNull
+        public Builder compensationTimeoutMs(long compensationTimeoutMs) {
+            this.compensationTimeoutMs = Math.max(100L, compensationTimeoutMs);
             return this;
         }
 

@@ -26,6 +26,13 @@ public final class VaultWal {
 
     private static final String TAG = "VaultWal";
 
+    public static final String OP_UPSERT_FACT = "UPSERT_FACT";
+    public static final String OP_DELETE_FACT = "DELETE_FACT";
+    public static final String OP_APPEND_EPISODE = "APPEND_EPISODE";
+    public static final String OP_UPSERT_CORE = "UPSERT_CORE";
+    public static final String OP_UPSERT_RELATION = "UPSERT_RELATION";
+    public static final String OP_INVALIDATE_RELATION = "INVALIDATE_RELATION";
+
     public record PendingEntry(
             @NonNull String txId,
             @NonNull String op,
@@ -39,6 +46,11 @@ public final class VaultWal {
     public VaultWal(@NonNull File indexDir, @NonNull AgentLogger logger) {
         this.walFile = new File(Objects.requireNonNull(indexDir, "indexDir"), "wal.jsonl");
         this.logger = Objects.requireNonNull(logger, "logger");
+    }
+
+    @NonNull
+    public File walFile() {
+        return walFile;
     }
 
     @NonNull

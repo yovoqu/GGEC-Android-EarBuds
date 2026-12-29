@@ -8,23 +8,38 @@ import android.media.AudioManager;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.biz_agent.internal.port.AudioFocusPort;
+
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
-/** 系统音频焦点守卫：来电或强音频抢占时自动通知 AgentRuntime 暂停/恢复，避免与电话叠音。 */
-public final class AndroidAudioFocusGuard {
+/** 系统音频焦点守卫（实现 {@link AudioFocusPort}）：来电或强音频抢占时通知监听器暂停/恢复。 */
+public final class AndroidAudioFocusGuard implements AudioFocusPort {
 
+    @Nullable
     private final AudioManager audioManager;
-    private final Consumer<Boolean> onFocusChanged;
+    private final CopyOnWriteArrayList<Consumer<Boolean>> listeners = new CopyOnWriteArrayList<>();
     @Nullable
     private AudioFocusRequest focusRequest;
 
-    public AndroidAudioFocusGuard(@NonNull Context context, @NonNull Consumer<Boolean> onFocusChanged) {
+    public AndroidAudioFocusGuard(@NonNull Context context) {
         this.audioManager = (AudioManager) Objects.requireNonNull(context, "context")
                 .getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
-        this.onFocusChanged = Objects.requireNonNull(onFocusChanged, "onFocusChanged");
     }
 
+    public AndroidAudioFocusGuard(@NonNull Context context, @NonNull Consumer<Boolean> onFocusChanged) {
+        this(context);
+        observeFocusChanges(onFocusChanged);
+    }
+
+    @Override
+    public void observeFocusChanges(@NonNull Consumer<Boolean> listener) {
+        Objects.requireNonNull(listener, "listener");
+        listeners.addIfAbsent(listener);
+    }
+
+    @Override
     public synchronized boolean requestFocus() {
         if (audioManager == null) {
             return true;
@@ -39,9 +54,9 @@ public final class AndroidAudioFocusGuard {
                     .setOnAudioFocusChangeListener(change -> {
                         if (change == AudioManager.AUDIOFOCUS_LOSS
                                 || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-                            onFocusChanged.accept(false);
+                            notifyFocusChanged(false);
                         } else if (change == AudioManager.AUDIOFOCUS_GAIN) {
-                            onFocusChanged.accept(true);
+                            notifyFocusChanged(true);
                         }
                     })
                     .build();
@@ -50,9 +65,16 @@ public final class AndroidAudioFocusGuard {
         return res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
     }
 
+    @Override
     public synchronized void abandonFocus() {
         if (audioManager != null && focusRequest != null) {
             audioManager.abandonAudioFocusRequest(focusRequest);
+        }
+    }
+
+    private void notifyFocusChanged(boolean focused) {
+        for (Consumer<Boolean> listener : listeners) {
+            listener.accept(focused);
         }
     }
 }

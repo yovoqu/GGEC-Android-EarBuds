@@ -6,6 +6,7 @@ import androidx.annotation.Nullable;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.McpTransportPort;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -154,20 +155,43 @@ public final class JsonRpc20Dispatcher {
     }
 
     /**
-     * 消费来自同步 HTTP 回包或 SSE 流的任意一条入站 JSON-RPC 2.0 消息。
+     * 消费来自同步 HTTP 回包或 SSE 流的任意一条入站 JSON-RPC 2.0 消息（支持单对象与 Batch 数组 {@code [...]}）。
      */
     public void onInboundMessage(@NonNull String rawJson) {
         if (rawJson == null || rawJson.isBlank()) {
             return;
         }
+        String trimmed = rawJson.trim();
+        if (trimmed.startsWith("[")) {
+            JSONArray batch;
+            try {
+                batch = new JSONArray(trimmed);
+            } catch (JSONException ex) {
+                logger.w(TAG, "Ignoring malformed JSON-RPC batch payload: " + ex.getMessage());
+                return;
+            }
+            for (int i = 0; i < batch.length(); i++) {
+                JSONObject item = batch.optJSONObject(i);
+                if (item != null) {
+                    dispatchSingleObject(item);
+                } else {
+                    logger.w(TAG, "Ignoring non-object element in JSON-RPC batch at index=" + i);
+                }
+            }
+            return;
+        }
+
         JSONObject msg;
         try {
-            msg = new JSONObject(rawJson);
+            msg = new JSONObject(trimmed);
         } catch (JSONException ex) {
             logger.w(TAG, "Ignoring malformed JSON-RPC payload: " + ex.getMessage());
             return;
         }
+        dispatchSingleObject(msg);
+    }
 
+    private void dispatchSingleObject(@NonNull JSONObject msg) {
         boolean hasMethod = msg.has("method") && !msg.isNull("method");
         boolean hasId = msg.has("id") && !msg.isNull("id");
 

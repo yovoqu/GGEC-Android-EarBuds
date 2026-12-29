@@ -15,8 +15,10 @@ import com.yovo.biz_agent.model.mcp.McpServerConfig;
 import com.yovo.biz_agent.model.mcp.McpToolDefinition;
 import com.yovo.biz_agent.model.mcp.McpTransportType;
 import com.yovo.biz_agent.model.session.ContentPart;
+import com.yovo.biz_agent.model.skill.SkillSourcePriority;
 import com.yovo.biz_agent.model.tool.SkillDescriptor;
 import com.yovo.biz_agent.model.tool.ToolAnnotations;
+import com.yovo.biz_agent.spi.SkillSource;
 
 import org.junit.Test;
 
@@ -66,6 +68,40 @@ public final class McpBridgesAndTemplateTest {
         assertNotNull(fragVars);
         assertEquals("elicitation", fragVars.get("section"));
         assertNull(fragment.match("manual://spec"));
+
+        // Level 3-4 操作符 (., /, ;, ?, &) 与 * explode 及 :N 前缀修饰符
+        Rfc6570UriTemplateMatcher label = Rfc6570UriTemplateMatcher.compile("https://example.com/file{.ext}");
+        assertEquals("https://example.com/file.json", label.expand(Map.of("ext", "json")));
+        assertEquals("json", label.match("https://example.com/file.json").get("ext"));
+
+        Rfc6570UriTemplateMatcher pathSeg = Rfc6570UriTemplateMatcher.compile("https://example.com{/dir,file}");
+        assertEquals("https://example.com/docs/readme.md",
+                pathSeg.expand(Map.of("dir", "docs", "file", "readme.md")));
+        Map<String, String> pathSegVars = pathSeg.match("https://example.com/docs/readme.md");
+        assertNotNull(pathSegVars);
+        assertEquals("docs", pathSegVars.get("dir"));
+        assertEquals("readme.md", pathSegVars.get("file"));
+
+        Rfc6570UriTemplateMatcher matrix = Rfc6570UriTemplateMatcher.compile("https://example.com/items{;color,size}");
+        assertEquals("https://example.com/items;color=red;size=lg",
+                matrix.expand(Map.of("color", "red", "size", "lg")));
+        assertEquals("red", matrix.match("https://example.com/items;color=red;size=lg").get("color"));
+
+        Rfc6570UriTemplateMatcher query = Rfc6570UriTemplateMatcher.compile("https://example.com/search{?q,lang}");
+        assertEquals("https://example.com/search?q=audio&lang=zh",
+                query.expand(Map.of("q", "audio", "lang", "zh")));
+        assertEquals("zh", query.match("https://example.com/search?q=audio&lang=zh").get("lang"));
+
+        Rfc6570UriTemplateMatcher cont = Rfc6570UriTemplateMatcher.compile("https://example.com/search?v=1{&sort,limit}");
+        assertEquals("https://example.com/search?v=1&sort=asc&limit=10",
+                cont.expand(Map.of("sort", "asc", "limit", "10")));
+
+        Rfc6570UriTemplateMatcher explodeQuery = Rfc6570UriTemplateMatcher.compile("https://example.com/list{?tag*}");
+        assertEquals("https://example.com/list?tag=a&tag=b",
+                explodeQuery.expandValues(Map.of("tag", List.of("a", "b"))));
+
+        Rfc6570UriTemplateMatcher prefix = Rfc6570UriTemplateMatcher.compile("https://example.com/users/{id:4}");
+        assertEquals("https://example.com/users/abcd", prefix.expand(Map.of("id", "abcdef")));
     }
 
     @Test
@@ -76,6 +112,7 @@ public final class McpBridgesAndTemplateTest {
 
         AtomicInteger readCount = new AtomicInteger(0);
         AtomicInteger subscribeCount = new AtomicInteger(0);
+        AtomicInteger unsubscribeCount = new AtomicInteger(0);
         McpResourceBridge.RemoteResourceClient remote = new McpResourceBridge.RemoteResourceClient() {
             @NonNull
             @Override
@@ -94,6 +131,7 @@ public final class McpBridgesAndTemplateTest {
             @NonNull
             @Override
             public CompletableFuture<Void> unsubscribeResource(@NonNull String uri) {
+                unsubscribeCount.incrementAndGet();
                 return CompletableFuture.completedFuture(null);
             }
         };
@@ -131,6 +169,11 @@ public final class McpBridgesAndTemplateTest {
         List<ContentPart> expired = bridge.readAsync("calendar://events/2026-12-28").get(2, TimeUnit.SECONDS);
         assertEquals("rev3:calendar://events/2026-12-28", ((ContentPart.Text) expired.get(0)).text());
         assertEquals(3, readCount.get());
+
+        // clear() 必须对全部已订阅 URI 发送 unsubscribeResource
+        bridge.clear();
+        assertEquals(1, unsubscribeCount.get());
+        assertTrue(bridge.subscribedUris().isEmpty());
     }
 
     @Test
@@ -156,6 +199,17 @@ public final class McpBridgesAndTemplateTest {
         List<McpPromptMessage> ok = promptBridge.getPrompt("triage_bug", Map.of("issueId", "BUG-7"))
                 .get(2, TimeUnit.SECONDS);
         assertEquals("triage_bug:BUG-7", ((ContentPart.Text) ok.get(0).content().get(0)).text());
+
+        // SkillSource SPI 验证（优先级 MCP_PROMPT_BRIDGE）
+        SkillSource source = promptBridge;
+        assertEquals("mcp-prompt:kb", source.sourceId());
+        assertEquals(SkillSourcePriority.MCP_PROMPT_BRIDGE, source.priority());
+        List<SkillSource.SkillEntryHandle> entries = source.scan();
+        assertEquals(1, entries.size());
+        assertTrue(entries.get(0).rawSkillMarkdown().contains("name: triage_bug"));
+        assertNotNull(source.loadBody("triage_bug"));
+        assertNull(source.loadBody("unknown_prompt"));
+        assertNull(source.loadResource("triage_bug", "references/x.md"));
     }
 
     @Test

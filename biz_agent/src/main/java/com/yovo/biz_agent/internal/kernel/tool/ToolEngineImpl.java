@@ -38,13 +38,16 @@ import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -69,7 +72,7 @@ import java.util.function.Consumer;
  *   <li>严格因果保序批次调度：{@link ToolBatchScheduler} 按连续只读并行段 + 写操作串行屏障执行。</li>
  * </ol>
  */
-public final class ToolEngineImpl implements ToolPort {
+public final class ToolEngineImpl implements ToolPort, AutoCloseable {
 
     public static final int DEFAULT_SPILL_THRESHOLD_BYTES = 8 * 1024;
     public static final int DEFAULT_MAX_IDEMPOTENT_RETRIES = 2;
@@ -138,6 +141,8 @@ public final class ToolEngineImpl implements ToolPort {
     private final ThreadLocal<Boolean> registryChangeSeen = ThreadLocal.withInitial(() -> Boolean.FALSE);
     @Nullable
     private volatile ApprovalListener approvalListener;
+    @Nullable
+    private volatile TicketResolutionListener ticketResolutionListener;
 
     public ToolEngineImpl(
             @NonNull ToolRegistry toolRegistry,
@@ -184,6 +189,26 @@ public final class ToolEngineImpl implements ToolPort {
 
     public void setApprovalListener(@Nullable ApprovalListener listener) {
         this.approvalListener = listener;
+    }
+
+    @Override
+    public void setTicketResolutionListener(@Nullable TicketResolutionListener listener) {
+        this.ticketResolutionListener = listener;
+    }
+
+    /**
+     * 关闭工具引擎并释放 {@link HitlPolicyEngine} 中所有挂起审批定时任务。
+     */
+    public void shutdown() {
+        List<HitlPolicyEngine.CancelledTicket<SuspendedTicketContext>> cancelled =
+                hitlPolicyEngine.shutdown();
+        notifyRevokedTickets(cancelled, "Tool engine shut down");
+        catalogListeners.clear();
+    }
+
+    @Override
+    public void close() {
+        shutdown();
     }
 
     @NonNull
@@ -352,19 +377,40 @@ public final class ToolEngineImpl implements ToolPort {
         Objects.requireNonNull(sessionId, "sessionId");
         List<HitlPolicyEngine.CancelledTicket<SuspendedTicketContext>> cancelled =
                 hitlPolicyEngine.cancelSession(sessionId);
+        notifyRevokedTickets(cancelled, "Session pending approval revoked");
+        return cancelled.size();
+    }
+
+    @Override
+    public int cancelPendingForRun(@NonNull String runId) {
+        Objects.requireNonNull(runId, "runId");
+        List<HitlPolicyEngine.CancelledTicket<SuspendedTicketContext>> cancelled =
+                hitlPolicyEngine.cancelRun(runId);
+        notifyRevokedTickets(cancelled, "Run pending approval revoked");
+        return cancelled.size();
+    }
+
+    private void notifyRevokedTickets(
+            @NonNull List<HitlPolicyEngine.CancelledTicket<SuspendedTicketContext>> cancelled,
+            @NonNull String reason) {
         for (HitlPolicyEngine.CancelledTicket<SuspendedTicketContext> ticket : cancelled) {
+            PendingApproval approval = ticket.approval();
+            ApprovalResolution revocation = ApprovalResolution.revoked(approval.approvalId(), reason);
             ApprovalListener listener = approvalListener;
             if (listener != null) {
-                listener.onApprovalResolved(ticket.approval().approvalId(), null);
+                listener.onApprovalResolved(approval.approvalId(), ApprovalDecisionKind.REVOKED);
             }
             SuspendedTicketContext suspended = ticket.attachment();
             ToolCallOutput out = cancelledOutput(suspended.request(), suspended.startMs());
-            publishEvent(suspended.context(), out, ticket.approval().approvalId(), "Session pending approval cancelled");
+            publishEvent(suspended.context(), out, approval.approvalId(), reason);
             if (suspended.singleCallback() != null) {
                 suspended.singleCallback().accept(out);
             }
+            TicketResolutionListener resolutionListener = ticketResolutionListener;
+            if (resolutionListener != null) {
+                resolutionListener.onTicketTerminated(approval, revocation, out);
+            }
         }
-        return cancelled.size();
     }
 
     /**
@@ -388,16 +434,20 @@ public final class ToolEngineImpl implements ToolPort {
             return;
         }
 
-        // Stage 1: Visibility & Policy Gate (含零信任有效风险校验)
+        // Stage 1: Visibility, Read-Only Sandbox & Policy Gate (含零信任有效风险校验)
         ToolExecutor target = resolveAllowedExecutor(request.toolName(), context);
         if (target == null) {
-            String msg = "Tool not allowed or not registered: " + request.toolName();
-            String json = encodeFailureJson("TOOL_POLICY_DENIED", msg);
+            boolean blockedByReadOnly = context.readOnlyMode() && findExecutorIgnoringPolicy(request.toolName(), context) != null;
+            String code = blockedByReadOnly ? "READ_ONLY_SANDBOX_DENIED" : "TOOL_POLICY_DENIED";
+            String msg = blockedByReadOnly
+                    ? "Tool denied by read-only sandbox: " + request.toolName()
+                    : "Tool not allowed or not registered: " + request.toolName();
+            String json = encodeFailureJson(code, msg);
             ToolCallOutput denied = new ToolCallOutput(
                     request.callId(),
                     request.toolName(),
                     ToolInvocationState.POLICY_DENIED,
-                    new ToolOutcome.Failure("TOOL_POLICY_DENIED", msg),
+                    new ToolOutcome.Failure(code, msg),
                     json,
                     null,
                     elapsed(startMs),
@@ -471,6 +521,7 @@ public final class ToolEngineImpl implements ToolPort {
                     request, context, target, startMs, singleCallback);
             PendingApproval approval = hitlPolicyEngine.createTicket(
                     context.sessionId(),
+                    context.runId(),
                     context.agentId(),
                     request.callId(),
                     spec,
@@ -523,6 +574,10 @@ public final class ToolEngineImpl implements ToolPort {
             if (extraCallback != null) {
                 extraCallback.accept(output);
             }
+            TicketResolutionListener resolutionListener = ticketResolutionListener;
+            if (resolutionListener != null) {
+                resolutionListener.onTicketTerminated(approval, resolution, output);
+            }
         };
 
         if (suspended.context().isCancelled()) {
@@ -556,7 +611,7 @@ public final class ToolEngineImpl implements ToolPort {
             return;
         }
 
-        // 若人类在审批时修订了参数，必须强制重跑 JSON Schema 校验，绝不允许绕过校验直接执行
+        // 若人类在审批时修订了参数，必须强制重跑 JSON Schema 校验与护栏校验，绝不允许绕过校验直接执行
         String finalArgs = resolution.editedArgumentsJson() != null
                 ? resolution.editedArgumentsJson()
                 : approval.argumentsJson();
@@ -579,6 +634,56 @@ public final class ToolEngineImpl implements ToolPort {
                         "Edited approval arguments failed JSON Schema validation");
                 combinedCallback.accept(schemaErr);
                 return;
+            }
+            if (!suspended.context().outputGuardrailIds().isEmpty()) {
+                Guardrail.Result argGuard = guardrailChain.evaluateChain(
+                        suspended.context().outputGuardrailIds(),
+                        new Guardrail.Context(
+                                Guardrail.Phase.INPUT,
+                                suspended.context().agentId(),
+                                suspended.context().sessionId(),
+                                finalArgs,
+                                true,
+                                true));
+                if (argGuard instanceof Guardrail.Result.Block block) {
+                    String blockedMsg = SecretRedactor.redact(block.reason());
+                    String blockedJson = encodeGuardrailBlockJson(block.code(), blockedMsg);
+                    ToolCallOutput blockedOut = new ToolCallOutput(
+                            suspended.request().callId(),
+                            suspended.executor().spec().name(),
+                            ToolInvocationState.POLICY_DENIED,
+                            new ToolOutcome.Failure("TOOL_GUARDRAIL_BLOCKED", blockedMsg),
+                            blockedJson,
+                            null,
+                            elapsed(suspended.startMs()),
+                            0);
+                    publishEvent(suspended.context(), blockedOut, approval.approvalId(),
+                            "Edited approval arguments blocked by guardrail: " + block.code());
+                    combinedCallback.accept(blockedOut);
+                    return;
+                }
+                if (argGuard instanceof Guardrail.Result.Allow allow && allow.sanitizedText() != null) {
+                    finalArgs = allow.sanitizedText();
+                    JsonSchemaValidator.ValidationResult postGuardCheck = JsonSchemaValidator.validate(
+                            suspended.executor().spec().parametersJsonSchema(),
+                            finalArgs);
+                    if (!postGuardCheck.valid()) {
+                        String errJson = postGuardCheck.toSelfCorrectionJson(suspended.executor().spec().name());
+                        ToolCallOutput schemaErr = new ToolCallOutput(
+                                suspended.request().callId(),
+                                suspended.executor().spec().name(),
+                                ToolInvocationState.SCHEMA_ERROR,
+                                new ToolOutcome.Failure("SCHEMA_VALIDATION_ERROR", errJson),
+                                errJson,
+                                null,
+                                elapsed(suspended.startMs()),
+                                0);
+                        publishEvent(suspended.context(), schemaErr, approval.approvalId(),
+                                "Sanitized approval arguments failed JSON Schema validation");
+                        combinedCallback.accept(schemaErr);
+                        return;
+                    }
+                }
             }
         }
 
@@ -658,12 +763,31 @@ public final class ToolEngineImpl implements ToolPort {
                             request.callId(), spec.name(), ToolInvocationState.RETRY_BACKOFF,
                             null, null, "Retry backoff " + delayMs + "ms: " + failure.errorCode(),
                             elapsed(startMs), attempt + 1));
-                    timerExecutor.schedule(
-                            () -> runAttempt(executor, request, context, finalArgsJson, startMs,
-                                    attempt + 1, stepCallback, singleCallback),
-                            delayMs,
-                            TimeUnit.MILLISECONDS);
-                    return;
+                    try {
+                        timerExecutor.schedule(
+                                () -> runAttempt(executor, request, context, finalArgsJson, startMs,
+                                        attempt + 1, stepCallback, singleCallback),
+                                delayMs,
+                                TimeUnit.MILLISECONDS);
+                        return;
+                    } catch (RejectedExecutionException rejectedEx) {
+                        circuitBreaker.releaseProbeIfCancelled(spec.name());
+                        logger.w(TAG, "Retry scheduling rejected for tool=" + spec.name()
+                                + ": " + rejectedEx.getMessage());
+                        String msg = "Retry scheduler rejected execution: " + spec.name();
+                        ToolOutcome.Failure rejFailure = new ToolOutcome.Failure("SCHEDULER_REJECTED", msg);
+                        ToolCallOutput failedOut = new ToolCallOutput(
+                                request.callId(),
+                                spec.name(),
+                                ToolInvocationState.EXEC_FAILED,
+                                rejFailure,
+                                encodeFailureJson(rejFailure.errorCode(), rejFailure.message()),
+                                null,
+                                elapsed(startMs),
+                                attempt);
+                        deliverDone(context, failedOut, null, rejFailure.errorCode(), stepCallback, singleCallback);
+                        return;
+                    }
                 }
                 circuitBreaker.recordFailure(spec.name());
                 String redactedMsg = SecretRedactor.redact(failure.message());
@@ -688,12 +812,30 @@ public final class ToolEngineImpl implements ToolPort {
             deliverDone(context, processed, null, processed.state().name(), stepCallback, singleCallback);
         };
 
-        ScheduledFuture<?> timeoutTask = timerExecutor.schedule(() -> {
-            if (attemptSettled.compareAndSet(false, true)) {
-                logger.w(TAG, "Tool execution timed out: " + spec.name());
-                onAttemptOutcome.accept(new ToolOutcome.Failure("TOOL_TIMEOUT", "Tool execution timed out"));
-            }
-        }, spec.timeoutMs(), TimeUnit.MILLISECONDS);
+        ScheduledFuture<?> timeoutTask;
+        try {
+            timeoutTask = timerExecutor.schedule(() -> {
+                if (attemptSettled.compareAndSet(false, true)) {
+                    logger.w(TAG, "Tool execution timed out: " + spec.name());
+                    onAttemptOutcome.accept(new ToolOutcome.Failure("TOOL_TIMEOUT", "Tool execution timed out"));
+                }
+            }, spec.timeoutMs(), TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException rejectedEx) {
+            circuitBreaker.releaseProbeIfCancelled(spec.name());
+            String msg = "Timer scheduler rejected timeout task for tool: " + spec.name();
+            ToolOutcome.Failure rejFailure = new ToolOutcome.Failure("SCHEDULER_REJECTED", msg);
+            ToolCallOutput failedOut = new ToolCallOutput(
+                    request.callId(),
+                    spec.name(),
+                    ToolInvocationState.EXEC_FAILED,
+                    rejFailure,
+                    encodeFailureJson(rejFailure.errorCode(), rejFailure.message()),
+                    null,
+                    elapsed(startMs),
+                    attempt);
+            deliverDone(context, failedOut, null, rejFailure.errorCode(), stepCallback, singleCallback);
+            return;
+        }
 
         ToolInvocationContext invocationContext = new ToolInvocationContext(
                 context.traceId(),
@@ -702,35 +844,54 @@ public final class ToolEngineImpl implements ToolPort {
                 request.callId(),
                 context.activeModelRef());
 
-        ioExecutor.execute(() -> {
-            if (context.isCancelled()) {
-                if (attemptSettled.compareAndSet(false, true)) {
-                    timeoutTask.cancel(false);
-                    circuitBreaker.releaseProbeIfCancelled(spec.name());
-                    deliverDone(context, cancelledOutput(request, startMs), null,
-                            "Cancelled before worker execution", stepCallback, singleCallback);
-                }
-                return;
-            }
-            try {
-                executor.execute(invocationContext, finalArgsJson, outcome -> {
+        try {
+            ioExecutor.execute(() -> {
+                if (context.isCancelled()) {
                     if (attemptSettled.compareAndSet(false, true)) {
                         timeoutTask.cancel(false);
-                        ToolOutcome safeOutcome = outcome != null
-                                ? outcome
-                                : new ToolOutcome.Failure("TOOL_NULL_OUTCOME", "Tool returned null outcome");
-                        onAttemptOutcome.accept(safeOutcome);
+                        circuitBreaker.releaseProbeIfCancelled(spec.name());
+                        deliverDone(context, cancelledOutput(request, startMs), null,
+                                "Cancelled before worker execution", stepCallback, singleCallback);
                     }
-                });
-            } catch (RuntimeException ex) {
-                if (attemptSettled.compareAndSet(false, true)) {
-                    timeoutTask.cancel(false);
-                    logger.e(TAG, "Tool execution crashed: " + spec.name(), ex);
-                    String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
-                    onAttemptOutcome.accept(new ToolOutcome.Failure("TOOL_EXCEPTION", msg));
+                    return;
                 }
+                try {
+                    executor.execute(invocationContext, finalArgsJson, outcome -> {
+                        if (attemptSettled.compareAndSet(false, true)) {
+                            timeoutTask.cancel(false);
+                            ToolOutcome safeOutcome = outcome != null
+                                    ? outcome
+                                    : new ToolOutcome.Failure("TOOL_NULL_OUTCOME", "Tool returned null outcome");
+                            onAttemptOutcome.accept(safeOutcome);
+                        }
+                    });
+                } catch (RuntimeException ex) {
+                    if (attemptSettled.compareAndSet(false, true)) {
+                        timeoutTask.cancel(false);
+                        logger.e(TAG, "Tool execution crashed: " + spec.name(), ex);
+                        String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+                        onAttemptOutcome.accept(new ToolOutcome.Failure("TOOL_EXCEPTION", msg));
+                    }
+                }
+            });
+        } catch (RejectedExecutionException rejectedEx) {
+            if (attemptSettled.compareAndSet(false, true)) {
+                timeoutTask.cancel(false);
+                circuitBreaker.releaseProbeIfCancelled(spec.name());
+                String msg = "IO executor rejected tool execution: " + spec.name();
+                ToolOutcome.Failure rejFailure = new ToolOutcome.Failure("EXECUTOR_REJECTED", msg);
+                ToolCallOutput failedOut = new ToolCallOutput(
+                        request.callId(),
+                        spec.name(),
+                        ToolInvocationState.EXEC_FAILED,
+                        rejFailure,
+                        encodeFailureJson(rejFailure.errorCode(), rejFailure.message()),
+                        null,
+                        elapsed(startMs),
+                        attempt);
+                deliverDone(context, failedOut, null, rejFailure.errorCode(), stepCallback, singleCallback);
             }
-        });
+        }
     }
 
     @NonNull
@@ -817,6 +978,18 @@ public final class ToolEngineImpl implements ToolPort {
     }
 
     @Nullable
+    private ToolExecutor findExecutorIgnoringPolicy(
+            @NonNull String toolName,
+            @NonNull ExecutionContext context) {
+        for (ToolExecutor priv : context.privateTools()) {
+            if (priv.spec().name().equals(toolName)) {
+                return priv;
+            }
+        }
+        return toolRegistry.find(toolName);
+    }
+
+    @Nullable
     private ToolExecutor resolveAllowedExecutor(
             @NonNull String toolName,
             @NonNull ExecutionContext context) {
@@ -824,6 +997,9 @@ public final class ToolEngineImpl implements ToolPort {
         for (ToolExecutor priv : context.privateTools()) {
             if (priv.spec().name().equals(toolName)) {
                 ToolSpec spec = priv.spec();
+                if (isDeniedByReadOnlySandbox(spec, context.readOnlyMode())) {
+                    return null;
+                }
                 if (!matchesModelCapabilities(spec, context.modelCapabilities())) {
                     return null;
                 }
@@ -835,10 +1011,20 @@ public final class ToolEngineImpl implements ToolPort {
             return null;
         }
         ToolSpec spec = publicExec.spec();
+        if (isDeniedByReadOnlySandbox(spec, context.readOnlyMode())) {
+            return null;
+        }
         if (!matchesModelCapabilities(spec, context.modelCapabilities())) {
             return null;
         }
         return isAllowedByZeroTrustPolicy(spec, context.policy(), false) ? publicExec : null;
+    }
+
+    private static boolean isDeniedByReadOnlySandbox(@NonNull ToolSpec spec, boolean readOnlyMode) {
+        if (!readOnlyMode) {
+            return false;
+        }
+        return !spec.annotations().readOnly() || spec.annotations().destructive();
     }
 
     private boolean isAllowedByZeroTrustPolicy(
@@ -1027,6 +1213,54 @@ public final class ToolEngineImpl implements ToolPort {
         }
         if (rawOutcome instanceof ToolOutcome.Silence) {
             return new ToolOutcome.Silence(updatedJson);
+        }
+        if (rawOutcome instanceof ToolOutcome.Handoff h) {
+            String target = h.targetCapabilityOrAgentId();
+            String summary = SecretRedactor.redact(h.summary());
+            try {
+                JSONObject parsed = new JSONObject(updatedJson);
+                if (parsed.optBoolean("spilled", false)) {
+                    summary = updatedJson;
+                } else {
+                    if (parsed.has("handoff")) {
+                        target = parsed.optString("handoff", target);
+                    }
+                    if (parsed.has("summary")) {
+                        summary = parsed.optString("summary", summary);
+                    }
+                }
+            } catch (JSONException ignored) {
+                summary = updatedJson;
+            }
+            Map<String, String> cleanDelta = new LinkedHashMap<>(h.stateDelta().size());
+            for (Map.Entry<String, String> entry : h.stateDelta().entrySet()) {
+                cleanDelta.put(entry.getKey(), SecretRedactor.redact(entry.getValue()));
+            }
+            return new ToolOutcome.Handoff(target, summary, cleanDelta);
+        }
+        if (rawOutcome instanceof ToolOutcome.EscalateToReasoner esc) {
+            String goal = SecretRedactor.redact(esc.goal());
+            String extra = esc.extraContext() != null ? SecretRedactor.redact(esc.extraContext()) : null;
+            int urgency = esc.urgency();
+            try {
+                JSONObject parsed = new JSONObject(updatedJson);
+                if (parsed.optBoolean("spilled", false)) {
+                    extra = updatedJson;
+                } else {
+                    if (parsed.has("escalated_goal")) {
+                        goal = parsed.optString("escalated_goal", goal);
+                    }
+                    if (parsed.has("urgency")) {
+                        urgency = parsed.optInt("urgency", urgency);
+                    }
+                }
+            } catch (JSONException ignored) {
+                goal = updatedJson;
+            }
+            return new ToolOutcome.EscalateToReasoner(goal, extra, urgency);
+        }
+        if (rawOutcome instanceof ToolOutcome.Failure f) {
+            return new ToolOutcome.Failure(f.errorCode(), SecretRedactor.redact(f.message()));
         }
         return rawOutcome;
     }

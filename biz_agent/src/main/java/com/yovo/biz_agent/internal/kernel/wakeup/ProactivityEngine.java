@@ -1,6 +1,7 @@
 package com.yovo.biz_agent.internal.kernel.wakeup;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.model.wakeup.ProactivityPolicy;
@@ -13,8 +14,8 @@ import java.util.Objects;
 
 /**
  * 独立主动性决策引擎（ProactivityEngine）：
- * 在持续陪伴流与后台例程触发时，按「全局开关 -> 免打扰时段 -> 冷却窗口 -> 每小时预算 -> 紧急度穿透」
- * 五级门限严格抑制频繁误打扰，被拦截的事件仍可静默沉淀至 Episodic Memory。
+ * 在持续陪伴流与后台例程触发时，按「全局开关 -> 暂停总闸（含紧急事件）-> 免打扰时段 -> 冷却窗口 -> 每小时预算 -> 紧急度穿透」
+ * 严格抑制频繁误打扰，被拦截的事件仍可静默沉淀至 Episodic Memory。
  */
 public final class ProactivityEngine {
 
@@ -29,18 +30,21 @@ public final class ProactivityEngine {
     }
 
     private final AgentClock clock;
-    private final ZoneId zoneId;
+    @Nullable
+    private final ZoneId fixedZoneId;
     private final Deque<Long> spokenTimestampsMs = new ArrayDeque<>();
     private ProactivityPolicy policy = ProactivityPolicy.BALANCED;
     private long lastSpokenAtMs = Long.MIN_VALUE;
+    private volatile boolean paused;
 
     public ProactivityEngine(@NonNull AgentClock clock) {
-        this(clock, ZoneId.systemDefault());
+        this.clock = Objects.requireNonNull(clock, "clock");
+        this.fixedZoneId = null;
     }
 
     public ProactivityEngine(@NonNull AgentClock clock, @NonNull ZoneId zoneId) {
         this.clock = Objects.requireNonNull(clock, "clock");
-        this.zoneId = Objects.requireNonNull(zoneId, "zoneId");
+        this.fixedZoneId = Objects.requireNonNull(zoneId, "zoneId");
     }
 
     public synchronized void setPolicy(@NonNull ProactivityPolicy next) {
@@ -52,10 +56,21 @@ public final class ProactivityEngine {
         return policy;
     }
 
+    public void setPaused(boolean paused) {
+        this.paused = paused;
+    }
+
+    public boolean isPaused() {
+        return paused;
+    }
+
     @NonNull
     public synchronized Decision evaluate(int urgency, boolean userInActiveDialog, boolean globalEnabled) {
         if (!globalEnabled) {
             return new Decision.Suppress("global_disabled");
+        }
+        if (paused) {
+            return new Decision.Suppress("session_paused");
         }
         if (!policy.enabled()) {
             return new Decision.Suppress("proactivity_disabled");
@@ -89,6 +104,7 @@ public final class ProactivityEngine {
     public synchronized void reset() {
         lastSpokenAtMs = Long.MIN_VALUE;
         spokenTimestampsMs.clear();
+        paused = false;
     }
 
     private void pruneOldTimestamps(long nowMs) {
@@ -98,7 +114,8 @@ public final class ProactivityEngine {
     }
 
     private boolean isQuietHour(long nowMs) {
-        int hour = Instant.ofEpochMilli(nowMs).atZone(zoneId).getHour();
+        ZoneId activeZone = fixedZoneId != null ? fixedZoneId : ZoneId.systemDefault();
+        int hour = Instant.ofEpochMilli(nowMs).atZone(activeZone).getHour();
         int start = policy.quietStartHour();
         int end = policy.quietEndHour();
         if (start == end) {

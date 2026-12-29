@@ -9,6 +9,7 @@ import static org.junit.Assert.assertTrue;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.model.memory.BiTemporalSpan;
 import com.yovo.biz_agent.model.memory.FactLifecycleState;
+import com.yovo.biz_agent.model.memory.KnowledgeRelation;
 import com.yovo.biz_agent.model.memory.MemoryCategory;
 import com.yovo.biz_agent.model.memory.MemoryFact;
 import com.yovo.biz_agent.model.memory.MemoryHit;
@@ -64,13 +65,19 @@ public final class BiTemporalConflictResolverTest {
         assertEquals(List.of("fact_city_1"), res2.supersededFactIds());
 
         // Verify old fact was non-destructively superseded with exact bi-temporal bounds
-        MemoryFact oldReloaded = vault.loadFact("fact_city_1");
-        assertNotNull(oldReloaded);
-        assertEquals(FactLifecycleState.SUPERSEDED, oldReloaded.lifecycleState());
-        assertEquals(MemoryStatus.SUPERSEDED, oldReloaded.status());
-        assertEquals("fact_city_2", oldReloaded.supersededById());
-        assertEquals(Long.valueOf(t2), oldReloaded.temporal().validUntilMs());
-        assertEquals(Long.valueOf(t2), oldReloaded.temporal().invalidatedAtMs());
+        MemoryFact priorReloaded = vault.loadFact("fact_city_1");
+        assertNotNull(priorReloaded);
+        assertEquals(FactLifecycleState.SUPERSEDED, priorReloaded.lifecycleState());
+        assertEquals(MemoryStatus.SUPERSEDED, priorReloaded.status());
+        assertEquals("fact_city_2", priorReloaded.supersededById());
+        assertEquals(Long.valueOf(t2), priorReloaded.temporal().validUntilMs());
+        assertEquals(Long.valueOf(t2), priorReloaded.temporal().invalidatedAtMs());
+
+        // Verify knowledge graph relation was invalidated in sync with superseded fact
+        List<KnowledgeRelation> activeUserRelations = vault.findNeighbors("user");
+        assertEquals(1, activeUserRelations.size());
+        assertEquals("Shanghai", activeUserRelations.get(0).targetEntity());
+        assertTrue(vault.findNeighbors("Beijing").isEmpty());
 
         // Default query (asOfTimestampMs == null) must ONLY recall current active fact (Shanghai)
         List<MemoryHit> currentHits = retriever.search(vault, new MemoryQuery(
@@ -210,6 +217,26 @@ public final class BiTemporalConflictResolverTest {
         List<MemoryHit> historicalApollo = retriever.search(vault, new MemoryQuery(
                 "Apollo phase", null, Set.of(MemoryScope.GLOBAL), 5, false, t1 + 1_000L));
         assertTrue(historicalApollo.isEmpty());
+    }
+
+    @Test
+    public void ruleBasedExtractorProducesNonNegativePredicateHashes() {
+        long ts = 1_700_000_000_000L;
+        com.yovo.biz_agent.model.memory.MemoryEpisode procEp = new com.yovo.biz_agent.model.memory.MemoryEpisode(
+                "ep_hash_1", "sess_h", "agent.chat",
+                com.yovo.biz_agent.model.agent.Modality.TEXT, "user",
+                "以后总是使用简洁列表格式整理会议纪要要点", 0.9, false, ts);
+        com.yovo.biz_agent.model.memory.MemoryEpisode prefEp = new com.yovo.biz_agent.model.memory.MemoryEpisode(
+                "ep_hash_2", "sess_h", "agent.chat",
+                com.yovo.biz_agent.model.agent.Modality.TEXT, "user",
+                "我喜欢周末去公园慢跑锻炼身体", 0.8, false, ts + 1_000L);
+        RuleBasedMemoryExtractor.ExtractionBatch batch =
+                RuleBasedMemoryExtractor.extract(List.of(procEp, prefEp), ts + 2_000L);
+        assertEquals(2, batch.candidateFacts().size());
+        for (MemoryFact f : batch.candidateFacts()) {
+            assertFalse("Predicate hash must never contain a negative sign: " + f.predicate(),
+                    f.predicate().contains("-"));
+        }
     }
 
     private static MemoryFact candidateTriple(

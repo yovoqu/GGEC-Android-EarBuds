@@ -5,7 +5,10 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import androidx.annotation.NonNull;
+
 import com.yovo.biz_agent.internal.port.AgentLogger;
+import com.yovo.biz_agent.internal.port.ArtifactSpillPort;
 import com.yovo.biz_agent.model.context.CompactionCheckpoint;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentUsage;
@@ -146,7 +149,55 @@ public final class ConversationCompactorTest {
     }
 
     @Test
-    public void legacyStaticCompactPreservesAtomicTurnGroupsAndPrunesStaleTools() {
+    public void singleOversizedGroupOffloadsOldestLargeToolOutputToSpillPort() {
+        List<String> spilledLabels = new ArrayList<>();
+        ArtifactSpillPort spillPort = new ArtifactSpillPort() {
+            @NonNull
+            @Override
+            public SpilledArtifact spill(
+                    @NonNull String sessionId,
+                    @NonNull String runId,
+                    @NonNull String label,
+                    @NonNull String mimeType,
+                    @NonNull byte[] bytes) {
+                spilledLabels.add(label);
+                return new SpilledArtifact(
+                        "artifact://mem/" + sessionId + "/" + label, mimeType, bytes.length, "preview");
+            }
+
+            @Override
+            public String readSlice(@NonNull String uri, int offset, int maxChars) {
+                return null;
+            }
+        };
+
+        ConversationCompactor compactor = new ConversationCompactor(
+                CompactionCheckpointStore.inMemory(),
+                new CalibratedTokenMeter(),
+                null,
+                spillPort,
+                () -> 9_000L,
+                ConversationCompactor.MAX_COMPACTION_SUMMARY_CHARS);
+
+        List<AgentMessage> singleGroup = List.of(
+                userMsg("u1", "Analyze massive log dump"),
+                assistantToolCallMsg("a1", "call_big", "dump_logs"),
+                toolResultMsg("t1", "call_big", "dump_logs", "{\"logs\":\"" + "Z".repeat(4_000) + "\"}", false),
+                assistantTextMsg("a2", "Summary done."));
+
+        ConversationCompactor.IncrementalCompactionResult res =
+                compactor.compactIncremental("sess_single", singleGroup, null, 200);
+
+        assertTrue("Single oversized group must offload large tool outputs instead of no-oping", res.compacted());
+        assertFalse(res.usedLlm());
+        assertEquals(List.of("dump_logs_call_big"), spilledLabels);
+        assertTrue(AtomicTurnGroup.hasValidToolPairing(res.remainingMessages()));
+        ContentPart.ToolOutput offloaded = (ContentPart.ToolOutput) res.remainingMessages().get(2).parts().get(0);
+        assertTrue(offloaded.resultJson().contains("artifact://mem/sess_single/dump_logs_call_big"));
+    }
+
+    @Test
+    public void staticCompactPreservesAtomicTurnGroupsAndPrunesStaleTools() {
         List<AgentMessage> history = new ArrayList<>();
         history.add(userMsg("u1", "Check the scene in front of me"));
         history.add(assistantToolCallMsg("a1_call", "call_1", "take_photo"));
