@@ -168,4 +168,26 @@ public class ChatFoundationTest {
         assertNull(message.name());
         assertNull(message.audioId());
     }
+
+    @Test
+    public void roundTripsReasoningContentOnAssistantMessageOnly() throws Exception {
+        YoChatCompletionRequest request = YoChatCompletionRequest.builder()
+                .model("deepseek-reasoner")
+                .addMessage(YoChatMessage.builder()
+                        .role("user")
+                        .content("question")
+                        .reasoningContent("ignored on user")
+                        .build())
+                .addMessage(YoChatMessage.builder()
+                        .role("assistant")
+                        .reasoningContent("chain of thought")
+                        .content("answer")
+                        .build())
+                .build();
+        JSONObject encoded = ChatCodec.encode(request, false, OpenAiChatPartEncoder.INSTANCE);
+        JSONArray messages = encoded.getJSONArray("messages");
+        assertFalse(messages.getJSONObject(0).has("reasoning_content"));
+        assertEquals("chain of thought", messages.getJSONObject(1).getString("reasoning_content"));
+        assertEquals("answer", messages.getJSONObject(1).getString("content"));
+    }
 }

@@ -44,8 +44,15 @@ public final class QwenChatPolicy implements YoChatRequestPolicy {
         JSONObject thinking = body.optJSONObject("thinking");
         if (thinking != null) {
             String type = thinking.optString("type", "enabled");
-            body.put("enable_thinking", "disabled".equalsIgnoreCase(type) ? false : true);
+            body.put("enable_thinking", !"disabled".equalsIgnoreCase(type));
             body.remove("thinking");
+        }
+        // reasoning_effort -> enable_thinking 布尔（仅在未显式指定 thinking / enable_thinking 时映射）。
+        if (body.has("reasoning_effort") && !body.isNull("reasoning_effort") && !body.has("enable_thinking")) {
+            String effort = body.optString("reasoning_effort", "").trim();
+            if (!effort.isEmpty()) {
+                body.put("enable_thinking", !"none".equalsIgnoreCase(effort));
+            }
         }
         // 删除 OpenAI 专有、DashScope 不接受的字段。
         body.remove("logit_bias");

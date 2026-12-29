@@ -8,6 +8,7 @@ import com.yovo.lib_ai.api.YoResponsesConnection;
 import com.yovo.lib_ai.platform.YoServiceTarget;
 import com.yovo.lib_ai.responses.YoResponsesPolicy;
 import com.yovo.lib_ai.error.YoAiException;
+import com.yovo.lib_ai.error.YoAiHttpException;
 import com.yovo.lib_ai.error.YoAiProtocolException;
 import com.yovo.lib_ai.error.YoAiTransportException;
 import com.yovo.lib_ai.internal.protocol.WirePaths;
@@ -64,8 +65,20 @@ public final class ResponsesSession implements YoResponsesConnection {
                     }
 
                     @Override
-                    public void onFailure(@NonNull AiWebSocket webSocket, int httpStatusCode, @NonNull Throwable cause) {
-                        session.onTransportClosed(cause);
+                    public void onFailure(
+                            @NonNull AiWebSocket webSocket,
+                            int httpStatusCode,
+                            long retryAfterMs,
+                            @NonNull Throwable cause) {
+                        if (httpStatusCode > 0) {
+                            String message = cause.getMessage() == null || cause.getMessage().isBlank()
+                                    ? "WebSocket handshake failed (HTTP " + httpStatusCode + ")"
+                                    : cause.getMessage();
+                            session.onTransportClosed(new YoAiHttpException(
+                                    message, httpStatusCode, null, null, null, retryAfterMs));
+                        } else {
+                            session.onTransportClosed(cause);
+                        }
                     }
                 },
                 connectTimeoutMillis);

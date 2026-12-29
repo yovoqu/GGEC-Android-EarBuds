@@ -128,6 +128,37 @@ public final class DeepSeekDialectTest {
         assertEquals("enabled", body.getJSONObject("thinking").getString("type"));
     }
 
+    @Test
+    public void mapsReasoningEffortToThinkingWithoutOverridingExplicitThinking() throws Exception {
+        YoChatCompletionRequest enabled = YoChatCompletionRequest.builder()
+                .model("deepseek-reasoner")
+                .addUserMessage("think")
+                .reasoningEffort("high")
+                .build();
+        JSONObject enabledBody = encode(enabled);
+        assertFalse(enabledBody.has("reasoning_effort"));
+        assertEquals("enabled", enabledBody.getJSONObject("thinking").getString("type"));
+
+        YoChatCompletionRequest disabled = YoChatCompletionRequest.builder()
+                .model("deepseek-reasoner")
+                .addUserMessage("fast")
+                .reasoningEffort("none")
+                .build();
+        JSONObject disabledBody = encode(disabled);
+        assertFalse(disabledBody.has("reasoning_effort"));
+        assertEquals("disabled", disabledBody.getJSONObject("thinking").getString("type"));
+
+        YoChatCompletionRequest explicitWins = YoChatCompletionRequest.builder()
+                .model("deepseek-reasoner")
+                .addUserMessage("explicit")
+                .reasoningEffort("high")
+                .options(YoChatOptions.builder().thinkingEnabled(false).build())
+                .build();
+        JSONObject explicitBody = encode(explicitWins);
+        assertFalse(explicitBody.has("reasoning_effort"));
+        assertEquals("disabled", explicitBody.getJSONObject("thinking").getString("type"));
+    }
+
     // ---- 前缀续写：prefix 标记 + /beta 主机 ----
 
     @Test

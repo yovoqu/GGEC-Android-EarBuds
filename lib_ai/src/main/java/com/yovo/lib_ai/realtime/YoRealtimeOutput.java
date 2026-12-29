@@ -135,11 +135,19 @@ public sealed interface YoRealtimeOutput {
         }
     }
 
-    /** 会话失败。{@code message} 可直接面向界面展示，不含密钥。 */
-    record Failed(@NonNull YoAiErrorKind kind, @NonNull String message) implements YoRealtimeOutput {
+    /** 会话失败。{@code message} 可直接面向界面展示，不含密钥。{@code retryAfterMs} 未提供时为 {@code -1}。 */
+    record Failed(@NonNull YoAiErrorKind kind, @NonNull String message, long retryAfterMs)
+            implements YoRealtimeOutput {
+        public Failed(@NonNull YoAiErrorKind kind, @NonNull String message) {
+            this(kind, message, -1L);
+        }
+
         public Failed {
             Objects.requireNonNull(kind, "kind");
             Objects.requireNonNull(message, "message");
+            if (retryAfterMs < 0L) {
+                retryAfterMs = -1L;
+            }
         }
     }
 

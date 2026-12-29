@@ -62,7 +62,9 @@ def publicRoots = [
         'src/main/java/com/yovo/lib_ai/params/',
         'src/main/java/com/yovo/lib_ai/usage/',
         'src/main/java/com/yovo/lib_ai/realtime/',
-        'src/main/java/com/yovo/lib_ai/speech/'
+        'src/main/java/com/yovo/lib_ai/speech/',
+        'src/main/java/com/yovo/lib_ai/retrieval/',
+        'src/main/java/com/yovo/lib_ai/media/'
 ]
 
 tasks.register('checkLibAiPublicBoundary') {
@@ -183,7 +185,7 @@ tasks.register('checkLibAiNoOkHttp') {
             def rel = project.relativePath(file).replace('\\', '/')
             file.eachLine { line, index ->
                 if (line =~ /^\s*import\s+(?:static\s+)?(?:okhttp3|okio)\./) {
-                    offenders << "${rel}:${index + 1}: ${line.trim()}"
+                    offenders << "${rel}:${index}: ${line.trim()}"
                 }
             }
         }
@@ -204,7 +206,7 @@ tasks.register('checkLibAiNoBusinessTerms') {
             def rel = project.relativePath(file).replace('\\', '/')
             file.eachLine { line, index ->
                 if (forbidden.matcher(line).find()) {
-                    offenders << "${rel}:${index + 1}: business term forbidden in lib_ai -> ${line.trim()}"
+                    offenders << "${rel}:${index}: business term forbidden in lib_ai -> ${line.trim()}"
                 }
             }
         }

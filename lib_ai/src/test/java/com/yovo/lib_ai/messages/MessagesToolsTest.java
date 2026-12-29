@@ -72,6 +72,39 @@ public final class MessagesToolsTest {
         assertEquals("answer", message.content().get(2).text());
     }
 
+    @Test
+    public void encodesAndDecodesToolResultIsErrorForTextAndNestedBlocks() throws Exception {
+        YoMessageContent textError = YoMessageContent.toolResult("toolu_err_1", "boom", true)
+                .withCache(new JSONObject().put("type", "ephemeral"));
+        YoMessageContent nestedError = YoMessageContent.toolResult(
+                "toolu_err_2",
+                java.util.List.of(YoMessageContent.text("nested fail")),
+                true);
+        YoMessageRequest request = YoMessageRequest.builder()
+                .model("claude-sonnet-4-5")
+                .maxTokens(128)
+                .addMessage(YoMessageTurn.of("user", java.util.List.of(textError, nestedError)))
+                .build();
+        JSONObject encoded = MessagesCodec.encode(request, false);
+        JSONArray blocks = encoded.getJSONArray("messages").getJSONObject(0).getJSONArray("content");
+        assertTrue(blocks.getJSONObject(0).getBoolean("is_error"));
+        assertEquals("boom", blocks.getJSONObject(0).getString("content"));
+        assertTrue(blocks.getJSONObject(1).getBoolean("is_error"));
+        assertEquals("nested fail", blocks.getJSONObject(1).getJSONArray("content").getJSONObject(0).getString("text"));
+
+        YoMessage decoded = MessagesCodec.decode(new JSONObject()
+                .put("id", "msg_err")
+                .put("model", "claude-sonnet-4-5")
+                .put("stop_reason", "end_turn")
+                .put("content", blocks)
+                .toString());
+        assertEquals(2, decoded.content().size());
+        assertTrue(decoded.content().get(0).isError());
+        assertEquals("boom", decoded.content().get(0).text());
+        assertTrue(decoded.content().get(1).isError());
+        assertEquals("nested fail", decoded.content().get(1).contentBlocks().get(0).text());
+    }
+
     private static JSONObject fixture(String path) throws Exception {
         try (InputStream stream = MessagesToolsTest.class.getResourceAsStream("/fixtures/" + path)) {
             if (stream == null) {

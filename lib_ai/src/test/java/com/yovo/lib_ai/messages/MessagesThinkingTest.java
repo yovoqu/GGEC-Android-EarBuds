@@ -74,6 +74,33 @@ public final class MessagesThinkingTest {
         assertEquals("done", message.text());
     }
 
+    @Test
+    public void roundTripsThinkingSignatureAndRedactedThinking() throws Exception {
+        YoMessage decoded = MessagesCodec.decode("""
+                {"id":"msg_rt","type":"message","role":"assistant","model":"claude-sonnet-4-5",
+                 "stop_reason":"end_turn",
+                 "content":[
+                   {"type":"thinking","thinking":"step by step","signature":"sig_exact_123"},
+                   {"type":"redacted_thinking","data":"opaque_blob_xyz"},
+                   {"type":"text","text":"final"}
+                 ],
+                 "usage":{"input_tokens":5,"output_tokens":7}}
+                """);
+        YoMessageRequest replay = YoMessageRequest.builder()
+                .model("claude-sonnet-4-5")
+                .maxTokens(256)
+                .addMessage(YoMessageTurn.of("assistant", decoded.content()))
+                .build();
+        JSONObject encoded = MessagesCodec.encode(replay, false);
+        org.json.JSONArray content = encoded.getJSONArray("messages").getJSONObject(0).getJSONArray("content");
+        assertEquals(3, content.length());
+        assertEquals("thinking", content.getJSONObject(0).getString("type"));
+        assertEquals("step by step", content.getJSONObject(0).getString("thinking"));
+        assertEquals("sig_exact_123", content.getJSONObject(0).getString("signature"));
+        assertEquals("redacted_thinking", content.getJSONObject(1).getString("type"));
+        assertEquals("opaque_blob_xyz", content.getJSONObject(1).getString("data"));
+    }
+
     private static JSONObject fixture(String path) throws Exception {
         try (InputStream stream = MessagesThinkingTest.class.getResourceAsStream("/fixtures/" + path)) {
             if (stream == null) {

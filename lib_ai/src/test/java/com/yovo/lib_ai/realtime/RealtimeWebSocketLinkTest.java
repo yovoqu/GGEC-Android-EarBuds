@@ -611,6 +611,96 @@ public final class RealtimeWebSocketLinkTest {
         }
     }
 
+    @Test
+    public void handshake429PropagatesRetryAfterMillisInFailedOutput() throws Exception {
+        BlockingQueue<YoRealtimeOutput> outputs = new LinkedBlockingQueue<>();
+
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse()
+                    .setResponseCode(429)
+                    .addHeader("Retry-After", "7")
+                    .setBody("{\"error\":{\"message\":\"rate limited\"}}"));
+            server.start();
+
+            YoRealtimeConfig config = YoRealtimeConfig.builder()
+                    .baseUrl(server.url("/").toString())
+                    .apiKey("sk-test")
+                    .model("gpt-realtime")
+                    .dialect(YoRealtimeDialect.OPENAI_GA)
+                    .build();
+
+            YoRealtime.Connection conn = YoRealtime.open(config, outputs::add);
+            YoRealtimeOutput.Failed failed = assertInstanceOf(
+                    YoRealtimeOutput.Failed.class, outputs.poll(3, TimeUnit.SECONDS));
+            assertEquals(YoAiErrorKind.RATE_LIMITED, failed.kind());
+            assertEquals(7_000L, failed.retryAfterMs());
+            assertInstanceOf(YoRealtimeOutput.Closed.class, outputs.poll(3, TimeUnit.SECONDS));
+            conn.close();
+        }
+    }
+
+    @Test
+    public void qwenPrependsSilentAudioPrimerBeforePostCommitImage() throws Exception {
+        BlockingQueue<JSONObject> serverReceived = new LinkedBlockingQueue<>();
+        BlockingQueue<YoRealtimeOutput> outputs = new LinkedBlockingQueue<>();
+
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().withWebSocketUpgrade(new WebSocketListener() {
+                @Override
+                public void onOpen(@NonNull WebSocket webSocket, @NonNull Response response) {
+                    webSocket.send("{\"type\":\"session.created\",\"session\":{\"id\":\"s_img\"}}");
+                }
+
+                @Override
+                public void onMessage(@NonNull WebSocket webSocket, @NonNull String text) {
+                    try {
+                        JSONObject json = new JSONObject(text);
+                        serverReceived.add(json);
+                        if ("session.update".equals(json.optString("type"))) {
+                            webSocket.send("{\"type\":\"session.updated\"}");
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                @Override
+                public void onClosing(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
+                    webSocket.close(code, reason);
+                }
+            }));
+            server.start();
+
+            YoRealtimeConfig config = YoRealtimeConfig.builder()
+                    .baseUrl(server.url("/").toString())
+                    .apiKey("sk-qwen")
+                    .model("qwen3.8-omni-flash-realtime")
+                    .dialect(YoRealtimeDialect.QWEN)
+                    .build();
+
+            try (YoRealtime.Connection conn = YoRealtime.open(config, outputs::add)) {
+                assertInstanceOf(YoRealtimeOutput.Opened.class, outputs.poll(3, TimeUnit.SECONDS));
+                assertEquals("session.update", serverReceived.poll(3, TimeUnit.SECONDS).getString("type"));
+
+                // Turn 1: send audio then commit (clears server input_audio_buffer)
+                conn.send(new YoRealtimeInput.Audio(new byte[]{1, 2, 3, 4}));
+                conn.send(new YoRealtimeInput.Commit());
+                assertEquals("input_audio_buffer.append", serverReceived.poll(3, TimeUnit.SECONDS).getString("type"));
+                assertEquals("input_audio_buffer.commit", serverReceived.poll(3, TimeUnit.SECONDS).getString("type"));
+
+                // Post-commit image must trigger a silent 100ms audio primer before image append
+                conn.send(new YoRealtimeInput.Image(new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF}, "image/jpeg"));
+                JSONObject primer = serverReceived.poll(3, TimeUnit.SECONDS);
+                JSONObject image = serverReceived.poll(3, TimeUnit.SECONDS);
+                assertNotNull(primer);
+                assertNotNull(image);
+                assertEquals("input_audio_buffer.append", primer.getString("type"));
+                byte[] decodedPrimer = Base64.getDecoder().decode(primer.getString("audio"));
+                assertEquals(3_200, decodedPrimer.length);
+                assertEquals("input_image_buffer.append", image.getString("type"));
+            }
+        }
+    }
+
     private static <T> T assertInstanceOf(Class<T> type, Object value) {
         assertTrue("expected " + type.getSimpleName() + " but got "
                 + (value == null ? "null" : value.getClass().getSimpleName()),

@@ -44,6 +44,25 @@ public final class TokenCountTest {
     }
 
     @Test
+    public void encodesOpenAiInstructionsAndTools() throws Exception {
+        JSONObject tool = new JSONObject()
+                .put("type", "function")
+                .put("name", "lookup")
+                .put("parameters", new JSONObject().put("type", "object"));
+        YoTokenCountRequest request = YoTokenCountRequest.builder()
+                .model("gpt-4o")
+                .system("Be concise.")
+                .addTool(tool)
+                .inputText("Hello")
+                .build();
+        JSONObject encoded = TokenCodec.encodeOpenAi(request);
+        assertEquals("Be concise.", encoded.getString("instructions"));
+        assertEquals(1, encoded.getJSONArray("tools").length());
+        assertEquals("lookup", encoded.getJSONArray("tools").getJSONObject(0).getString("name"));
+        assertEquals("Hello", encoded.getString("input"));
+    }
+
+    @Test
     public void decodesBothResponses() {
         assertEquals(17, TokenCodec.decode(EmbeddingsTest.fixture("f17/anthropic_response.json")).inputTokens());
         assertEquals(8, TokenCodec.decode(EmbeddingsTest.fixture("f17/openai_response.json")).inputTokens());

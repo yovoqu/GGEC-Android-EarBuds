@@ -52,6 +52,7 @@ public final class YoMessageContent {
     private final String rawJson;
     @Nullable
     private final List<YoMessageContent> contentBlocks;
+    private final boolean isError;
 
     private YoMessageContent(
             Type type,
@@ -65,7 +66,7 @@ public final class YoMessageContent {
             @Nullable String payload,
             @Nullable JSONObject cacheControl,
             @Nullable String rawJson) {
-        this(type, text, id, name, input, signature, sourceType, mediaType, payload, cacheControl, rawJson, null);
+        this(type, text, id, name, input, signature, sourceType, mediaType, payload, cacheControl, rawJson, null, false);
     }
 
     private YoMessageContent(
@@ -81,6 +82,23 @@ public final class YoMessageContent {
             @Nullable JSONObject cacheControl,
             @Nullable String rawJson,
             @Nullable List<YoMessageContent> contentBlocks) {
+        this(type, text, id, name, input, signature, sourceType, mediaType, payload, cacheControl, rawJson, contentBlocks, false);
+    }
+
+    private YoMessageContent(
+            Type type,
+            @Nullable String text,
+            @Nullable String id,
+            @Nullable String name,
+            @Nullable JSONObject input,
+            @Nullable String signature,
+            @Nullable String sourceType,
+            @Nullable String mediaType,
+            @Nullable String payload,
+            @Nullable JSONObject cacheControl,
+            @Nullable String rawJson,
+            @Nullable List<YoMessageContent> contentBlocks,
+            boolean isError) {
         this.type = type;
         this.text = text;
         this.id = id;
@@ -93,6 +111,7 @@ public final class YoMessageContent {
         this.cacheControl = cacheControl;
         this.rawJson = rawJson;
         this.contentBlocks = contentBlocks == null || contentBlocks.isEmpty() ? null : List.copyOf(contentBlocks);
+        this.isError = isError;
     }
 
     @NonNull
@@ -145,22 +164,41 @@ public final class YoMessageContent {
 
     @NonNull
     public static YoMessageContent toolResult(@NonNull String toolUseId, @NonNull String content) {
+        return toolResult(toolUseId, content, false);
+    }
+
+    @NonNull
+    public static YoMessageContent toolResult(
+            @NonNull String toolUseId,
+            @NonNull String content,
+            boolean isError) {
         if (toolUseId.isBlank()) {
             throw new IllegalArgumentException("toolUseId is required");
         }
-        return new YoMessageContent(Type.TOOL_RESULT, content, toolUseId, null, null, null, null, null, null, null, null, null);
+        return new YoMessageContent(
+                Type.TOOL_RESULT, content, toolUseId, null, null, null, null, null, null, null, null, null, isError);
     }
 
     /** 多模态工具结果块（如文本 JSON + Base64 图片块）。 */
     @NonNull
     public static YoMessageContent toolResult(@NonNull String toolUseId, @NonNull List<YoMessageContent> blocks) {
+        return toolResult(toolUseId, blocks, false);
+    }
+
+    /** 多模态工具结果块（如文本 JSON + Base64 图片块），可选标记 {@code is_error}。 */
+    @NonNull
+    public static YoMessageContent toolResult(
+            @NonNull String toolUseId,
+            @NonNull List<YoMessageContent> blocks,
+            boolean isError) {
         if (toolUseId.isBlank()) {
             throw new IllegalArgumentException("toolUseId is required");
         }
         if (blocks.isEmpty()) {
             throw new IllegalArgumentException("toolResult blocks must not be empty");
         }
-        return new YoMessageContent(Type.TOOL_RESULT, null, toolUseId, null, null, null, null, null, null, null, null, blocks);
+        return new YoMessageContent(
+                Type.TOOL_RESULT, null, toolUseId, null, null, null, null, null, null, null, null, blocks, isError);
     }
 
     @NonNull
@@ -241,7 +279,8 @@ public final class YoMessageContent {
                 payload,
                 cacheControl == null ? null : copy(cacheControl),
                 rawJson,
-                contentBlocks);
+                contentBlocks,
+                isError);
     }
 
     @NonNull
@@ -297,6 +336,11 @@ public final class YoMessageContent {
     @Nullable
     public List<YoMessageContent> contentBlocks() {
         return contentBlocks;
+    }
+
+    /** 工具结果是否为错误（对应 Anthropic {@code is_error}）。 */
+    public boolean isError() {
+        return isError;
     }
 
     @Nullable

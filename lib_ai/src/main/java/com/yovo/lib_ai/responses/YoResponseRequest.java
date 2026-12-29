@@ -44,6 +44,10 @@ public final class YoResponseRequest {
     private final Object conversation;
     private final List<String> include;
     @Nullable
+    private final String promptCacheKey;
+    @Nullable
+    private final String promptCacheRetention;
+    @Nullable
     private final JSONObject promptCacheOptions;
     @Nullable
     private final JSONObject reasoning;
@@ -79,6 +83,8 @@ public final class YoResponseRequest {
             @Nullable JSONObject contextManagement,
             @Nullable Object conversation,
             List<String> include,
+            @Nullable String promptCacheKey,
+            @Nullable String promptCacheRetention,
             @Nullable JSONObject promptCacheOptions,
             @Nullable JSONObject reasoning,
             @Nullable String textVerbosity,
@@ -105,6 +111,8 @@ public final class YoResponseRequest {
         this.contextManagement = contextManagement;
         this.conversation = conversation;
         this.include = include;
+        this.promptCacheKey = promptCacheKey;
+        this.promptCacheRetention = promptCacheRetention;
         this.promptCacheOptions = promptCacheOptions;
         this.reasoning = reasoning;
         this.textVerbosity = textVerbosity;
@@ -220,6 +228,16 @@ public final class YoResponseRequest {
     }
 
     @Nullable
+    public String promptCacheKey() {
+        return promptCacheKey;
+    }
+
+    @Nullable
+    public String promptCacheRetention() {
+        return promptCacheRetention;
+    }
+
+    @Nullable
     public JSONObject promptCacheOptions() {
         return copy(promptCacheOptions);
     }
@@ -279,6 +297,8 @@ public final class YoResponseRequest {
         private JSONObject contextManagement;
         private Object conversation;
         private final List<String> include = new ArrayList<>();
+        private String promptCacheKey;
+        private String promptCacheRetention;
         private JSONObject promptCacheOptions;
         private JSONObject reasoning;
         private String textVerbosity;
@@ -429,6 +449,20 @@ public final class YoResponseRequest {
         }
 
         @NonNull
+        public Builder promptCacheKey(@Nullable String promptCacheKey) {
+            this.promptCacheKey = promptCacheKey == null || promptCacheKey.isBlank()
+                    ? null : promptCacheKey.trim();
+            return this;
+        }
+
+        @NonNull
+        public Builder promptCacheRetention(@Nullable String promptCacheRetention) {
+            this.promptCacheRetention = promptCacheRetention == null || promptCacheRetention.isBlank()
+                    ? null : promptCacheRetention.trim();
+            return this;
+        }
+
+        @NonNull
         public Builder promptCacheOptions(@Nullable JSONObject promptCacheOptions) {
             this.promptCacheOptions = copyOrNull(promptCacheOptions);
             return this;
@@ -503,6 +537,8 @@ public final class YoResponseRequest {
                     copyOrNull(contextManagement),
                     copyConversation(conversation),
                     List.copyOf(include),
+                    promptCacheKey,
+                    promptCacheRetention,
                     copyOrNull(promptCacheOptions),
                     copyOrNull(reasoning),
                     textVerbosity,

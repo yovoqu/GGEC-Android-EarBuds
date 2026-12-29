@@ -353,7 +353,8 @@ public final class LibCommonNetworkProvider implements AiNetworkPort {
             @Override
             public void onFailure(@NonNull NetworkWebSocket webSocket, @NonNull NetworkException error) {
                 Throwable cause = error.getCause() != null ? error.getCause() : error;
-                listener.onFailure(wrap(webSocket), error.statusCode(), cause);
+                long retryAfterMs = error.retryAfterMillis() != null ? error.retryAfterMillis() : -1L;
+                listener.onFailure(wrap(webSocket), error.statusCode(), retryAfterMs, cause);
             }
         };
     }

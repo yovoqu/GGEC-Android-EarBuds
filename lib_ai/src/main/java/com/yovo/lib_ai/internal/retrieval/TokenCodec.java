@@ -57,6 +57,16 @@ public final class TokenCodec {
             }
             json.put("input", messages);
         }
+        if (request.system() != null) {
+            json.put("instructions", request.system());
+        }
+        if (!request.tools().isEmpty()) {
+            JSONArray tools = new JSONArray();
+            for (JSONObject tool : request.tools()) {
+                tools.put(tool);
+            }
+            json.put("tools", tools);
+        }
         return json;
     }
 

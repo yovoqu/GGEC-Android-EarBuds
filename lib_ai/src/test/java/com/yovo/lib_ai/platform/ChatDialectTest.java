@@ -78,6 +78,37 @@ public final class ChatDialectTest {
     }
 
     @Test
+    public void qwenMapsReasoningEffortAndThinkingEnabledToEnableThinking() throws Exception {
+        YoChatCompletionRequest high = YoChatCompletionRequest.builder()
+                .model(MODEL)
+                .addUserMessage("think")
+                .reasoningEffort("high")
+                .build();
+        JSONObject highBody = encode(high, qwen);
+        assertFalse(highBody.has("reasoning_effort"));
+        assertTrue(highBody.getBoolean("enable_thinking"));
+
+        YoChatCompletionRequest none = YoChatCompletionRequest.builder()
+                .model(MODEL)
+                .addUserMessage("fast")
+                .reasoningEffort("none")
+                .build();
+        JSONObject noneBody = encode(none, qwen);
+        assertFalse(noneBody.has("reasoning_effort"));
+        assertFalse(noneBody.getBoolean("enable_thinking"));
+
+        YoChatCompletionRequest explicitWins = YoChatCompletionRequest.builder()
+                .model(MODEL)
+                .addUserMessage("explicit")
+                .reasoningEffort("high")
+                .options(YoChatOptions.builder().thinkingEnabled(false).build())
+                .build();
+        JSONObject explicitBody = encode(explicitWins, qwen);
+        assertFalse(explicitBody.has("reasoning_effort"));
+        assertFalse(explicitBody.getBoolean("enable_thinking"));
+    }
+
+    @Test
     public void threeDialectsProduceDifferentFieldSets() throws Exception {
         JSONObject openAiBody = encode(semanticRequest(), openAi);
         JSONObject deepSeekBody = encode(semanticRequest(), deepSeek);

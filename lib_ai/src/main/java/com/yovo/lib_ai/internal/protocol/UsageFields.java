@@ -26,6 +26,8 @@ public final class UsageFields {
     private static final String INPUT_DETAILS = "input_tokens_details";
     /** OpenAI 的输出详情对象。 */
     private static final String COMPLETION_DETAILS = "completion_tokens_details";
+    /** Responses 的输出详情对象。 */
+    private static final String OUTPUT_DETAILS = "output_tokens_details";
     /** 兼容网关可能把费用塞进 cost_details。 */
     private static final String COST_DETAILS = "cost_details";
 
@@ -101,10 +103,14 @@ public final class UsageFields {
         return direct;
     }
 
-    /** 思考过程 token：{@code completion_tokens_details.reasoning_tokens}。 */
+    /** 思考过程 token：{@code completion_tokens_details.reasoning_tokens} 或 {@code output_tokens_details.reasoning_tokens}。 */
     @Nullable
     public static Integer reasoningTokens(@Nullable JSONObject usage) {
-        return firstInt(Jsons.optObject(usage, COMPLETION_DETAILS), "reasoning_tokens");
+        Integer detail = firstInt(Jsons.optObject(usage, COMPLETION_DETAILS), "reasoning_tokens");
+        if (detail != null) {
+            return detail;
+        }
+        return firstInt(Jsons.optObject(usage, OUTPUT_DETAILS), "reasoning_tokens");
     }
 
     /** 输入音频 token：{@code prompt_tokens_details.audio_tokens}。 */

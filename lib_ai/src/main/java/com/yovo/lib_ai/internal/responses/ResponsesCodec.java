@@ -149,7 +149,25 @@ public final class ResponsesCodec {
             }
             json.put("include", include);
         }
-        Jsons.put(json, "prompt_cache_options", request.promptCacheOptions());
+        String promptCacheKey = request.promptCacheKey();
+        String promptCacheRetention = request.promptCacheRetention();
+        JSONObject cacheOptions = request.promptCacheOptions();
+        if (cacheOptions != null) {
+            if (promptCacheKey == null || promptCacheKey.isBlank()) {
+                String key = cacheOptions.optString("key", "");
+                if (!key.isBlank()) {
+                    promptCacheKey = key.trim();
+                }
+            }
+            if (promptCacheRetention == null || promptCacheRetention.isBlank()) {
+                String retention = cacheOptions.optString("retention", "");
+                if (!retention.isBlank()) {
+                    promptCacheRetention = retention.trim();
+                }
+            }
+        }
+        Jsons.put(json, "prompt_cache_key", promptCacheKey);
+        Jsons.put(json, "prompt_cache_retention", promptCacheRetention);
         Jsons.put(json, "reasoning", request.reasoning());
         Jsons.put(json, "truncation", request.truncation());
         Jsons.put(json, "max_tool_calls", request.maxToolCalls());
@@ -343,6 +361,7 @@ public final class ResponsesCodec {
         return new YoResponseUsage(input, output, total,
                 UsageFields.cachedTokens(usage),
                 UsageFields.cacheCreationTokens(usage),
+                UsageFields.reasoningTokens(usage),
                 UsageFields.cost(usage));
     }
 }

@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Google Gemini Live 双向实时协议（{@code BidiGenerateContent} WebSocket）。
@@ -30,18 +31,31 @@ import java.util.concurrent.ConcurrentHashMap;
  *   <li>上行编码 {@code realtimeInput}（PCM16 音频、JPEG 图像帧、{@code activityEnd}）、
  *       {@code clientContent}（文本轮次）、{@code toolResponse}；</li>
  *   <li>下行解码 {@code setupComplete}、{@code serverContent}（{@code modelTurn} 文本/PCM16 音频、
- *       {@code inputTranscription}、{@code outputTranscription}、{@code interrupted}、{@code turnComplete}）、
- *       {@code toolCall}、{@code sessionResumptionUpdate}、{@code goAway}。</li>
+ *       {@code inputTranscription}、{@code outputTranscription}、{@code generationComplete}、
+ *       {@code interrupted}、{@code turnComplete}）、{@code toolCall}、{@code toolCallCancellation}、
+ *       {@code sessionResumptionUpdate}、{@code goAway}。</li>
  * </ul>
  */
 final class GeminiLiveProtocol implements RealtimeWireProtocol {
 
-    static final GeminiLiveProtocol INSTANCE = new GeminiLiveProtocol();
-
     private static final String HEADER_API_KEY = "x-goog-api-key";
     private final Map<String, String> toolCallNames = new ConcurrentHashMap<>();
+    private final AtomicBoolean responseActive = new AtomicBoolean();
+    private final AtomicBoolean manualActivityActive = new AtomicBoolean();
+    private final Object inputTranscriptLock = new Object();
+    private final StringBuilder pendingInputTranscript = new StringBuilder();
 
     GeminiLiveProtocol() {
+    }
+
+    @Override
+    public void reset() {
+        toolCallNames.clear();
+        responseActive.set(false);
+        manualActivityActive.set(false);
+        synchronized (inputTranscriptLock) {
+            pendingInputTranscript.setLength(0);
+        }
     }
 
     @NonNull
@@ -165,10 +179,24 @@ final class GeminiLiveProtocol implements RealtimeWireProtocol {
                     new YoRealtimeOutput.GoAway(timeLeftMs, reason.isEmpty() ? null : reason)));
         }
 
+        JSONObject toolCallCancellation = frame.optJSONObject("toolCallCancellation");
+        if (toolCallCancellation != null) {
+            JSONArray ids = toolCallCancellation.optJSONArray("ids");
+            if (ids != null) {
+                for (int i = 0; i < ids.length(); i++) {
+                    String cancelledId = ids.optString(i, "");
+                    if (!cancelledId.isEmpty()) {
+                        toolCallNames.remove(cancelledId);
+                    }
+                }
+            }
+        }
+
         JSONObject toolCall = frame.optJSONObject("toolCall");
         if (toolCall != null) {
             JSONArray functionCalls = toolCall.optJSONArray("functionCalls");
             if (functionCalls != null) {
+                List<InboundAction.Emit> toolEmits = new ArrayList<>();
                 for (int i = 0; i < functionCalls.length(); i++) {
                     JSONObject call = functionCalls.optJSONObject(i);
                     if (call == null) {
@@ -185,7 +213,12 @@ final class GeminiLiveProtocol implements RealtimeWireProtocol {
                     JSONObject args = call.optJSONObject("args");
                     String argsJson = args == null ? "{}" : args.toString();
                     toolCallNames.put(id, name);
-                    emits.add(new InboundAction.Emit(new YoRealtimeOutput.ToolCall(id, name, argsJson)));
+                    toolEmits.add(new InboundAction.Emit(new YoRealtimeOutput.ToolCall(id, name, argsJson)));
+                }
+                if (!toolEmits.isEmpty()) {
+                    flushPendingInputTranscript(emits);
+                    emitResponseCreatedIfNeeded(emits);
+                    emits.addAll(toolEmits);
                 }
             }
         }
@@ -204,19 +237,53 @@ final class GeminiLiveProtocol implements RealtimeWireProtocol {
         return new InboundAction.EmitAll(emits);
     }
 
-    private static void decodeServerContent(
+    private void emitResponseCreatedIfNeeded(@NonNull List<InboundAction.Emit> emits) {
+        if (responseActive.compareAndSet(false, true)) {
+            emits.add(new InboundAction.Emit(new YoRealtimeOutput.ResponseCreated(null)));
+        }
+    }
+
+    private void flushPendingInputTranscript(@NonNull List<InboundAction.Emit> emits) {
+        String finalized;
+        synchronized (inputTranscriptLock) {
+            if (pendingInputTranscript.length() == 0) {
+                return;
+            }
+            finalized = pendingInputTranscript.toString();
+            pendingInputTranscript.setLength(0);
+        }
+        emits.add(new InboundAction.Emit(new YoRealtimeOutput.UserTranscript(finalized, null)));
+    }
+
+    private void decodeServerContent(
             @NonNull JSONObject serverContent,
             @Nullable JSONObject usageMetadata,
             @NonNull List<InboundAction.Emit> emits) throws YoAiProtocolException {
         JSONObject inputTranscription = serverContent.optJSONObject("inputTranscription");
         if (inputTranscription != null) {
             String transcript = inputTranscription.optString("text", "");
-            if (!transcript.isEmpty()) {
-                boolean finished = !inputTranscription.has("finished")
-                        || inputTranscription.optBoolean("finished", true);
-                emits.add(new InboundAction.Emit(finished
-                        ? new YoRealtimeOutput.UserTranscript(transcript, null)
-                        : new YoRealtimeOutput.UserTranscriptDelta(transcript, null)));
+            boolean explicitlyFinished = inputTranscription.has("finished")
+                    && !inputTranscription.isNull("finished")
+                    && inputTranscription.optBoolean("finished", false);
+            if (explicitlyFinished) {
+                String finalized = null;
+                synchronized (inputTranscriptLock) {
+                    if (!transcript.isEmpty()) {
+                        pendingInputTranscript.append(transcript);
+                    }
+                    if (pendingInputTranscript.length() > 0) {
+                        finalized = pendingInputTranscript.toString();
+                        pendingInputTranscript.setLength(0);
+                    }
+                }
+                if (finalized != null) {
+                    emits.add(new InboundAction.Emit(new YoRealtimeOutput.UserTranscript(finalized, null)));
+                }
+            } else if (!transcript.isEmpty()) {
+                synchronized (inputTranscriptLock) {
+                    pendingInputTranscript.append(transcript);
+                }
+                emits.add(new InboundAction.Emit(new YoRealtimeOutput.UserTranscriptDelta(transcript, null)));
             }
         }
 
@@ -224,6 +291,7 @@ final class GeminiLiveProtocol implements RealtimeWireProtocol {
         if (modelTurn != null) {
             JSONArray parts = modelTurn.optJSONArray("parts");
             if (parts != null) {
+                List<InboundAction.Emit> turnEmits = new ArrayList<>();
                 for (int i = 0; i < parts.length(); i++) {
                     JSONObject part = parts.optJSONObject(i);
                     if (part == null) {
@@ -235,18 +303,23 @@ final class GeminiLiveProtocol implements RealtimeWireProtocol {
                         String data = inlineData.optString("data", "");
                         if (mime.startsWith("audio/") && !data.isEmpty()) {
                             byte[] pcm = RealtimeWireCodec.unbase64(data);
-                            emits.add(new InboundAction.Emit(
+                            turnEmits.add(new InboundAction.Emit(
                                     new YoRealtimeOutput.AssistantAudio(pcm, null, i, null)));
                         }
                     }
                     if (!part.optBoolean("thought", false)) {
                         String textPart = part.optString("text", "");
                         if (!textPart.isEmpty()) {
-                            emits.add(new InboundAction.Emit(
+                            turnEmits.add(new InboundAction.Emit(
                                     new YoRealtimeOutput.AssistantText(textPart, null),
                                     InboundAction.TextChannel.TEXT));
                         }
                     }
+                }
+                if (!turnEmits.isEmpty()) {
+                    flushPendingInputTranscript(emits);
+                    emitResponseCreatedIfNeeded(emits);
+                    emits.addAll(turnEmits);
                 }
             }
         }
@@ -255,21 +328,52 @@ final class GeminiLiveProtocol implements RealtimeWireProtocol {
         if (outputTranscription != null) {
             String transcript = outputTranscription.optString("text", "");
             if (!transcript.isEmpty()) {
+                flushPendingInputTranscript(emits);
+                emitResponseCreatedIfNeeded(emits);
                 emits.add(new InboundAction.Emit(
                         new YoRealtimeOutput.AssistantText(transcript, null),
                         InboundAction.TextChannel.AUDIO_TRANSCRIPT));
             }
         }
 
+        if (serverContent.optBoolean("generationComplete", false)) {
+            flushPendingInputTranscript(emits);
+        }
+
         if (serverContent.optBoolean("interrupted", false)) {
+            flushPendingInputTranscript(emits);
+            responseActive.set(false);
+            manualActivityActive.set(false);
             emits.add(new InboundAction.Emit(new YoRealtimeOutput.SpeechStarted()));
             emits.add(new InboundAction.Emit(new YoRealtimeOutput.ResponseDone("cancelled", null, null)));
         }
 
         if (serverContent.optBoolean("turnComplete", false)) {
+            flushPendingInputTranscript(emits);
+            responseActive.set(false);
             YoRealtimeUsage usage = RealtimeWireCodec.readUsage(usageMetadata);
             emits.add(new InboundAction.Emit(new YoRealtimeOutput.ResponseDone("completed", usage, null)));
         }
+    }
+
+    @NonNull
+    @Override
+    public List<JSONObject> encodeInputs(
+            @NonNull YoRealtimeInput input,
+            @Nullable YoRealtimeConfig config) throws JSONException {
+        JSONObject frame = encodeInput(input, config);
+        if (frame == null) {
+            return List.of();
+        }
+        if (input instanceof YoRealtimeInput.Audio
+                && config != null
+                && config.turnDetection() instanceof YoRealtimeTurnDetection.Disabled
+                && manualActivityActive.compareAndSet(false, true)) {
+            JSONObject activityStart = new JSONObject().put(
+                    "realtimeInput", new JSONObject().put("activityStart", new JSONObject()));
+            return List.of(activityStart, frame);
+        }
+        return List.of(frame);
     }
 
     @Nullable
@@ -323,8 +427,11 @@ final class GeminiLiveProtocol implements RealtimeWireProtocol {
                         "toolResponse", new JSONObject().put(
                                 "functionResponses", new JSONArray().put(functionResponse)));
             }
-            case YoRealtimeInput.Commit ignored -> new JSONObject().put(
-                    "realtimeInput", new JSONObject().put("activityEnd", new JSONObject()));
+            case YoRealtimeInput.Commit ignored -> {
+                manualActivityActive.set(false);
+                yield new JSONObject().put(
+                        "realtimeInput", new JSONObject().put("activityEnd", new JSONObject()));
+            }
             case YoRealtimeInput.CreateResponse create -> {
                 JSONObject clientContent = new JSONObject().put("turnComplete", true);
                 if (create.instructions() != null && !create.instructions().isBlank()) {
@@ -336,9 +443,15 @@ final class GeminiLiveProtocol implements RealtimeWireProtocol {
                 }
                 yield new JSONObject().put("clientContent", clientContent);
             }
-            case YoRealtimeInput.Cancel ignored -> null;
+            case YoRealtimeInput.Cancel ignored -> {
+                manualActivityActive.set(false);
+                yield null;
+            }
             case YoRealtimeInput.Truncate ignored -> null;
-            case YoRealtimeInput.Clear ignored -> null;
+            case YoRealtimeInput.Clear ignored -> {
+                manualActivityActive.set(false);
+                yield null;
+            }
             case YoRealtimeInput.DeleteItem ignored -> null;
             case YoRealtimeInput.MuteInput ignored -> null;
             case YoRealtimeInput.UpdateSession ignored -> null;

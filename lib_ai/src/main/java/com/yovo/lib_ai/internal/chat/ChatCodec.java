@@ -158,6 +158,9 @@ public final class ChatCodec {
             json.put("tool_calls", calls);
         }
         Jsons.put(json, "tool_call_id", message.toolCallId());
+        if ("assistant".equalsIgnoreCase(message.role()) && message.reasoningContent() != null) {
+            json.put("reasoning_content", message.reasoningContent());
+        }
         Jsons.put(json, "refusal", message.refusal());
         Jsons.put(json, "name", message.name());
         if (message.audioId() != null) {

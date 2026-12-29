@@ -1,5 +1,7 @@
 package com.yovo.lib_ai.internal.runtime;
 
+import com.yovo.lib_ai.internal.common.diagnostics.YoAiLogger;
+
 import java.util.ArrayDeque;
 import java.util.concurrent.Executor;
 
@@ -44,8 +46,8 @@ public final class OrderedCallbacks {
             }
             try {
                 task.run();
-            } catch (RuntimeException ignored) {
-                // 队列必须继续把后面的回调交出去，否则一条通道的监听器会卡住其他通道。
+            } catch (RuntimeException ex) {
+                YoAiLogger.w("OrderedCallbacks", "Listener callback failed; continuing queue", ex);
             }
         }
     }

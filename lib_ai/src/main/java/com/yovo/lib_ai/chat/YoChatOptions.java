@@ -215,6 +215,17 @@ public final class YoChatOptions {
             return this;
         }
 
+        /** 便捷设置思考开关（DeepSeek 透传为 {@code thinking.type}，Qwen 映射为 {@code enable_thinking}）。 */
+        @NonNull
+        public Builder thinkingEnabled(boolean enabled) {
+            try {
+                this.thinking = new JSONObject().put("type", enabled ? "enabled" : "disabled");
+            } catch (JSONException exception) {
+                throw new IllegalArgumentException("Failed to build thinking object", exception);
+            }
+            return this;
+        }
+
         @NonNull
         public Builder extraBody(@Nullable JSONObject extraBody) {
             this.extraBody = copy(extraBody);

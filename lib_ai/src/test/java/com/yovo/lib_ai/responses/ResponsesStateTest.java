@@ -25,6 +25,9 @@ public final class ResponsesStateTest {
         assertEquals(true, actual.getBoolean("background"));
         assertEquals("conv_1", actual.getString("conversation"));
         assertEquals(2, actual.getJSONArray("include").length());
+        assertEquals("cache_key_1", actual.getString("prompt_cache_key"));
+        assertEquals("24h", actual.getString("prompt_cache_retention"));
+        assertFalse(actual.has("prompt_cache_options"));
         assertEquals("high", actual.getJSONObject("reasoning").getString("effort"));
         assertEquals("low", actual.getJSONObject("text").getString("verbosity"));
         assertEquals(3, actual.getInt("max_tool_calls"));
@@ -54,6 +57,21 @@ public final class ResponsesStateTest {
         assertEquals("part", response.text());
     }
 
+    @Test
+    public void mapsPromptCacheOptionsObjectToTopLevelKeysWithoutEmittingOptionsField() throws Exception {
+        YoResponseRequest request = YoResponseRequest.builder()
+                .model("gpt-5")
+                .input("hi")
+                .promptCacheOptions(new JSONObject()
+                        .put("key", "session-key-42")
+                        .put("retention", "in_memory"))
+                .build();
+        JSONObject actual = ResponsesCodec.encodeHttp(request, false);
+        assertEquals("session-key-42", actual.getString("prompt_cache_key"));
+        assertEquals("in_memory", actual.getString("prompt_cache_retention"));
+        assertFalse(actual.has("prompt_cache_options"));
+    }
+
     private static YoResponseRequest fullRequest() throws Exception {
         return YoResponseRequest.builder()
                 .model("gpt-5")
@@ -62,7 +80,8 @@ public final class ResponsesStateTest {
                 .contextManagement(new JSONObject().put("type", "auto"))
                 .conversation("conv_1")
                 .include(java.util.List.of("web_search_call.action.sources", "message.output_text.logprobs"))
-                .promptCacheOptions(new JSONObject().put("mode", "explicit"))
+                .promptCacheKey("cache_key_1")
+                .promptCacheRetention("24h")
                 .reasoning(new JSONObject().put("effort", "high").put("summary", "auto"))
                 .textVerbosity("low")
                 .truncation("auto")

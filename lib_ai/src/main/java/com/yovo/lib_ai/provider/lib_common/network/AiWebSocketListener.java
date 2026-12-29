@@ -21,4 +21,12 @@ public interface AiWebSocketListener {
 
     default void onFailure(@NonNull AiWebSocket webSocket, int httpStatusCode, @NonNull Throwable cause) {
     }
+
+    default void onFailure(
+            @NonNull AiWebSocket webSocket,
+            int httpStatusCode,
+            long retryAfterMs,
+            @NonNull Throwable cause) {
+        onFailure(webSocket, httpStatusCode, cause);
+    }
 }

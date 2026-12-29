@@ -50,6 +50,12 @@ public enum YoRealtimeDialect {
      */
     GEMINI_LIVE;
 
+    /** 为单条实时连接创建独立的线协议策略实例。 */
+    @NonNull
+    RealtimeWireProtocol createProtocol() {
+        return RealtimeWireProtocol.forDialect(this);
+    }
+
     /**
      * GA 与通义 Omni-Realtime 需等待 {@code session.updated} 确认配置后再放行音频/图片，
      * OpenAI Live 等待 {@code session.started}，Gemini Live 等待 {@code setupComplete}。

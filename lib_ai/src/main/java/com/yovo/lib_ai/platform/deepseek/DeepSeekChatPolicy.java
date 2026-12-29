@@ -91,6 +91,14 @@ public final class DeepSeekChatPolicy implements YoChatRequestPolicy {
         body.remove("web_search_options");
         body.remove("service_tier");
         body.remove("store");
+        // reasoning_effort -> DeepSeek thinking 对象（仅在未显式指定 thinking 时映射）。
+        if (body.has("reasoning_effort") && !body.isNull("reasoning_effort") && !body.has("thinking")) {
+            String effort = body.optString("reasoning_effort", "").trim();
+            if (!effort.isEmpty()) {
+                String type = "none".equalsIgnoreCase(effort) ? "disabled" : "enabled";
+                body.put("thinking", new JSONObject().put("type", type));
+            }
+        }
         body.remove("reasoning_effort");
         // thinking 对象保持原样透传（options 已写入，这里不删）。
         // 默认值：流式请求补 include_usage。

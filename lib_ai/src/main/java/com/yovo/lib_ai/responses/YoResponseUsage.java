@@ -19,13 +19,15 @@ public final class YoResponseUsage {
     @Nullable
     private final Integer cacheCreationInputTokens;
     @Nullable
+    private final Integer reasoningTokens;
+    @Nullable
     private final BigDecimal cost;
 
     /**
-     * 只有三项令牌数的老构造器，缓存与费用保持未知。
+     * 只有三项令牌数的精简构造器，缓存、思考与费用保持未知。
      */
     public YoResponseUsage(int inputTokens, int outputTokens, int totalTokens) {
-        this(inputTokens, outputTokens, totalTokens, null, null, null);
+        this(inputTokens, outputTokens, totalTokens, null, null, null, null);
     }
 
     public YoResponseUsage(
@@ -35,11 +37,24 @@ public final class YoResponseUsage {
             @Nullable Integer cachedInputTokens,
             @Nullable Integer cacheCreationInputTokens,
             @Nullable BigDecimal cost) {
+        this(inputTokens, outputTokens, totalTokens,
+                cachedInputTokens, cacheCreationInputTokens, null, cost);
+    }
+
+    public YoResponseUsage(
+            int inputTokens,
+            int outputTokens,
+            int totalTokens,
+            @Nullable Integer cachedInputTokens,
+            @Nullable Integer cacheCreationInputTokens,
+            @Nullable Integer reasoningTokens,
+            @Nullable BigDecimal cost) {
         this.inputTokens = inputTokens;
         this.outputTokens = outputTokens;
         this.totalTokens = totalTokens;
         this.cachedInputTokens = cachedInputTokens;
         this.cacheCreationInputTokens = cacheCreationInputTokens;
+        this.reasoningTokens = reasoningTokens;
         this.cost = cost;
     }
 
@@ -71,6 +86,12 @@ public final class YoResponseUsage {
     @Nullable
     public Integer cacheCreationInputTokens() {
         return cacheCreationInputTokens;
+    }
+
+    /** 思考过程 token，来自 {@code output_tokens_details.reasoning_tokens}。 */
+    @Nullable
+    public Integer reasoningTokens() {
+        return reasoningTokens;
     }
 
     @Nullable

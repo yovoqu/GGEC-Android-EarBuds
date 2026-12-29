@@ -232,6 +232,9 @@ public final class MessagesCodec {
                 } else {
                     json.put("content", block.text());
                 }
+                if (block.isError()) {
+                    json.put("is_error", true);
+                }
             }
             case THINKING -> {
                 json.put("type", "thinking");
@@ -353,7 +356,21 @@ public final class MessagesCodec {
                 if (toolUseId.isBlank()) {
                     throw new YoAiProtocolException("tool_result requires tool_use_id", block.toString());
                 }
-                yield YoMessageContent.toolResult(toolUseId, block.optString("content", ""));
+                boolean isError = block.optBoolean("is_error", false);
+                JSONArray nestedArray = Jsons.optArray(block, "content");
+                if (nestedArray != null && nestedArray.length() > 0) {
+                    List<YoMessageContent> nested = new ArrayList<>();
+                    for (int i = 0; i < nestedArray.length(); i++) {
+                        JSONObject child = nestedArray.optJSONObject(i);
+                        if (child != null) {
+                            nested.add(decodeBlock(child));
+                        }
+                    }
+                    yield nested.isEmpty()
+                            ? YoMessageContent.toolResult(toolUseId, "", isError)
+                            : YoMessageContent.toolResult(toolUseId, nested, isError);
+                }
+                yield YoMessageContent.toolResult(toolUseId, block.optString("content", ""), isError);
             }
             case "thinking" -> YoMessageContent.thinking(
                     block.optString("thinking", ""),

@@ -159,13 +159,15 @@ public final class UsageTelemetryTest {
         YoResponseObject response = ResponsesCodec.decodeResponse("""
                 {"id":"r1","status":"completed","model":"gpt-x","output":[],
                  "usage":{"input_tokens":20,"output_tokens":7,"total_tokens":31,
-                          "input_tokens_details":{"cached_tokens":16}}}
+                          "input_tokens_details":{"cached_tokens":16},
+                          "output_tokens_details":{"reasoning_tokens":5}}}
                 """);
 
         YoResponseUsage usage = response.usage();
         assertNotNull(usage);
         assertEquals(31, usage.totalTokens());
         assertEquals(Integer.valueOf(16), usage.cachedInputTokens());
+        assertEquals(Integer.valueOf(5), usage.reasoningTokens());
         assertNull(usage.cacheCreationInputTokens());
         assertNull(usage.cost());
     }

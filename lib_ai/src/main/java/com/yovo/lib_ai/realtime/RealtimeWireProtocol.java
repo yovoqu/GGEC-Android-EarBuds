@@ -55,8 +55,20 @@ sealed interface RealtimeWireProtocol
         return encodeInput(input);
     }
 
+    @NonNull
+    default List<JSONObject> encodeInputs(
+            @NonNull YoRealtimeInput input,
+            @Nullable YoRealtimeConfig config) throws JSONException {
+        JSONObject frame = encodeInput(input, config);
+        return frame == null ? List.of() : List.of(frame);
+    }
+
     @Nullable
     JSONObject encodeGracefulClose() throws JSONException;
+
+    /** 重置单会话协议状态（连接关闭或重建时调用）。 */
+    default void reset() {
+    }
 
     /** 服务端下行帧经协议解码后交给传输层执行的动作。 */
     sealed interface InboundAction {
