@@ -7,6 +7,7 @@ import com.yovo.lib_ai.api.YoAnthropicMessages;
 import com.yovo.lib_ai.messages.YoMessagesPolicy;
 import com.yovo.lib_ai.platform.YoServiceTarget;
 import com.yovo.lib_ai.error.YoAiProtocolException;
+import com.yovo.lib_ai.internal.json.Jsons;
 import com.yovo.lib_ai.internal.protocol.ProtocolSupport;
 import com.yovo.lib_ai.internal.protocol.WirePaths;
 import com.yovo.lib_ai.internal.runtime.CallRegistry;
@@ -143,7 +144,9 @@ public final class MessagesResource implements YoAnthropicMessages {
             }
             if (accumulator.isError()) {
                 String message = accumulator.errorMessage();
-                callbacks.submit(() -> listener.onFailure(new YoAiProtocolException(message, event.toString())));
+                JSONObject errorObj = Jsons.optObject(event, "error");
+                callbacks.submit(() -> listener.onFailure(
+                        ProtocolSupport.streamErrorException(errorObj, message, event.toString())));
                 return;
             }
             YoMessage message = accumulator.toMessage();

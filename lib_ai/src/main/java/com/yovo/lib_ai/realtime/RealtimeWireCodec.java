@@ -4,6 +4,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.lib_ai.error.YoAiErrorKind;
+import com.yovo.lib_ai.error.YoAiHttpException;
 import com.yovo.lib_ai.error.YoAiProtocolException;
 import com.yovo.lib_ai.internal.protocol.UsageFields;
 
@@ -87,6 +88,9 @@ final class RealtimeWireCodec {
     static YoRealtimeOutput.Failed errorOf(@NonNull JSONObject frame, boolean ignoreBargeInRaces) {
         JSONObject error = frame.optJSONObject("error");
         String type = error == null ? "" : error.optString("type", "");
+        if (type.isBlank() && error != null) {
+            type = error.optString("status", "");
+        }
         String code = error == null ? "" : scalarText(error.opt("code"));
         String message = error == null ? "" : error.optString("message", "");
         if (ignoreBargeInRaces && isBenignRaceError(code, message)) {
@@ -104,7 +108,8 @@ final class RealtimeWireCodec {
         if (message.isBlank()) {
             message = "服务端返回了未说明的错误";
         }
-        return new YoRealtimeOutput.Failed(errorKindOf(type, code, message), message);
+        long retryAfterMs = parseRetryAfterMs(error, frame);
+        return new YoRealtimeOutput.Failed(errorKindOf(type, code, message), message, retryAfterMs);
     }
 
     @NonNull
@@ -114,29 +119,92 @@ final class RealtimeWireCodec {
             @Nullable String message) {
         String haystack = (nullToEmpty(type) + ' ' + nullToEmpty(code) + ' ' + nullToEmpty(message))
                 .toLowerCase(Locale.ROOT);
-        if (containsAny(haystack, "api_key", "apikey", "authentication", "unauthorized", "invalid_key", "bearer")) {
+        if (containsAny(haystack, "api_key", "apikey", "authentication", "unauthenticated",
+                "unauthorized", "invalid_key", "bearer")) {
             return YoAiErrorKind.AUTHENTICATION;
         }
         if (containsAny(haystack, "permission", "forbidden", "not_allowed", "not allowed")) {
             return YoAiErrorKind.PERMISSION;
         }
+        if (containsAny(haystack, "resource_exhausted", "rate_limit", "rate limit",
+                "too_many", "too many requests") || hasWordToken(haystack, "429")) {
+            return YoAiErrorKind.RATE_LIMITED;
+        }
         if (containsAny(haystack, "quota", "billing", "insufficient")) {
             return YoAiErrorKind.QUOTA;
-        }
-        if (containsAny(haystack, "rate_limit", "rate limit", "too_many", "too many requests")) {
-            return YoAiErrorKind.RATE_LIMITED;
         }
         if (containsAny(haystack, "not_found", "not found", "model_not_found", "unknown_model")) {
             return YoAiErrorKind.NOT_FOUND;
         }
-        if (containsAny(haystack, "invalid_request", "invalid_value", "invalid_parameter",
-                "bad_request", "missing_required")) {
+        if (containsAny(haystack, "invalid_request", "invalid_argument", "invalid_value",
+                "invalid_parameter", "invalidparameter", "invalid_param", "invalid param",
+                "bad_request", "missing_required", "<400>", "is not supported", "unsupported")) {
             return YoAiErrorKind.BAD_REQUEST;
         }
         if (containsAny(haystack, "server_error", "internal", "overloaded", "unavailable")) {
             return YoAiErrorKind.SERVER;
         }
         return YoAiErrorKind.SERVER;
+    }
+
+    private static long parseRetryAfterMs(@Nullable JSONObject error, @NonNull JSONObject frame) {
+        long parsed = parseRetryAfterFromObject(error);
+        if (parsed >= 0L) {
+            return parsed;
+        }
+        return parseRetryAfterFromObject(frame);
+    }
+
+    private static long parseRetryAfterFromObject(@Nullable JSONObject obj) {
+        if (obj == null) {
+            return -1L;
+        }
+        for (String key : new String[] {"retry_after_ms", "retryAfterMs"}) {
+            if (obj.has(key) && !obj.isNull(key)) {
+                long ms = parseDurationMillis(obj.opt(key));
+                if (ms > 0L) {
+                    return ms;
+                }
+            }
+        }
+        for (String key : new String[] {"retry_after", "retryAfter", "retryDelay", "retry_delay"}) {
+            if (obj.has(key) && !obj.isNull(key)) {
+                Object raw = obj.opt(key);
+                if (raw instanceof Number number) {
+                    double seconds = number.doubleValue();
+                    if (Double.isFinite(seconds) && seconds >= 0.0d) {
+                        return Math.round(seconds * 1000.0d);
+                    }
+                } else {
+                    String text = String.valueOf(raw).trim();
+                    if (!text.isEmpty()) {
+                        long httpParsed = YoAiHttpException.parseRetryAfterMs(text);
+                        if (httpParsed >= 0L) {
+                            return httpParsed;
+                        }
+                        long durationParsed = parseDurationMillis(text);
+                        if (durationParsed > 0L) {
+                            return durationParsed;
+                        }
+                    }
+                }
+            }
+        }
+        return -1L;
+    }
+
+    private static boolean hasWordToken(@NonNull String haystack, @NonNull String token) {
+        int start = 0;
+        while ((start = haystack.indexOf(token, start)) >= 0) {
+            int end = start + token.length();
+            boolean leftBoundary = start == 0 || !Character.isLetterOrDigit(haystack.charAt(start - 1));
+            boolean rightBoundary = end == haystack.length() || !Character.isLetterOrDigit(haystack.charAt(end));
+            if (leftBoundary && rightBoundary) {
+                return true;
+            }
+            start = end;
+        }
+        return false;
     }
 
     @Nullable
@@ -329,7 +397,10 @@ final class RealtimeWireCodec {
     private static boolean isBenignRaceError(@NonNull String code, @NonNull String message) {
         String lowerCode = code.toLowerCase(Locale.ROOT);
         String lowerMsg = message.toLowerCase(Locale.ROOT);
-        if ("response_cancel_not_active".equals(lowerCode)) {
+        if ("response_cancel_not_active".equals(lowerCode)
+                || lowerMsg.contains("cannot cancel response")
+                || lowerMsg.contains("before response.created")
+                || lowerMsg.contains("no active response found")) {
             return true;
         }
         if ("conversation_already_has_active_response".equals(lowerCode)

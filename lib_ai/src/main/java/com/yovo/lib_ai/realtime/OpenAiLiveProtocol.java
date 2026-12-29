@@ -15,16 +15,18 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * OpenAI Live Sessions 协议（{@code /v1/live/sessions}，适用 {@code gpt-live-1} / {@code gpt-live-1.1}）。
+ * OpenAI Live Sessions 官方协议实现（{@code /v1/live/sessions}，适用 {@code gpt-live-1 / 1.1 / 1.2}）。
  *
- * <p>核心契约差异：
+ * <p>严格遵循 OpenAI GPT-Live API 规范并与 {@code /v1/realtime} 完全隔离：
  * <ul>
- *   <li>建连地址不带 {@code ?model=}，模型写在建连首帧 {@code session.start} 里；</li>
- *   <li>客户端在 {@code onOpen} 主动发送 {@code session.start}，等待服务端 {@code session.started}
- *       再放行音频（{@code session.input_audio.append}）；</li>
- *   <li>连续全双工输出 {@code session.output_audio.delta}、{@code session.input_transcript.delta}、
- *       {@code session.output_transcript.delta}；本地主动关闭发 {@code session.close}，
- *       服务端收尾发 {@code session.closed} / {@code session.ended}。</li>
+ *   <li>建连 URL 为 {@code wss://.../v1/live/sessions}（不带 {@code ?model=}）；</li>
+ *   <li>客户端在 {@code onOpen} 首发 {@code session.start}（含 {@code model}、{@code instructions}、
+ *       {@code audio.format}、{@code audio.output.voice}、{@code speech_eagerness} 与 {@code delegation}），
+ *       等待 {@code session.started} 再放行缓存音频；</li>
+ *   <li>连续全双工上下行音频（{@code session.input_audio.append} / {@code session.output_audio.delta}）与实时转写；</li>
+ *   <li>完整适配 Live 原生控制原语：{@code session.instructions.append}、{@code session.commentary.append}、
+ *       {@code session.thinking.append}、{@code session.input_audio.mute/unmute}、{@code session.close}，
+ *       以及服务端委派生命周期事件 {@code session.delegation.created} / {@code session.delegation.completed}。</li>
  * </ul>
  */
 final class OpenAiLiveProtocol implements RealtimeWireProtocol {
@@ -39,6 +41,11 @@ final class OpenAiLiveProtocol implements RealtimeWireProtocol {
     static final String TYPE_INPUT_AUDIO_APPEND = "session.input_audio.append";
     static final String TYPE_INPUT_AUDIO_MUTE = "session.input_audio.mute";
     static final String TYPE_INPUT_AUDIO_UNMUTE = "session.input_audio.unmute";
+    static final String TYPE_INSTRUCTIONS_APPEND = "session.instructions.append";
+    static final String TYPE_COMMENTARY_APPEND = "session.commentary.append";
+    static final String TYPE_THINKING_APPEND = "session.thinking.append";
+    static final String TYPE_DELEGATION_CREATED = "session.delegation.created";
+    static final String TYPE_DELEGATION_COMPLETED = "session.delegation.completed";
     static final String TYPE_OUTPUT_AUDIO_DELTA = "session.output_audio.delta";
     static final String TYPE_INPUT_TRANSCRIPT_DELTA = "session.input_transcript.delta";
     static final String TYPE_INPUT_TRANSCRIPT_DONE = "session.input_transcript.done";
@@ -84,6 +91,23 @@ final class OpenAiLiveProtocol implements RealtimeWireProtocol {
         }
         session.put("audio", audio);
 
+        YoLiveSessionOptions liveOptions = config.liveOptions();
+        if (liveOptions != null) {
+            if (liveOptions.speechEagerness() != null) {
+                session.put("speech_eagerness", liveOptions.speechEagerness().wireValue());
+            }
+            if (liveOptions.delegationMode() == YoLiveSessionOptions.DelegationMode.CLIENT) {
+                session.put("delegation", new JSONObject().put("type", "client"));
+            } else if (liveOptions.delegationMode() == YoLiveSessionOptions.DelegationMode.RESPONSES) {
+                JSONObject responses = new JSONObject();
+                RealtimeWireCodec.putIfPresent(responses, "model", liveOptions.responsesModel());
+                RealtimeWireCodec.putIfPresent(responses, "instructions", liveOptions.responsesInstructions());
+                session.put("delegation", new JSONObject()
+                        .put("type", "responses")
+                        .put("responses", responses));
+            }
+        }
+
         return new JSONObject()
                 .put("type", TYPE_SESSION_START)
                 .put("session", session);
@@ -99,9 +123,10 @@ final class OpenAiLiveProtocol implements RealtimeWireProtocol {
             case TYPE_SESSION_STARTED -> {
                 JSONObject sessionObj = frame.optJSONObject("session");
                 String sessionId = sessionObj != null ? sessionObj.optString("id", "") : "";
-                YoAiDiagnostics.i("YoRealtime", sessionId.isEmpty()
-                        ? "live session started"
-                        : "live session started id=" + sessionId);
+                String eagerness = sessionObj != null ? sessionObj.optString("speech_eagerness", "") : "";
+                YoAiDiagnostics.i("YoRealtime", "live session started"
+                        + (sessionId.isEmpty() ? "" : " id=" + sessionId)
+                        + (eagerness.isEmpty() ? "" : " eagerness=" + eagerness));
                 yield new InboundAction.Handshake(List.of(), true, true);
             }
             case TYPE_OUTPUT_AUDIO_DELTA -> new InboundAction.Emit(
@@ -135,7 +160,43 @@ final class OpenAiLiveProtocol implements RealtimeWireProtocol {
                             "completed",
                             null,
                             RealtimeWireCodec.responseIdOf(frame)));
-            case TYPE_SESSION_USAGE_UPDATED -> InboundAction.Ignore.INSTANCE;
+            case TYPE_DELEGATION_CREATED -> {
+                JSONObject del = frame.optJSONObject("delegation");
+                String id = del != null ? del.optString("id", "") : frame.optString("delegation_id", "");
+                if (id.isEmpty()) {
+                    id = "del_" + System.currentTimeMillis();
+                }
+                String delType = del != null ? del.optString("type", "client") : "client";
+                String target = del != null ? del.optString("target", "") : "";
+                yield new InboundAction.Emit(new YoRealtimeOutput.DelegationCreated(
+                        id,
+                        delType,
+                        target.isEmpty() ? null : target,
+                        del != null ? del.toString() : frame.toString()));
+            }
+            case TYPE_DELEGATION_COMPLETED -> {
+                JSONObject del = frame.optJSONObject("delegation");
+                String id = del != null ? del.optString("id", "") : frame.optString("delegation_id", "");
+                yield id.isEmpty()
+                        ? InboundAction.Ignore.INSTANCE
+                        : new InboundAction.Emit(new YoRealtimeOutput.DelegationCompleted(id));
+            }
+            case TYPE_SESSION_USAGE_UPDATED -> {
+                JSONObject usageJson = frame.optJSONObject("usage");
+                if (usageJson == null || usageJson.length() == 0) {
+                    yield InboundAction.Ignore.INSTANCE;
+                }
+                YoRealtimeUsage usage = RealtimeWireCodec.readUsage(usageJson);
+                yield usage == null
+                        ? InboundAction.Ignore.INSTANCE
+                        : new InboundAction.Emit(new YoRealtimeOutput.ResponseDone(
+                                "usage_updated", usage, RealtimeWireCodec.responseIdOf(frame)));
+            }
+            case "session.input_audio.muted",
+                    "session.input_audio.unmuted",
+                    "session.instructions.appended",
+                    "session.commentary.appended",
+                    "session.thinking.appended" -> InboundAction.Ignore.INSTANCE;
             case TYPE_SESSION_CLOSED, TYPE_SESSION_ENDED -> {
                 String reason = frame.optString("reason", "");
                 YoRealtimeUsage usage = RealtimeWireCodec.readUsage(frame.optJSONObject("usage"));
@@ -165,17 +226,50 @@ final class OpenAiLiveProtocol implements RealtimeWireProtocol {
                     .put("audio", RealtimeWireCodec.base64(audio.pcm16()));
             case YoRealtimeInput.MuteInput mute -> new JSONObject()
                     .put("type", mute.muted() ? TYPE_INPUT_AUDIO_MUTE : TYPE_INPUT_AUDIO_UNMUTE);
+            case YoRealtimeInput.AppendInstructions append ->
+                    encodeAppendEvent(TYPE_INSTRUCTIONS_APPEND, append.content(), append.delegationId());
+            case YoRealtimeInput.AppendCommentary append ->
+                    encodeAppendEvent(TYPE_COMMENTARY_APPEND, append.content(), append.delegationId());
+            case YoRealtimeInput.AppendThinking append ->
+                    encodeAppendEvent(TYPE_THINKING_APPEND, append.content(), append.delegationId());
+            case YoRealtimeInput.TextMessage message -> {
+                // Live 会话将 system 指令走 session.instructions.append，其余上下文/消息走 session.commentary.append
+                String eventType = "system".equalsIgnoreCase(message.role())
+                        ? TYPE_INSTRUCTIONS_APPEND
+                        : TYPE_COMMENTARY_APPEND;
+                yield encodeAppendEvent(eventType, message.text(), null);
+            }
+            case YoRealtimeInput.ToolOutput tool ->
+                    encodeAppendEvent(TYPE_COMMENTARY_APPEND, tool.output(), tool.callId());
+            case YoRealtimeInput.UpdateSession update ->
+                    (update.instructions() != null && !update.instructions().isBlank())
+                            ? encodeAppendEvent(TYPE_INSTRUCTIONS_APPEND, update.instructions(), null)
+                            : null;
+            case YoRealtimeInput.CreateResponse create ->
+                    (create.instructions() != null && !create.instructions().isBlank())
+                            ? encodeAppendEvent(TYPE_INSTRUCTIONS_APPEND, create.instructions(), null)
+                            : null;
             case YoRealtimeInput.Cancel ignored -> null;
             case YoRealtimeInput.Truncate ignored -> null;
             case YoRealtimeInput.Commit ignored -> null;
             case YoRealtimeInput.Clear ignored -> null;
             case YoRealtimeInput.DeleteItem ignored -> null;
-            case YoRealtimeInput.CreateResponse ignored -> null;
-            case YoRealtimeInput.ToolOutput ignored -> null;
             case YoRealtimeInput.Image ignored -> null;
-            case YoRealtimeInput.UpdateSession ignored -> null;
-            case YoRealtimeInput.TextMessage ignored -> null;
         };
+    }
+
+    @NonNull
+    private static JSONObject encodeAppendEvent(
+            @NonNull String type,
+            @NonNull String content,
+            @Nullable String delegationId) throws JSONException {
+        // OpenAI Live API 规范要求 delegation_id 为必填字段：命中具体委派传字符串，会话全局注入显式传 null。
+        return new JSONObject()
+                .put("type", type)
+                .put("content", content)
+                .put("delegation_id", (delegationId != null && !delegationId.isBlank())
+                        ? delegationId
+                        : JSONObject.NULL);
     }
 
     @NonNull

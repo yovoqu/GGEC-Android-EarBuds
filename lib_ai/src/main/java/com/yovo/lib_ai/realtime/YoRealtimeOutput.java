@@ -104,6 +104,25 @@ public sealed interface YoRealtimeOutput {
         }
     }
 
+    /** OpenAI Live 服务端发起后端委派（{@code session.delegation.created}），供客户端/宿主异步接管推理或工具。 */
+    record DelegationCreated(
+            @NonNull String delegationId,
+            @NonNull String delegationType,
+            @Nullable String target,
+            @Nullable String payloadJson) implements YoRealtimeOutput {
+        public DelegationCreated {
+            Objects.requireNonNull(delegationId, "delegationId");
+            Objects.requireNonNull(delegationType, "delegationType");
+        }
+    }
+
+    /** OpenAI Live 后端委派任务已收敛完成（{@code session.delegation.completed}）。 */
+    record DelegationCompleted(@NonNull String delegationId) implements YoRealtimeOutput {
+        public DelegationCompleted {
+            Objects.requireNonNull(delegationId, "delegationId");
+        }
+    }
+
     /** 一轮回答结束。 */
     record ResponseDone(@Nullable String status, @Nullable YoRealtimeUsage usage,
                         @Nullable String responseId) implements YoRealtimeOutput {

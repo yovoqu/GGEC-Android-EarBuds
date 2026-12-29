@@ -92,6 +92,12 @@ public final class YoModelRequirement {
         return of(YoModelCategory.REALTIME);
     }
 
+    /** 原生全双工 Live 语音会话模型（如 OpenAI {@code gpt-live-1.x}）。 */
+    @NonNull
+    public static YoModelRequirement live() {
+        return of(YoModelCategory.LIVE);
+    }
+
     @NonNull
     public static YoModelRequirement speechRecognition() {
         return of(YoModelCategory.SPEECH_RECOGNITION);

@@ -118,16 +118,22 @@ public final class RealtimeMultiTurnAndSessionUpdateTest {
 
     @Test
     public void dialectCapabilitiesDistinguishGaFromLive() {
+        assertEquals(YoRealtimeSessionKind.TURN_BASED_REALTIME, YoRealtimeDialect.OPENAI_GA.sessionKind());
         assertTrue(YoRealtimeDialect.OPENAI_GA.supportsDynamicSessionUpdate());
         assertTrue(YoRealtimeDialect.OPENAI_GA.supportsTools());
         assertTrue(YoRealtimeDialect.OPENAI_GA.supportsImageInput());
         assertTrue(YoRealtimeDialect.OPENAI_GA.supportsTextInjection());
         assertTrue(YoRealtimeDialect.OPENAI_GA.supportsManualTurnControl());
+        assertFalse(YoRealtimeDialect.OPENAI_GA.supportsDelegation());
 
+        assertEquals(YoRealtimeSessionKind.FULL_DUPLEX_LIVE, YoRealtimeDialect.OPENAI_LIVE.sessionKind());
         assertFalse(YoRealtimeDialect.OPENAI_LIVE.supportsDynamicSessionUpdate());
         assertFalse(YoRealtimeDialect.OPENAI_LIVE.supportsTools());
         assertFalse(YoRealtimeDialect.OPENAI_LIVE.supportsImageInput());
-        assertFalse(YoRealtimeDialect.OPENAI_LIVE.supportsTextInjection());
+        assertTrue(YoRealtimeDialect.OPENAI_LIVE.supportsTextInjection());
+        assertTrue(YoRealtimeDialect.OPENAI_LIVE.supportsDelegation());
+        assertTrue(YoRealtimeDialect.OPENAI_LIVE.supportsInstructionAppend());
+        assertTrue(YoRealtimeDialect.OPENAI_LIVE.supportsCommentaryAppend());
         assertFalse(YoRealtimeDialect.OPENAI_LIVE.supportsManualTurnControl());
     }
 }

@@ -2,19 +2,25 @@ package com.yovo.lib_ai.realtime;
 
 import androidx.annotation.NonNull;
 
+import com.yovo.lib_ai.models.YoModelInference;
 import com.yovo.lib_ai.models.YoModelInfo;
 import com.yovo.lib_ai.models.YoModelRequirement;
+import com.yovo.lib_ai.models.spec.YoModelCategory;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
 /**
- * ChatGPT 实时语音能交给 APP 的能力，不是 APP 的选择。
- *
- * <p>这里只回答三件事：官方主机是哪一台、这条产品线能说哪几种方言、
- * 一份模型清单里哪些模型接得上实时会话。用哪台地址、选哪一个模型、用哪一种方言，
- * 由 APP 决定并展示。</p>
+ * ChatGPT 语音双线能力边界（严格隔离 Realtime 轮次协议与 Live 全双工协议）：
+ * <ul>
+ *   <li><b>Realtime 线（{@link YoModelCategory#REALTIME}）</b>：走 {@code /v1/realtime}（GA / Beta），
+ *       适用 {@code gpt-realtime} / {@code gpt-realtime-1.5} / {@code gpt-realtime-2.1} / {@code gpt-realtime-mini}，
+ *       支持原生工具调用、视觉图片输入、显式轮次/VAD 控制与动态 {@code session.update}；</li>
+ *   <li><b>Live 线（{@link YoModelCategory#LIVE}）</b>：走 {@code /v1/live/sessions}（{@link YoRealtimeDialect#OPENAI_LIVE}），
+ *       适用 {@code gpt-live-1} / {@code gpt-live-1.1} / {@code gpt-live-1.2}，
+ *       原生连续全双工 + 客户端/Responses 委派（{@code delegation}）+ {@code session.instructions/commentary/thinking.append}。</li>
+ * </ul>
  */
 public final class YoChatGptRealtime {
 
@@ -27,7 +33,7 @@ public final class YoChatGptRealtime {
     /** OpenAI Realtime GA 推荐模型（支持完整工具调用、图片上下文、语义断句与动态 session.update）。 */
     public static final String DEFAULT_GA_MODEL = "gpt-realtime";
 
-    /** OpenAI Live Sessions 原生全双工模型（不支持工具调用与视觉上下文）。 */
+    /** OpenAI Live Sessions 原生全双工推荐模型（走 {@code /v1/live/sessions}，支持客户端委派与实时解说注入）。 */
     public static final String DEFAULT_LIVE_MODEL = "gpt-live-1.1";
 
     /** OpenAI Realtime / Live 官方音色清单（按推荐顺序）。 */
@@ -57,25 +63,42 @@ public final class YoChatGptRealtime {
         return DEFAULT_GA_MODEL;
     }
 
-    /** ChatGPT 实时语音官方可选音色列表，首项为默认推荐音色。 */
+    @NonNull
+    public static String defaultLiveModel() {
+        return DEFAULT_LIVE_MODEL;
+    }
+
+    /** ChatGPT 实时/Live 语音官方可选音色列表，首项为默认推荐音色。 */
     @NonNull
     public static List<String> voices() {
         return OFFICIAL_VOICES;
     }
 
+    /** 判断模型 ID 是否归属 OpenAI Live Sessions（{@code /v1/live/sessions}）。 */
+    public static boolean isLiveModel(@NonNull String modelId) {
+        return YoModelInference.isLiveVoiceModel(modelId);
+    }
+
+    /** 判断模型 ID 是否归属 OpenAI Realtime（{@code /v1/realtime} GA 或 Beta）。 */
+    public static boolean isRealtimeModel(@NonNull String modelId) {
+        return !isLiveModel(modelId)
+                && YoModelInference.categoryOf(modelId) == YoModelCategory.REALTIME;
+    }
+
     /**
-     * 按会话能力需求解析实际应连接的模型：当会话携带工具调用（Function Calling）或视觉上下文，
-     * 且所选模型属于暂不支持工具的 {@link YoRealtimeDialect#OPENAI_LIVE} 方言时，
-     * 自动路由到支持完整工具与多模态上下文的 {@link #DEFAULT_GA_MODEL}。
+     * 按会话能力需求解析实际应连接的模型：
+     * 当调用方明确要求「实时轮次内原生 Function Calling」且所选模型属于 {@link YoRealtimeDialect#OPENAI_LIVE} 时，
+     * 路由到 {@link #DEFAULT_GA_MODEL}；若希望以 Live 客户端委派模式原生直连 {@code gpt-live-*}，
+     * 请直接保留原模型或传入 {@code requiresNativeInLoopTools = false}。
      */
     @NonNull
     public static String resolveModelForCapabilities(
             @NonNull String baseUrl,
             @NonNull String model,
-            boolean requiresTools) {
+            boolean requiresNativeInLoopTools) {
         Objects.requireNonNull(baseUrl, "baseUrl");
         Objects.requireNonNull(model, "model");
-        if (requiresTools) {
+        if (requiresNativeInLoopTools) {
             YoRealtimeDialect dialect = YoRealtimeDialect.infer(baseUrl, model);
             if (dialect == YoRealtimeDialect.OPENAI_LIVE && !dialect.supportsTools()) {
                 return DEFAULT_GA_MODEL;
@@ -102,14 +125,42 @@ public final class YoChatGptRealtime {
     }
 
     /**
-     * 这份清单里接得上 ChatGPT 实时语音的模型。文本、向量、语音识别（含 whisper/transcribe）会被拿掉。
+     * 返回全部可接入 ChatGPT 语音对话的模型（含 {@link YoModelCategory#REALTIME} 与 {@link YoModelCategory#LIVE}）。
      */
     @NonNull
     public static List<YoModelInfo> offered(@NonNull List<YoModelInfo> models) {
-        YoModelRequirement requirement = YoModelRequirement.realtime();
+        YoModelRequirement realtimeReq = YoModelRequirement.realtime();
+        YoModelRequirement liveReq = YoModelRequirement.live();
         List<YoModelInfo> offered = new ArrayList<>();
         for (YoModelInfo model : models) {
-            if (model != null && requirement.fit(model.spec()).accepted()) {
+            if (model != null
+                    && (realtimeReq.fit(model.spec()).accepted() || liveReq.fit(model.spec()).accepted())) {
+                offered.add(model);
+            }
+        }
+        return List.copyOf(offered);
+    }
+
+    /** 仅筛选 OpenAI Realtime 轮次协议模型（{@code gpt-realtime*} / {@code gpt-4o-realtime*}）。 */
+    @NonNull
+    public static List<YoModelInfo> offeredRealtime(@NonNull List<YoModelInfo> models) {
+        YoModelRequirement realtimeReq = YoModelRequirement.realtime();
+        List<YoModelInfo> offered = new ArrayList<>();
+        for (YoModelInfo model : models) {
+            if (model != null && realtimeReq.fit(model.spec()).accepted()) {
+                offered.add(model);
+            }
+        }
+        return List.copyOf(offered);
+    }
+
+    /** 仅筛选 OpenAI Live 原生全双工协议模型（{@code gpt-live-1*}）。 */
+    @NonNull
+    public static List<YoModelInfo> offeredLive(@NonNull List<YoModelInfo> models) {
+        YoModelRequirement liveReq = YoModelRequirement.live();
+        List<YoModelInfo> offered = new ArrayList<>();
+        for (YoModelInfo model : models) {
+            if (model != null && liveReq.fit(model.spec()).accepted()) {
                 offered.add(model);
             }
         }
@@ -119,9 +170,6 @@ public final class YoChatGptRealtime {
     /**
      * 调用 OpenAI Realtime GA 专属端点 {@code POST /v1/realtime/client_secrets} 签发短时效临时密钥（{@code ek_...}）。
      * 阻塞操作，请在后台线程调用；仅适用于 {@link YoRealtimeDialect#OPENAI_GA}。
-     *
-     * @param config     GA 会话配置（使用其中的 {@code baseUrl}、{@code apiKey} 与 GA 会话参数）
-     * @param ttlSeconds 临时密钥有效秒数（例如 600）
      */
     @NonNull
     public static YoRealtimeClientSecret createClientSecret(

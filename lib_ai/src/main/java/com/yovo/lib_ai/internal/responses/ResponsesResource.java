@@ -1,6 +1,7 @@
 package com.yovo.lib_ai.internal.responses;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.yovo.lib_ai.api.YoAiCall;
 import com.yovo.lib_ai.api.YoResponses;
@@ -8,6 +9,7 @@ import com.yovo.lib_ai.api.YoResponsesConnection;
 import com.yovo.lib_ai.platform.YoServiceTarget;
 import com.yovo.lib_ai.responses.YoResponsesPolicy;
 import com.yovo.lib_ai.error.YoAiProtocolException;
+import com.yovo.lib_ai.internal.json.Jsons;
 import com.yovo.lib_ai.internal.protocol.ProtocolSupport;
 import com.yovo.lib_ai.internal.protocol.WirePaths;
 import com.yovo.lib_ai.internal.runtime.CallRegistry;
@@ -150,8 +152,9 @@ public final class ResponsesResource implements YoResponses {
                 return;
             }
             if (kind == ResponsesTurn.Kind.FAIL) {
-                callbacks.submit(() -> listener.onFailure(
-                        new YoAiProtocolException(ResponsesTurn.errorMessage(event), event.toString())));
+                JSONObject errorObj = extractResponseError(event);
+                callbacks.submit(() -> listener.onFailure(ProtocolSupport.streamErrorException(
+                        errorObj, ResponsesTurn.errorMessage(event), event.toString())));
                 return;
             }
             YoResponseObject response = reducer.toObject();
@@ -159,6 +162,16 @@ public final class ResponsesResource implements YoResponses {
         } catch (JSONException exception) {
             throw new YoAiProtocolException("Invalid Responses event", data, exception);
         }
+    }
+
+    @Nullable
+    private static JSONObject extractResponseError(JSONObject event) {
+        JSONObject error = Jsons.optObject(event, "error");
+        if (error != null) {
+            return error;
+        }
+        JSONObject response = Jsons.optObject(event, "response");
+        return response == null ? null : Jsons.optObject(response, "error");
     }
 
     private AiHttpRequest spec(YoResponseRequest request, boolean stream, CancelToken token) {

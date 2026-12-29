@@ -69,6 +69,14 @@ public enum YoRealtimeDialect {
         return this == OPENAI_LIVE;
     }
 
+    /** 底层会话架构分类（轮次实时 vs 原生全双工 Live）。 */
+    @NonNull
+    public YoRealtimeSessionKind sessionKind() {
+        return this == OPENAI_LIVE
+                ? YoRealtimeSessionKind.FULL_DUPLEX_LIVE
+                : YoRealtimeSessionKind.TURN_BASED_REALTIME;
+    }
+
     /** 是否支持运行期下发 {@code session.update} 动态调整断句/指令/工具。 */
     public boolean supportsDynamicSessionUpdate() {
         return this != OPENAI_LIVE && this != GEMINI_LIVE;
@@ -79,14 +87,29 @@ public enum YoRealtimeDialect {
         return this != OPENAI_LIVE;
     }
 
+    /** 是否支持解耦的后端委派机制（OpenAI Live {@code delegation: client / responses}）。 */
+    public boolean supportsDelegation() {
+        return this == OPENAI_LIVE;
+    }
+
+    /** 是否支持运行期增量追加指令（OpenAI Live {@code session.instructions.append}）。 */
+    public boolean supportsInstructionAppend() {
+        return this == OPENAI_LIVE;
+    }
+
+    /** 是否支持向实时语音流注入解说/进度播报（OpenAI Live {@code session.commentary.append} / {@code session.thinking.append}）。 */
+    public boolean supportsCommentaryAppend() {
+        return this == OPENAI_LIVE;
+    }
+
     /** 是否支持实时会话内注入图片帧上下文。 */
     public boolean supportsImageInput() {
         return this != OPENAI_LIVE;
     }
 
-    /** 是否支持向实时会话注入文本消息或历史上下文。 */
+    /** 是否支持向实时会话注入文本消息或上下文（Realtime 走 {@code conversation.item.create}，Live 走 {@code session.commentary.append / session.instructions.append}）。 */
     public boolean supportsTextInjection() {
-        return this != OPENAI_LIVE;
+        return true;
     }
 
     /** 是否支持手动提交音频缓冲（PTT）与显式打断/截断指令。 */
@@ -145,7 +168,7 @@ public enum YoRealtimeDialect {
             return GEMINI_LIVE;
         }
         if (lowerBase.contains("dashscope") || lowerBase.contains("aliyuncs")
-                || lowerModel.contains("qwen") || lowerModel.contains("omni")) {
+                || lowerModel.contains("qwen")) {
             return QWEN;
         }
         if (YoModelInference.isLiveVoiceModel(model)) {

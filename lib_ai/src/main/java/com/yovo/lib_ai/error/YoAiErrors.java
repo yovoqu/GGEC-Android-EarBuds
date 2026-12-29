@@ -65,7 +65,7 @@ public final class YoAiErrors {
                 || lowered.contains("unknown_parameter")) {
             return YoAiErrorKind.UNSUPPORTED_PARAM;
         }
-        if (lowered.contains("overloaded") || status == 529) {
+        if (lowered.contains("overloaded") || lowered.contains("unavailable") || status == 529) {
             return YoAiErrorKind.OVERLOADED;
         }
         if (status == 402 || lowered.contains("quota") || lowered.contains("balance")

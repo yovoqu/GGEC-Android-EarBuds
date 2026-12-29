@@ -27,7 +27,8 @@ public enum YoServiceKind {
     AUDIO_TRANSCRIBE("audio_transcribe"),
     AUDIO_SPEECH("audio_speech"),
     EMBEDDINGS("embeddings"),
-    REALTIME("realtime");
+    REALTIME("realtime"),
+    LIVE_SESSIONS("live_sessions");
 
     private final String id;
 
@@ -53,7 +54,7 @@ public enum YoServiceKind {
             case MESSAGES -> YoProtocol.MESSAGES;
             case RESPONSES -> YoProtocol.RESPONSES;
             case GEMINI_GENERATE_CONTENT -> YoProtocol.GEMINI_GENERATE_CONTENT;
-            case AUDIO_TRANSCRIBE, AUDIO_SPEECH, EMBEDDINGS, REALTIME -> null;
+            case AUDIO_TRANSCRIBE, AUDIO_SPEECH, EMBEDDINGS, REALTIME, LIVE_SESSIONS -> null;
         };
     }
 
@@ -73,6 +74,7 @@ public enum YoServiceKind {
             case SPEECH_SYNTHESIS -> AUDIO_SPEECH;
             case EMBEDDING -> EMBEDDINGS;
             case REALTIME -> REALTIME;
+            case LIVE -> LIVE_SESSIONS;
             case TEXT, VISION, OMNI, IMAGE_GENERATION, VIDEO_GENERATION, RERANK, MODERATION, OTHER -> null;
         };
     }

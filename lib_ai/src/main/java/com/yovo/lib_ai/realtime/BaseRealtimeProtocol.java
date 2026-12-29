@@ -159,6 +159,14 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
     @Nullable
     @Override
     public final JSONObject encodeInput(@NonNull YoRealtimeInput input) throws JSONException {
+        return encodeInput(input, null);
+    }
+
+    @Nullable
+    @Override
+    public final JSONObject encodeInput(
+            @NonNull YoRealtimeInput input,
+            @Nullable YoRealtimeConfig config) throws JSONException {
         return switch (input) {
             case YoRealtimeInput.Audio audio -> new JSONObject()
                     .put("type", TYPE_INPUT_APPEND)
@@ -174,7 +182,7 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
             case YoRealtimeInput.DeleteItem delete -> new JSONObject()
                     .put("type", TYPE_ITEM_DELETE)
                     .put("item_id", delete.itemId());
-            case YoRealtimeInput.CreateResponse create -> encodeCreateResponse(create);
+            case YoRealtimeInput.CreateResponse create -> encodeCreateResponse(create, config);
             case YoRealtimeInput.ToolOutput tool -> new JSONObject()
                     .put("type", TYPE_ITEM_CREATE)
                     .put("item", new JSONObject()
@@ -184,6 +192,11 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
             case YoRealtimeInput.Image image -> encodeImageInput(image);
             case YoRealtimeInput.UpdateSession update -> encodeSessionUpdatePatch(update);
             case YoRealtimeInput.TextMessage message -> encodeTextMessage(message);
+            case YoRealtimeInput.AppendInstructions append ->
+                    encodeTextMessage(new YoRealtimeInput.TextMessage("user", append.content()));
+            case YoRealtimeInput.AppendCommentary append ->
+                    encodeTextMessage(new YoRealtimeInput.TextMessage("user", append.content()));
+            case YoRealtimeInput.AppendThinking ignored -> null;
             case YoRealtimeInput.MuteInput ignored -> null;
         };
     }
@@ -226,6 +239,14 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
         return new JSONObject()
                 .put("type", TYPE_ITEM_CREATE)
                 .put("item", item);
+    }
+
+    /** 单次回复触发编码；OpenAI 支持通过 {@code response.instructions} 做单轮覆写。 */
+    @NonNull
+    protected JSONObject encodeCreateResponse(
+            @NonNull YoRealtimeInput.CreateResponse create,
+            @Nullable YoRealtimeConfig config) throws JSONException {
+        return encodeCreateResponse(create);
     }
 
     /** 单次回复触发编码；OpenAI 支持通过 {@code response.instructions} 做单轮覆写。 */

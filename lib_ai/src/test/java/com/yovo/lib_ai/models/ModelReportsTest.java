@@ -229,8 +229,9 @@ public final class ModelReportsTest {
         assertTrue(spec.input(YoModality.DOCUMENT).confirmed());
         assertTrue(spec.capability(YoModelCapability.STRUCTURED_OUTPUT).confirmed());
         assertTrue(spec.capability(YoModelCapability.BATCH).confirmed());
+        assertTrue(spec.capability(YoModelCapability.FUNCTION_CALLING).confirmed());
         assertEquals("没说过的仍是未知", YoSupport.UNKNOWN,
-                spec.capability(YoModelCapability.FUNCTION_CALLING).support());
+                spec.capability(YoModelCapability.WEB_SEARCH).support());
         assertEquals(YoReasoningMode.SWITCHABLE, spec.reasoning().mode());
         assertTrue("thinking.types.enabled 表示能手动给思考预算", spec.reasoning().budgetAdjustable());
         assertEquals(Set.of(YoReasoningEffort.LOW, YoReasoningEffort.MEDIUM, YoReasoningEffort.HIGH),

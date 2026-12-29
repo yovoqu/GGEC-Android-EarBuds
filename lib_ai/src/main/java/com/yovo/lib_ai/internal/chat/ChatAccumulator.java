@@ -90,6 +90,8 @@ public final class ChatAccumulator {
         private final int index;
         private String role = "assistant";
         private final StringBuilder content = new StringBuilder();
+        private final StringBuilder reasoningContent = new StringBuilder();
+        private final StringBuilder refusal = new StringBuilder();
         @Nullable
         private String finishReason;
         private final TreeMap<Integer, ToolAcc> toolCalls = new TreeMap<>();
@@ -106,11 +108,20 @@ public final class ChatAccumulator {
             }
             if (message.role() != null && !message.role().isBlank() && !"assistant".equals(message.role())) {
                 role = message.role();
-            } else if (message.content() != null || message.toolCalls().length > 0) {
+            } else if (message.content() != null
+                    || message.toolCalls().length > 0
+                    || message.reasoningContent() != null
+                    || message.refusal() != null) {
                 role = message.role();
             }
             if (message.content() != null) {
                 content.append(message.content());
+            }
+            if (message.reasoningContent() != null) {
+                reasoningContent.append(message.reasoningContent());
+            }
+            if (message.refusal() != null) {
+                refusal.append(message.refusal());
             }
             for (YoChatToolCall call : message.toolCalls()) {
                 int key = call.index() >= 0 ? call.index() : toolCalls.size();
@@ -123,6 +134,12 @@ public final class ChatAccumulator {
             if (content.length() > 0) {
                 builder.content(content.toString());
             }
+            if (reasoningContent.length() > 0) {
+                builder.reasoningContent(reasoningContent.toString());
+            }
+            if (refusal.length() > 0) {
+                builder.refusal(refusal.toString());
+            }
             if (!toolCalls.isEmpty()) {
                 List<YoChatToolCall> calls = new ArrayList<>();
                 for (ToolAcc tool : toolCalls.values()) {
@@ -130,7 +147,10 @@ public final class ChatAccumulator {
                 }
                 builder.toolCalls(calls.toArray(YoChatToolCall[]::new));
             }
-            if (content.length() == 0 && toolCalls.isEmpty()) {
+            if (content.length() == 0
+                    && reasoningContent.length() == 0
+                    && refusal.length() == 0
+                    && toolCalls.isEmpty()) {
                 builder.content("");
             }
             return new YoChatChoice(index, builder.build(), finishReason);
@@ -145,6 +165,12 @@ public final class ChatAccumulator {
                 YoChatMessage body = choice.message();
                 message.put("role", body == null ? role : body.role());
                 message.put("content", content.length() == 0 ? JSONObject.NULL : content.toString());
+                if (reasoningContent.length() > 0) {
+                    message.put("reasoning_content", reasoningContent.toString());
+                }
+                if (refusal.length() > 0) {
+                    message.put("refusal", refusal.toString());
+                }
                 if (!toolCalls.isEmpty()) {
                     JSONArray calls = new JSONArray();
                     List<ToolAcc> tools = new ArrayList<>(toolCalls.values());

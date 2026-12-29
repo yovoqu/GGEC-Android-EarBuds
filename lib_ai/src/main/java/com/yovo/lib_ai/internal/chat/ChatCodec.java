@@ -17,6 +17,7 @@ import com.yovo.lib_ai.chat.OpenAiChatPartEncoder;
 import com.yovo.lib_ai.chat.YoChatPartEncoder;
 import com.yovo.lib_ai.error.YoAiProtocolException;
 import com.yovo.lib_ai.internal.json.Jsons;
+import com.yovo.lib_ai.internal.protocol.ProtocolSupport;
 import com.yovo.lib_ai.internal.protocol.UsageFields;
 
 import org.json.JSONArray;
@@ -120,7 +121,7 @@ public final class ChatCodec {
         JSONObject json = Jsons.parseObject(raw);
         JSONObject error = Jsons.optObject(json, "error");
         if (error != null) {
-            throw new YoAiProtocolException(Jsons.optString(error, "message"), json.toString());
+            throw ProtocolSupport.streamErrorException(error, Jsons.optString(error, "message"), json.toString());
         }
         return new YoChatChunk(
                 Jsons.optString(json, "id"),

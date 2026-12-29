@@ -114,7 +114,11 @@ public sealed interface YoRealtimeTurnDetection {
         String resolved = (eagerness == null || eagerness.isBlank()) ? "auto" : eagerness.trim();
         return switch (dialect) {
             case QWEN -> {
-                String lower = model == null ? "" : model.toLowerCase(java.util.Locale.ROOT);
+                String lower = model == null ? "" : model.trim().toLowerCase(java.util.Locale.ROOT);
+                int slash = lower.lastIndexOf('/');
+                if (slash >= 0 && slash + 1 < lower.length()) {
+                    lower = lower.substring(slash + 1);
+                }
                 boolean isLow = "low".equalsIgnoreCase(resolved);
                 boolean is38 = lower.isEmpty() || lower.startsWith("qwen3.8");
                 boolean is35 = lower.startsWith("qwen3.5");

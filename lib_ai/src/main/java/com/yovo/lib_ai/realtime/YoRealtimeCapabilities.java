@@ -6,21 +6,26 @@ import java.util.Locale;
 import java.util.Objects;
 
 /**
- * 实时语音模型的权威协议能力真源（L0 协议层统一推导，杜绝业务层/宿主层重复写模型前缀嗅探）。
+ * 实时语音与原生 Live 模型的权威协议能力真源（L0 协议层统一收敛与归类，杜绝业务层重复写模型前缀嗅探）。
  *
- * <p>回答调用方与上层 Agent 路由所需的全部协议级能力事实：
+ * <p>显式区分两类流式语音架构：
  * <ul>
- *   <li>是否支持双向音频、视觉图片输入、Function Calling 工具调用、语义 VAD、单轮指令覆写；</li>
- *   <li>是否为原生全双工会话（{@link YoRealtimeDialect#OPENAI_LIVE}）；</li>
- *   <li>单帧图片载荷上限（字节）。</li>
+ *   <li>{@link YoRealtimeSessionKind#TURN_BASED_REALTIME}：OpenAI Realtime GA/Beta、Qwen Omni Realtime、Gemini Live；</li>
+ *   <li>{@link YoRealtimeSessionKind#FULL_DUPLEX_LIVE}：OpenAI GPT-Live（{@code /v1/live/sessions}），原生全双工 + 后端委派 + {@code instructions/commentary/thinking.append}。</li>
  * </ul>
  * </p>
  */
 public record YoRealtimeCapabilities(
         @NonNull YoRealtimeDialect dialect,
+        @NonNull YoRealtimeSessionKind sessionKind,
         boolean audioBidi,
         boolean visionInput,
         boolean toolCalling,
+        boolean delegationSupported,
+        boolean instructionAppendSupported,
+        boolean commentaryAppendSupported,
+        boolean dynamicSessionUpdate,
+        boolean manualTurnControl,
         boolean semanticVad,
         boolean perTurnInstructions,
         boolean nativeFullDuplex,
@@ -39,7 +44,34 @@ public record YoRealtimeCapabilities(
 
     public YoRealtimeCapabilities {
         Objects.requireNonNull(dialect, "dialect");
+        Objects.requireNonNull(sessionKind, "sessionKind");
         maxImagePayloadBytes = Math.max(0, maxImagePayloadBytes);
+    }
+
+    public YoRealtimeCapabilities(
+            @NonNull YoRealtimeDialect dialect,
+            boolean audioBidi,
+            boolean visionInput,
+            boolean toolCalling,
+            boolean semanticVad,
+            boolean perTurnInstructions,
+            boolean nativeFullDuplex,
+            int maxImagePayloadBytes) {
+        this(
+                dialect,
+                dialect.sessionKind(),
+                audioBidi,
+                visionInput,
+                toolCalling,
+                dialect.supportsDelegation(),
+                dialect.supportsInstructionAppend(),
+                dialect.supportsCommentaryAppend(),
+                dialect.supportsDynamicSessionUpdate(),
+                dialect.supportsManualTurnControl(),
+                semanticVad,
+                perTurnInstructions,
+                nativeFullDuplex,
+                maxImagePayloadBytes);
     }
 
     /** 是否具备全能力（双向语音 + 视觉输入 + 工具调用）。 */
@@ -47,7 +79,12 @@ public record YoRealtimeCapabilities(
         return audioBidi && visionInput && toolCalling;
     }
 
-    /** 根据端点地址与模型 ID 推导该实时模型的权威协议能力。 */
+    /** 是否属于原生全双工 Live 会话模型。 */
+    public boolean isLiveSession() {
+        return sessionKind == YoRealtimeSessionKind.FULL_DUPLEX_LIVE;
+    }
+
+    /** 根据端点地址与模型 ID 推导该实时/Live 模型的权威协议能力。 */
     @NonNull
     public static YoRealtimeCapabilities resolve(@NonNull String baseUrl, @NonNull String modelId) {
         Objects.requireNonNull(baseUrl, "baseUrl");
@@ -56,7 +93,7 @@ public record YoRealtimeCapabilities(
         return forDialectAndModel(dialect, modelId);
     }
 
-    /** 根据已确定的方言与模型 ID 推导能力。 */
+    /** 根据已确定的方言与模型 ID 推导规范化能力集。 */
     @NonNull
     public static YoRealtimeCapabilities forDialectAndModel(
             @NonNull YoRealtimeDialect dialect,
@@ -67,6 +104,12 @@ public record YoRealtimeCapabilities(
         return switch (dialect) {
             case OPENAI_LIVE -> new YoRealtimeCapabilities(
                     dialect,
+                    YoRealtimeSessionKind.FULL_DUPLEX_LIVE,
+                    true,
+                    false,
+                    false,
+                    true,
+                    true,
                     true,
                     false,
                     false,
@@ -76,7 +119,13 @@ public record YoRealtimeCapabilities(
                     0);
             case OPENAI_GA, OPENAI_BETA -> new YoRealtimeCapabilities(
                     dialect,
+                    YoRealtimeSessionKind.TURN_BASED_REALTIME,
                     true,
+                    true,
+                    true,
+                    false,
+                    false,
+                    false,
                     true,
                     true,
                     true,
@@ -85,8 +134,14 @@ public record YoRealtimeCapabilities(
                     OPENAI_MAX_IMAGE_BYTES);
             case GEMINI_LIVE -> new YoRealtimeCapabilities(
                     dialect,
+                    YoRealtimeSessionKind.TURN_BASED_REALTIME,
                     true,
                     true,
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
                     true,
                     true,
                     false,
@@ -100,9 +155,15 @@ public record YoRealtimeCapabilities(
                         || lower.contains("/qwen3.5-omni");
                 yield new YoRealtimeCapabilities(
                         dialect,
+                        YoRealtimeSessionKind.TURN_BASED_REALTIME,
                         true,
                         isOmni,
                         isOmni,
+                        false,
+                        false,
+                        false,
+                        true,
+                        true,
                         isSemanticVadOmni,
                         false,
                         false,

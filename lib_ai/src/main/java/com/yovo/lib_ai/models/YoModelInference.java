@@ -89,9 +89,10 @@ public final class YoModelInference {
         if (hasToken(tokens, SYNTHESIS)) {
             return YoModelCategory.SPEECH_SYNTHESIS;
         }
-        if (hasToken(tokens, REALTIME)
-                || (hasToken(tokens, LIVE) && hasToken(tokens, GPT))
-                || isGeminiLiveModel(id)) {
+        if (isLiveVoiceModel(id)) {
+            return YoModelCategory.LIVE;
+        }
+        if (hasToken(tokens, REALTIME) || isGeminiLiveModel(id)) {
             return YoModelCategory.REALTIME;
         }
         if (hasToken(tokens, RERANK)) {

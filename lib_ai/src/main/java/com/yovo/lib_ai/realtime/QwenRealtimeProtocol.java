@@ -75,12 +75,26 @@ final class QwenRealtimeProtocol extends BaseRealtimeProtocol {
 
     @NonNull
     @Override
-    protected JSONObject encodeCreateResponse(@NonNull YoRealtimeInput.CreateResponse create)
-            throws JSONException {
+    protected JSONObject encodeCreateResponse(
+            @NonNull YoRealtimeInput.CreateResponse create,
+            @Nullable YoRealtimeConfig config) throws JSONException {
+        JSONObject response = new JSONObject().put("modalities", modalityArray(
+                config == null ? null : config.outputModalities(),
+                YoRealtimeOutputModality.TEXT,
+                YoRealtimeOutputModality.AUDIO));
+        if (create.instructions() != null && !create.instructions().isBlank()) {
+            response.put("instructions", create.instructions().trim());
+        }
         return new JSONObject()
                 .put("type", TYPE_RESPONSE_CREATE)
-                .put("response", new JSONObject().put("modalities",
-                        modalityArray(null, YoRealtimeOutputModality.TEXT, YoRealtimeOutputModality.AUDIO)));
+                .put("response", response);
+    }
+
+    @NonNull
+    @Override
+    protected JSONObject encodeCreateResponse(@NonNull YoRealtimeInput.CreateResponse create)
+            throws JSONException {
+        return encodeCreateResponse(create, null);
     }
 
     @NonNull

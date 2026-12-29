@@ -325,8 +325,20 @@ public final class ResponsesCodec {
             StringBuilder builder = new StringBuilder();
             for (int i = 0; i < content.length(); i++) {
                 JSONObject part = content.optJSONObject(i);
-                if (part != null && "output_text".equals(part.optString("type"))) {
+                if (part == null) {
+                    continue;
+                }
+                String partType = part.optString("type");
+                if ("output_text".equals(partType)) {
                     String piece = Jsons.optString(part, "text");
+                    if (piece != null) {
+                        builder.append(piece);
+                    }
+                } else if ("refusal".equals(partType)) {
+                    String piece = Jsons.optString(part, "refusal");
+                    if (piece == null) {
+                        piece = Jsons.optString(part, "text");
+                    }
                     if (piece != null) {
                         builder.append(piece);
                     }

@@ -56,6 +56,8 @@ public final class YoRealtimeConfig {
     private final String translationTarget;
     @Nullable
     private final String resumptionHandle;
+    @Nullable
+    private final YoLiveSessionOptions liveOptions;
 
     private YoRealtimeConfig(
             @NonNull String baseUrl,
@@ -72,7 +74,8 @@ public final class YoRealtimeConfig {
             @NonNull List<YoRealtimeTool> tools,
             @Nullable List<YoRealtimeOutputModality> outputModalities,
             @Nullable String translationTarget,
-            @Nullable String resumptionHandle) {
+            @Nullable String resumptionHandle,
+            @Nullable YoLiveSessionOptions liveOptions) {
         this.baseUrl = baseUrl;
         this.apiKey = apiKey;
         this.model = model;
@@ -88,6 +91,7 @@ public final class YoRealtimeConfig {
         this.outputModalities = outputModalities;
         this.translationTarget = translationTarget;
         this.resumptionHandle = resumptionHandle;
+        this.liveOptions = liveOptions;
     }
 
     @NonNull
@@ -179,6 +183,12 @@ public final class YoRealtimeConfig {
         return resumptionHandle;
     }
 
+    /** OpenAI Live Sessions 专属配置（抢答积极度与后端委派模式）；非 Live 方言为 {@code null}。 */
+    @Nullable
+    public YoLiveSessionOptions liveOptions() {
+        return liveOptions;
+    }
+
     /** 故意不带 {@code apiKey} 与 {@code resumptionHandle} 明文：这个对象很容易被打进日志。 */
     @NonNull
     @Override
@@ -214,6 +224,7 @@ public final class YoRealtimeConfig {
         private List<YoRealtimeOutputModality> outputModalities;
         private String translationTarget;
         private String resumptionHandle;
+        private YoLiveSessionOptions liveOptions;
         private boolean useDialectDefaults;
 
         private Builder() {
@@ -320,6 +331,13 @@ public final class YoRealtimeConfig {
             return this;
         }
 
+        /** 配置 OpenAI Live Sessions 专属参数（{@code speech_eagerness} 与 {@code delegation}）。 */
+        @NonNull
+        public Builder liveOptions(@Nullable YoLiveSessionOptions liveOptions) {
+            this.liveOptions = liveOptions;
+            return this;
+        }
+
         /**
          * 为未显式指定的音色、输入语音转写与降噪补齐当前方言的推荐默认值。
          * 调用方显式传入的值始终优先，避免在业务适配器中按厂商/方言写分支判断。
@@ -357,6 +375,10 @@ public final class YoRealtimeConfig {
                     : (useDialectDefaults ? resolvedDialect.defaultNoiseReduction() : null);
             YoRealtimeTurnDetection resolvedTurnDetection = turnDetection;
             requireTurnDetectionMatchesDialect(resolvedDialect, resolvedTurnDetection);
+            YoLiveSessionOptions resolvedLiveOptions = liveOptions;
+            if (resolvedLiveOptions == null && useDialectDefaults && resolvedDialect == YoRealtimeDialect.OPENAI_LIVE) {
+                resolvedLiveOptions = YoLiveSessionOptions.standalone(null);
+            }
             return new YoRealtimeConfig(
                     normalizedBaseUrl,
                     key,
@@ -372,7 +394,8 @@ public final class YoRealtimeConfig {
                     List.copyOf(tools),
                     outputModalities == null ? null : List.copyOf(outputModalities),
                     translationTarget,
-                    resumptionHandle);
+                    resumptionHandle,
+                    resolvedLiveOptions);
         }
 
         private static void requireTurnDetectionMatchesDialect(

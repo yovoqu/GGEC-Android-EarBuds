@@ -90,7 +90,6 @@ public final class GeminiContentTest {
                                 YoGeminiPart.inlineData("image/jpeg", new byte[]{1, 2, 3}))))
                         .addTool(YoGeminiTool.function("get_weather", "Lookup city weather", toolSchema))
                         .thinkingConfig(YoGeminiThinkingConfig.builder()
-                                .thinkingLevel(YoGeminiThinkingConfig.ThinkingLevel.HIGH)
                                 .thinkingBudget(2048)
                                 .includeThoughts(true)
                                 .build())
@@ -150,7 +149,6 @@ public final class GeminiContentTest {
                 assertEquals("application/json", genCfg.getString("responseMimeType"));
                 assertEquals("OBJECT", genCfg.getJSONObject("responseSchema").getString("type"));
                 JSONObject thinking = genCfg.getJSONObject("thinkingConfig");
-                assertEquals("HIGH", thinking.getString("thinkingLevel"));
                 assertEquals(2048, thinking.getInt("thinkingBudget"));
                 assertTrue(thinking.getBoolean("includeThoughts"));
                 assertEquals("get_weather", sent.getJSONArray("tools").getJSONObject(0)

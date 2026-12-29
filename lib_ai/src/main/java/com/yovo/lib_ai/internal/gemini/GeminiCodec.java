@@ -13,6 +13,7 @@ import com.yovo.lib_ai.gemini.YoGeminiTool;
 import com.yovo.lib_ai.gemini.YoGeminiTurn;
 import com.yovo.lib_ai.gemini.YoGeminiUsage;
 import com.yovo.lib_ai.internal.json.Jsons;
+import com.yovo.lib_ai.internal.protocol.ProtocolSupport;
 import com.yovo.lib_ai.internal.protocol.UsageFields;
 import com.yovo.lib_ai.retrieval.YoEmbedding;
 import com.yovo.lib_ai.retrieval.YoEmbeddingRequest;
@@ -187,10 +188,7 @@ public final class GeminiCodec {
     public static YoGeminiResponse decodeResponse(@NonNull JSONObject json) {
         JSONObject error = Jsons.optObject(json, "error");
         if (error != null) {
-            String message = Jsons.optString(error, "message");
-            throw new YoAiProtocolException(
-                    message == null || message.isBlank() ? "Gemini stream error" : message,
-                    json.toString());
+            throw ProtocolSupport.streamErrorException(error, "Gemini stream error", json.toString());
         }
         String responseId = Jsons.optString(json, "responseId");
         String modelVersion = Jsons.optString(json, "modelVersion");

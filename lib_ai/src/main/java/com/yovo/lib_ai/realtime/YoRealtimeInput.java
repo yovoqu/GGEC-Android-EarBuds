@@ -84,6 +84,56 @@ public sealed interface YoRealtimeInput {
     }
 
     /**
+     * OpenAI Live 运行期追加系统/护栏指令（{@code session.instructions.append}）。
+     * {@code delegationId} 非空时关联指定客户端委派任务，为空时作用于当前全会话。
+     */
+    record AppendInstructions(@NonNull String content, @Nullable String delegationId) implements YoRealtimeInput {
+        public AppendInstructions(@NonNull String content) {
+            this(content, null);
+        }
+
+        public AppendInstructions {
+            Objects.requireNonNull(content, "content");
+            if (content.isBlank()) {
+                throw new IllegalArgumentException("content must not be blank");
+            }
+        }
+    }
+
+    /**
+     * OpenAI Live 向连续全双工语音流注入上下文/委派结果解说（{@code session.commentary.append}），
+     * 模型将以自然口吻向用户转述该进展或结论。
+     */
+    record AppendCommentary(@NonNull String content, @Nullable String delegationId) implements YoRealtimeInput {
+        public AppendCommentary(@NonNull String content) {
+            this(content, null);
+        }
+
+        public AppendCommentary {
+            Objects.requireNonNull(content, "content");
+            if (content.isBlank()) {
+                throw new IllegalArgumentException("content must not be blank");
+            }
+        }
+    }
+
+    /**
+     * OpenAI Live 后台委派进行中向语音流注入思考/进度提示（{@code session.thinking.append}）。
+     */
+    record AppendThinking(@NonNull String content, @Nullable String delegationId) implements YoRealtimeInput {
+        public AppendThinking(@NonNull String content) {
+            this(content, null);
+        }
+
+        public AppendThinking {
+            Objects.requireNonNull(content, "content");
+            if (content.isBlank()) {
+                throw new IllegalArgumentException("content must not be blank");
+            }
+        }
+    }
+
+    /**
      * 运行期动态更新会话参数（{@code session.update}）。
      * 用于通话中切换全双工/半双工（刷新 {@code turn_detection.interrupt_response}）、
      * 切换手动断句（PTT）或更新系统指令与工具集；为 {@code null} 的字段保持不变。

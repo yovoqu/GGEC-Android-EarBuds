@@ -126,6 +126,10 @@ public final class YoGeminiThinkingConfig {
 
         @NonNull
         public YoGeminiThinkingConfig build() {
+            if (thinkingLevel != null && thinkingBudget != null) {
+                throw new IllegalArgumentException(
+                        "thinkingLevel and thinkingBudget cannot be set simultaneously");
+            }
             if (thinkingLevel == null && thinkingBudget == null && includeThoughts == null) {
                 throw new IllegalArgumentException(
                         "At least one of thinkingLevel, thinkingBudget, or includeThoughts is required");

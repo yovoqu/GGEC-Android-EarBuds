@@ -57,10 +57,27 @@ public final class YoServiceEndpoints {
             case AUDIO_TRANSCRIBE -> transcriptions(baseUrl);
             case AUDIO_SPEECH -> speech(baseUrl);
             case EMBEDDINGS -> embeddings(baseUrl);
-            case REALTIME -> modelId != null && YoModelInference.isLiveVoiceModel(modelId)
-                    ? liveSessions(baseUrl)
-                    : realtime(baseUrl, modelId);
+            case REALTIME -> resolveRealtimeEndpoint(baseUrl, modelId);
+            case LIVE_SESSIONS -> liveSessions(baseUrl);
         };
+    }
+
+    @NonNull
+    private static String resolveRealtimeEndpoint(@NonNull String baseUrl, @Nullable String modelId) {
+        if (modelId != null && YoModelInference.isLiveVoiceModel(modelId)) {
+            return liveSessions(baseUrl);
+        }
+        String lowerBase = baseUrl.toLowerCase(java.util.Locale.ROOT);
+        String lowerModel = modelId == null ? "" : modelId.toLowerCase(java.util.Locale.ROOT);
+        if (lowerBase.contains("generativelanguage.googleapis.com")
+                || lowerModel.startsWith("gemini")
+                || YoModelInference.isGeminiModel(modelId)) {
+            return geminiLive(baseUrl, null);
+        }
+        if (lowerBase.contains("dashscope") || lowerModel.startsWith("qwen")) {
+            return qwenRealtime(baseUrl, modelId == null ? "" : modelId);
+        }
+        return realtime(baseUrl, modelId);
     }
 
     @NonNull
@@ -81,8 +98,10 @@ public final class YoServiceEndpoints {
     @NonNull
     public static String geminiGenerateContent(@NonNull String baseUrl, @Nullable String modelId) {
         String normalized = YoServiceTarget.normalizeBaseUrl(baseUrl);
-        String prefix = endsWithIgnoreCase(normalized, GEMINI_VERSION)
-                ? normalized : normalized + GEMINI_VERSION;
+        boolean hasVersion = endsWithIgnoreCase(normalized, GEMINI_VERSION)
+                || endsWithIgnoreCase(normalized, VERSION)
+                || endsWithIgnoreCase(normalized, "/v1alpha");
+        String prefix = hasVersion ? normalized : normalized + GEMINI_VERSION;
         if (modelId == null || modelId.isBlank()) {
             return prefix + "/models";
         }

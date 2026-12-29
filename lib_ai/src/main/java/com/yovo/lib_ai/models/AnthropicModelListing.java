@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Anthropic {@code GET /v1/models}。游标翻页：{@code has_more} 为真时用 {@code last_id} 作为下一页的 {@code after_id}。
@@ -113,6 +114,9 @@ public final class AnthropicModelListing implements YoModelListing {
                         ModelJson.positiveInt(json, "max_input_tokens"),
                         null,
                         ModelJson.positiveInt(json, "max_tokens")));
+        if (id.toLowerCase(Locale.ROOT).startsWith("claude")) {
+            spec.capability(YoModelCapability.FUNCTION_CALLING, YoSupport.YES, YoSpecSource.REPORTED);
+        }
         capabilities(json.optJSONObject("capabilities"), spec);
         return YoModelInfo.builder(spec.build())
                 .createdAtMillis(ModelJson.millis(json, "created_at"))
@@ -126,6 +130,8 @@ public final class AnthropicModelListing implements YoModelListing {
         }
         input(capabilities, "image_input", YoModality.IMAGE, spec);
         input(capabilities, "pdf_input", YoModality.DOCUMENT, spec);
+        capability(capabilities, "function_calling", YoModelCapability.FUNCTION_CALLING, spec);
+        capability(capabilities, "tool_use", YoModelCapability.FUNCTION_CALLING, spec);
         capability(capabilities, "structured_outputs", YoModelCapability.STRUCTURED_OUTPUT, spec);
         capability(capabilities, "batch", YoModelCapability.BATCH, spec);
         thinking(capabilities, spec);

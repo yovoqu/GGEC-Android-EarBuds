@@ -124,6 +124,19 @@ public final class YoPlatformCatalog {
             "/v1beta", "/v1"
     };
 
+    @NonNull
+    private static String originOf(@NonNull String baseUrl) {
+        String lower = baseUrl.toLowerCase(Locale.ROOT);
+        int schemeEnd = lower.startsWith("https://")
+                ? "https://".length()
+                : lower.startsWith("http://") ? "http://".length() : -1;
+        if (schemeEnd < 0) {
+            return QwenPlatform.DEFAULT_API_BASE_URL;
+        }
+        int pathStart = baseUrl.indexOf('/', schemeEnd);
+        return pathStart < 0 ? baseUrl : baseUrl.substring(0, pathStart);
+    }
+
     private static String trimSlashes(String value, int floor) {
         String result = value;
         while (result.length() > floor && result.endsWith("/")) {
@@ -172,7 +185,12 @@ public final class YoPlatformCatalog {
                 QwenPlatform.ID, "Qwen", QwenPlatform.DEFAULT_BASE_URL,
                 List.of(YoProtocol.CHAT_COMPLETIONS), false, "sk-…",
                 "https://bailian.console.aliyun.com/"),
-                r -> QwenPlatform.builder().id(r.instanceId).baseUrl(r.baseUrl).apiKey(r.apiKey).build());
+                r -> QwenPlatform.builder()
+                        .id(r.instanceId)
+                        .baseUrl(r.baseUrl)
+                        .apiBaseUrl(originOf(r.baseUrl))
+                        .apiKey(r.apiKey)
+                        .build());
         register(entries, new YoPlatformDescriptor(
                 OPENAI_COMPATIBLE, "OpenAI Compatible", "",
                 OpenAiPlatform.OFFERED, true, "sk-…", null),

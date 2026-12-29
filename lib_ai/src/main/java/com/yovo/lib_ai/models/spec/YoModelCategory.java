@@ -39,8 +39,11 @@ public enum YoModelCategory {
     /** 向量：把内容映射成向量。 */
     EMBEDDING("embedding", "向量", false,
             EnumSet.of(YoModality.TEXT), EnumSet.of(YoModality.VECTOR)),
-    /** 实时：一条 WebSocket 同时上下行音频，服务端自己断句，是全双工而不是一问一答。 */
+    /** 实时：一条 WebSocket 同时上下行音频，显式轮次/VAD 管理，支持原生工具与多模态图像上下文（如 gpt-realtime / qwen-omni-realtime）。 */
     REALTIME("realtime", "实时", false,
+            EnumSet.of(YoModality.TEXT, YoModality.AUDIO), EnumSet.of(YoModality.TEXT, YoModality.AUDIO)),
+    /** 原生全双工 Live：连续全双工实时语音流 + 后端委派架构（如 OpenAI gpt-live-1 / gpt-live-1.1 / gpt-live-1.2 走 /v1/live/sessions）。 */
+    LIVE("live", "原生全双工", false,
             EnumSet.of(YoModality.TEXT, YoModality.AUDIO), EnumSet.of(YoModality.TEXT, YoModality.AUDIO)),
 
     /** 图像生成。SDK 暂时没有对应服务，只做识别，免得它混进对话模型列表。 */
@@ -112,6 +115,11 @@ public enum YoModelCategory {
      */
     public boolean speech() {
         return this == SPEECH_RECOGNITION || this == SPEECH_SYNTHESIS;
+    }
+
+    /** 是否属于双向流式语音对话模型（{@link #REALTIME} 或 {@link #LIVE}）。 */
+    public boolean streamingVoice() {
+        return this == REALTIME || this == LIVE;
     }
 
     /**

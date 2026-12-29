@@ -340,15 +340,16 @@ final class GeminiLiveProtocol implements RealtimeWireProtocol {
             flushPendingInputTranscript(emits);
         }
 
-        if (serverContent.optBoolean("interrupted", false)) {
+        boolean interrupted = serverContent.optBoolean("interrupted", false);
+        boolean turnComplete = serverContent.optBoolean("turnComplete", false);
+        if (interrupted) {
             flushPendingInputTranscript(emits);
             responseActive.set(false);
             manualActivityActive.set(false);
+            YoRealtimeUsage usage = RealtimeWireCodec.readUsage(usageMetadata);
             emits.add(new InboundAction.Emit(new YoRealtimeOutput.SpeechStarted()));
-            emits.add(new InboundAction.Emit(new YoRealtimeOutput.ResponseDone("cancelled", null, null)));
-        }
-
-        if (serverContent.optBoolean("turnComplete", false)) {
+            emits.add(new InboundAction.Emit(new YoRealtimeOutput.ResponseDone("cancelled", usage, null)));
+        } else if (turnComplete) {
             flushPendingInputTranscript(emits);
             responseActive.set(false);
             YoRealtimeUsage usage = RealtimeWireCodec.readUsage(usageMetadata);
@@ -454,6 +455,11 @@ final class GeminiLiveProtocol implements RealtimeWireProtocol {
             }
             case YoRealtimeInput.DeleteItem ignored -> null;
             case YoRealtimeInput.MuteInput ignored -> null;
+            case YoRealtimeInput.AppendInstructions append -> encodeInput(
+                    new YoRealtimeInput.TextMessage("user", append.content()), config);
+            case YoRealtimeInput.AppendCommentary append -> encodeInput(
+                    new YoRealtimeInput.TextMessage("user", append.content()), config);
+            case YoRealtimeInput.AppendThinking ignored -> null;
             case YoRealtimeInput.UpdateSession ignored -> null;
         };
     }

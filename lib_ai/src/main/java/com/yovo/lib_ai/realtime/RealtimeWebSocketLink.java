@@ -39,6 +39,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
 
     private static final String TAG = "YoRealtime";
     private static final long QWEN_HANDSHAKE_FALLBACK_MILLIS = 1_500L;
+    private static final long SERVER_ERROR_CLOSE_SUPPRESS_NANOS = TimeUnit.SECONDS.toNanos(5L);
     private static final int MAX_BUFFERED_AUDIO_BYTES = 512 * 1024;
     private static final int QWEN_MAX_IMAGE_BYTES = YoRealtimeCapabilities.QWEN_MAX_IMAGE_BYTES;
     private static final ScheduledExecutorService HANDSHAKE_TIMER =
@@ -54,6 +55,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
     private final AtomicBoolean sessionReady = new AtomicBoolean();
     private final AtomicBoolean openedEmitted = new AtomicBoolean();
     private final AtomicBoolean serverErrorSeen = new AtomicBoolean();
+    private final AtomicReference<Long> serverErrorAtNanos = new AtomicReference<>();
     private final AtomicReference<AiWebSocket> socket = new AtomicReference<>();
 
     private final Object audioLock = new Object();
@@ -135,7 +137,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             if (closed.get()) {
                 return;
             }
-            if (serverErrorSeen.get()) {
+            if (isRecentServerError()) {
                 terminate(false, null, null);
                 return;
             }
@@ -153,7 +155,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             if (closed.get()) {
                 return;
             }
-            if (serverErrorSeen.get()) {
+            if (isRecentServerError()) {
                 terminate(false, null, null);
                 return;
             }
@@ -168,7 +170,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             if (closed.get()) {
                 return;
             }
-            if (serverErrorSeen.get()) {
+            if (isRecentServerError()) {
                 terminate(false, null, null);
                 return;
             }
@@ -292,9 +294,17 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             }
         }
         if (effectiveInput instanceof YoRealtimeInput.CreateResponse create) {
+            boolean geminiLive = cfg != null && cfg.dialect() == YoRealtimeDialect.GEMINI_LIVE;
+            boolean emptyInstructions = create.instructions() == null || create.instructions().isBlank();
             synchronized (responseLock) {
+                // Gemini Live 的 toolResponse 会自动续播模型回复，无需再发空 clientContent.turnComplete
+                if (geminiLive && emptyInstructions && toolOutputSentSinceResponse) {
+                    toolOutputSentSinceResponse = false;
+                    YoAiDiagnostics.d(TAG, "skip redundant Gemini Live CreateResponse after ToolOutput");
+                    return;
+                }
                 if (responseInProgress) {
-                    if (toolOutputSentSinceResponse) {
+                    if (toolOutputSentSinceResponse && !geminiLive) {
                         pendingCreateResponse = create;
                         YoAiDiagnostics.d(TAG, "defer tool-followup response.create until active response completes");
                     } else {
@@ -304,6 +314,11 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
                 }
                 toolOutputSentSinceResponse = false;
             }
+        }
+        if (effectiveInput instanceof YoRealtimeInput.CreateResponse
+                || effectiveInput instanceof YoRealtimeInput.TextMessage
+                || effectiveInput instanceof YoRealtimeInput.Commit) {
+            clearServerErrorState();
         }
         RealtimeWireProtocol wire = protocol;
         if (wire == null) {
@@ -436,8 +451,11 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
                 }
             }
             case RealtimeWireProtocol.InboundAction.ServerClosed serverClosed -> {
+                if (serverClosed.usage() != null) {
+                    post(new YoRealtimeOutput.ResponseDone("completed", serverClosed.usage(), null));
+                }
                 String reason = serverClosed.reason();
-                if ("close_requested".equalsIgnoreCase(reason) || serverErrorSeen.get()) {
+                if ("close_requested".equalsIgnoreCase(reason) || isRecentServerError()) {
                     terminate(false, null, null);
                 } else {
                     String detail = reason == null || reason.isBlank()
@@ -458,11 +476,11 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
                 toolOutputSentSinceResponse = false;
             }
             resetTextDedup();
-            serverErrorSeen.set(true);
+            markServerErrorSeen();
             post(failed);
             return;
         }
-        serverErrorSeen.set(false);
+        clearServerErrorState();
         if (emit.textChannel() != RealtimeWireProtocol.InboundAction.TextChannel.NONE
                 && emit.output() instanceof YoRealtimeOutput.AssistantText assistantText) {
             if (!acceptTextChannel(assistantText.responseId(), emit.textChannel())) {
@@ -548,12 +566,37 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             flushBufferedAudio();
         }
         if (emitOpened && openedEmitted.compareAndSet(false, true)) {
-            serverErrorSeen.set(false);
+            clearServerErrorState();
             post(new YoRealtimeOutput.Opened(
                     snapshot.inputWireFormat().sampleRateHz(),
                     snapshot.outputWireFormat().sampleRateHz(),
                     snapshot.dialect().nativeFullDuplex()));
         }
+    }
+
+    private void markServerErrorSeen() {
+        serverErrorAtNanos.set(System.nanoTime());
+        serverErrorSeen.set(true);
+    }
+
+    private void clearServerErrorState() {
+        serverErrorSeen.set(false);
+        serverErrorAtNanos.set(null);
+    }
+
+    private boolean isRecentServerError() {
+        if (!serverErrorSeen.get()) {
+            return false;
+        }
+        Long recordedAt = serverErrorAtNanos.get();
+        if (recordedAt == null) {
+            return false;
+        }
+        if (System.nanoTime() - recordedAt <= SERVER_ERROR_CLOSE_SUPPRESS_NANOS) {
+            return true;
+        }
+        clearServerErrorState();
+        return false;
     }
 
     private void scheduleQwenHandshakeFallback(@NonNull YoRealtimeConfig snapshot) {
