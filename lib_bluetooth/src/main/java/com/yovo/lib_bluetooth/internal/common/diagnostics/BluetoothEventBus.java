@@ -34,8 +34,24 @@ public final class BluetoothEventBus {
             return;
         }
         for (Consumer<Object> listener : subscribers) {
-            listener.accept(payload);
+            try {
+                listener.accept(payload);
+            } catch (RuntimeException ex) {
+                if (errorHandler != null) {
+                    errorHandler.onError(eventType, ex);
+                }
+            }
         }
+    }
+
+    public interface ErrorHandler {
+        void onError(@NonNull String eventType, @NonNull RuntimeException error);
+    }
+
+    private volatile ErrorHandler errorHandler;
+
+    public void setErrorHandler(ErrorHandler handler) {
+        this.errorHandler = handler;
     }
 
     /**

@@ -3,6 +3,10 @@ package com.yovo.lib_bluetooth.provider.lib_common.log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.lib_common.fault.YoFaultBus;
+import com.yovo.lib_common.fault.model.FaultDomain;
+import com.yovo.lib_common.fault.model.FaultHandling;
+import com.yovo.lib_common.fault.model.FaultSeverity;
 import com.yovo.lib_common.log.YoLog;
 import com.yovo.lib_common.log.YoLogBootstrap;
 import com.yovo.lib_bluetooth.spi.log.LogSink;
@@ -120,7 +124,42 @@ public final class YoBtLogger {
 
     public static void e(@NonNull String tag, @NonNull String message,
                          @Nullable Throwable throwable) {
-        YoLog.e(tag, message, throwable);
+        YoFaultBus.publish(
+                FaultSeverity.ERROR,
+                FaultDomain.BLE,
+                FaultHandling.DIAGNOSTIC_ONLY,
+                "BLE_ERROR",
+                tag,
+                message,
+                false,
+                null,
+                null,
+                null,
+                null,
+                throwable);
+    }
+
+    public static void fault(
+            @NonNull String code,
+            @NonNull String source,
+            @NonNull String message,
+            boolean retryable,
+            @Nullable String traceId,
+            @Nullable String deviceId,
+            @Nullable Throwable cause) {
+        YoFaultBus.publish(
+                FaultSeverity.ERROR,
+                FaultDomain.BLE,
+                FaultHandling.DIAGNOSTIC_ONLY,
+                code,
+                source,
+                message,
+                retryable,
+                traceId,
+                null,
+                deviceId,
+                null,
+                cause);
     }
 
     // ── 上下文（类 MDC）────────────────────────────────────────

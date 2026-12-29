@@ -715,6 +715,7 @@ public final class YoBleGattSession implements YoBleSessionContext {
     @Override
     public void onMtuUpdated(int mtu) {
         currentMtu = mtu;
+        snapshotStore.recordConnectionSnapshot(snapshot());
     }
 
     @Override
@@ -725,16 +726,19 @@ public final class YoBleGattSession implements YoBleSessionContext {
     @Override
     public void onPhyUpdated(@NonNull BlePhyConfig phy) {
         currentPhy = phy;
+        snapshotStore.recordConnectionSnapshot(snapshot());
     }
 
     @Override
     public void onConnectionParametersUpdated(@NonNull BleConnectionParameters parameters) {
         connectionParameters = parameters;
+        snapshotStore.recordConnectionSnapshot(snapshot());
     }
 
     @Override
     public void onRssiUpdated(int rssi) {
         lastRssi = rssi;
+        snapshotStore.recordConnectionSnapshot(snapshot());
     }
 
     @Override

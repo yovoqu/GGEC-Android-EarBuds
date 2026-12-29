@@ -19,25 +19,37 @@ public final class YoExecutors {
     private YoExecutors() {
     }
 
+    private static Thread newThread(@NonNull String name, @NonNull Runnable r) {
+        Thread thread = new Thread(r, name);
+        // Forward uncaught worker exceptions to the process default handler installed by YoLog/YoFaultBus.
+        thread.setUncaughtExceptionHandler((t, ex) -> {
+            Thread.UncaughtExceptionHandler def = Thread.getDefaultUncaughtExceptionHandler();
+            if (def != null && def != t.getUncaughtExceptionHandler()) {
+                def.uncaughtException(t, ex);
+            }
+        });
+        return thread;
+    }
+
     @NonNull
     public static ExecutorService single(@NonNull String name) {
-        return Executors.newSingleThreadExecutor(r -> new Thread(r, name));
+        return Executors.newSingleThreadExecutor(r -> newThread(name, r));
     }
 
     @NonNull
     public static ExecutorService cached(@NonNull String name) {
-        return Executors.newCachedThreadPool(r -> new Thread(r, name));
+        return Executors.newCachedThreadPool(r -> newThread(name, r));
     }
 
     @NonNull
     public static ExecutorService fixed(@NonNull String name, int size) {
         int poolSize = Math.max(1, size);
-        return Executors.newFixedThreadPool(poolSize, r -> new Thread(r, name));
+        return Executors.newFixedThreadPool(poolSize, r -> newThread(name, r));
     }
 
     @NonNull
     public static ScheduledExecutorService scheduled(@NonNull String name) {
-        return Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, name));
+        return Executors.newSingleThreadScheduledExecutor(r -> newThread(name, r));
     }
 
     @NonNull
