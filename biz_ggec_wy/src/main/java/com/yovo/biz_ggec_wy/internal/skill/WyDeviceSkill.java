@@ -7,6 +7,7 @@ import com.yovo.biz_ggec_wy.api.WyControl;
 import com.yovo.biz_ggec_wy.api.WyDevice;
 import com.yovo.lib_device_skill.DeviceSkill;
 import com.yovo.lib_device_skill.DeviceSkillDescriptor;
+import com.yovo.lib_device_skill.DeviceSkillExecutionGuard;
 import com.yovo.lib_device_skill.DeviceSkillOperation;
 import com.yovo.lib_device_skill.DeviceSkillResult;
 
@@ -18,9 +19,10 @@ import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
- * WY 系列蓝牙耳机（WY01）标准 {@link DeviceSkill} 封装：
+ * WY 系列蓝牙耳机（WY01）标准 {@link DeviceSkill} 实现：
  * <ul>
  *   <li>封装设备简介与标准化只读查询接口：电量查询（{@value #OP_GET_BATTERY}）与设备信息查询（{@value #OP_GET_DEVICE_INFO}）；</li>
+ *   <li>执行过程统一由 {@link DeviceSkillExecutionGuard} 保障超时收敛与单次回调，并对 JSON 参数做严格校验；</li>
  *   <li>底层经典蓝牙/BLE 协议与快照逻辑完全收敛在 {@code biz_ggec_wy} 内。</li>
  * </ul>
  */
@@ -55,9 +57,17 @@ public final class WyDeviceSkill implements DeviceSkill {
     );
 
     private final Backend backend;
+    private final DeviceSkillExecutionGuard executionGuard;
 
     public WyDeviceSkill(@NonNull Backend backend) {
+        this(backend, DeviceSkillExecutionGuard.shared());
+    }
+
+    public WyDeviceSkill(
+            @NonNull Backend backend,
+            @NonNull DeviceSkillExecutionGuard executionGuard) {
         this.backend = Objects.requireNonNull(backend, "backend");
+        this.executionGuard = Objects.requireNonNull(executionGuard, "executionGuard");
     }
 
     @NonNull
@@ -93,19 +103,29 @@ public final class WyDeviceSkill implements DeviceSkill {
             @NonNull Consumer<DeviceSkillResult> callback) {
         Objects.requireNonNull(operationName, "operationName");
         Objects.requireNonNull(callback, "callback");
-        if (!isAvailable()) {
-            callback.accept(DeviceSkillResult.error("DEVICE_NOT_CONNECTED", "WY earbuds are not connected or ready."));
-            return;
-        }
-        switch (operationName) {
-            case OP_GET_BATTERY -> executeGetBattery(callback);
-            case OP_GET_DEVICE_INFO -> executeGetDeviceInfo(callback);
-            default -> callback.accept(DeviceSkillResult.error(
-                    "UNSUPPORTED_OPERATION", "Unsupported WY earbuds operation: " + operationName));
-        }
+        long timeoutMs = DeviceSkillExecutionGuard.resolveTimeoutMs(
+                OPERATIONS, operationName, DeviceSkillExecutionGuard.DEFAULT_TIMEOUT_MS);
+        executionGuard.run(operationName, timeoutMs, callback, guarded -> {
+            if (!isAvailable()) {
+                guarded.accept(DeviceSkillResult.error(
+                        "DEVICE_NOT_CONNECTED", "WY earbuds are not connected or ready."));
+                return;
+            }
+            switch (operationName) {
+                case OP_GET_BATTERY -> executeGetBattery(argumentsJson, guarded);
+                case OP_GET_DEVICE_INFO -> executeGetDeviceInfo(argumentsJson, guarded);
+                default -> guarded.accept(DeviceSkillResult.error(
+                        "UNSUPPORTED_OPERATION", "Unsupported WY earbuds operation: " + operationName));
+            }
+        });
     }
 
-    private void executeGetBattery(@NonNull Consumer<DeviceSkillResult> callback) {
+    private void executeGetBattery(
+            @Nullable String argumentsJson,
+            @NonNull Consumer<DeviceSkillResult> callback) {
+        if (!validateEmptyArguments(OP_GET_BATTERY, argumentsJson, callback)) {
+            return;
+        }
         WyDevice.Snapshot snap = backend.snapshot();
         try {
             JSONObject root = new JSONObject();
@@ -119,7 +139,12 @@ public final class WyDeviceSkill implements DeviceSkill {
         }
     }
 
-    private void executeGetDeviceInfo(@NonNull Consumer<DeviceSkillResult> callback) {
+    private void executeGetDeviceInfo(
+            @Nullable String argumentsJson,
+            @NonNull Consumer<DeviceSkillResult> callback) {
+        if (!validateEmptyArguments(OP_GET_DEVICE_INFO, argumentsJson, callback)) {
+            return;
+        }
         String modelId = resolveModelId();
         WyDevice.Snapshot snap = backend.snapshot();
         try {
@@ -136,6 +161,32 @@ public final class WyDeviceSkill implements DeviceSkill {
         } catch (JSONException ex) {
             callback.accept(DeviceSkillResult.error("SERIALIZE_ERROR",
                     ex.getMessage() != null ? ex.getMessage() : "Failed to serialize WY device info"));
+        }
+    }
+
+    private static boolean validateEmptyArguments(
+            @NonNull String operationName,
+            @Nullable String argumentsJson,
+            @NonNull Consumer<DeviceSkillResult> callback) {
+        if (argumentsJson == null || argumentsJson.isBlank()) {
+            return true;
+        }
+        try {
+            JSONObject obj = new JSONObject(argumentsJson);
+            if (obj.length() > 0) {
+                callback.accept(DeviceSkillResult.error(
+                        "INVALID_ARGUMENTS",
+                        "Operation '" + operationName + "' does not accept arguments."));
+                return false;
+            }
+            return true;
+        } catch (JSONException ex) {
+            String message = ex.getMessage();
+            callback.accept(DeviceSkillResult.error(
+                    "INVALID_ARGUMENTS",
+                    "Malformed JSON arguments: "
+                            + ((message == null || message.isBlank()) ? ex.getClass().getSimpleName() : message)));
+            return false;
         }
     }
 

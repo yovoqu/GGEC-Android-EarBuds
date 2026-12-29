@@ -3,6 +3,10 @@ package com.yovo.biz_ggec_wy.provider.lib_common.log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.lib_common.fault.YoFaultBus;
+import com.yovo.lib_common.fault.model.FaultDomain;
+import com.yovo.lib_common.fault.model.FaultHandling;
+import com.yovo.lib_common.fault.model.FaultSeverity;
 import com.yovo.lib_common.log.YoLog;
 import com.yovo.lib_common.log.YoLogBootstrap;
 
@@ -62,6 +66,25 @@ public final class WyLog {
 
     public static void e(@NonNull String tag, @NonNull String message,
                          @Nullable Throwable throwable) {
-        YoLog.e(tag, message, throwable);
+        YoFaultBus.publish(
+                FaultSeverity.ERROR,
+                FaultDomain.BLE,
+                FaultHandling.DIAGNOSTIC_ONLY,
+                "WY_ERROR",
+                tag,
+                message,
+                false,
+                null,
+                null,
+                null,
+                null,
+                throwable);
+    }
+
+    public static void stateTransition(@NonNull String tag, @NonNull String entity,
+                                       @NonNull String from, @NonNull String to,
+                                       @Nullable String reason) {
+        YoLog.stateTransition(tag, entity, from, to, reason);
+        YoFaultBus.breadcrumb(FaultDomain.BLE, entity, from + " -> " + to + (reason != null ? " (" + reason + ")" : ""));
     }
 }
