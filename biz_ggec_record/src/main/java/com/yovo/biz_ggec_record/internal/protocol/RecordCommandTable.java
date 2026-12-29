@@ -128,6 +128,7 @@ public final class RecordCommandTable {
         put(m, Biz.CAMERA, 11, "AVParams");
         put(m, Biz.CAMERA, 12, "AVStart");
         put(m, Biz.CAMERA, 13, "AVStatus");
+        put(m, Biz.CAMERA, 14, "LiveStatus");
         // AI (7) - CG01 AI Pendant Spec v1.04 §3.8
         put(m, Biz.AI, 0, "CmdAiSessionOpen");
         put(m, Biz.AI, 1, "CmdAiSessionStop");

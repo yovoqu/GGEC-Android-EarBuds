@@ -5,6 +5,7 @@ import androidx.annotation.NonNull;
 import com.yovo.lib_device_skill.DeviceSkill;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -14,12 +15,15 @@ public final class RecordRuntime {
 
     private final YoRecordNearby nearby;
     private final YoRecordClient client;
-    private final RecordDeviceSkill deviceSkill;
+    private final DeviceSkill deviceSkill;
 
-    public RecordRuntime(@NonNull YoRecordNearby nearby, @NonNull YoRecordClient client) {
-        this.nearby = nearby;
-        this.client = client;
-        this.deviceSkill = new RecordDeviceSkill(client);
+    public RecordRuntime(
+            @NonNull YoRecordNearby nearby,
+            @NonNull YoRecordClient client,
+            @NonNull DeviceSkill deviceSkill) {
+        this.nearby = Objects.requireNonNull(nearby, "nearby");
+        this.client = Objects.requireNonNull(client, "client");
+        this.deviceSkill = Objects.requireNonNull(deviceSkill, "deviceSkill");
     }
 
     @NonNull

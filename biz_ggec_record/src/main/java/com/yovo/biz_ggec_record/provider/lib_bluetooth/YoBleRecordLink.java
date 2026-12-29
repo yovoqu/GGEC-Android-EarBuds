@@ -10,7 +10,6 @@ import androidx.annotation.Nullable;
 
 import com.yovo.lib_bluetooth.YoBluetoothSDK;
 import com.yovo.lib_bluetooth.api.YoBleClient;
-import com.yovo.lib_bluetooth.model.ble.BleBondObserver;
 import com.yovo.lib_bluetooth.model.ble.BleBondState;
 import com.yovo.lib_bluetooth.model.ble.BleConfig;
 import com.yovo.lib_bluetooth.model.ble.BleConnectionConfig;
@@ -20,6 +19,7 @@ import com.yovo.lib_bluetooth.model.ble.BleConnectionSnapshot;
 import com.yovo.lib_bluetooth.model.ble.BleConnectionState;
 import com.yovo.lib_bluetooth.model.ble.BleDeviceId;
 import com.yovo.lib_bluetooth.model.ble.BleDeviceSnapshot;
+import com.yovo.lib_bluetooth.model.ble.BleErrorCode;
 import com.yovo.lib_bluetooth.model.ble.BleFailure;
 import com.yovo.lib_bluetooth.model.ble.BleGattCharacteristicInfo;
 import com.yovo.lib_bluetooth.model.ble.BleGattDatabaseSnapshot;
@@ -151,6 +151,7 @@ public final class YoBleRecordLink {
     private boolean audioSubscribed;
     private boolean videoSubscribeAttempted;
     private boolean audioSubscribeAttempted;
+    private boolean staleBondRecoveryAttempted;
     @Nullable
     private String videoSubscribeError;
     @Nullable
@@ -206,21 +207,60 @@ public final class YoBleRecordLink {
             retired = retireLocked();
             currentGeneration = generation;
             deviceId = target;
+            staleBondRecoveryAttempted = false;
             videoRxBytes.set(0L);
             audioRxBytes.set(0L);
         }
         retired.cancel(client);
-        if (isBonded(target)) {
-            RecordLog.i(TAG, "Removing stale BLE bond before connect: " + target.value());
-            Result<Void> removed = client.removeBond(target);
-            if (removed.isSuccess()) {
-                waitUnbondThenConnect(currentGeneration, target);
-                return;
-            }
-            RecordLog.w(TAG, "removeBond failed: "
-                    + (removed.getFailure() != null ? removed.getFailure().message() : "unknown"));
-        }
         startGattConnect(currentGeneration, target);
+    }
+
+    private boolean tryRecoverStaleBond(int currentGeneration, @NonNull BleFailure failure) {
+        BleErrorCode code = failure.errorCode();
+        boolean bondMismatch = code == BleErrorCode.AUTHENTICATION_FAILED
+                || code == BleErrorCode.AUTHORIZATION_FAILED
+                || code == BleErrorCode.ENCRYPTION_FAILED
+                || code == BleErrorCode.GATT_ERROR_133;
+        if (!bondMismatch) {
+            return false;
+        }
+        BleDeviceId target;
+        synchronized (lock) {
+            if (currentGeneration != generation || released || deviceId == null || staleBondRecoveryAttempted) {
+                return false;
+            }
+            target = deviceId;
+            if (!isBonded(target)) {
+                return false;
+            }
+            Result<BleConnectionSnapshot> snap = client.getConnectionSnapshot(target);
+            if (snap != null && snap.isSuccess() && snap.getValue() != null
+                    && snap.getValue().bondState() == BleBondState.BONDING) {
+                return false;
+            }
+            staleBondRecoveryAttempted = true;
+        }
+        RecordLog.w(TAG, "Recovering stale BLE bond after " + code + ": " + target.value());
+        Retired retired;
+        int nextGeneration;
+        synchronized (lock) {
+            if (currentGeneration != generation || released) {
+                return false;
+            }
+            retired = retireLocked();
+            nextGeneration = generation;
+            deviceId = target;
+            staleBondRecoveryAttempted = true;
+        }
+        retired.cancel(client);
+        Result<Void> removed = client.removeBond(target);
+        if (removed.isSuccess()) {
+            waitUnbondThenConnect(nextGeneration, target);
+            return true;
+        }
+        RecordLog.w(TAG, "removeBond recovery failed: "
+                + (removed.getFailure() != null ? removed.getFailure().message() : "unknown"));
+        return false;
     }
 
     private void startGattConnect(int currentGeneration, @NonNull BleDeviceId target) {
@@ -999,6 +1039,9 @@ public final class YoBleRecordLink {
 
         @Override
         public void onNotificationFailed(@NonNull BleFailure failure) {
+            if (tryRecoverStaleBond(currentGeneration, failure)) {
+                return;
+            }
             String detail = failure.errorCode() + ": " + failure.message();
             RecordLog.w(TAG, "Protocol notify subscribe failed: " + detail);
             markNotReady(currentGeneration, "协议通道订阅失败: " + detail);

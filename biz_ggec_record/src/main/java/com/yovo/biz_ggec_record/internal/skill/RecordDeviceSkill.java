@@ -1,14 +1,18 @@
-package com.yovo.biz_ggec_record.api;
+package com.yovo.biz_ggec_record.internal.skill;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.biz_ggec_record.api.RecordControl;
+import com.yovo.biz_ggec_record.api.RecordDevice;
+import com.yovo.biz_ggec_record.api.YoRecordClient;
 import com.yovo.biz_ggec_record.model.RecordAiSessionState;
 import com.yovo.biz_ggec_record.model.RecordAvStatus;
 import com.yovo.biz_ggec_record.model.RecordDeviceInfo;
 import com.yovo.biz_ggec_record.model.RecordPhotoFailure;
 import com.yovo.lib_device_skill.DeviceSkill;
 import com.yovo.lib_device_skill.DeviceSkillDescriptor;
+import com.yovo.lib_device_skill.DeviceSkillExecutionGuard;
 import com.yovo.lib_device_skill.DeviceSkillOperation;
 import com.yovo.lib_device_skill.DeviceSkillResult;
 
@@ -20,12 +24,13 @@ import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
- * AI 吊坠（{@code biz_ggec_record}）标准 {@link DeviceSkill} 封装：
+ * AI 吊坠（{@code biz_ggec_record}）标准 {@link DeviceSkill} 实现：
  * <ul>
  *   <li>封装设备简介、支持能力描述与标准化操作输入/输出契约；</li>
  *   <li>支持实时拍照（{@value #OP_TAKE_PHOTO}）、设备状态查询（{@value #OP_GET_DEVICE_INFO}）
  *       与霍尔滑盖检测开关设置（{@value #OP_SET_HALL_DETECTION}）；</li>
- *   <li>所有底层 BLE 协议、帧复用与错误语义均收敛在本模块内部。</li>
+ *   <li>执行过程统一由 {@link DeviceSkillExecutionGuard} 保障超时收敛与单次回调；</li>
+ *   <li>所有底层 BLE 协议、帧复用、载荷大小校验与错误语义均收敛在本模块内部。</li>
  * </ul>
  */
 public final class RecordDeviceSkill implements DeviceSkill {
@@ -34,6 +39,7 @@ public final class RecordDeviceSkill implements DeviceSkill {
     public static final String OP_TAKE_PHOTO = "pendant_take_photo";
     public static final String OP_GET_DEVICE_INFO = "pendant_get_device_info";
     public static final String OP_SET_HALL_DETECTION = "pendant_set_hall_detection";
+    public static final int DEFAULT_MAX_PHOTO_BYTES = 2 * 1024 * 1024;
 
     private static final String SET_HALL_SCHEMA =
             "{\"type\":\"object\",\"properties\":{"
@@ -61,9 +67,23 @@ public final class RecordDeviceSkill implements DeviceSkill {
     );
 
     private final YoRecordClient client;
+    private final int maxPhotoBytes;
+    private final DeviceSkillExecutionGuard executionGuard;
 
     public RecordDeviceSkill(@NonNull YoRecordClient client) {
+        this(client, DEFAULT_MAX_PHOTO_BYTES, DeviceSkillExecutionGuard.shared());
+    }
+
+    public RecordDeviceSkill(
+            @NonNull YoRecordClient client,
+            int maxPhotoBytes,
+            @NonNull DeviceSkillExecutionGuard executionGuard) {
         this.client = Objects.requireNonNull(client, "client");
+        if (maxPhotoBytes <= 0) {
+            throw new IllegalArgumentException("maxPhotoBytes must be positive: " + maxPhotoBytes);
+        }
+        this.maxPhotoBytes = maxPhotoBytes;
+        this.executionGuard = Objects.requireNonNull(executionGuard, "executionGuard");
     }
 
     @NonNull
@@ -103,23 +123,44 @@ public final class RecordDeviceSkill implements DeviceSkill {
             @NonNull Consumer<DeviceSkillResult> callback) {
         Objects.requireNonNull(operationName, "operationName");
         Objects.requireNonNull(callback, "callback");
-        if (!client.isReady()) {
-            callback.accept(DeviceSkillResult.error("DEVICE_NOT_CONNECTED", "AI Pendant is not connected or ready."));
-            return;
-        }
-        switch (operationName) {
-            case OP_TAKE_PHOTO -> executeTakePhoto(callback);
-            case OP_GET_DEVICE_INFO -> executeGetDeviceInfo(callback);
-            case OP_SET_HALL_DETECTION -> executeSetHallDetection(argumentsJson, callback);
-            default -> callback.accept(DeviceSkillResult.error(
-                    "UNSUPPORTED_OPERATION", "Unsupported AI Pendant operation: " + operationName));
-        }
+        long timeoutMs = DeviceSkillExecutionGuard.resolveTimeoutMs(
+                OPERATIONS, operationName, DeviceSkillExecutionGuard.DEFAULT_TIMEOUT_MS);
+        executionGuard.run(operationName, timeoutMs, callback, guarded -> {
+            if (!client.isReady()) {
+                guarded.accept(DeviceSkillResult.error(
+                        "DEVICE_NOT_CONNECTED", "AI Pendant is not connected or ready."));
+                return;
+            }
+            switch (operationName) {
+                case OP_TAKE_PHOTO -> executeTakePhoto(argumentsJson, guarded);
+                case OP_GET_DEVICE_INFO -> executeGetDeviceInfo(argumentsJson, guarded);
+                case OP_SET_HALL_DETECTION -> executeSetHallDetection(argumentsJson, guarded);
+                default -> guarded.accept(DeviceSkillResult.error(
+                        "UNSUPPORTED_OPERATION", "Unsupported AI Pendant operation: " + operationName));
+            }
+        });
     }
 
-    private void executeTakePhoto(@NonNull Consumer<DeviceSkillResult> callback) {
+    private void executeTakePhoto(
+            @Nullable String argumentsJson,
+            @NonNull Consumer<DeviceSkillResult> callback) {
+        if (!validateEmptyArguments(OP_TAKE_PHOTO, argumentsJson, callback)) {
+            return;
+        }
         client.captureLatestPhoto(new YoRecordClient.RecordPhotoCallback() {
             @Override
             public void onPhoto(@NonNull byte[] jpegBytes, long capturedAtMs) {
+                if (jpegBytes.length == 0) {
+                    callback.accept(DeviceSkillResult.error("INVALID_PHOTO", "Captured JPEG payload is empty."));
+                    return;
+                }
+                if (jpegBytes.length > maxPhotoBytes) {
+                    callback.accept(DeviceSkillResult.error(
+                            "PHOTO_TOO_LARGE",
+                            "Captured JPEG payload (" + jpegBytes.length
+                                    + " bytes) exceeds maximum limit of " + maxPhotoBytes + " bytes."));
+                    return;
+                }
                 try {
                     String json = new JSONObject()
                             .put("ok", true)
@@ -142,7 +183,12 @@ public final class RecordDeviceSkill implements DeviceSkill {
         });
     }
 
-    private void executeGetDeviceInfo(@NonNull Consumer<DeviceSkillResult> callback) {
+    private void executeGetDeviceInfo(
+            @Nullable String argumentsJson,
+            @NonNull Consumer<DeviceSkillResult> callback) {
+        if (!validateEmptyArguments(OP_GET_DEVICE_INFO, argumentsJson, callback)) {
+            return;
+        }
         RecordDeviceInfo info = client.deviceInfo();
         RecordAvStatus av = client.avStatus();
         RecordAiSessionState ai = client.aiSessionState();
@@ -177,7 +223,20 @@ public final class RecordDeviceSkill implements DeviceSkill {
     private void executeSetHallDetection(
             @Nullable String argumentsJson,
             @NonNull Consumer<DeviceSkillResult> callback) {
-        Boolean enabled = parseEnabledFlag(argumentsJson);
+        if (argumentsJson == null || argumentsJson.isBlank()) {
+            callback.accept(DeviceSkillResult.error("INVALID_ARGUMENTS", "Boolean field 'enabled' is required."));
+            return;
+        }
+        JSONObject obj;
+        try {
+            obj = new JSONObject(argumentsJson);
+        } catch (JSONException ex) {
+            callback.accept(DeviceSkillResult.error(
+                    "INVALID_ARGUMENTS",
+                    "Malformed JSON arguments: " + safeMessage(ex)));
+            return;
+        }
+        Boolean enabled = parseEnabledFlag(obj);
         if (enabled == null) {
             callback.accept(DeviceSkillResult.error("INVALID_ARGUMENTS", "Boolean field 'enabled' is required."));
             return;
@@ -192,7 +251,8 @@ public final class RecordDeviceSkill implements DeviceSkill {
                             .toString();
                     callback.accept(DeviceSkillResult.ok(json));
                 } catch (JSONException ex) {
-                    callback.accept(DeviceSkillResult.ok("{\"ok\":true,\"setting\":\"hall_detection\",\"enabled\":" + enabled + "}"));
+                    callback.accept(DeviceSkillResult.ok(
+                            "{\"ok\":true,\"setting\":\"hall_detection\",\"enabled\":" + enabled + "}"));
                 }
             } else if (outcome instanceof RecordControl.Outcome.Err<Void> err) {
                 callback.accept(DeviceSkillResult.error(err.failure().name(),
@@ -201,31 +261,53 @@ public final class RecordDeviceSkill implements DeviceSkill {
         });
     }
 
-    @Nullable
-    private static Boolean parseEnabledFlag(@Nullable String argumentsJson) {
+    private static boolean validateEmptyArguments(
+            @NonNull String operationName,
+            @Nullable String argumentsJson,
+            @NonNull Consumer<DeviceSkillResult> callback) {
         if (argumentsJson == null || argumentsJson.isBlank()) {
-            return null;
+            return true;
         }
         try {
             JSONObject obj = new JSONObject(argumentsJson);
-            if (!obj.has("enabled") || obj.isNull("enabled")) {
-                return null;
+            if (obj.length() > 0) {
+                callback.accept(DeviceSkillResult.error(
+                        "INVALID_ARGUMENTS",
+                        "Operation '" + operationName + "' does not accept arguments."));
+                return false;
             }
-            Object raw = obj.get("enabled");
-            if (raw instanceof Boolean b) {
-                return b;
-            }
-            if (raw instanceof String s) {
-                if ("true".equalsIgnoreCase(s.trim())) {
-                    return Boolean.TRUE;
-                }
-                if ("false".equalsIgnoreCase(s.trim())) {
-                    return Boolean.FALSE;
-                }
-            }
-            return null;
-        } catch (JSONException ignored) {
+            return true;
+        } catch (JSONException ex) {
+            callback.accept(DeviceSkillResult.error(
+                    "INVALID_ARGUMENTS",
+                    "Malformed JSON arguments: " + safeMessage(ex)));
+            return false;
+        }
+    }
+
+    @Nullable
+    private static Boolean parseEnabledFlag(@NonNull JSONObject obj) {
+        if (!obj.has("enabled") || obj.isNull("enabled")) {
             return null;
         }
+        Object raw = obj.opt("enabled");
+        if (raw instanceof Boolean b) {
+            return b;
+        }
+        if (raw instanceof String s) {
+            if ("true".equalsIgnoreCase(s.trim())) {
+                return Boolean.TRUE;
+            }
+            if ("false".equalsIgnoreCase(s.trim())) {
+                return Boolean.FALSE;
+            }
+        }
+        return null;
+    }
+
+    @NonNull
+    private static String safeMessage(@NonNull Throwable error) {
+        String message = error.getMessage();
+        return (message == null || message.isBlank()) ? error.getClass().getSimpleName() : message;
     }
 }

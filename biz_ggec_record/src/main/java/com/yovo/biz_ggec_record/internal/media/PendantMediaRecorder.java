@@ -7,6 +7,7 @@ import android.os.SystemClock;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.biz_ggec_record.provider.lib_common.log.RecordFault;
 import com.yovo.biz_ggec_record.provider.lib_common.log.RecordLog;
 import com.yovo.lib_ggec_audio.record.AudioCodecProviderPort;
 import com.yovo.lib_ggec_audio.record.AudioDecoder;
@@ -22,9 +23,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
 
 /**
  * 持续媒体流：FF FF 拆帧后，Opus 逐包解码成 PCM 落盘，JPEG 校验通过后另存文件。
@@ -80,36 +78,47 @@ public final class PendantMediaRecorder {
     private final JpegAssembler jpeg = new JpegAssembler();
     private final Handler stopHandler = new Handler(Looper.getMainLooper());
     private final Runnable stopPollTask = this::onGracefulStopPoll;
-    private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
-        Thread thread = new Thread(r, "pendant-media");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final ExecutorService worker = RecordFault.newSingleThreadExecutor(
+            RecordFault.Domain.MEDIA, "pendant-media");
     /**
      * 通用只读音频帧异步分发器（有界丢最旧），将外部消费者与媒体主轨线程彻底隔离，
      * 确保外部回调耗时、背压或异常绝不影响 AV 解码与落盘。
      */
-    private final ExecutorService mediaTapAudioExecutor = new ThreadPoolExecutor(
-            1, 1, 0L, TimeUnit.MILLISECONDS,
+    private final java.util.concurrent.atomic.AtomicLong audioTapDropped = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong imageTapDropped = new java.util.concurrent.atomic.AtomicLong();
+    private final ExecutorService mediaTapAudioExecutor = RecordFault.newBoundedExecutor(
+            RecordFault.Domain.AUDIO,
+            1, 1, 0L,
             new ArrayBlockingQueue<>(32),
-            r -> {
-                Thread thread = new Thread(r, "pendant-media-tap-audio");
-                thread.setDaemon(true);
-                return thread;
-            },
-            new ThreadPoolExecutor.DiscardOldestPolicy());
+            "pendant-media-tap-audio",
+            (r, e) -> {
+                if (!e.isShutdown()) {
+                    e.getQueue().poll();
+                    long dropped = audioTapDropped.incrementAndGet();
+                    if (dropped == 1 || (dropped % 50) == 0) {
+                        RecordLog.w(TAG, "mediaTapAudio dropped oldest frame totalDropped=" + dropped);
+                    }
+                    e.execute(r);
+                }
+            });
     /**
      * 通用只读图片帧异步分发器（只保留最新 2 帧），避免外部消费者阻塞媒体主轨。
      */
-    private final ExecutorService mediaTapImageExecutor = new ThreadPoolExecutor(
-            1, 1, 0L, TimeUnit.MILLISECONDS,
+    private final ExecutorService mediaTapImageExecutor = RecordFault.newBoundedExecutor(
+            RecordFault.Domain.MEDIA,
+            1, 1, 0L,
             new ArrayBlockingQueue<>(2),
-            r -> {
-                Thread thread = new Thread(r, "pendant-media-tap-image");
-                thread.setDaemon(true);
-                return thread;
-            },
-            new ThreadPoolExecutor.DiscardOldestPolicy());
+            "pendant-media-tap-image",
+            (r, e) -> {
+                if (!e.isShutdown()) {
+                    e.getQueue().poll();
+                    long dropped = imageTapDropped.incrementAndGet();
+                    if (dropped == 1 || (dropped % 10) == 0) {
+                        RecordLog.w(TAG, "mediaTapImage dropped oldest frame totalDropped=" + dropped);
+                    }
+                    e.execute(r);
+                }
+            });
     /** JPEG 图片超时定时器：START/DATA 后 10s 无 DATA/END → 到 worker 线程判超时。 */
     private final Runnable jpegTimeoutTask = () -> worker.execute(this::checkJpegTimeout);
 

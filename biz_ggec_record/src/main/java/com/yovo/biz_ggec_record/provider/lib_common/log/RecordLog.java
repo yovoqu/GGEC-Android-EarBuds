@@ -65,4 +65,14 @@ public final class RecordLog {
                          @Nullable Throwable throwable) {
         YoLog.e(tag, message, throwable);
     }
+
+    public static void stateTransition(@NonNull String tag, @NonNull String entity,
+                                       @NonNull String fromState, @NonNull String toState,
+                                       @Nullable String reason) {
+        YoLog.stateTransition(tag, entity, fromState, toState, reason);
+        RecordFault.breadcrumb(
+                RecordFault.Domain.PROTOCOL,
+                entity,
+                fromState + " -> " + toState + (reason != null && !reason.isEmpty() ? " (" + reason + ")" : ""));
+    }
 }

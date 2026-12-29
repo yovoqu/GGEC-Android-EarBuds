@@ -129,10 +129,40 @@ tasks.register('checkBizGgecRecordBoundary') {
     }
 }
 
+tasks.register('checkBizGgecRecordLogSeam') {
+    group = 'verification'
+    description = 'Enforce RecordLog/RecordFault as the single logging and fault seam in biz_ggec_record.'
+    doLast {
+        def offenders = []
+        def rel = { File file -> '/' + project.rootDir.relativePath(file).replace('\\', '/') }
+        fileTree(bizGgecRecordRoot) {
+            include 'src/main/java/**/*.java'
+        }.each { file ->
+            def path = rel(file)
+            def inLogSeam = path.contains('/provider/lib_common/log/')
+            file.eachLine { line, index ->
+                if (!inLogSeam && (line =~ /import\s+com\.yovo\.lib_common\.(log|fault)\./
+                        || line =~ /\b(YoLog|YoFaultBus)\s*\./)) {
+                    offenders << "${path}:${index}: direct lib_common log/fault usage outside seam -> ${line.trim()}"
+                }
+                if (line =~ /import\s+android\.util\.Log\b/
+                        || line =~ /\bandroid\.util\.Log\s*\./
+                        || line =~ /\bSystem\.(out|err)\s*\./
+                        || line =~ /\.printStackTrace\s*\(/) {
+                    offenders << "${path}:${index}: stray logging forbidden -> ${line.trim()}"
+                }
+            }
+        }
+        if (!offenders.isEmpty()) {
+            throw new GradleException('biz_ggec_record log/fault seam violated:\n' + offenders.join('\n'))
+        }
+    }
+}
+
 tasks.named('check') {
-    dependsOn 'checkBizGgecRecordBoundary'
+    dependsOn 'checkBizGgecRecordBoundary', 'checkBizGgecRecordLogSeam'
 }
 
 tasks.named('preBuild') {
-    dependsOn 'checkBizGgecRecordBoundary'
+    dependsOn 'checkBizGgecRecordBoundary', 'checkBizGgecRecordLogSeam'
 }

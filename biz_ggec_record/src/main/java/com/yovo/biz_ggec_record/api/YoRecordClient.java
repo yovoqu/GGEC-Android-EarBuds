@@ -442,6 +442,15 @@ public interface YoRecordClient {
     default void cancelMediaDownload() {
     }
 
+    /** 设置是否开启开发者调试落盘模式（默认 false：常规 AI 伴随与对话仅走纯内存流式，不写本地 PCM/JPEG）。 */
+    default void setDebugFileCaptureEnabled(boolean enabled) {
+    }
+
+    /** 是否已开启开发者调试落盘模式。 */
+    default boolean isDebugFileCaptureEnabled() {
+        return false;
+    }
+
     /** 挂件 PCM 落盘目录（优先 SD 卡 {@code /GGECRecord/audioimg}）。 */
     @NonNull
     default File pendantStorageDirectory() {

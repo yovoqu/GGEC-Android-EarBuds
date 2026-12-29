@@ -2,8 +2,6 @@ package com.yovo.biz_ggec_record.internal.download;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.PrintWriter;
-import java.io.StringWriter;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -50,9 +48,14 @@ public final class MediaDownloadManager {
     }
 
     private static String stackOf(Exception e) {
-        StringWriter sw = new StringWriter();
-        e.printStackTrace(new PrintWriter(sw));
-        return sw.toString();
+        StringBuilder sb = new StringBuilder(256);
+        sb.append(e.getClass().getName()).append(": ").append(e.getMessage());
+        StackTraceElement[] frames = e.getStackTrace();
+        int limit = Math.min(frames.length, 6);
+        for (int i = 0; i < limit; i++) {
+            sb.append(" <- ").append(frames[i]);
+        }
+        return sb.toString();
     }
 
     private static String snippet(String s, int max) {

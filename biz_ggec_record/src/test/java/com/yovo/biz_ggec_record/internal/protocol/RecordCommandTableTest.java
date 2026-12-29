@@ -17,7 +17,8 @@ public class RecordCommandTableTest {
         assertTrue(RecordCommandTable.exists(4, 11)); // DEBUG GetLogList
         assertTrue(RecordCommandTable.exists(5, 12)); // CUSTOM Reconnect
         assertTrue(RecordCommandTable.exists(6, 13)); // CAMERA AVStatus
-        assertFalse(RecordCommandTable.exists(6, 14));
+        assertTrue(RecordCommandTable.exists(6, 14)); // CAMERA LiveStatus
+        assertFalse(RecordCommandTable.exists(6, 15));
         assertTrue(RecordCommandTable.exists(7, 5));  // AI CmdAiSessionEnd
         assertFalse(RecordCommandTable.exists(1, 31));
     }

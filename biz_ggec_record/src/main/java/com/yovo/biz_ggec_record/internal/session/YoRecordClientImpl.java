@@ -36,7 +36,9 @@ import com.yovo.biz_ggec_record.internal.protocol.BfFlags;
 import com.yovo.biz_ggec_record.internal.protocol.BfFrame;
 import com.yovo.biz_ggec_record.internal.protocol.BfMediaDemuxer;
 import com.yovo.biz_ggec_record.internal.protocol.RecordCommandTable.Biz;
+import com.yovo.biz_ggec_record.internal.protocol.RecordCommandTable;
 import com.yovo.biz_ggec_record.internal.protocol.RecordErrorCode;
+import com.yovo.biz_ggec_record.provider.lib_common.log.RecordFault;
 import com.yovo.biz_ggec_record.internal.protocol.aicmd.AiCommandCodec;
 import com.yovo.biz_ggec_record.internal.protocol.aicmd.AiCommandParser;
 import com.yovo.biz_ggec_record.internal.protocol.basecmd.BaseCommandCodec;
@@ -170,6 +172,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
     private volatile boolean bondCompleted;
     private volatile boolean manualAiSessionOpenReply;
     private volatile boolean avStreamRequestedByHost;
+    private volatile boolean debugFileCaptureEnabled;
     /** AVStart 启动过渡窗口：用于屏蔽固件在 EV_AV_START 完成前对并发 CmdAVStatus GET 误回的瞬态 status=0。 */
     private static final long AV_START_PENDING_GUARD_MS = 2_000L;
     private volatile long avStartPendingElapsedMs;
@@ -225,7 +228,11 @@ public final class YoRecordClientImpl implements YoRecordClient {
             protocolInFlightItem = null;
         }
         if (timedOut != null) {
-            if (timedOut.frame().biz() == Biz.CUSTOM.index && timedOut.frame().cmd() == 5) {
+            int biz = timedOut.frame().biz();
+            int cmd = timedOut.frame().cmd();
+            String cmdName = RecordCommandTable.name(biz, cmd);
+            RecordFault.protocolTimeout(biz, cmd, cmdName, timedOut.frame().sid());
+            if (biz == Biz.CUSTOM.index && cmd == 5) {
                 pendingDeleteNames.poll();
             }
             notifyCallback(timedOut.callback(), new RecordControl.Outcome.Err<>(RecordControl.Failure.TIMEOUT));
@@ -1705,14 +1712,41 @@ public final class YoRecordClientImpl implements YoRecordClient {
      *   确保旧文件关闭且下次起流不会残留旧状态；
      * - 旁轨（只读消费）：经由 {@link PendantMediaRecorder} 内部异步隔离分发器扇出 PCM / JPEG。
      */
+    @Override
+    public void setDebugFileCaptureEnabled(boolean enabled) {
+        this.debugFileCaptureEnabled = enabled;
+        RecordLog.i(TAG, "setDebugFileCaptureEnabled: enabled=" + enabled);
+        if (!enabled) {
+            MediaCaptureMode mode;
+            synchronized (protocolLock) {
+                mode = captureMode;
+            }
+            if (mode == MediaCaptureMode.DEBUG_FILE_RECORD && isAvStreamActive()) {
+                RecordLog.stateTransition(TAG, "MediaCaptureMode",
+                        "DEBUG_FILE_RECORD", "AI_STREAM_ONLY", "debug_file_capture_disabled");
+                synchronized (protocolLock) {
+                    captureMode = MediaCaptureMode.AI_STREAM_ONLY;
+                }
+                pendantMedia.startStreamOnly();
+            }
+        }
+    }
+
+    @Override
+    public boolean isDebugFileCaptureEnabled() {
+        return debugFileCaptureEnabled;
+    }
+
     private void syncPendantCaptureWithAvStatus(int status) {
         if (status == 1 || status == 2) {
             boolean keepStreamOnly;
             synchronized (protocolLock) {
-                keepStreamOnly = (avStreamRequestedByHost || transientPhotoAvActive)
-                        && captureMode == MediaCaptureMode.AI_STREAM_ONLY;
+                keepStreamOnly = !debugFileCaptureEnabled
+                        || ((avStreamRequestedByHost || transientPhotoAvActive)
+                                && captureMode == MediaCaptureMode.AI_STREAM_ONLY);
             }
             if (keepStreamOnly) {
+                startPendantStreamOnlyIfIdle();
                 return;
             }
             startPendantCapture();
@@ -1739,6 +1773,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
                         + ", reusing parallel tap");
                 return;
             }
+            RecordLog.stateTransition(TAG, "MediaCaptureMode", "IDLE", "AI_STREAM_ONLY", "stream_only_start");
             captureMode = MediaCaptureMode.AI_STREAM_ONLY;
             sharedNotifyDemuxer.reset();
             protocolMediaDemuxer.reset();
@@ -1749,13 +1784,14 @@ public final class YoRecordClientImpl implements YoRecordClient {
 
     private void startPendantCapture() {
         boolean resetDemuxers;
+        MediaCaptureMode previous;
         synchronized (protocolLock) {
             if (captureMode == MediaCaptureMode.DEBUG_FILE_RECORD) {
                 RecordLog.i(TAG, "startPendantCapture: already active, skip");
                 return;
             }
-            // 仅从 IDLE 启动新会话时重置 demuxer；从 AI_STREAM_ONLY 升级时不清空在途字节流，避免截断在途帧。
-            resetDemuxers = (captureMode == MediaCaptureMode.IDLE);
+            previous = captureMode;
+            resetDemuxers = (previous == MediaCaptureMode.IDLE);
             captureMode = MediaCaptureMode.DEBUG_FILE_RECORD;
             if (resetDemuxers) {
                 sharedNotifyDemuxer.reset();
@@ -1763,6 +1799,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 mediaFrameLogCount = 0;
             }
         }
+        RecordLog.stateTransition(TAG, "MediaCaptureMode", previous.name(), "DEBUG_FILE_RECORD", "debug_av_record");
         File out = PendantRecordStorage.newPcmFile(appContext, deviceCode);
         pendantMedia.start(out);
     }
@@ -1779,13 +1816,19 @@ public final class YoRecordClientImpl implements YoRecordClient {
             }
         }
         if (shouldStop) {
+            RecordLog.stateTransition(TAG, "MediaCaptureMode", "AI_STREAM_ONLY", "IDLE", "stream_only_idle");
             pendantMedia.stop();
         }
     }
 
     private void scheduleAvStopDrain(@NonNull String reason) {
+        MediaCaptureMode previous;
         synchronized (protocolLock) {
+            previous = captureMode;
             captureMode = MediaCaptureMode.IDLE;
+        }
+        if (previous != MediaCaptureMode.IDLE) {
+            RecordLog.stateTransition(TAG, "MediaCaptureMode", previous.name(), "IDLE", reason);
         }
         RecordLog.i(TAG, "已安排 AVStop 静默收尾 reason=" + reason
                 + " quietMs=" + AV_STOP_QUIET_MS
@@ -1795,8 +1838,13 @@ public final class YoRecordClientImpl implements YoRecordClient {
     }
 
     private void stopPendantCaptureNow() {
+        MediaCaptureMode previous;
         synchronized (protocolLock) {
+            previous = captureMode;
             captureMode = MediaCaptureMode.IDLE;
+        }
+        if (previous != MediaCaptureMode.IDLE) {
+            RecordLog.stateTransition(TAG, "MediaCaptureMode", previous.name(), "IDLE", "stop_now");
         }
         pendantMedia.stop();
     }
@@ -1899,9 +1947,16 @@ public final class YoRecordClientImpl implements YoRecordClient {
     }
 
     private void setState(@NonNull RecordConnectionState next, @Nullable RecordControl.Failure failure) {
-        RecordControl.State prevControl = toControlState(state);
+        RecordConnectionState prevState = state;
+        RecordControl.State prevControl = toControlState(prevState);
         state = next;
         lastControlFailure = next == RecordConnectionState.DISCONNECTED ? failure : null;
+        if (prevState != next) {
+            RecordLog.stateTransition(TAG, "RecordConnectionState",
+                    prevState.name(), next.name(), failure != null ? failure.name() : null);
+        } else if (failure != null) {
+            RecordLog.w(TAG, "RecordConnectionState failure while " + next.name() + ": " + failure.name());
+        }
         for (RecordConnectionObserver observer : connectionObservers) {
             mainHandler.post(() -> observer.onConnectionStateChanged(next));
         }
@@ -1974,12 +2029,18 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 ? androidId
                 : UUID.randomUUID().toString();
         String phoneModel = Build.MODEL != null ? Build.MODEL : "Android";
-        RecordLog.i(TAG, "Starting CG01 transport handshake (version + bond + aiSessionStatus + aiEnable + avStatus)");
+        RecordLog.i(TAG, "Starting CG01 full handshake (version + bond + ai + av + record + live + hall + battery + charger)");
         enqueueProtocolInternal(BaseCommandCodec.version(), null, true);
         enqueueProtocolInternal(BaseCommandCodec.bond(bondUuid, phoneModel, System.currentTimeMillis()), null, true);
         enqueueProtocolInternal(AiCommandCodec.aiSessionStatusGet(), null, true);
         enqueueProtocolInternal(AiCommandCodec.aiEnableGet(), null, true);
         enqueueProtocolInternal(CameraCommandCodec.avStatus(), null, true);
+        enqueueProtocolInternal(CustomCommandCodec.recordStatus(), null, true);
+        enqueueProtocolInternal(CameraCommandCodec.liveStatus(), null, true);
+        enqueueProtocolInternal(DevCommandCodec.hallDetectionGet(), null, true);
+        enqueueProtocolInternal(DevCommandCodec.hallStatusGet(), null, true);
+        enqueueProtocolInternal(DevCommandCodec.battery(), null, true);
+        enqueueProtocolInternal(DevCommandCodec.chargerGet(), null, true);
     }
 
     private void resetProtocolSession() {
@@ -2050,7 +2111,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 return;
             }
             int nextSid = protocolSid;
-            protocolSid = (protocolSid % 255) + 1;
+            // Strictly partition APP SIDs to 1..127 so they never collide with firmware device-initiated 0x80..0xFF.
+            protocolSid = (protocolSid % 127) + 1;
             BfFrame stamped = BfFrame.build(frame.biz(), frame.cmd())
                     .ver(frame.ver())
                     .bizVer(frame.bizVer())
@@ -2134,7 +2196,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
         }
         BfFrame frame = next.frame();
         byte[] encoded = BfCodec.encode(frame);
-        RecordLog.i(TAG, "TX BF biz=" + frame.biz() + " cmd=" + frame.cmd()
+        String cmdName = RecordCommandTable.name(frame.biz(), frame.cmd());
+        RecordLog.i(TAG, "TX BF " + cmdName + " biz=" + frame.biz() + " cmd=" + frame.cmd()
                 + " sid=" + frame.sid() + " len=" + encoded.length);
         mainHandler.removeCallbacks(protocolTimeoutTask);
         mainHandler.postDelayed(protocolTimeoutTask, PROTOCOL_CMD_TIMEOUT_MS);
@@ -2157,9 +2220,18 @@ public final class YoRecordClientImpl implements YoRecordClient {
                         + " headOk=" + decoded.headOk + " csOk=" + decoded.csOk);
                 continue;
             }
-            RecordLog.i(TAG, "RX BF biz=" + decoded.biz() + " cmd=" + decoded.cmd()
-                    + " cmdType=" + decoded.cmdType + " sid=" + decoded.sid
-                    + " nck=" + decoded.nck + " err=" + decoded.errorCode);
+            String cmdName = RecordCommandTable.name(decoded.biz(), decoded.cmd());
+            if (decoded.nck) {
+                String errSymbol = RecordErrorCode.symbol(decoded.errorCode);
+                RecordErrorCode.Category errCat = RecordErrorCode.category(decoded.errorCode);
+                RecordLog.w(TAG, "RX BF NCK " + cmdName + " biz=" + decoded.biz() + " cmd=" + decoded.cmd()
+                        + " sid=" + decoded.sid + " err=" + errSymbol + "(" + decoded.errorCode + ")");
+                RecordFault.protocolNck(decoded.biz(), decoded.cmd(), cmdName,
+                        decoded.sid, decoded.errorCode, errSymbol, errCat.name());
+            } else {
+                RecordLog.i(TAG, "RX BF " + cmdName + " biz=" + decoded.biz() + " cmd=" + decoded.cmd()
+                        + " cmdType=" + decoded.cmdType + " sid=" + decoded.sid);
+            }
             if (!decoded.nck && decoded.cmdType == BfFlags.CMD_TYPE_REQ
                     && decoded.biz() == Biz.AI.index) {
                 handleIncomingAiRequest(decoded);
@@ -2183,7 +2255,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 }
                 if (settled != null) {
                     RecordControl.Outcome<Void> outcome = decoded.nck
-                            ? new RecordControl.Outcome.Err<>(RecordControl.Failure.DEVICE_ERROR)
+                            ? new RecordControl.Outcome.Err<>(mapNckFailure(decoded.errorCode))
                             : new RecordControl.Outcome.Ok<>(null);
                     notifyCallback(settled.callback(), outcome);
                 }
@@ -2360,7 +2432,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
             int nextSid;
             synchronized (protocolLock) {
                 nextSid = protocolSid;
-                protocolSid = (protocolSid % 255) + 1;
+                protocolSid = (protocolSid % 127) + 1;
             }
             toSend = BfFrame.build(frame.biz(), frame.cmd())
                     .ver(frame.ver())
@@ -2500,13 +2572,21 @@ public final class YoRecordClientImpl implements YoRecordClient {
         if (cmd == 6) {
             avStartPendingElapsedMs = 0L;
             avStartSid = 0;
-            RecordLog.i(TAG, "Parsed AVStop ACK");
-            // ACK 后再拉长最长等待，继续按静默关盘，不提前固定砍断。
-            scheduleAvStopDrain("AVStopACK");
+            MediaCaptureMode mode;
+            synchronized (protocolLock) {
+                mode = captureMode;
+            }
+            RecordLog.i(TAG, "Parsed AVStop ACK captureMode=" + mode);
+            if (mode == MediaCaptureMode.DEBUG_FILE_RECORD) {
+                scheduleAvStopDrain("AVStopACK");
+            } else if (mode == MediaCaptureMode.AI_STREAM_ONLY) {
+                stopStreamOnlyCaptureIfIdle();
+            }
             return;
         }
         if (cmd == 4) {
             RecordLog.i(TAG, "Parsed Live ACK");
+            return;
         }
         Object parsed = CameraCommandParser.parse(cmd, data);
         if (parsed instanceof RecordCameraModels.AvParams params) {
@@ -2587,6 +2667,16 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 mainHandler.post(() -> session.onLiveStatusUpdated(live.status()));
             }
         }
+    }
+
+    @NonNull
+    private static RecordControl.Failure mapNckFailure(int errorCode) {
+        return switch (errorCode) {
+            case RecordErrorCode.ERR_BUSY, RecordErrorCode.ERR_NOT_READY -> RecordControl.Failure.NOT_READY;
+            case 8, 9, 10 -> RecordControl.Failure.UNSUPPORTED_CAPABILITY;
+            case RecordErrorCode.ERR_BAD_PARAM, 13, 14, 15, 18 -> RecordControl.Failure.REJECTED;
+            default -> RecordControl.Failure.DEVICE_ERROR;
+        };
     }
 
     private void applyParsedWifi(int cmd, @Nullable byte[] data) {
