@@ -46,6 +46,10 @@ public final class DevCommandCodec {
         return dev(5).build();
     }
 
+    public static BfFrame touchDetectionGet() {
+        return dev(7).build();
+    }
+
     public static BfFrame promptVolGet() {
         return dev(7).build();
     }
@@ -124,6 +128,10 @@ public final class DevCommandCodec {
     public static BfFrame languageSet(int value) {
         return dev(3).dataType(BfFlags.DATA_TYPE_U8).reqType(BfFlags.REQ_TYPE_SETTER)
                 .data((byte) value).build();
+    }
+
+    public static BfFrame touchDetectionSet(int value) {
+        return u8Setter(7, value);
     }
 
     public static BfFrame promptVolSet(int value) {

@@ -6,7 +6,7 @@ import java.util.List;
 
 /**
  * AI 吊坠设备信息与实时状态快照（由协议层 CmdInfo / CmdBattery / CmdCharger /
- * CmdHallDetection / CmdHallStatus / CmdStorage / CmdDeviceId / CmdTemperature 聚合）。
+ * CmdTouchDetection / CmdHallDetection / CmdHallStatus / CmdStorage / CmdDeviceId / CmdTemperature 聚合）。
  *
  * <p>职责边界：本类只承载协议事实与类型化展示 Schema（{@link #attributes()}、{@link #versions()}），
  * 不包含任何界面中文文案或 UI 格式化逻辑。</p>
@@ -58,6 +58,7 @@ public final class RecordDeviceInfo {
     private final long storageTotalMb;
     private final long storageUsedMb;
     private final long storageFreeMb;
+    private final int touchDetection;
     private final int hallDetection;
     private final int hallStatus;
     private final int temperature;
@@ -80,6 +81,7 @@ public final class RecordDeviceInfo {
                             long storageTotalMb,
                             long storageUsedMb,
                             long storageFreeMb,
+                            int touchDetection,
                             int hallDetection,
                             int hallStatus,
                             int temperature,
@@ -97,6 +99,7 @@ public final class RecordDeviceInfo {
         this.storageTotalMb = storageTotalMb;
         this.storageUsedMb = storageUsedMb;
         this.storageFreeMb = storageFreeMb;
+        this.touchDetection = touchDetection;
         this.hallDetection = hallDetection;
         this.hallStatus = hallStatus;
         this.temperature = temperature;
@@ -109,7 +112,7 @@ public final class RecordDeviceInfo {
     @NonNull
     public static RecordDeviceInfo empty() {
         return new RecordDeviceInfo("", "", "", "", "",
-                UNKNOWN, UNKNOWN, 0L, 0L, 0L, UNKNOWN, UNKNOWN, UNKNOWN,
+                UNKNOWN, UNKNOWN, 0L, 0L, 0L, UNKNOWN, UNKNOWN, UNKNOWN, UNKNOWN,
                 "", "", "", "");
     }
 
@@ -156,6 +159,10 @@ public final class RecordDeviceInfo {
 
     public long storageFreeMb() {
         return storageFreeMb;
+    }
+
+    public int touchDetection() {
+        return touchDetection;
     }
 
     public int hallDetection() {
@@ -232,6 +239,7 @@ public final class RecordDeviceInfo {
                 nextTotal > 0 ? nextTotal : storageTotalMb,
                 nextUsed > 0 ? nextUsed : storageUsedMb,
                 nextFree > 0 ? nextFree : storageFreeMb,
+                touchDetection,
                 hallDetection,
                 hallStatus,
                 temperature,
@@ -245,49 +253,56 @@ public final class RecordDeviceInfo {
     public RecordDeviceInfo withBattery(int nextBattery) {
         return new RecordDeviceInfo(model, firmware, sn, btAddr, btName,
                 nextBattery, charger, storageTotalMb, storageUsedMb, storageFreeMb,
-                hallDetection, hallStatus, temperature, buildNo, ispVersion, ispBuildNo, emmcFirmware);
+                touchDetection, hallDetection, hallStatus, temperature, buildNo, ispVersion, ispBuildNo, emmcFirmware);
     }
 
     @NonNull
     public RecordDeviceInfo withCharger(int nextCharger) {
         return new RecordDeviceInfo(model, firmware, sn, btAddr, btName,
                 battery, nextCharger, storageTotalMb, storageUsedMb, storageFreeMb,
-                hallDetection, hallStatus, temperature, buildNo, ispVersion, ispBuildNo, emmcFirmware);
+                touchDetection, hallDetection, hallStatus, temperature, buildNo, ispVersion, ispBuildNo, emmcFirmware);
     }
 
     @NonNull
     public RecordDeviceInfo withStorage(long total, long used, long free) {
         return new RecordDeviceInfo(model, firmware, sn, btAddr, btName,
                 battery, charger, total, used, free,
-                hallDetection, hallStatus, temperature, buildNo, ispVersion, ispBuildNo, emmcFirmware);
+                touchDetection, hallDetection, hallStatus, temperature, buildNo, ispVersion, ispBuildNo, emmcFirmware);
+    }
+
+    @NonNull
+    public RecordDeviceInfo withTouchDetection(int enabled) {
+        return new RecordDeviceInfo(model, firmware, sn, btAddr, btName,
+                battery, charger, storageTotalMb, storageUsedMb, storageFreeMb,
+                enabled, hallDetection, hallStatus, temperature, buildNo, ispVersion, ispBuildNo, emmcFirmware);
     }
 
     @NonNull
     public RecordDeviceInfo withHallDetection(int enabled) {
         return new RecordDeviceInfo(model, firmware, sn, btAddr, btName,
                 battery, charger, storageTotalMb, storageUsedMb, storageFreeMb,
-                enabled, hallStatus, temperature, buildNo, ispVersion, ispBuildNo, emmcFirmware);
+                touchDetection, enabled, hallStatus, temperature, buildNo, ispVersion, ispBuildNo, emmcFirmware);
     }
 
     @NonNull
     public RecordDeviceInfo withHallStatus(int status) {
         return new RecordDeviceInfo(model, firmware, sn, btAddr, btName,
                 battery, charger, storageTotalMb, storageUsedMb, storageFreeMb,
-                hallDetection, status, temperature, buildNo, ispVersion, ispBuildNo, emmcFirmware);
+                touchDetection, hallDetection, status, temperature, buildNo, ispVersion, ispBuildNo, emmcFirmware);
     }
 
     @NonNull
     public RecordDeviceInfo withTemperature(int temp) {
         return new RecordDeviceInfo(model, firmware, sn, btAddr, btName,
                 battery, charger, storageTotalMb, storageUsedMb, storageFreeMb,
-                hallDetection, hallStatus, temp, buildNo, ispVersion, ispBuildNo, emmcFirmware);
+                touchDetection, hallDetection, hallStatus, temp, buildNo, ispVersion, ispBuildNo, emmcFirmware);
     }
 
     @NonNull
     public RecordDeviceInfo withBluetoothName(@NonNull String nextBtName) {
         return new RecordDeviceInfo(model, firmware, sn, btAddr, nextBtName,
                 battery, charger, storageTotalMb, storageUsedMb, storageFreeMb,
-                hallDetection, hallStatus, temperature, buildNo, ispVersion, ispBuildNo, emmcFirmware);
+                touchDetection, hallDetection, hallStatus, temperature, buildNo, ispVersion, ispBuildNo, emmcFirmware);
     }
 
     @NonNull
@@ -296,6 +311,6 @@ public final class RecordDeviceInfo {
                 nextSn.isEmpty() ? sn : nextSn,
                 nextMac.isEmpty() ? btAddr : nextMac,
                 btName, battery, charger, storageTotalMb, storageUsedMb, storageFreeMb,
-                hallDetection, hallStatus, temperature, buildNo, ispVersion, ispBuildNo, emmcFirmware);
+                touchDetection, hallDetection, hallStatus, temperature, buildNo, ispVersion, ispBuildNo, emmcFirmware);
     }
 }

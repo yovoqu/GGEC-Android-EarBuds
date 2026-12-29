@@ -24,6 +24,7 @@ public final class RecordDevice {
         AV_PROTOCOL_DEBUG,
         WIFI_PROVISION,
         HALL_DETECTION,
+        TOUCH_DETECTION,
         FACTORY_RESET,
         BLUETOOTH_NAME
     }

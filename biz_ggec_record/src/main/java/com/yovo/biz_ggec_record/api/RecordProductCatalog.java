@@ -26,6 +26,8 @@ public final class RecordProductCatalog {
                     RecordDevice.Group.RECORD, RecordDevice.Form.GATE),
             new RecordDevice.Feature(RecordDevice.Capability.HALL_DETECTION,
                     RecordDevice.Group.WEAR, RecordDevice.Form.TOGGLE),
+            new RecordDevice.Feature(RecordDevice.Capability.TOUCH_DETECTION,
+                    RecordDevice.Group.WEAR, RecordDevice.Form.TOGGLE),
             new RecordDevice.Feature(RecordDevice.Capability.FACTORY_RESET,
                     RecordDevice.Group.ABOUT, RecordDevice.Form.ACTION),
             new RecordDevice.Feature(RecordDevice.Capability.BLUETOOTH_NAME,

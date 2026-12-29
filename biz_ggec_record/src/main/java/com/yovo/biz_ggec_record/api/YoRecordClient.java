@@ -128,6 +128,9 @@ public interface YoRecordClient {
     default void setHallDetection(boolean enabled) {
     }
 
+    default void setTouchDetection(boolean enabled) {
+    }
+
     default void setBluetoothName(@NonNull String name) {
     }
 

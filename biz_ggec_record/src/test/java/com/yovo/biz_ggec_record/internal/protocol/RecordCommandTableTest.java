@@ -27,6 +27,7 @@ public class RecordCommandTableTest {
     public void namesResolve() {
         assertEquals("Version", RecordCommandTable.name(0, 0));
         assertEquals("Info", RecordCommandTable.name(1, 0));
+        assertEquals("TouchDetection", RecordCommandTable.name(1, 7));
         assertEquals("PrivacyMode", RecordCommandTable.name(1, 11));
         assertEquals("Photo", RecordCommandTable.name(6, 8));
         assertEquals("UNKNOWN(1,31)", RecordCommandTable.name(1, 31));

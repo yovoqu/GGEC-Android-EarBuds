@@ -61,6 +61,7 @@ public class RecordParsersTest {
     public void devBatteryAndCharger() {
         assertEquals(80, ((RecordDevModels.Battery) DevCommandParser.parse(4, new byte[]{0x50})).level());
         assertEquals(2, ((RecordDevModels.Charger) DevCommandParser.parse(5, new byte[]{0x02})).state());
+        assertEquals(1, ((RecordDevModels.IntValue) DevCommandParser.parse(7, new byte[]{0x01})).value());
         assertEquals(1, ((RecordDevModels.IntValue) DevCommandParser.parse(13, new byte[]{0x01})).value());
     }
 

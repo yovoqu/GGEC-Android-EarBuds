@@ -34,8 +34,9 @@ public final class RecordDeviceSkillTest {
     @Test
     public void pendantTakePhotoGetInfoAndSetHallDetection() throws Exception {
         AtomicBoolean hallEnabled = new AtomicBoolean(false);
+        AtomicBoolean touchEnabled = new AtomicBoolean(true);
         byte[] fakeJpeg = new byte[]{(byte) 0xFF, (byte) 0xD8, 1, 2, (byte) 0xFF, (byte) 0xD9};
-        YoRecordClient fakeClient = new FakeRecordClient(hallEnabled, fakeJpeg, false);
+        YoRecordClient fakeClient = new FakeRecordClient(hallEnabled, touchEnabled, fakeJpeg, false);
 
         RecordDeviceSkill skill = new RecordDeviceSkill(fakeClient);
         AtomicReference<DeviceSkillResult> photo = new AtomicReference<>();
@@ -50,12 +51,18 @@ public final class RecordDeviceSkillTest {
         assertTrue(setHall.get().ok());
         assertTrue(hallEnabled.get());
 
+        AtomicReference<DeviceSkillResult> setTouch = new AtomicReference<>();
+        skill.execute(RecordDeviceSkill.OP_SET_TOUCH_DETECTION, "{\"enabled\":false}", setTouch::set);
+        assertTrue(setTouch.get().ok());
+        assertFalse(touchEnabled.get());
+
         AtomicReference<DeviceSkillResult> info = new AtomicReference<>();
         skill.execute(RecordDeviceSkill.OP_GET_DEVICE_INFO, "{}", info::set);
         assertTrue(info.get().ok());
         JSONObject obj = new JSONObject(info.get().outputJson());
         assertEquals(76, obj.getInt("batteryPercent"));
         assertTrue(obj.getBoolean("hallDetectionEnabled"));
+        assertFalse(obj.getBoolean("touchDetectionEnabled"));
         assertTrue(obj.getBoolean("avVideoActive"));
     }
 
@@ -120,11 +127,17 @@ public final class RecordDeviceSkillTest {
 
     private static final class FakeRecordClient implements YoRecordClient {
         private final AtomicBoolean hallEnabled;
+        private final AtomicBoolean touchEnabled;
         private final byte[] jpegBytes;
         private final boolean emitDuplicatePhotoCallback;
 
         FakeRecordClient(AtomicBoolean hallEnabled, byte[] jpegBytes, boolean emitDuplicatePhotoCallback) {
+            this(hallEnabled, new AtomicBoolean(true), jpegBytes, emitDuplicatePhotoCallback);
+        }
+
+        FakeRecordClient(AtomicBoolean hallEnabled, AtomicBoolean touchEnabled, byte[] jpegBytes, boolean emitDuplicatePhotoCallback) {
             this.hallEnabled = hallEnabled;
+            this.touchEnabled = touchEnabled;
             this.jpegBytes = jpegBytes;
             this.emitDuplicatePhotoCallback = emitDuplicatePhotoCallback;
         }
@@ -153,7 +166,8 @@ public final class RecordDeviceSkillTest {
             return RecordDeviceInfo.empty()
                     .withBattery(76)
                     .withBluetoothName("GGEC Pendant")
-                    .withHallDetection(hallEnabled.get() ? 1 : 0);
+                    .withHallDetection(hallEnabled.get() ? 1 : 0)
+                    .withTouchDetection(touchEnabled.get() ? 1 : 0);
         }
 
         @NonNull
@@ -184,6 +198,12 @@ public final class RecordDeviceSkillTest {
             if (capability == RecordDevice.Capability.HALL_DETECTION
                     && value instanceof RecordControl.Value.Toggle t) {
                 hallEnabled.set(t.enabled());
+                callback.onResult(new RecordControl.Outcome.Ok<>(null));
+                return;
+            }
+            if (capability == RecordDevice.Capability.TOUCH_DETECTION
+                    && value instanceof RecordControl.Value.Toggle t) {
+                touchEnabled.set(t.enabled());
                 callback.onResult(new RecordControl.Outcome.Ok<>(null));
                 return;
             }

@@ -55,7 +55,7 @@ public final class RecordCommandTable {
         put(m, Biz.DEV, 4, "Battery");
         put(m, Biz.DEV, 5, "Charger");
         put(m, Biz.DEV, 6, "FactoryReset");
-        put(m, Biz.DEV, 7, "PromptVol");
+        put(m, Biz.DEV, 7, "TouchDetection");
         put(m, Biz.DEV, 8, "EQMode");
         put(m, Biz.DEV, 9, "GameMode");
         put(m, Biz.DEV, 10, "StandbyTime");

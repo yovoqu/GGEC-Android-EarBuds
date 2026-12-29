@@ -622,6 +622,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 DevCommandCodec.info(),
                 DevCommandCodec.battery()), callback);
         enqueueProtocol(DevCommandCodec.chargerGet());
+        enqueueProtocol(DevCommandCodec.touchDetectionGet());
         enqueueProtocol(DevCommandCodec.hallDetectionGet());
         enqueueProtocol(DevCommandCodec.storageGet());
         enqueueProtocol(DevCommandCodec.deviceIdGet());
@@ -672,6 +673,11 @@ public final class YoRecordClientImpl implements YoRecordClient {
         if (capability == RecordDevice.Capability.HALL_DETECTION
                 && value instanceof RecordControl.Value.Toggle toggle) {
             enqueueProtocol(DevCommandCodec.hallDetectionSet(toggle.enabled() ? 1 : 0), callback);
+            return;
+        }
+        if (capability == RecordDevice.Capability.TOUCH_DETECTION
+                && value instanceof RecordControl.Value.Toggle toggle) {
+            enqueueProtocol(DevCommandCodec.touchDetectionSet(toggle.enabled() ? 1 : 0), callback);
             return;
         }
         notifyCallback(callback, new RecordControl.Outcome.Err<>(RecordControl.Failure.UNSUPPORTED_CAPABILITY));
@@ -774,6 +780,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
         enqueueProtocol(DevCommandCodec.info());
         enqueueProtocol(DevCommandCodec.battery());
         enqueueProtocol(DevCommandCodec.chargerGet());
+        enqueueProtocol(DevCommandCodec.touchDetectionGet());
         enqueueProtocol(DevCommandCodec.hallDetectionGet());
         enqueueProtocol(DevCommandCodec.storageGet());
         enqueueProtocol(DevCommandCodec.deviceIdGet());
@@ -786,6 +793,14 @@ public final class YoRecordClientImpl implements YoRecordClient {
             return;
         }
         enqueueProtocol(DevCommandCodec.hallDetectionSet(enabled ? 1 : 0));
+    }
+
+    @Override
+    public void setTouchDetection(boolean enabled) {
+        if (!isReady() || !link.isProtocolLink()) {
+            return;
+        }
+        enqueueProtocol(DevCommandCodec.touchDetectionSet(enabled ? 1 : 0));
     }
 
     @Override
@@ -2029,7 +2044,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 ? androidId
                 : UUID.randomUUID().toString();
         String phoneModel = Build.MODEL != null ? Build.MODEL : "Android";
-        RecordLog.i(TAG, "Starting CG01 full handshake (version + bond + ai + av + record + live + hall + battery + charger)");
+        RecordLog.i(TAG, "Starting CG01 full handshake (version + bond + ai + av + record + live + touch + hall + battery + charger)");
         enqueueProtocolInternal(BaseCommandCodec.version(), null, true);
         enqueueProtocolInternal(BaseCommandCodec.bond(bondUuid, phoneModel, System.currentTimeMillis()), null, true);
         enqueueProtocolInternal(AiCommandCodec.aiSessionStatusGet(), null, true);
@@ -2037,6 +2052,7 @@ public final class YoRecordClientImpl implements YoRecordClient {
         enqueueProtocolInternal(CameraCommandCodec.avStatus(), null, true);
         enqueueProtocolInternal(CustomCommandCodec.recordStatus(), null, true);
         enqueueProtocolInternal(CameraCommandCodec.liveStatus(), null, true);
+        enqueueProtocolInternal(DevCommandCodec.touchDetectionGet(), null, true);
         enqueueProtocolInternal(DevCommandCodec.hallDetectionGet(), null, true);
         enqueueProtocolInternal(DevCommandCodec.hallStatusGet(), null, true);
         enqueueProtocolInternal(DevCommandCodec.battery(), null, true);
@@ -2405,7 +2421,9 @@ public final class YoRecordClientImpl implements YoRecordClient {
                 RecordLog.i(TAG, "Parsed DeviceId: sn=" + id.sn() + " mac=" + id.mac());
                 next = next.withDeviceId(id.sn(), id.mac());
             } else if (parsed instanceof RecordDevModels.IntValue iv) {
-                if (cmd == 13) {
+                if (cmd == 7) {
+                    next = next.withTouchDetection(iv.value());
+                } else if (cmd == 13) {
                     next = next.withHallDetection(iv.value());
                 } else if (cmd == 18) {
                     RecordLog.i(TAG, "Parsed Temperature: " + iv.value());

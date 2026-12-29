@@ -24,7 +24,7 @@ public final class DevCommandParser {
                 return data != null && data.length > 0 ? new RecordDevModels.Charger(firstU8(data)) : null;
             case 2:  // Backlight
             case 3:  // Language
-            case 7:  // PromptVol
+            case 7:  // TouchDetection (DJ01) / PromptVol
             case 8:  // EQMode
             case 9:  // GameMode
             case 10: // StandbyTime

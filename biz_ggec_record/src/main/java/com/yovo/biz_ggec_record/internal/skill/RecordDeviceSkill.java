@@ -39,11 +39,17 @@ public final class RecordDeviceSkill implements DeviceSkill {
     public static final String OP_TAKE_PHOTO = "pendant_take_photo";
     public static final String OP_GET_DEVICE_INFO = "pendant_get_device_info";
     public static final String OP_SET_HALL_DETECTION = "pendant_set_hall_detection";
+    public static final String OP_SET_TOUCH_DETECTION = "pendant_set_touch_detection";
     public static final int DEFAULT_MAX_PHOTO_BYTES = 2 * 1024 * 1024;
 
     private static final String SET_HALL_SCHEMA =
             "{\"type\":\"object\",\"properties\":{"
                     + "\"enabled\":{\"type\":\"boolean\",\"description\":\"true to enable Hall slide-cover detection, false to disable\"}"
+                    + "},\"required\":[\"enabled\"],\"additionalProperties\":false}";
+
+    private static final String SET_TOUCH_SCHEMA =
+            "{\"type\":\"object\",\"properties\":{"
+                    + "\"enabled\":{\"type\":\"boolean\",\"description\":\"true to enable touch long-press detection, false to disable\"}"
                     + "},\"required\":[\"enabled\"],\"additionalProperties\":false}";
 
     private static final List<DeviceSkillOperation> OPERATIONS = List.of(
@@ -63,7 +69,12 @@ public final class RecordDeviceSkill implements DeviceSkill {
                     OP_SET_HALL_DETECTION,
                     "设置霍尔检测开关",
                     "Enable or disable Hall magnetic slide-cover detection on the connected AI Pendant.",
-                    SET_HALL_SCHEMA)
+                    SET_HALL_SCHEMA),
+            DeviceSkillOperation.set(
+                    OP_SET_TOUCH_DETECTION,
+                    "设置触摸检测开关",
+                    "Enable or disable touch long-press detection on the connected AI Pendant.",
+                    SET_TOUCH_SCHEMA)
     );
 
     private final YoRecordClient client;
@@ -135,6 +146,7 @@ public final class RecordDeviceSkill implements DeviceSkill {
                 case OP_TAKE_PHOTO -> executeTakePhoto(argumentsJson, guarded);
                 case OP_GET_DEVICE_INFO -> executeGetDeviceInfo(argumentsJson, guarded);
                 case OP_SET_HALL_DETECTION -> executeSetHallDetection(argumentsJson, guarded);
+                case OP_SET_TOUCH_DETECTION -> executeSetTouchDetection(argumentsJson, guarded);
                 default -> guarded.accept(DeviceSkillResult.error(
                         "UNSUPPORTED_OPERATION", "Unsupported AI Pendant operation: " + operationName));
             }
@@ -206,6 +218,7 @@ public final class RecordDeviceSkill implements DeviceSkill {
             root.put("firmware", info.firmware());
             root.put("buildNo", info.buildNo());
             root.put("hallDetectionEnabled", info.hallDetection() >= 0 ? (info.hallDetection() > 0) : JSONObject.NULL);
+            root.put("touchDetectionEnabled", info.touchDetection() >= 0 ? (info.touchDetection() > 0) : JSONObject.NULL);
             root.put("hallSlideStatus", info.hallStatus() >= 0 ? info.hallStatus() : JSONObject.NULL);
             root.put("storageTotalMb", info.storageTotalMb());
             root.put("storageUsedMb", info.storageUsedMb());
@@ -221,6 +234,31 @@ public final class RecordDeviceSkill implements DeviceSkill {
     }
 
     private void executeSetHallDetection(
+            @Nullable String argumentsJson,
+            @NonNull Consumer<DeviceSkillResult> callback) {
+        executeSetToggleCapability(
+                RecordDevice.Capability.HALL_DETECTION,
+                "hall_detection",
+                "Hall detection",
+                argumentsJson,
+                callback);
+    }
+
+    private void executeSetTouchDetection(
+            @Nullable String argumentsJson,
+            @NonNull Consumer<DeviceSkillResult> callback) {
+        executeSetToggleCapability(
+                RecordDevice.Capability.TOUCH_DETECTION,
+                "touch_detection",
+                "Touch detection",
+                argumentsJson,
+                callback);
+    }
+
+    private void executeSetToggleCapability(
+            @NonNull RecordDevice.Capability capability,
+            @NonNull String settingKey,
+            @NonNull String settingLabel,
             @Nullable String argumentsJson,
             @NonNull Consumer<DeviceSkillResult> callback) {
         if (argumentsJson == null || argumentsJson.isBlank()) {
@@ -241,22 +279,22 @@ public final class RecordDeviceSkill implements DeviceSkill {
             callback.accept(DeviceSkillResult.error("INVALID_ARGUMENTS", "Boolean field 'enabled' is required."));
             return;
         }
-        client.write(RecordDevice.Capability.HALL_DETECTION, new RecordControl.Value.Toggle(enabled), outcome -> {
+        client.write(capability, new RecordControl.Value.Toggle(enabled), outcome -> {
             if (outcome instanceof RecordControl.Outcome.Ok<Void>) {
                 try {
                     String json = new JSONObject()
                             .put("ok", true)
-                            .put("setting", "hall_detection")
+                            .put("setting", settingKey)
                             .put("enabled", enabled)
                             .toString();
                     callback.accept(DeviceSkillResult.ok(json));
                 } catch (JSONException ex) {
                     callback.accept(DeviceSkillResult.ok(
-                            "{\"ok\":true,\"setting\":\"hall_detection\",\"enabled\":" + enabled + "}"));
+                            "{\"ok\":true,\"setting\":\"" + settingKey + "\",\"enabled\":" + enabled + "}"));
                 }
             } else if (outcome instanceof RecordControl.Outcome.Err<Void> err) {
                 callback.accept(DeviceSkillResult.error(err.failure().name(),
-                        "Failed to update Hall detection: " + err.failure().name()));
+                        "Failed to update " + settingLabel + ": " + err.failure().name()));
             }
         });
     }
