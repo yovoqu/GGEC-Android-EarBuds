@@ -142,16 +142,43 @@ stateDiagram-v2
 4. 计算当前真实已播放时长 `playedMs`（非破坏性读取 `readPlayedDurationMs()`），向远端发送 `cancelResponse` + `truncateItem(itemId, playedMs)`；
 5. 清空本地 `AudioOutputSink` 缓冲、取消 Watchdog、迁移回 `IDLE`。
 
-### 2.6 `TURN_BASED_REALTIME` 与 `FULL_DUPLEX_LIVE` 双协议栈能力适配
+### 2.6 `TURN_BASED_REALTIME` 与 `FULL_DUPLEX_LIVE` 双协议栈能力适配与解耦委派闭环
 
-实时内核通过底层端口暴露的会话架构分类（`YoRealtimeSessionKind`）与能力位（`YoRealtimeCapabilities`）自动适配两类截然不同的双向流式语音架构，绝不通过模型名称字符串猜测协议行为：
+实时内核通过 `ModelCapability`（`NATIVE_FULL_DUPLEX` / `CLIENT_DELEGATION` / `LIVE_CONTEXT_INJECTION`）与底层协议能力画像（`YoRealtimeCapabilities`）自动适配两类截然不同的双向流式语音架构，绝不通过模型名称字符串猜测协议行为：
 
 | 维度 | `TURN_BASED_REALTIME`（OpenAI Realtime GA/Beta · Qwen Omni Realtime · Gemini Live） | `FULL_DUPLEX_LIVE`（OpenAI GPT-Live `/v1/live/sessions`） |
 |---|---|---|
-| **轮次与断句控制** | 显式客户端/服务端 VAD、PTT `ActivityStart/End`、显式 `ResponseCreated/ResponseDone` 与 `cancelResponse/truncateItem` | 模型原生连续全双工对话流（`speech_eagerness`: `low/medium/high`），通过 `session.input_audio.mute/unmute` 控制采音门控 |
-| **后端工具与慢脑协同** | 实时通道内原生 Function Calling（经 `RealtimeToolBridge` → `ToolPort` / `DualBrainCoordinator`） | 官方解耦 `delegation` 机制（`CLIENT` 客户端/Harness 接管或 `RESPONSES` 托管模型接管），监听 `session.delegation.created/completed` |
-| **上下文与进度回注** | `conversation.item.create` + `response.create` | Live 原生控制原语：`session.instructions.append`（动态指令追加）、`session.commentary.append`（进度/播报注入）、`session.thinking.append`（思考轨迹） |
-| **多模态视觉输入** | 经 `MediaPerceptionHub` 按背压节流发送视觉帧 | 不走会话内原生图片帧，通过后端委派或独立视觉工具链路按需协同 |
+| **轮次与断句控制** | 显式客户端/服务端 VAD、PTT `ActivityStart/End`、显式 `ResponseCreated/ResponseDone` 与 `cancelResponse/truncateItem` | 模型原生连续全双工对话流（`speech_eagerness` 随模式动态映射 `AMBIENT→low / INTERACTIVE→medium / MANUAL_COMMIT→high`），通过 `mute/unmute` 控制采音门控，手动 `Interrupt` 启用本地有界尾音丢弃围栏（`LIVE_INTERRUPT_SUPPRESS_WINDOW_MS`，新用户发言立即清除） |
+| **后端工具与慢脑协同** | 实时通道内原生 Function Calling（经 `RealtimeToolBridge` → `ToolPort` / `DualBrainCoordinator`） | 经 `RealtimeDelegationPort` → `HarnessDelegationBridge` 接管 `session.delegation.created`（`target="client"`），投递至完整 `RunCoordinator / ReasoningLoop`（全量启用 Tool / Policy / HITL / Memory / Skill / MCP），建连指令自动注入可委派能力目录 |
+| **上下文与进度回注** | `conversation.item.create` + `response.create` | 严格区分三种 Live 原语（L0 协议层硬限制 ≤480 估算 tokens 并显式序列化 `"delegation_id": null` 或具体 ID）：① `session.thinking.append`（委派即时静默确认、工具执行进度、重连历史静默摘要）；② `session.commentary.append`（HITL 审批语音引导、委派最终结论、System 2 洞见播报）；③ `session.instructions.append`（运行期模式切换与工具目录增量更新） |
+| **多模态视觉输入** | 经 `MediaPerceptionHub` 按背压节流发送视觉帧 | 非视觉通道不发送静音 primer 与裸图帧；最新视觉帧保留在 `MediaPerceptionPort`，触发客户端委派时由 `HarnessDelegationBridge` 自动路由至具备 `VISION_IMAGE + TOOL_CALLING` 能力的慢脑模型联合理解并口语回传 |
+| **转写与用量遥测隔离** | `response.done` 统一携带回合终结与用量 | `session.output_transcript.done` 映射为独立 `AssistantTranscriptDone`，`session.usage.updated` 映射为独立 `UsageUpdated`，均不中断在途音频流播报 |
+
+```mermaid
+sequenceDiagram
+    participant User as 用户语音 / 挂件相机
+    participant Live as System 1: FULL_DUPLEX_LIVE
+    participant RT as RealtimeInboundRouter
+    participant Bridge as HarnessDelegationBridge (RealtimeDelegationPort)
+    participant Harness as Agent Harness (RunCoordinator + Tool + Policy + Vision)
+
+    User->>RT: 相机帧写入 MediaPerceptionPort (非视觉通道不裸发)
+    User->>Live: 语音提问 (含控制设备/查记忆/看图需求)
+    Live-->>RT: session.delegation.created (delegation_id, target=client)
+    RT->>Live: session.thinking.append("Backend accepted...", delegation_id)
+    RT->>Bridge: execute(recentTranscripts + latestVisualFrame + delegatableTools)
+    Bridge->>Harness: submitRun(ephemeralSession, multimodal Reasoner, full Tool/Policy)
+    Harness-->>Bridge: RunEvent.ToolBatchStarted
+    Bridge-->>RT: onSilentProgress -> session.thinking.append(toolName, delegation_id)
+    opt 命中 TIER_2 HITL 工具
+        Harness-->>Bridge: RunEvent.ApprovalRequested
+        Bridge-->>RT: onApprovalPrompt -> session.commentary.append("请先在屏幕确认...", delegation_id)
+        User->>Harness: 审批放行 (resolveApproval)
+    end
+    Harness-->>Bridge: RunResult.COMPLETED (精炼口语结论)
+    Bridge-->>RT: onCompleted -> session.commentary.append(result, delegation_id)
+    Live->>User: 自然全双工口语播报结果
+```
 
 ---
 
