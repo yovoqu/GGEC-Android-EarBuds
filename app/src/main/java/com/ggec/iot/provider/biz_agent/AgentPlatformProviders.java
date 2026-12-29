@@ -188,8 +188,10 @@ public final class AgentPlatformProviders {
         }
 
         this.settingsSub = settingsRepository.observe(s -> {
+            AiSettings previous = latestSettings;
             latestSettings = s;
             modelPool.invalidateCache();
+            orchestrator.onVoiceSettingsChanged(previous, s);
             textChatAdapter.publish(platform.governance().snapshot(), s);
         });
         this.runtimeSub = platform.governance().observe(raw -> {

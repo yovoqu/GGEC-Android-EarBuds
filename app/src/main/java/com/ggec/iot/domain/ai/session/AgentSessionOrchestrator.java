@@ -193,6 +193,9 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
     private volatile String trackedSessionId;
     @Nullable
     private volatile String lastExplicitStartEndpointId;
+    @Nullable
+    private volatile String lastDispatchedVoiceModelKey;
+    private volatile boolean switchingVoiceModelInProgress;
     private volatile SessionOwnership ownership = SessionOwnership.NONE;
     private volatile boolean sessionObservedActive;
     private volatile boolean fullScreenCallAttached;
@@ -246,6 +249,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                 trackedSessionId = null;
                 activeAmbientEndpoint = null;
                 lastExplicitStartEndpointId = null;
+                lastDispatchedVoiceModelKey = null;
                 setOwnershipLocked(SessionOwnership.NONE, "runtime_failed");
                 streamToStop = detachPrivateStreamLocked();
             } else if (active == null && sessionObservedActive) {
@@ -254,6 +258,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                 trackedSessionId = null;
                 activeAmbientEndpoint = null;
                 lastExplicitStartEndpointId = null;
+                lastDispatchedVoiceModelKey = null;
                 setOwnershipLocked(SessionOwnership.NONE, "runtime_closed");
                 streamToStop = detachPrivateStreamLocked();
             }
@@ -275,6 +280,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
             trackedSessionId = null;
             activeAmbientEndpoint = null;
             lastExplicitStartEndpointId = null;
+            lastDispatchedVoiceModelKey = null;
             setOwnershipLocked(SessionOwnership.NONE, "orchestrator_cleared");
             sessionObservedActive = false;
             fullScreenCallAttached = false;
@@ -406,6 +412,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
             sessionObservedActive = false;
             activeAmbientEndpoint = null;
             lastExplicitStartEndpointId = null;
+            lastDispatchedVoiceModelKey = null;
             setOwnershipLocked(SessionOwnership.NONE, "hang_up_voice_call");
             closingSid = resolveActiveOrTrackedSessionIdLocked();
             trackedSessionId = null;
@@ -571,11 +578,57 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
     @Override
     public void switchVoiceModel(@NonNull AiVoiceModel model) {
         Objects.requireNonNull(model, "model");
-        String resolvedModelId = callbacks.onPersistVoiceModel(model);
-        String sid = activeOrTrackedSessionId();
+        String resolvedModelId;
+        switchingVoiceModelInProgress = true;
+        try {
+            resolvedModelId = callbacks.onPersistVoiceModel(model);
+        } finally {
+            switchingVoiceModelInProgress = false;
+        }
+        String key = model.id() + ":" + resolvedModelId;
+        String sid;
+        synchronized (stateLock) {
+            lastDispatchedVoiceModelKey = key;
+            sid = resolveActiveOrTrackedSessionIdLocked();
+        }
         if (sid != null) {
             gateway.sendSwitchModel(sid, model, resolvedModelId);
         }
+    }
+
+    /**
+     * 响应单一设置数据源（{@code AiSettingsRepository}）的语音服务商或实时子模型变更，
+     * 确保从「AI 模型配置」或「AI 对话」等任意入口修改模型后，当前在途/后台光球实时会话立即热切生效。
+     */
+    public void onVoiceSettingsChanged(@NonNull AiSettings previous, @NonNull AiSettings next) {
+        Objects.requireNonNull(previous, "previous");
+        Objects.requireNonNull(next, "next");
+        if (switchingVoiceModelInProgress) {
+            return;
+        }
+        AiVoiceModel prevModel = previous.voice().model();
+        String prevResolved = previous.voice().resolvedRealtimeModel();
+        AiVoiceModel nextModel = next.voice().model();
+        String nextResolved = next.voice().resolvedRealtimeModel();
+        if (prevModel == nextModel && Objects.equals(prevResolved, nextResolved)) {
+            return;
+        }
+        String key = nextModel.id() + ":" + nextResolved;
+        String sid;
+        synchronized (stateLock) {
+            if (key.equals(lastDispatchedVoiceModelKey)) {
+                return;
+            }
+            sid = resolveRunningSessionIdLocked();
+            if (sid == null) {
+                return;
+            }
+            lastDispatchedVoiceModelKey = key;
+        }
+        AppLog.i("AgentSessionOrchestrator",
+                "Voice model setting changed while session active -> hot-switching sid=" + sid
+                        + " model=" + nextModel.id() + ":" + nextResolved);
+        gateway.sendSwitchModel(sid, nextModel, nextResolved);
     }
 
     @Override

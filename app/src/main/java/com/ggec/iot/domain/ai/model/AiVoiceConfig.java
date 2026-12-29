@@ -132,7 +132,8 @@ public record AiVoiceConfig(
     private boolean isRealtime(@NonNull String id) {
         for (AiModel listed : realtimeModels()) {
             if (listed.id().equals(id)) {
-                return listed.category() == AiModelCategory.REALTIME;
+                return listed.category() == AiModelCategory.REALTIME
+                        || listed.category() == AiModelCategory.LIVE;
             }
         }
         return false;

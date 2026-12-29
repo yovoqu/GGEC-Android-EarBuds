@@ -14,7 +14,10 @@ import com.ggec.iot.domain.ai.bot.BotVisualState;
 import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.model.AiAudioTransportMode;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
+import com.ggec.iot.domain.ai.model.AiModel;
+import com.ggec.iot.domain.ai.model.AiModelCategory;
 import com.ggec.iot.domain.ai.model.AiSettings;
+import com.ggec.iot.domain.ai.model.AiSettingsChanges;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.voice.VoiceDuplex;
 import com.ggec.iot.domain.device.port.AgentEndpointPort;
@@ -24,6 +27,7 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 
 public final class AgentSessionOrchestratorTest {
@@ -90,6 +94,24 @@ public final class AgentSessionOrchestratorTest {
         // 4. 持久化回调向外发出而非 Provider 写盘
         orchestrator.setVoiceDuplex(VoiceDuplex.HALF_DUPLEX);
         assertTrue(log.contains("persistDuplex:HALF_DUPLEX"));
+
+        // 5. 设置仓库切换实时子模型（如 AI 模型配置页切换 gpt-realtime-2.1 -> gpt-live-1.2）必须热切在途会话
+        log.clear();
+        AiSettings base = AiSettingsChanges.voiceModel(AiVoiceModel.CHATGPT).apply(AiSettings.EMPTY);
+        base = base.withVoice(base.voice().withRealtimeModelsFor(
+                AiVoiceModel.CHATGPT,
+                List.of(
+                        new AiModel("gpt-realtime-2.1", "gpt-realtime-2.1", null, null, Set.of(), false, AiModelCategory.REALTIME),
+                        new AiModel("gpt-live-1.2", "gpt-live-1.2", null, null, Set.of(), false, AiModelCategory.LIVE))));
+        AiSettings prev = AiSettingsChanges.voiceRealtimeModel(AiVoiceModel.CHATGPT, "gpt-realtime-2.1").apply(base);
+        AiSettings next = AiSettingsChanges.voiceRealtimeModel(AiVoiceModel.CHATGPT, "gpt-live-1.2").apply(prev);
+        orchestrator.onVoiceSettingsChanged(prev, next);
+        assertTrue(log.contains("switchModel:rt-1:chatgpt:gpt-live-1.2"));
+
+        // 相同模型重复通知不得重复热切
+        int countBefore = log.size();
+        orchestrator.onVoiceSettingsChanged(prev, next);
+        assertEquals(countBefore, log.size());
     }
 
     private static final class RecordingNode implements AgentEndpointPort {
@@ -241,6 +263,7 @@ public final class AgentSessionOrchestratorTest {
         @Override
         public void sendSwitchModel(@NonNull String sessionId, @NonNull AiVoiceModel model,
                                     @NonNull String resolvedModelId) {
+            log.add("switchModel:" + sessionId + ":" + model.id() + ":" + resolvedModelId);
         }
 
         @Override

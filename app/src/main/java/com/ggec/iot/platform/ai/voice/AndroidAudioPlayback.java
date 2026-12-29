@@ -48,6 +48,7 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
     private long totalWrittenFrames;
     private long lastEnqueuedAtMs;
     private long itemStartHeadFrames = -1L;
+    private long flushGeneration;
     private int playedSampleRateHz = DEFAULT_SAMPLE_RATE_HZ;
     @Nullable
     private Thread writer;
@@ -97,14 +98,17 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
     @Override
     public void flush() {
         AudioTrack active;
+        long gen;
         synchronized (lock) {
+            gen = ++flushGeneration;
             queue.clear();
             queuedBytes = 0;
             lastEnqueuedAtMs = 0L;
+            totalWrittenFrames = 0L;
+            playedItemId = null;
+            playedBytes = 0L;
+            itemStartHeadFrames = -1L;
             active = track;
-            if (active != null && active.getState() == AudioTrack.STATE_INITIALIZED) {
-                totalWrittenFrames = active.getPlaybackHeadPosition() & 0xFFFFFFFFL;
-            }
         }
         if (active == null || active.getState() != AudioTrack.STATE_INITIALIZED) {
             return;
@@ -114,6 +118,14 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
             active.flush();
             active.play();
         } catch (RuntimeException ignored) {
+        }
+        // AudioTrack.flush() 会把硬件 PlaybackHeadPosition 复位到 0；必须在 flush 之后对齐 totalWrittenFrames，
+        // 避免 head(0) < oldTotalWrittenFrames 导致 isPlaying() 永久返回 true。
+        synchronized (lock) {
+            if (track == active && flushGeneration == gen && queue.isEmpty()
+                    && active.getState() == AudioTrack.STATE_INITIALIZED) {
+                totalWrittenFrames = active.getPlaybackHeadPosition() & 0xFFFFFFFFL;
+            }
         }
     }
 
@@ -321,6 +333,7 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
         while (true) {
             Chunk chunk;
             AudioTrack active;
+            long writeGen;
             synchronized (lock) {
                 while (running && queue.isEmpty()) {
                     try {
@@ -336,6 +349,7 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
                 chunk = queue.removeFirst();
                 queuedBytes -= chunk.pcm16().length;
                 active = track;
+                writeGen = flushGeneration;
             }
             if (active == null) {
                 return;
@@ -345,6 +359,9 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
                 return;
             }
             synchronized (lock) {
+                if (writeGen != flushGeneration || active != track) {
+                    continue;
+                }
                 String id = chunk.itemId();
                 if (id != null && !id.equals(playedItemId)) {
                     playedItemId = id;
