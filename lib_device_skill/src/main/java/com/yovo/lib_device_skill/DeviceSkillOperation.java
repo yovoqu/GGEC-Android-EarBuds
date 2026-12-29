@@ -55,6 +55,29 @@ public record DeviceSkillOperation(
                 DeviceSkillKind.SET, DeviceSkillRisk.STATE_MUTATING, true, false, 8_000L);
     }
 
+    public static DeviceSkillOperation action(
+            String name,
+            String title,
+            String description,
+            String inputSchemaJson) {
+        return action(
+                name, title, description, inputSchemaJson,
+                DeviceSkillRisk.STATE_MUTATING, false, 10_000L);
+    }
+
+    public static DeviceSkillOperation action(
+            String name,
+            String title,
+            String description,
+            String inputSchemaJson,
+            DeviceSkillRisk risk,
+            boolean idempotent,
+            long timeoutMs) {
+        return new DeviceSkillOperation(
+                name, title, description, inputSchemaJson,
+                DeviceSkillKind.ACTION, risk, idempotent, false, timeoutMs);
+    }
+
     public static DeviceSkillOperation mediaCapture(
             String name,
             String title,

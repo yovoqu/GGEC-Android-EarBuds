@@ -1,5 +1,9 @@
 package com.yovo.lib_device_skill;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 
@@ -30,6 +34,34 @@ public record DeviceSkillDescriptor(
         }
     }
 
+    /**
+     * 计算描述符的确定性内容指纹（SHA-256 小写十六进制），覆盖全部元数据与操作定义，
+     * 供宿主桥接层进行增量变更检测。
+     */
+    public String contentHash() {
+        MessageDigest digest = sha256();
+        hashString(digest, skillId);
+        hashString(digest, deviceCategory);
+        hashString(digest, displayName);
+        hashString(digest, modelId);
+        hashString(digest, summary);
+        hashStringList(digest, capabilityHighlights);
+        hashStringList(digest, usageGuidelines);
+        hashInt(digest, operations.size());
+        for (DeviceSkillOperation op : operations) {
+            hashString(digest, op.name());
+            hashString(digest, op.title());
+            hashString(digest, op.description());
+            hashString(digest, op.inputSchemaJson());
+            hashString(digest, op.kind().name());
+            hashString(digest, op.risk().name());
+            hashBoolean(digest, op.idempotent());
+            hashBoolean(digest, op.requiresVision());
+            hashLong(digest, op.timeoutMs());
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
     /** 渲染符合 agentskills.io 规范的 SKILL.md（含 YAML Frontmatter + 设备简介 + 操作指南）。 */
     public String toSkillMarkdown() {
         return DeviceSkillMarkdownRenderer.render(this);
@@ -38,5 +70,41 @@ public record DeviceSkillDescriptor(
     /** 渲染适合实时通道系统提示词/资源注入的紧凑单段摘要。 */
     public String toCompactPromptSummary() {
         return DeviceSkillMarkdownRenderer.renderCompactSummary(this);
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 algorithm unavailable", ex);
+        }
+    }
+
+    private static void hashStringList(MessageDigest digest, List<String> items) {
+        hashInt(digest, items.size());
+        for (String item : items) {
+            hashString(digest, item);
+        }
+    }
+
+    private static void hashString(MessageDigest digest, String value) {
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        byte[] header = (bytes.length + ":").getBytes(StandardCharsets.US_ASCII);
+        digest.update(header);
+        digest.update(bytes);
+        digest.update((byte) '\n');
+    }
+
+    private static void hashInt(MessageDigest digest, int value) {
+        hashString(digest, Integer.toString(value));
+    }
+
+    private static void hashLong(MessageDigest digest, long value) {
+        hashString(digest, Long.toString(value));
+    }
+
+    private static void hashBoolean(MessageDigest digest, boolean value) {
+        digest.update((byte) (value ? '1' : '0'));
+        digest.update((byte) '\n');
     }
 }

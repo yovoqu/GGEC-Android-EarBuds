@@ -43,8 +43,46 @@ public record DeviceSkillResult(
         return mediaBytes != null && mediaBytes.length > 0;
     }
 
+    /** 返回媒体载荷字节长度（零拷贝）。 */
+    public int mediaByteLength() {
+        return mediaBytes == null ? 0 : mediaBytes.length;
+    }
+
     @Override
     public byte[] mediaBytes() {
         return mediaBytes == null ? null : Arrays.copyOf(mediaBytes, mediaBytes.length);
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof DeviceSkillResult that)) {
+            return false;
+        }
+        return ok == that.ok
+                && Objects.equals(outputJson, that.outputJson)
+                && Arrays.equals(mediaBytes, that.mediaBytes)
+                && Objects.equals(mediaMimeType, that.mediaMimeType)
+                && Objects.equals(errorCode, that.errorCode)
+                && Objects.equals(errorMessage, that.errorMessage);
+    }
+
+    @Override
+    public int hashCode() {
+        int result = Objects.hash(ok, outputJson, mediaMimeType, errorCode, errorMessage);
+        result = 31 * result + Arrays.hashCode(mediaBytes);
+        return result;
+    }
+
+    @Override
+    public String toString() {
+        return "DeviceSkillResult[ok=" + ok
+                + ", outputJson=" + outputJson
+                + ", mediaByteLength=" + mediaByteLength()
+                + ", mediaMimeType=" + mediaMimeType
+                + ", errorCode=" + errorCode
+                + ", errorMessage=" + errorMessage + "]";
     }
 }
