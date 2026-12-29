@@ -99,25 +99,25 @@ stateDiagram-v2
 
 ---
 
-## 四、前端完整投影状态机（GGEC Bot 7 态视觉）
+## 四、全端统一结构化活动与视觉投影架构（GGEC Bot 8 态主视觉 × 正交中间态 × 双脑并行面板）
 
-由纯无状态函数 `BotPresentationMapper` 按严格确定性优先级单向投影，消除重复逻辑与状态错位：
+由纯无状态投影器 `BotPresentationMapper` 与 `AgentValueMapper` 按唯一确定性优先级单向投影，供 **全屏通话页（`AiCallScreen`）**、**全局悬浮球（`OrbUiMapper`）** 与 **文本对话页（`AiChatPage`）** 三端共享同一真源，杜绝各自重算优先级与工具名字符串猜测：
 
 ```mermaid
 stateDiagram-v2
     [*] --> SLEEPING : 无活跃会话且无错误
 
-    SLEEPING --> ERROR : lastError != null 且会话已终止
+    SLEEPING --> ERROR : 致命会话错误 (存活连接中的可恢复 TURN_REJECTED 绝不触发 ERROR)
     SLEEPING --> CONNECTING : transportState in (CONNECTING, RECONNECTING)
 
-    CONNECTING --> PAUSED : sessionPhase == PAUSED
+    CONNECTING --> PAUSED : sessionPhase == PAUSED (与 MUTED 严格正交, 悬浮球具备独立 PAUSED 态)
     CONNECTING --> SPEAKING : transportState == CONNECTED 且 turnState == SPEAKING
-    CONNECTING --> THINKING : transportState == CONNECTED 且 turnState == THINKING
+    CONNECTING --> THINKING : transportState == CONNECTED 且 turnState == THINKING (附结构化 SessionActivitySnapshot)
     CONNECTING --> LISTENING : transportState == CONNECTED 且 (holding 或 userSpeaking 或 INTERACTIVE_CALL+OPEN)
-    CONNECTING --> OBSERVING : transportState == CONNECTED 且 AMBIENT_COMPANION+IDLE
+    CONNECTING --> OBSERVING : transportState == CONNECTED 且 AMBIENT_COMPANION/TOUCH_TO_TALK+IDLE
 
-    LISTENING --> THINKING : 用户说完进入推理 (附 activeToolName 胶囊)
-    THINKING --> SPEAKING : 开始语音播报 (实时字幕)
+    LISTENING --> THINKING : 提交语音/媒体 -> 细粒度阶段 (UPLOADING_MEDIA / TRANSCRIBING / ARBITRATING / THINKING_FAST / EXECUTING_TOOL / AWAITING_APPROVAL / DELEGATING)
+    THINKING --> SPEAKING : 收到首包音频 (含 DRAINING_PLAYBACK 排空平滑过渡)
     SPEAKING --> LISTENING : 播报排空回到自由对话
     SPEAKING --> OBSERVING : 播报排空回到静默陪伴
 
@@ -125,21 +125,28 @@ stateDiagram-v2
     PAUSED --> LISTENING : 90s 热保温内秒级恢复
 
     note right of PAUSED
-        严格优先级 (高 -> 低):
-        1. ERROR
+        唯一规范优先级 (全屏通话与悬浮球严格一致):
+        1. ERROR (基于结构化 errorKind 全端统一本地化)
         2. CONNECTING / RECONNECTING
         3. PAUSED (独立于 MUTED!)
-        4. SPEAKING
-        5. THINKING
+        4. SPEAKING (含 DRAINING_PLAYBACK)
+        5. THINKING (按 TurnActivityStage + ActiveToolExecution.category 精确渲染)
         6. LISTENING (含 HOLDING)
-        7. OBSERVING
-        8. SLEEPING
-        说明: MUTED 仅作为独立麦克风角标叠加展示, 不覆盖 PAUSED 或正在 SPEAKING
+        7. MUTED (仅在非发言/非思考时作为独立麦克风态呈现)
+        8. OBSERVING / READY
+        9. SLEEPING
+        正交叠加层:
+        - System 2 双脑状态条 (runningTasks + pendingInsights) 独立于快脑前景态并行展示
+        - HITL 审批请求携带完整 runId + approvalId + riskTier, 支持通话/文本直接批准或拒绝
     end note
 ```
 
-- **ViewModel 洁净契约**：`AiCallViewModel` 与 `AiChatViewModel` 不维护重复半份会话状态、不直接持有 `R.string.*` 或可变编辑草稿字段（草稿与临时态全入 `UiState`）；计时器基于单调时间戳差值计算并在 `PAUSED` 态自动冻结。
-- **完整业务闭环入口**：`:app` 显式暴露 **HITL 审批弹窗/耳机确认**、**Memory Workbench（Living Profile / 双时态事实 / 遗忘 / 导出）**、**Activity View 时间线**、**MCP Server 管理**与 **Skill 库管理**。
+- **快慢脑与高频遥测分频发布**：`AgentPlatformProviders` 隔离 60fps 实时音频电平遥测与低频文本/治理快照，仅在文本会话或审批/历史真实变更时触发 `TextChatAdapter` 发布。
+- **ViewModel 洁净契约**：`AiCallViewModel` 与 `AiChatViewModel` 不维护重复半份会话状态、不直接持有 `R.string.*` 或可变编辑草稿字段；通话时长基于单调时间戳差值计算并在 `PAUSED` 态冻结；短按打断直连 `Listener.onInterrupt()`。
+- **多端完整渲染闭环**：
+  - **全屏通话页**：基于 `TurnActivityStage` 与 `ActiveToolExecution.category()` 展示精确阶段文案（上传媒体 / 识别语音 / 环境判断 / 拍照感知 / 查询设备 / 控制设备 / 读取记忆 / 深度思考 / 等待确认等），叠加慢脑后台进度与 HITL 审批动作条；
+  - **悬浮球**：具备独立 `OrbVisualState.PAUSED`，在 `THINKING` 气泡中实时展示精确工具/活动阶段文案与本地化错误原因，并支持慢脑完成洞见提示；
+  - **文本对话页**：区分渲染 `USER`、`ASSISTANT`、`TOOL` 结构化折叠卡片、多模态图片附件、实时思考/工具执行阶段胶囊与可交互 HITL 审批卡片。
 
 ---
 

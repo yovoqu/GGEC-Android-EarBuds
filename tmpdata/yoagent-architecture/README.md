@@ -1,19 +1,19 @@
 # YoAgent Harness & YoBot Personal Agent 完整目标架构设计蓝图
 
-> **架构范围**：四层严格单向依赖 · 统一单一 PA · 双记忆存储解耦 · 多穿戴 Device Node 联邦 · ACP 协议缝  
+> **架构范围**：四层严格单向依赖 · 9 引擎统一 Harness · 五大核心架构原则 · 统一单一 PA · 双记忆存储解耦 · 多穿戴 Device Node 联邦 · ACP 协议缝  
 > **适用范围**：`:lib_ai`（L0 模型协议层）、`:biz_agent`（L1 YoAgent Harness 通用内核 + L2 `YoBot` Personal Agent）、`:lib_device_skill` & `:biz_ggec_*`（L3 热插拔 Device Node）、`:app`（L3 宿主编排、薄适配网关与 UI 表现层）
 
 ---
 
-## 一、总体四层全景架构图
+## 一、总体四层全景与 9 引擎架构图
 
-系统采用**严格单向依赖 + 六边形端口适配（Ports & Adapters）+ 引擎间零实现耦合**的四层架构，在 Android 端侧完整承载纯 Java 21 `YoAgent Harness`，将多形态穿戴硬件抽象为热插拔 `Device Node`，并预留标准 **ACP（Agent Client Protocol）** 协议缝支持未来端云与桌面协同。
+系统采用**严格单向依赖 + 六边形端口适配（Ports & Adapters）+ 引擎间零实现耦合**的四层架构，在 Android 端侧完整承载纯 Java 21 **9 引擎 `YoAgent Harness`**（多模态接口 → Agent Harness 执行核 → Context / Memory / Skill / Tool / Workflow / **Policy Engine** / MCP Adapter → Model Gateway & `:lib_ai` → External Services），将多形态穿戴硬件抽象为热插拔 `Device Node`，并预留标准 **ACP（Agent Client Protocol）** 协议缝支持未来端云与桌面协同。
 
 ```mermaid
 flowchart TB
-    subgraph L3_HOST["L3 宿主与穿戴边缘层 (:app + :lib_device_skill + :biz_ggec_*)"]
+    subgraph L3_HOST["L3 多模态接口、宿主与穿戴边缘层 (:app + :lib_device_skill + :biz_ggec_*)"]
         direction TB
-        UI["UI 表现层 (:app/ui)\nGGEC Bot 7 态视觉 / 对话与通话 / HITL 审批弹窗 / 记忆工作台 / Activity View"]
+        UI["UI 表现层 (:app/ui)\nGGEC Bot 8 态视觉 x 结构化中间态 x 双脑并行条 / 对话与通话 / HITL 审批 / 记忆工作台 / Activity View"]
         HostDomain["宿主纯 Java 领域编排 (:app/domain/ai/session)\n跨模式会话编排 / 多节点主音频主视觉主控制仲裁 FSM / 音频焦点单所有权策略"]
         HostProvider["薄适配网关层 (:app/provider/biz_agent/*)\nruntime / realtime / chat / node / governance / catalog"]
         subgraph NODES["热插拔 Device Node 联邦 (role: node)"]
@@ -30,29 +30,30 @@ flowchart TB
         YoBot["YoBotAgentPlugin (agent.yobot — 唯一 Personal Agent)\n统一承接 Text / Realtime Voice / Ambient Companion / Proactive Background\n分层人格 + 记忆工作台规则 + 双轨主动关怀 + Sentinel 信任策略 + Activity View 语义"]
     end
 
-    subgraph L1_HARNESS["L1 YoAgent Harness 通用运行时底座 (:biz_agent — 纯 Java 21 内核)"]
+    subgraph L1_HARNESS["L1 YoAgent Harness 9 引擎通用运行时底座 (:biz_agent — 纯 Java 21 内核)"]
         direction TB
-        Facade["Public Facade API (:biz_agent/api + spi + model)\nRunApi / ConversationApi / RealtimeChannelApi / MemoryApi / SkillApi / McpApi / WorkflowApi / WakeupApi / GovernanceApi"]
+        Facade["Public Facade API (:biz_agent/api + spi + model)\nRunApi / ConversationApi / RealtimeChannelApi / MemoryApi / SkillApi / McpApi / WorkflowApi / WakeupApi / ModelRoutingApi / GovernanceApi"]
 
-        subgraph ORCH["编排与实时层 (Execution, Workflow & Fast Media)"]
-            E01["01 执行与编排核心\nRunCoordinator + ReasoningLoop + SessionLaneQueue\nCancellationScope / BudgetGovernor / LoopDetector / SubAgentRunner / DualBrainCoordinator"]
-            E07["07 工作流与双轨主动性引擎\nSuperstepWorkflowEngine (DAG+循环+并行+Saga+interrupt)\nHeartbeatScheduler + CronScheduler + ProactivityEngine"]
-            E08["08 实时媒体与唤醒引擎\n3 层正交 FSM (3x4x3x4) + turnEpoch 原子打断\nMediaPerceptionHub + WakeupEngine + 语义仲裁 SPI"]
+        subgraph ORCH["编排、多模态实时与工作流平面"]
+            E01["Engine 1 · 01 执行与编排核心 (core)\nRunCoordinator + ReasoningLoop (12 态 FSM) + SessionLaneQueue\nPauseGate + RunCheckpointStore + BudgetGovernor + SubAgentRunner + DualBrainCoordinator"]
+            E07["Engine 7 · 07 工作流与主动性引擎 (workflow)\nSuperstepWorkflowEngine (DAG+循环+并行+Saga+interrupt)\nHeartbeatScheduler + CronScheduler + ProactivityEngine"]
+            E08["Engine 8 · 08 实时媒体与唤醒引擎 (realtime)\n3 层正交 FSM (3x4x3x4) + turnEpoch 原子打断\nMediaPerceptionHub + WakeupEngine + Live/Realtime 能力适配"]
         end
 
-        subgraph CAP["能力、治理与认知状态层"]
-            E02["02 上下文与产物引擎\n三区存储隔离 / Zone A-B-C PromptBlock / 缓存锚定清理\nCalibratedTokenMeter / 增量压缩 / ArtifactSpillStore"]
-            E03["03 记忆引擎与双存储后端\n四层认知记忆 / 双时态冲突消解 / AsyncEmbeddingWorker / SleepTimeConsolidator\nMemoryStorageBackend SPI (Markdown 默认 / SQLite 可选)"]
-            E04["04 技能引擎\nagentskills.io SKILL.md / 6 级多根发现 / 三阶渐进披露\nactivate_skill + read_skill_resource 路径沙箱"]
-            E05["05 工具治理与 Sentinel 引擎\n唯一 ToolPort / 4D 模型 / JSON Schema / 读写屏障\n熔断限流 / Sentinel 权限链 / HITL 票据 / GuardrailChain"]
-            E06["06 MCP 协议适配器\nMCP 2025 Streamable HTTP + 独立 SSE 池 / OAuth 2.1\nTools / Resources(RFC 6570) / Prompts / Elicitation / Sampling"]
+        subgraph CAP["认知、能力、协议与一等策略治理平面"]
+            E02["Engine 2 · 02 上下文与产物引擎 (context)\n三区存储隔离 / Zone A-B-C PromptBlock / 缓存锚定清理\nCalibratedTokenMeter / 增量与紧急压缩 / ArtifactSpillStore"]
+            E03["Engine 3 · 03 记忆引擎与双存储 (memory)\n四层认知记忆 / 双时态冲突消解 / AsyncEmbeddingWorker / SleepTimeConsolidator\nMemoryStorageBackend SPI (Markdown 默认 / SQLite 可选)"]
+            E04["Engine 4 · 04 技能引擎 (skill)\nagentskills.io SKILL.md / 6 级多根发现 / 三阶渐进披露\nactivate_skill + read_skill_resource 路径沙箱"]
+            E05["Engine 5 · 05 工具治理引擎 (tool)\n唯一 ToolPort / 4D 模型 / JSON Schema / 读写屏障\n熔断限流 / HitlPolicyEngine 票据 / 幂等命名空间"]
+            E09P["Engine 9 · 05 一等策略治理引擎 (policy + security)\nPolicyPort / DefaultPolicyEngine / 7 PolicyPhase\n单一 RuntimeFlags / GuardrailChain / SecretRedactor / PolicyAuditStore"]
+            E06["Engine 6 · 06 MCP 协议适配器 (mcp)\nMCP 2025 Streamable HTTP + 独立 SSE 池 / OAuth 2.1\nTools / Resources(RFC 6570) / Prompts / Elicitation / Sampling"]
         end
 
-        Ports["Internal Port Seams (:biz_agent/internal/port)\nModelGatewayPort / EmbeddingPort / TokenCounterPort / MemoryStorageBackend / McpTransportPort"]
+        Ports["Internal Port Seams (:biz_agent/internal/port)\nModelGatewayPort / ModelRoutingPort / PolicyPort / ToolPort / ContextPort / MemoryPort / SkillPort / SubAgentPort / WorkflowPort / McpTransportPort"]
     end
 
     subgraph L1_ANDROID["L1-B Android 平台薄适配壳 (:biz_agent/internal/android)"]
-        ModelBridge["09 LibAiModelGateway & Provider 桥接\n(5 角色模型槽 / 429 Retry-After / 异步图片压缩)"]
+        ModelBridge["09 LibAiModelGateway & Provider 桥接\n(5 角色模型槽 / 跨厂商协议保真 / 429 Retry-After / 异步图片压缩)"]
         McpHttp["StreamableHttpMcpTransport (OkHttp)"]
         AssetSkill["AndroidAssetSkillSource"]
         SqliteBackend["SqliteHybridStorageBackend (可选)"]
@@ -60,10 +61,12 @@ flowchart TB
     end
 
     subgraph L0_AI["L0 AI 协议传输 SDK (:lib_ai — 100% 纯 AI 协议, 零业务词)"]
-        Catalog["YoPlatformCatalog & CapabilityRouter"]
-        Codecs["OpenAI (Responses/Chat/Realtime) | Anthropic (Messages)\nGoogle Gemini (GenerateContent/Live) | DeepSeek | Qwen"]
+        Catalog["YoPlatformCatalog & YoModelCategory (REALTIME vs LIVE 严格隔离)"]
+        Codecs["OpenAI (Responses/Chat/Realtime/Live) | Anthropic (Messages)\nGoogle Gemini (GenerateContent/Live) | DeepSeek | Qwen"]
         Aux["Embeddings / Rerank / TokenCounter / Speech / UsageLedger"]
     end
+
+    EXT["External Services\n(LLM / Realtime / Live APIs, Remote MCP Servers, Cloud Tools)"]
 
     UI --> HostDomain
     HostDomain --> HostProvider
@@ -75,6 +78,9 @@ flowchart TB
     ORCH --> CAP
     E06 --> E05
     E06 --> E04
+    E05 --> E09P
+    E01 --> E09P
+    E07 --> E09P
     E04 --> E02
     E03 --> E02
     E05 --> E02
@@ -84,7 +90,17 @@ flowchart TB
     ORCH --> Ports
     Ports -.实现.-> L1_ANDROID
     ModelBridge --> L0_AI
+    McpHttp --> EXT
+    L0_AI --> EXT
 ```
+
+### 1.1 五大核心架构原则（Five Core Architectural Principles）
+
+1. **模型无关运行时底座（Model-Agnostic Harness）**：L1 内核全链路通过 `ModelGatewayPort`、`ModelRoutingPort` 与 5 类标准模型角色槽（`DEFAULT_REALTIME` / `DEFAULT_CHAT` / `DEFAULT_REASONER` / `DEFAULT_FAST_UTILITY` / `DEFAULT_EMBEDDING`）解耦底层厂商协议；切换 OpenAI（Responses / Chat / Realtime / Live）、Anthropic Messages、Google Gemini（Content / Live）、DeepSeek、Qwen 或混合路由零侵入上层引擎与 Agent 插件。
+2. **长程记忆与瞬态上下文严格分离（Memory vs Context Separation）**：持久化认知记忆（`MemoryEngine`：四层认知金字塔、双时态事实、向量/图谱检索与 Sleep-Time 离线巩固）与单回合工作上下文（`ContextEngine`：`Zone A/B/C` 前缀稳定 Prompt 装配、缓存锚定清理、Token 计量、增量与紧急压缩、`ArtifactSpillStore` 卸载）物理隔离、职责正交，确保上下文压缩绝不破坏用户可见记录或长期记忆真相源。
+3. **本地工具治理与远端协议适配分离（Tool vs MCP Separation）**：所有可执行工具（内置、插件、热插拔 Device Node、远端 MCP）100% 收敛至唯一 `ToolPort` + `PolicyPort` 治理流水线（4D 风险模型、JSON Schema 校验、读写屏障、熔断限流、HITL 审批与脱敏审计）；`MCP Adapter` 仅作为标准传输与协议桥接层，负责将远端 MCP Server 的 Tools / Resources / Prompts / Elicitation / Sampling 映射入本地统一契约，绝不绕过本地安全与策略门禁。
+4. **确定性编排工作流与渐进式技能分离（Workflow vs Skill Separation）**：`SuperstepWorkflowEngine` 专职强类型、可检查点持久化、支持循环/并行/多中断/Saga 补偿的确定性执行图；`SkillEngine` 专职符合 `agentskills.io` `SKILL.md` 标准的程序性知识发现与三阶渐进式披露。工作流管“确定性控制流”，技能管“按需加载的领域方法论”，边界清晰互不替代。
+5. **统一 12 态 Harness 生命周期原语（Unified Harness Lifecycle）**：所有推理任务统一受控于 12 态 `AgentRunState` 状态机与完整控制原语——**Timeout**（单步超时 `stepTimeoutMs` + 墙钟上限 `maxWallTimeMs`）、**Retry**（首字前抖动指数退避 `RETRY_BACKOFF` + 健康端点 Failover + `CONTEXT_LENGTH` 紧急压缩自愈）、**Cancel**（父子 `CancellationScope` 级联 + 悬空 `tool_call_id` 原子清理）、**Pause & Resume**（`PauseGate` + `RunCheckpointStore` 持久化检查点 + 恢复备注注入）、**HITL**（审批挂起与 `PAUSED` 态同步冻结墙钟、超时安全拒签唤醒）、**Steer**（运行中纠偏指令 `STEER` 下一推理步动态注入）。
 
 ---
 
@@ -97,7 +113,7 @@ flowchart TB
 | **上下文与缓存** | 三区 `PromptBlock`、Cache 断点规划、`CalibratedTokenMeter`、工具清理、增量压缩、`ArtifactSpillStore` | `SOUL`/`USER`/`ACTIVE_CONTEXT` 内容策略、分通道表达风格、个人记忆切片偏好 | 原始音视频帧预处理、图像分辨率初筛、本地静音过滤 |
 | **记忆与存储** | `MemoryService`、`BiTemporalConflictResolver`、`AsyncEmbeddingWorker`、`SleepTimeConsolidator`、`MemoryStorageBackend` SPI | 生活记忆本体、Living Profile 字段语义、个人遗忘与隐私分级规则 | 存储目录管理、导出/备份、权限与本地隐私开关 |
 | **工具/技能/协议** | 唯一 `ToolPort`、`SkillEngineImpl`、`ToolNamespaceResolver`、`McpClientManager`、ACP 协议缝 | 个人能力编排、夜间技能提炼策略、个人领域 `SKILL.md` | 热插拔 Device Node（可执行 Tool + 动态 `SkillSource`）、手机系统能力适配器 |
-| **安全与审批** | 确定性 Sentinel 评估链、`GuardrailChain`、`SecretRedactor`、`HitlPolicyEngine` 票据状态机 | 个人信任策略（后台只读、外发/涉财/改设置确认等级） | 手机确认弹窗、指纹/生物认证、耳机物理按键确认 |
+| **安全与策略治理** | 一等 `PolicyPort` / `DefaultPolicyEngine`（7 `PolicyPhase` + 单一 `RuntimeFlags`）、确定性 Sentinel 评估链、`GuardrailChain`、`SecretRedactor`、`HitlPolicyEngine` 与 `PolicyAuditStore` | 个人信任策略（后台只读、外发/涉财/改设置确认等级） | 手机确认弹窗、指纹/生物认证、耳机物理按键确认与策略审计视图 |
 | **主动性与后台** | 通用 `HeartbeatScheduler`、`CronScheduler`、`ProactivityEngine` 仲裁原语 | 晨报/会议提醒/环境异常关怀策略与免打扰偏好 | `ForegroundService` / `WorkManager`、系统通知渠道投递、低功耗唤醒 |
 
 ---
@@ -124,22 +140,26 @@ flowchart TB
 ```text
 com.yovo.biz_agent/
 ├── YoAgentPlatform.java                  # 唯一对外装配门面（builder + 窄职责 ISP 句柄）
-├── api/                                  # 公开控制面契约（Run/Conversation/Realtime/Memory/Skill/Tool/Mcp/Workflow/Wakeup/Governance/Acp）
+├── api/                                  # 公开控制面契约（Run/Conversation/Realtime/Memory/Skill/Tool/Mcp/Workflow/Wakeup/ModelRouting/Governance/Acp）
 ├── spi/                                  # 公开扩展契约（AgentPlugin/AgentSpec/SkillSource/ToolExecutor/MemoryStorageBackend/AmbientPolicySpi/...）
-├── model/                                # 不可变值对象与枚举（run/session/context/memory/skill/tool/mcp/workflow/media/wakeup/model/acp）
+├── model/                                # 不可变值对象与枚举（run/session/context/memory/skill/tool/policy/mcp/workflow/media/wakeup/model/cognition/acp）
 ├── agents/
 │   └── yobot/                            # L2 唯一 Personal Agent 插件（仅 YoBotAgentPlugin 为 public，其余包私有）
 └── internal/
-    ├── port/                             # 引擎间唯一合法通信端口（零具体实现耦合）
-    ├── kernel/                           # 纯 Java 21 核心内核（9 个强封装隔离包）
-    │   ├── core/                         # 01 Execution Core
-    │   ├── context/                      # 02 Context & Artifact Engine
-    │   ├── memory/                       # 03 Memory Engine + MarkdownVaultStorageBackend（默认纯文本实现）
-    │   ├── skill/                        # 04 Skill Engine
-    │   ├── tool/                         # 05 Tool Governance, Sentinel & Guardrail/Redactor
-    │   ├── mcp/                          # 06 MCP Protocol Adapter
-    │   ├── workflow/                     # 07 Superstep Workflow & Proactivity Engine
-    │   ├── realtime/                     # 08 Realtime 3-Tier FSM, MediaPerceptionHub & WakeupEngine
+    ├── port/                             # 引擎间唯一合法通信端口（ModelGatewayPort/ModelRoutingPort/PolicyPort/ToolPort/ContextPort/MemoryPort/SkillPort/SubAgentPort/WorkflowPort/McpTransportPort）
+    ├── kernel/                           # 纯 Java 21 核心内核（9 大引擎 + 协议与认知强封装隔离包）
+    │   ├── core/                         # Engine 1: 01 Execution Core (12-State FSM / PauseGate / RunCheckpointStore / SubAgentRunner)
+    │   ├── context/                      # Engine 2: 02 Context & Artifact Engine
+    │   ├── memory/                       # Engine 3: 03 Memory Engine + DocumentVaultMemoryEngine（默认纯文本实现）
+    │   ├── skill/                        # Engine 4: 04 Skill Engine
+    │   ├── tool/                         # Engine 5: 05 Tool Governance & HitlPolicyEngine
+    │   ├── policy/                       # Engine 9: 05 First-Class Policy Engine (DefaultPolicyEngine / PolicyAuditStore)
+    │   ├── security/                     # GuardrailChain / SecretRedactor（由 Policy Engine 统一编排）
+    │   ├── mcp/                          # Engine 6: 06 MCP Protocol Adapter
+    │   ├── workflow/                     # Engine 7: 07 Superstep Workflow & Proactivity Engine
+    │   ├── realtime/                     # Engine 8: 08 Realtime 3-Tier FSM, MediaPerceptionHub & WakeupEngine
+    │   ├── cognition/                    # DualBrainCoordinator / WorkingBeliefState
+    │   ├── model/                        # ModelRouter (实现 ModelRoutingPort)
     │   └── acp/                          # ACP JSON-RPC 2.0 协议映射器
     └── android/                          # L1-B 薄 Android 适配壳
         ├── model/                        # 09 LibAiModelGateway / ClientPool / ErrorMapper / Embedding & Token Adapters
@@ -174,14 +194,14 @@ com.yovo.biz_agent/
 
 | 编号 | 模块文档 | 核心内容 |
 |---|---|---|
-| **01** | [01-execution-and-orchestration-core.md](./01-execution-and-orchestration-core.md) | 统一执行核 `RunCoordinator` + `ReasoningLoop`、`SessionLaneQueue`、隔离线程池拓扑、`CancellationScope`、`BudgetGovernor`、`LoopDetector`、`SubAgentRunner`、`HandoffRouter`、`DualBrainCoordinator` 与完整 FSM |
+| **01** | [01-execution-and-orchestration-core.md](./01-execution-and-orchestration-core.md) | 统一执行核 `RunCoordinator` + `ReasoningLoop`（12 态生命周期 FSM）、`PauseGate` + `RunCheckpointStore`、步超时/退避重试/紧急压缩自愈、`SessionLaneQueue`（`INTERRUPT`/`STEER`/`FOLLOWUP`）、隔离线程池拓扑、`BudgetGovernor`（HITL/PAUSED 墙钟冻结）、`SubAgentRunner`（跨线程显式深度与预算传播）与 `DualBrainCoordinator` |
 | **02** | [02-context-and-artifact-engine.md](./02-context-and-artifact-engine.md) | 三区存储隔离、`Zone A/B/C` 前缀稳定 `PromptBlock`、多厂商缓存断点预算、`CalibratedTokenMeter`、`defer_loading`、缓存锚定清理、增量压缩与 `ArtifactSpillStore` |
-| **03** | [03-memory-engine-and-storage.md](./03-memory-engine-and-storage.md) | 四层认知记忆金字塔、彻底解耦的双存储后端 SPI（默认 `MarkdownVaultStorageBackend` + 可选 `SqliteHybridStorageBackend`）、双时态图谱消解、`AsyncEmbeddingWorker`、`SleepTimeConsolidator` 与四大 FSM |
+| **03** | [03-memory-engine-and-storage.md](./03-memory-engine-and-storage.md) | 四层认知记忆金字塔、彻底解耦的双存储后端 SPI（默认 `DocumentVaultMemoryEngine` + 可选 `SqliteHybridStorageBackend`）、双时态图谱消解、`AsyncEmbeddingWorker`、`SleepTimeConsolidator` 与四大 FSM |
 | **04** | [04-skill-engine.md](./04-skill-engine.md) | `agentskills.io` `SKILL.md` 标准、6 级多根发现优先级、单真相源 `SkillEngineImpl`、三阶渐进式披露、符号链接安全沙箱与程序性技能演进闭环 |
-| **05** | [05-tool-governance-and-sentinel.md](./05-tool-governance-and-sentinel.md) | 全通道唯一 `ToolPort`、4D 工具模型、幂等命名空间、严格 JSON Schema、读写屏障调度、熔断限流、Sentinel 权限与 HITL 闭环、`GuardrailChain` 与 `SecretRedactor` |
+| **05** | [05-tool-governance-and-sentinel.md](./05-tool-governance-and-sentinel.md) | 全通道唯一 `ToolPort`、4D 工具模型、严格 JSON Schema、读写屏障调度、熔断限流、Sentinel HITL 闭环，以及一等 **Policy Engine**（`PolicyPort` / `DefaultPolicyEngine` / 7 `PolicyPhase` / 单一 `RuntimeFlags` / 扩展 `SecretRedactor` / `PolicyAuditStore` + `GovernanceApi.recentPolicyAudits()`） |
 | **06** | [06-mcp-protocol-adapter.md](./06-mcp-protocol-adapter.md) | MCP `2025-11-25` 客户端协议栈、独立 `McpSsePool`、Streamable HTTP 软重连、五大原语全链路桥接、OAuth 2.1 与代际安全 `McpServerSessionFsm` |
 | **07** | [07-workflow-and-proactivity-engine.md](./07-workflow-and-proactivity-engine.md) | 统一 `SuperstepWorkflowEngine`（DAG+循环+并行+强类型 Codec+多中断恢复+双路径 Saga 补偿）与双轨主动性引擎（`HeartbeatScheduler` + `CronScheduler`） |
-| **08** | [08-realtime-media-and-wakeup.md](./08-realtime-media-and-wakeup.md) | 快慢平面隔离、三层正交实时 FSM（3×4×3×4）、`turnEpoch` 原子打断、四平面 `SessionSignal`、`MediaPerceptionHub`、环境语义仲裁 SPI 与 `WakeupEngine` |
-| **09** | [09-model-provider-and-gateway.md](./09-model-provider-and-gateway.md) | L0 `:lib_ai` 四大旗舰协议规范（OpenAI / Anthropic / Gemini / DeepSeek & Qwen）、5 类模型角色槽与降级矩阵、`ModelInvocationFsm` 与多厂商实时 WebSocket 状态机 |
+| **08** | [08-realtime-media-and-wakeup.md](./08-realtime-media-and-wakeup.md) | 快慢平面隔离、三层正交实时 FSM（3×4×3×4）、`TURN_BASED_REALTIME` vs `FULL_DUPLEX_LIVE` 双栈能力适配、`turnEpoch` 原子打断、四平面 `SessionSignal`、`MediaPerceptionHub`、环境语义仲裁 SPI 与 `WakeupEngine` |
+| **09** | [09-model-provider-and-gateway.md](./09-model-provider-and-gateway.md) | L0 `:lib_ai` 严格 `YoModelCategory.LIVE` vs `REALTIME` 分类、OpenAI `/v1/live/sessions` 官方协议、五大旗舰生态全保真与跨厂商一致性、`ModelRoutingPort` / 5 角色模型槽与 `ModelInvocationFsm` |
 | **10** | [10-yobot-personal-agent.md](./10-yobot-personal-agent.md) | 统一单一 PA `YoBotAgentPlugin`（全通道连续性）、分层 `HostPersonaOverride`、四大原生 PA 能力域（记忆工作台/双轨主动关怀/生态扩展/Sentinel 信任与 Activity View） |
 | **11** | [11-device-nodes-host-and-acp-boundary.md](./11-device-nodes-host-and-acp-boundary.md) | `lib_device_skill` 正交重构、热插拔多穿戴 Device Node 联邦与仲裁 FSM、`:app` 四层归位、单所有权音频焦点与 FGS 保活、GGEC Bot 7 态视觉与 ACP 预留缝 |

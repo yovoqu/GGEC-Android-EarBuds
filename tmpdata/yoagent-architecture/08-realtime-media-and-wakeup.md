@@ -1,7 +1,7 @@
 # 08 实时媒体、感知与唤醒引擎（Realtime, Media & Wakeup）
 
 > **所属层**：L1 YoAgent Harness（`com.yovo.biz_agent.internal.kernel.realtime`）  
-> **设计原则**：快媒体面与慢认知面物理隔离 · 三层极简正交 FSM · `turnEpoch` 原子打断防倒灌 · 统一 `MediaPerceptionHub` · 领域无关语义仲裁
+> **设计原则**：快媒体面与慢认知面物理隔离 · 三层极简正交 FSM · `REALTIME` 与 `LIVE` 双协议栈显式隔离适配 · `turnEpoch` 原子打断防倒灌 · 统一 `MediaPerceptionHub` · 领域无关语义仲裁
 
 ---
 
@@ -83,18 +83,48 @@ stateDiagram-v2
     RECONNECTING --> DISCONNECTED : close() / 重试耗尽 / Pause 休眠
 ```
 
-### 2.3 Layer 3：实时回合双正交引擎（`AgentTurnState` 3 态 × `AudioGateState` 4 态）
+### 2.3 Layer 3：实时回合双正交引擎与结构化中间态（`AgentTurnState` × `TurnActivityStage` × `AudioGateState`）
+
+对外保留 3 态粗粒度回合主轴 `AgentTurnState`（`IDLE / THINKING / SPEAKING`，确保半双工音频门控与全通道基础不变量稳定），同时通过不可变 `SessionActivitySnapshot` 暴露细粒度强类型中间态，彻底消除下游对工具名字符串硬匹配与黑盒等待：
 
 ```mermaid
 stateDiagram-v2
     [*] --> IDLE
-    IDLE --> THINKING : ActivityEnd / ServerVAD 断句 / SendContent / ResponseCreated
-    THINKING --> SPEAKING : 收到首包 audio_delta (且 turnEpoch 匹配当前活跃代际)
-    THINKING --> THINKING : onToolCall (登记 inFlightToolCallIds; 忽略触发工具的首个 response_done)
-    THINKING --> IDLE : response_done(纯文本或 stay_silent) / atomic interrupt() / watchdog 超时
-    SPEAKING --> THINKING : 播报中途触发 tool_call
-    SPEAKING --> IDLE : response_done 且本地播放缓冲排空 / atomic interrupt()
+    IDLE --> LISTENING : ActivityStart / ServerVAD 检测到用户开口
+    LISTENING --> UPLOADING_MEDIA : 附带穿戴/手机图片或文档帧压缩上行
+    UPLOADING_MEDIA --> TRANSCRIBING : 媒体上行完成 / 音频提交确认
+    LISTENING --> TRANSCRIBING : ActivityEnd / ServerVAD 断句提交
+    TRANSCRIBING --> ARBITRATING : 静默陪伴态触发 AmbientObservationController 语义仲裁
+    ARBITRATING --> IDLE : 判定为环境噪音/非面向助手 -> 静默丢弃
+    ARBITRATING --> THINKING_FAST : 仲裁放行 Promote
+    TRANSCRIBING --> THINKING_FAST : 交互态进入 System 1 快速生成
+    THINKING_FAST --> EXECUTING_TOOL : 触发工具调用 (挂起 generationWatchdog, 暴露 ActiveToolExecution)
+    EXECUTING_TOOL --> AWAITING_APPROVAL : 命中 Sentinel HITL 挂起 (绑定 session.pendingApproval)
+    AWAITING_APPROVAL --> EXECUTING_TOOL : 用户批准继续执行
+    AWAITING_APPROVAL --> THINKING_FAST : 用户拒绝/超时 -> 注入结果重规划
+    EXECUTING_TOOL --> DELEGATING : 升级 System 2 / 子代理委派
+    EXECUTING_TOOL --> HANDING_OFF : 触发插件或通道热切换
+    EXECUTING_TOOL --> THINKING_FAST : 全部在途工具回写 -> 恢复 generationWatchdog
+    DELEGATING --> THINKING_FAST : 委派受理 -> System 1 简短口头确认
+    THINKING_FAST --> SPEAKING : 收到首包有效 audio_delta (turnEpoch 校验通过)
+    SPEAKING --> DRAINING_PLAYBACK : 服务端 response_done -> 本地 AudioTrack 硬件队列排空
+    DRAINING_PLAYBACK --> IDLE : 排空完成 -> 自动检查并投递 System2DeliveryQueue 待播洞见
+    THINKING_FAST --> IDLE : 纯文本/stay_silent/原子 interrupt/看门狗过期
+    SPEAKING --> IDLE : 原子 interrupt()
 ```
+
+### 2.4 实时内核高内聚协作者拆分
+
+实时引擎由 6 个单职责协作者组装，杜绝单类膨胀与共享可变黑板：
+
+| 协作者 | 唯一所有权 | 核心职责 |
+|---|---|---|
+| **`LogicalSessionController`** | `SessionPhase` + `resumptionHandle` + 90s 热保温定时器 | 逻辑会话生命周期与暂停/休眠恢复 |
+| **`TransportChannelFsm`** | `TransportState` + 断网挂起 + GoAway 换轨排空 + 单轮排空关闭标记 | 物理通道建连、指数退避重连与回合边界无缝换轨 |
+| **`TurnEngine`** | `AgentTurnState` + `TurnActivityStage` + `AudioGateState` + `UplinkInputState` + 工具感知 Watchdog | 回合生命周期推进、媒体传输状态记录、工具/审批期间挂起生成看门狗 |
+| **`ActiveResponseLedger`** | 不可变 `ActiveResponse(epoch, responseId, itemId, contentIndex, disposition)` + 有界时间/回合过期围栏 | 响应代际围栏、精确处置语义（`ACTIVE/SUPPRESSED_AMBIENT/SILENCED_BY_TOOL/CANCELLED_BY_USER/CANCELLED_BY_PAUSE/EXPIRED_WATCHDOG`）与防误杀孤儿回收 |
+| **`AmbientObservationController`** | 环境暂存缓冲 + 按 `itemId` 并发仲裁队列 + 有界 LRU 抑制集 + `AmbientTurnPhase` | 静默陪伴语义仲裁、协议自适应清理与单点主动发言配额扣减 |
+| **`RealtimeToolBridge`** | `Map<callId, ActiveToolExecution>` + HITL 会话审批绑定 + 异步后台工具/System 2 登记 | 统一经 `ToolPort` 执行工具、输出 `ToolCategory/ToolExecutionClass/ToolOrigin` 强类型活动进度、将异步工具同步写入 `WorkingBeliefState` |
 
 | 优先级 | `AudioGateState` | 触发条件 | 物理行为 |
 |---|---|---|---|
@@ -103,7 +133,7 @@ stateDiagram-v2
 | 3 | `GATED` | `SINGLE_TURN_QA` / `TOUCH_TO_TALK` 非按住态 / `HALF_DUPLEX` 或无硬件 AEC 下助手 `THINKING/SPEAKING` | 闭合上行防回声自激；允许 `Interrupt()` / `ActivityStart` 强制抢麦 |
 | 4 | `OPEN` | `RUNNING` 且不满足以上闭麦条件 | 自由收音（按需叠加 `EnergySpeechGate`） |
 
-### 2.4 `turnEpoch` 单调代际原子打断机制
+### 2.5 `turnEpoch` 单调代际原子打断机制
 
 每次执行 `interrupt()` 时执行以下严格原子序列：
 1. `long nextEpoch = ++activeTurnEpoch;`（所有在途音频/字幕回调与在途工具回调均捕获创建时的 `epoch`）；
@@ -111,6 +141,17 @@ stateDiagram-v2
 3. 调用 `toolPort.cancelPendingForRun(activeTurnRunId)` 主动取消在途工具与挂起 HITL 票据；
 4. 计算当前真实已播放时长 `playedMs`（非破坏性读取 `readPlayedDurationMs()`），向远端发送 `cancelResponse` + `truncateItem(itemId, playedMs)`；
 5. 清空本地 `AudioOutputSink` 缓冲、取消 Watchdog、迁移回 `IDLE`。
+
+### 2.6 `TURN_BASED_REALTIME` 与 `FULL_DUPLEX_LIVE` 双协议栈能力适配
+
+实时内核通过底层端口暴露的会话架构分类（`YoRealtimeSessionKind`）与能力位（`YoRealtimeCapabilities`）自动适配两类截然不同的双向流式语音架构，绝不通过模型名称字符串猜测协议行为：
+
+| 维度 | `TURN_BASED_REALTIME`（OpenAI Realtime GA/Beta · Qwen Omni Realtime · Gemini Live） | `FULL_DUPLEX_LIVE`（OpenAI GPT-Live `/v1/live/sessions`） |
+|---|---|---|
+| **轮次与断句控制** | 显式客户端/服务端 VAD、PTT `ActivityStart/End`、显式 `ResponseCreated/ResponseDone` 与 `cancelResponse/truncateItem` | 模型原生连续全双工对话流（`speech_eagerness`: `low/medium/high`），通过 `session.input_audio.mute/unmute` 控制采音门控 |
+| **后端工具与慢脑协同** | 实时通道内原生 Function Calling（经 `RealtimeToolBridge` → `ToolPort` / `DualBrainCoordinator`） | 官方解耦 `delegation` 机制（`CLIENT` 客户端/Harness 接管或 `RESPONSES` 托管模型接管），监听 `session.delegation.created/completed` |
+| **上下文与进度回注** | `conversation.item.create` + `response.create` | Live 原生控制原语：`session.instructions.append`（动态指令追加）、`session.commentary.append`（进度/播报注入）、`session.thinking.append`（思考轨迹） |
+| **多模态视觉输入** | 经 `MediaPerceptionHub` 按背压节流发送视觉帧 | 不走会话内原生图片帧，通过后端委派或独立视觉工具链路按需协同 |
 
 ---
 
@@ -179,6 +220,7 @@ package com.yovo.biz_agent.model.media;
 public record AudioStreamDescriptor(
     String streamId,
     int sampleRateHz,
+    int channels,
     boolean isLocalMicrophone,   // 显式标识是否占用手机本地麦克风 (FGS 类型与焦点控制唯一依据)
     boolean vadEmbedded,         // 显式标识采集硬件是否内置物理/嵌入式 VAD
     boolean aecProvided,         // 显式标识链路是否提供硬件回声消除
