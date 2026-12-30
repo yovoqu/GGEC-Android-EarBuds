@@ -1,12 +1,9 @@
 package com.ggec.iot.ui.ai.call.subtitle;
 
 import android.content.Context;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Outline;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.text.LineBreaker;
-import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -20,21 +17,20 @@ import androidx.annotation.Nullable;
 
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
+import com.ggec.iot.ui.ai.common.AiMessageImageLoader;
 import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
 import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
-
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * 单条字幕回合独立视图组件 (Single Subtitle Turn Item View)。
  *
  * <p>遵循高内聚组件化原则：
  * <ul>
- *   <li><b>独立标头</b>：角色微型微光圆点指示灯与角色字标；</li>
- *   <li><b>图片缩略图</b>：支持 AI 记录仪/吊坠拍照回传图片消息展示（安全降采样与按 id 缓存）；</li>
+ *   <li><b>角色严格区分</b>：{@link AiSubtitleItem.Speaker#USER}（用户即时消息/语音）、
+ *       {@link AiSubtitleItem.Speaker#TOOL}（设备/工具主动拍照）与 {@link AiSubtitleItem.Speaker#AI}（助手回复）；</li>
+ *   <li><b>图片缩略图</b>：复用 {@link AiMessageImageLoader} 异步降采样与缓存，图片展开后触发高度联动回调；</li>
  *   <li><b>自适应正文</b>：采用 {@code WRAP_CONTENT} 与自然排版折行；</li>
  *   <li><b>严格基准线</b>：正文左边缘与标头垂直对齐，多行自然折行排版。</li>
  * </ul>
@@ -47,35 +43,31 @@ public final class AiSubtitleItemView extends LinearLayout {
     private static final float IMAGE_HEIGHT_DP = 108f;
     private static final float IMAGE_RADIUS_DP = 12f;
     private static final int IMAGE_DECODE_MAX_PX = 480;
-    private static final int BITMAP_CACHE_MAX_KB = 4 * 1024;
-
-    private static final LruCache<String, Bitmap> BITMAP_CACHE = new LruCache<>(BITMAP_CACHE_MAX_KB) {
-        @Override
-        protected int sizeOf(@NonNull String key, @NonNull Bitmap value) {
-            return Math.max(1, value.getAllocationByteCount() / 1024);
-        }
-    };
-    private static final ExecutorService DECODE_EXECUTOR = Executors.newSingleThreadExecutor(task -> {
-        Thread thread = new Thread(task, "ai-subtitle-image-decode");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final int TOOL_ACCENT_COLOR = 0xFF2CE5A7;
 
     private final AiTheme theme;
     private final View roleDot;
     private final TextView roleText;
     private final ImageView imageView;
     private final TextView contentText;
-    private boolean hasBound;
     @Nullable
-    private String boundImageKey;
+    private final Runnable onImageVisible;
+    private boolean hasBound;
 
     public AiSubtitleItemView(@NonNull Context context, @NonNull AiTheme theme) {
+        this(context, theme, null);
+    }
+
+    public AiSubtitleItemView(
+            @NonNull Context context,
+            @NonNull AiTheme theme,
+            @Nullable Runnable onImageVisible) {
         super(context);
         this.theme = theme;
+        this.onImageVisible = onImageVisible;
         setOrientation(VERTICAL);
 
-        // 1. 角色标识行：[微型彩色状态点] [角色标签 "AI" / "你"]
+        // 1. 角色标识行：[微型彩色状态点] [角色标签 "你" / "设备拍照" / "GGEC Bot"]
         LinearLayout roleHeader = new LinearLayout(context);
         roleHeader.setOrientation(HORIZONTAL);
         roleHeader.setGravity(Gravity.CENTER_VERTICAL);
@@ -138,53 +130,29 @@ public final class AiSubtitleItemView extends LinearLayout {
 
         boolean animate = hasBound && isAttachedToWindow() && isLaidOut();
         hasBound = true;
-        int roleColor = item.isUser() ? theme.text3 : theme.brand;
+        int roleColor = switch (item.speaker()) {
+            case USER -> theme.text3;
+            case TOOL -> TOOL_ACCENT_COLOR;
+            case AI -> theme.brand;
+        };
+        int roleLabelRes = switch (item.speaker()) {
+            case USER -> R.string.ai_call_tag_user;
+            case TOOL -> R.string.ai_call_tag_tool;
+            case AI -> R.string.ai_call_tag_ai;
+        };
         SurfaceEdgeAnimator.apply(roleDot,
                 SurfaceEdgeSpec.oval(roleColor, 0, 0f, 0f), animate);
         AppMotion.animateTextColor(roleText, roleColor, animate ? AppTokens.DURATION_EDGE : 0L);
-        roleText.setText(item.isUser() ? R.string.ai_call_tag_user : R.string.ai_call_tag_ai);
+        roleText.setText(roleLabelRes);
         AppMotion.animateTextColor(contentText, isLast ? theme.text1 : theme.text2,
                 animate ? AppTokens.DURATION_EDGE : 0L);
 
-        // 图片缩略图绑定（按 itemId LRU 缓存 + 后台线程异步降采样解码，绝不阻塞主线程）
+        // 图片缩略图绑定（共享异步降采样解码 + 缓存，绝不阻塞主线程）
         if (item.hasImage() && item.imageBytes() != null) {
-            String key = item.id();
-            if (!key.equals(boundImageKey)) {
-                boundImageKey = key;
-                Bitmap cached = BITMAP_CACHE.get(key);
-                if (cached != null) {
-                    imageView.setImageBitmap(cached);
-                    imageView.setVisibility(VISIBLE);
-                } else {
-                    imageView.setImageDrawable(null);
-                    imageView.setVisibility(GONE);
-                    byte[] rawBytes = item.imageBytes();
-                    DECODE_EXECUTOR.execute(() -> {
-                        Bitmap decoded = decodeSampled(rawBytes, IMAGE_DECODE_MAX_PX);
-                        if (decoded != null) {
-                            BITMAP_CACHE.put(key, decoded);
-                        }
-                        post(() -> {
-                            if (!key.equals(boundImageKey)) {
-                                return;
-                            }
-                            if (decoded != null) {
-                                imageView.setImageBitmap(decoded);
-                                imageView.setVisibility(VISIBLE);
-                            } else {
-                                imageView.setImageDrawable(null);
-                                imageView.setVisibility(GONE);
-                            }
-                        });
-                    });
-                }
-            } else if (imageView.getDrawable() != null) {
-                imageView.setVisibility(VISIBLE);
-            }
+            AiMessageImageLoader.bind(
+                    imageView, item.id(), item.imageBytes(), IMAGE_DECODE_MAX_PX, onImageVisible);
         } else {
-            boundImageKey = null;
-            imageView.setImageDrawable(null);
-            imageView.setVisibility(GONE);
+            AiMessageImageLoader.clear(imageView);
         }
 
         String displayText = item.text();
@@ -200,24 +168,6 @@ public final class AiSubtitleItemView extends LinearLayout {
                 contentText.setText(displayText);
             }
         }
-    }
-
-    @Nullable
-    private static Bitmap decodeSampled(@NonNull byte[] bytes, int maxEdgePx) {
-        BitmapFactory.Options bounds = new BitmapFactory.Options();
-        bounds.inJustDecodeBounds = true;
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-            return null;
-        }
-        int sample = 1;
-        while (bounds.outWidth / sample > maxEdgePx || bounds.outHeight / sample > maxEdgePx) {
-            sample *= 2;
-        }
-        BitmapFactory.Options opts = new BitmapFactory.Options();
-        opts.inSampleSize = sample;
-        opts.inPreferredConfig = Bitmap.Config.RGB_565;
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
     }
 
     private static GradientDrawable createDotDrawable(int color) {

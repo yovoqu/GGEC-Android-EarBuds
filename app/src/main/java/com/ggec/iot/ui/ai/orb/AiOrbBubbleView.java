@@ -301,7 +301,7 @@ final class AiOrbBubbleView extends LinearLayout {
         return switch (state) {
             case SPEAKING -> c.getString(R.string.ai_orb_state_speaking);
             case THINKING -> c.getString(R.string.ai_orb_state_thinking);
-            case LISTENING_ACTIVE -> c.getString(R.string.ai_orb_state_qa);
+            case LISTENING_ACTIVE -> c.getString(R.string.ai_orb_state_listening);
             case VISUAL_OBSERVING -> c.getString(R.string.ai_orb_state_watching);
             case SILENT_LISTENING -> c.getString(R.string.ai_orb_state_silent_listening);
             case CONNECTED_READY -> c.getString(R.string.ai_orb_state_connected_ready);

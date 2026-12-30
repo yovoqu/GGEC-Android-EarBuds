@@ -34,32 +34,31 @@ final class AiChatContentView extends FrameLayout {
         void onOpenSettings();
     }
 
-    private final AppCompatActivity activity;
-    private final AiTheme theme;
+    private static final float BOTTOM_TOLERANCE_DP = 24f;
+
     private final Listener listener;
+    private final LinearLayoutManager layoutManager;
     private final RecyclerView messages;
     private final AiMessageAdapter adapter;
     private final AiEmptyStateView emptyState;
     private final TextView storageBanner;
     private final YoButton toBottom;
-
-    private boolean jumpToEnd = true;
-    private String firstMessageId = "";
-    private int shownCount;
+    private final AiChatScrollTracker scrollTracker = new AiChatScrollTracker();
+    private final int bottomTolerancePx;
+    private final Runnable snapBottomRunnable = this::alignLastItemBottom;
 
     AiChatContentView(@NonNull AppCompatActivity activity, @NonNull AiTheme theme,
                       @NonNull YoComponents components, @NonNull AiMessageActions actions,
                       @NonNull Listener listener) {
         super(activity);
-        this.activity = activity;
-        this.theme = theme;
         this.listener = listener;
+        this.bottomTolerancePx = theme.dp(BOTTOM_TOLERANCE_DP);
 
         messages = new RecyclerView(activity);
-        LinearLayoutManager layoutManager = new LinearLayoutManager(activity);
+        layoutManager = new LinearLayoutManager(activity);
         layoutManager.setStackFromEnd(true);
         messages.setLayoutManager(layoutManager);
-        adapter = new AiMessageAdapter(theme, actions);
+        adapter = new AiMessageAdapter(theme, actions, this::onItemHeightExpanded);
         messages.setAdapter(adapter);
         messages.setClipToPadding(false);
         messages.setPadding(0, theme.dp(10), 0, theme.dp(AiTheme.SPACE_S));
@@ -68,8 +67,25 @@ final class AiChatContentView extends FrameLayout {
         ScrollEdgeController.attach(messages, listener::onScrollEdgeFraction);
         messages.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
+            public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
+                if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
+                    scrollTracker.onUserDragStart();
+                } else if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                    scrollTracker.onScrollIdle(isWithinBottomTolerance());
+                    updateToBottom();
+                }
+            }
+
+            @Override
             public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
+                scrollTracker.onUserScrolled(dy, isWithinBottomTolerance());
                 updateToBottom();
+            }
+        });
+        messages.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if ((bottom - top) != (oldBottom - oldTop)
+                    && scrollTracker.shouldSnapOnLayoutChange(adapter.getItemCount())) {
+                scheduleSnapToAbsoluteBottom();
             }
         });
         addView(messages, matchParent());
@@ -77,7 +93,7 @@ final class AiChatContentView extends FrameLayout {
         emptyState = new AiEmptyStateView(theme, new AiEmptyStateView.Listener() {
             @Override
             public void onSuggestion(@NonNull String text) {
-                jumpToEnd = true;
+                scrollTracker.onJumpToEndRequested();
                 listener.onSuggestion(text);
             }
 
@@ -129,37 +145,99 @@ final class AiChatContentView extends FrameLayout {
         }
         HeightRevealAnimator.setExpanded(storageBanner, state.storageFailed(), animate);
 
-        String firstId = list.isEmpty() ? "" : list.get(0).id();
-        boolean conversationChanged = !firstId.equals(firstMessageId) || list.size() < shownCount;
-        boolean appended = list.size() > shownCount;
-        firstMessageId = firstId;
-        shownCount = list.size();
-        boolean follow = jumpToEnd || conversationChanged || (appended && isNearEnd());
-        jumpToEnd = false;
+        boolean shouldFollow = scrollTracker.onListSubmitted(list);
         adapter.submitList(list, () -> {
-            if (follow && !list.isEmpty()) {
-                messages.scrollToPosition(list.size() - 1);
+            if (shouldFollow && !list.isEmpty()) {
+                snapToAbsoluteBottom();
+            } else {
+                updateToBottom();
             }
-            updateToBottom();
         });
     }
 
     void jumpToEnd() {
-        jumpToEnd = true;
+        scrollTracker.onJumpToEndRequested();
     }
 
     void scrollToEnd() {
-        if (adapter.getItemCount() > 0) {
-            messages.scrollToPosition(adapter.getItemCount() - 1);
+        scrollTracker.onJumpToEndRequested();
+        snapToAbsoluteBottom();
+    }
+
+    private void onItemHeightExpanded() {
+        if (scrollTracker.shouldSnapOnLayoutChange(adapter.getItemCount())) {
+            scheduleSnapToAbsoluteBottom();
         }
     }
 
-    private boolean isNearEnd() {
-        return !messages.canScrollVertically(1);
+    private void snapToAbsoluteBottom() {
+        int count = adapter.getItemCount();
+        if (count <= 0) {
+            return;
+        }
+        int last = count - 1;
+        View lastView = layoutManager.findViewByPosition(last);
+        if (lastView == null) {
+            messages.scrollToPosition(last);
+        }
+        scheduleSnapToAbsoluteBottom();
+    }
+
+    private void scheduleSnapToAbsoluteBottom() {
+        messages.removeCallbacks(snapBottomRunnable);
+        messages.post(snapBottomRunnable);
+    }
+
+    private void alignLastItemBottom() {
+        int count = adapter.getItemCount();
+        if (count <= 0) {
+            updateToBottom();
+            return;
+        }
+        int last = count - 1;
+        View lastView = layoutManager.findViewByPosition(last);
+        if (lastView == null) {
+            messages.scrollToPosition(last);
+            messages.post(() -> {
+                View settled = layoutManager.findViewByPosition(last);
+                if (settled != null) {
+                    scrollItemBottomIntoView(settled);
+                }
+                updateToBottom();
+            });
+            return;
+        }
+        scrollItemBottomIntoView(lastView);
+        updateToBottom();
+    }
+
+    private void scrollItemBottomIntoView(@NonNull View lastView) {
+        int viewportBottom = messages.getHeight() - messages.getPaddingBottom();
+        int overflow = lastView.getBottom() - viewportBottom;
+        if (overflow > 0) {
+            messages.scrollBy(0, overflow);
+        } else if (messages.canScrollVertically(1)) {
+            int remaining = Math.max(0, messages.computeVerticalScrollRange()
+                    - messages.computeVerticalScrollOffset()
+                    - messages.computeVerticalScrollExtent());
+            if (remaining > 0) {
+                messages.scrollBy(0, remaining);
+            }
+        }
+    }
+
+    private boolean isWithinBottomTolerance() {
+        if (adapter.getItemCount() <= 0 || !messages.canScrollVertically(1)) {
+            return true;
+        }
+        int remaining = messages.computeVerticalScrollRange()
+                - messages.computeVerticalScrollOffset()
+                - messages.computeVerticalScrollExtent();
+        return remaining <= bottomTolerancePx;
     }
 
     private void updateToBottom() {
-        boolean show = messages.canScrollVertically(1) && adapter.getItemCount() > 0;
+        boolean show = !isWithinBottomTolerance() && adapter.getItemCount() > 0;
         AppMotion.setVisibilityScaleFade(toBottom.getView(), show,
                 isAttachedToWindow() && isLaidOut());
     }

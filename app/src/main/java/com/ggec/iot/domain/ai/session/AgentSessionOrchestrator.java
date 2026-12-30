@@ -197,6 +197,8 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
     private volatile String lastDispatchedVoiceModelKey;
     @Nullable
     private volatile VoiceDuplex lastDispatchedDuplex;
+    @Nullable
+    private volatile AgentRealtimeMode lastDispatchedMode;
     private volatile boolean switchingVoiceModelInProgress;
     private volatile boolean switchingDuplexInProgress;
     private volatile SessionOwnership ownership = SessionOwnership.NONE;
@@ -245,6 +247,12 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                 if (trackedSessionId == null || trackedSessionId.equals(active.sessionId())) {
                     trackedSessionId = active.sessionId();
                     sessionObservedActive = true;
+                    if (lastDispatchedMode == null) {
+                        lastDispatchedMode = active.mode();
+                    }
+                    if (lastDispatchedDuplex == null) {
+                        lastDispatchedDuplex = active.duplex();
+                    }
                 }
             } else if (failed && (trackedSessionId == null || trackedSessionId.equals(active.sessionId()))) {
                 // 失败时无论此前所有权为何（含 DEVICE_AMBIENT），统一重置为 NONE 并停止外设媒体流。
@@ -254,6 +262,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                 lastExplicitStartEndpointId = null;
                 lastDispatchedVoiceModelKey = null;
                 lastDispatchedDuplex = null;
+                lastDispatchedMode = null;
                 setOwnershipLocked(SessionOwnership.NONE, "runtime_failed");
                 streamToStop = detachPrivateStreamLocked();
             } else if (active == null && sessionObservedActive) {
@@ -264,6 +273,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                 lastExplicitStartEndpointId = null;
                 lastDispatchedVoiceModelKey = null;
                 lastDispatchedDuplex = null;
+                lastDispatchedMode = null;
                 setOwnershipLocked(SessionOwnership.NONE, "runtime_closed");
                 streamToStop = detachPrivateStreamLocked();
             }
@@ -287,6 +297,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
             lastExplicitStartEndpointId = null;
             lastDispatchedVoiceModelKey = null;
             lastDispatchedDuplex = null;
+            lastDispatchedMode = null;
             setOwnershipLocked(SessionOwnership.NONE, "orchestrator_cleared");
             sessionObservedActive = false;
             fullScreenCallAttached = false;
@@ -322,14 +333,21 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                 if (wearableProfile && primary != null) {
                     activeAmbientEndpoint = primary;
                 }
-                if (ownership == SessionOwnership.DEVICE_SINGLE_TURN) {
+                boolean wasSingleTurn = ownership == SessionOwnership.DEVICE_SINGLE_TURN;
+                if (wasSingleTurn) {
                     setOwnershipLocked(
                             wearableProfile ? SessionOwnership.DEVICE_AMBIENT : SessionOwnership.HOST_CALL,
                             "voice_call_attached");
                 }
-                lastDispatchedDuplex = duplex;
-                switchExistingSid = existingSid;
-                switchMode = configuredMode;
+                boolean needsSwitch = wasSingleTurn
+                        || lastDispatchedMode != configuredMode
+                        || lastDispatchedDuplex != duplex;
+                if (needsSwitch) {
+                    lastDispatchedMode = configuredMode;
+                    lastDispatchedDuplex = duplex;
+                    switchExistingSid = existingSid;
+                    switchMode = configuredMode;
+                }
             } else {
                 AgentEndpointPort privateEndpoint = federation.findConnectedPrivateStreamNode();
                 boolean usePrivateStream = privateEndpoint != null
@@ -344,6 +362,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                     setOwnershipLocked(SessionOwnership.HOST_CALL, "open_voice_call_host");
                 }
                 sessionObservedActive = false;
+                lastDispatchedMode = configuredMode;
                 lastDispatchedDuplex = duplex;
                 if (usePrivateStream && privateEndpoint != null) {
                     activePrivateStreamEndpoint = privateEndpoint;
@@ -366,15 +385,18 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
             gateway.dispatchSessionStartTrigger(LOCAL_UI_ENDPOINT_ID, false, true);
             return;
         }
+        if (openCommand == null) {
+            // 复连已处于目标模式与双工态的会话：零 SwitchMode 抖动，直接接管全屏 UI
+            gateway.dispatchSessionStartTrigger(LOCAL_UI_ENDPOINT_ID, false, true);
+            return;
+        }
         if (endpointToStartStream != null) {
             endpointToStartStream.startMediaStream();
         }
-        if (openCommand != null) {
-            String openedSid = gateway.openSession(openCommand);
-            synchronized (stateLock) {
-                if (trackedSessionId == null) {
-                    trackedSessionId = openedSid;
-                }
+        String openedSid = gateway.openSession(openCommand);
+        synchronized (stateLock) {
+            if (trackedSessionId == null) {
+                trackedSessionId = openedSid;
             }
         }
         gateway.dispatchSessionStartTrigger(LOCAL_UI_ENDPOINT_ID, false, true);
@@ -383,7 +405,8 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
     @Override
     public void releaseVoiceCallUi() {
         String activeSid;
-        boolean retainAmbient;
+        boolean retainOnOrb;
+        AgentRealtimeMode syncModeIfNeeded = null;
         String gatewayRunningSid = gateway.activeRunningSessionId();
         synchronized (stateLock) {
             fullScreenCallAttached = false;
@@ -394,20 +417,33 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
             AgentEndpointPort ambientEp = activeAmbientEndpoint != null && activeAmbientEndpoint.isConnected()
                     ? activeAmbientEndpoint
                     : federation.primaryAmbientCapableNode();
-            retainAmbient = ambientEp != null
+            boolean retainAmbient = ambientEp != null
                     && ambientEp.isConnected()
                     && ambientEp.dispatchProfile().retainAmbientOnUiRelease();
             if (retainAmbient) {
                 activeAmbientEndpoint = ambientEp;
                 setOwnershipLocked(SessionOwnership.DEVICE_AMBIENT, "ui_released_retain_ambient");
+                // 三模式与展示容器（全屏页 vs 悬浮球）严格正交：
+                // 退出全屏页仅切换呈现载体，绝不篡改用户已配置的模式（例如实时对话必须保持 INTERACTIVE_CALL）。
+                AgentRealtimeMode desiredMode = configuredSessionMode(true);
+                if (lastDispatchedMode != desiredMode) {
+                    lastDispatchedMode = desiredMode;
+                    syncModeIfNeeded = desiredMode;
+                }
+                retainOnOrb = true;
+            } else if (ownership == SessionOwnership.HOST_CALL
+                    || ownership == SessionOwnership.DEVICE_SINGLE_TURN) {
+                // 手机/蓝牙耳机主动发起的实时会话返回上一级页面时同样平滑交由悬浮球承接，
+                // 仅在用户显式点击挂断/结束时才终止底层会话。
+                retainOnOrb = true;
+            } else {
+                retainOnOrb = false;
             }
         }
-        if (retainAmbient) {
-            AgentRealtimeMode backgroundMode = configuredSessionMode(true);
-            if (backgroundMode == AgentRealtimeMode.INTERACTIVE_CALL) {
-                backgroundMode = AgentRealtimeMode.TOUCH_TO_TALK;
+        if (retainOnOrb) {
+            if (syncModeIfNeeded != null) {
+                gateway.sendSwitchMode(activeSid, syncModeIfNeeded, null);
             }
-            gateway.sendSwitchMode(activeSid, backgroundMode, null);
         } else {
             hangUpVoiceCall();
         }
@@ -425,6 +461,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
             lastExplicitStartEndpointId = null;
             lastDispatchedVoiceModelKey = null;
             lastDispatchedDuplex = null;
+            lastDispatchedMode = null;
             setOwnershipLocked(SessionOwnership.NONE, "hang_up_voice_call");
             closingSid = resolveActiveOrTrackedSessionIdLocked(gatewayLastSid);
             trackedSessionId = null;
@@ -482,9 +519,19 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
     @Override
     public void setMessageTiming(@NonNull AiMessageTiming timing) {
         Objects.requireNonNull(timing, "timing");
-        String sid = activeOrTrackedSessionId();
-        if (sid != null) {
-            gateway.sendSwitchMode(sid, timing.toRealtimeMode(), null);
+        AgentRealtimeMode nextMode = timing.toRealtimeMode();
+        String gatewayLastSid = gateway.activeOrLastSessionId();
+        String sid;
+        boolean shouldDispatch;
+        synchronized (stateLock) {
+            sid = resolveActiveOrTrackedSessionIdLocked(gatewayLastSid);
+            shouldDispatch = sid != null && nextMode != lastDispatchedMode;
+            if (shouldDispatch) {
+                lastDispatchedMode = nextMode;
+            }
+        }
+        if (shouldDispatch) {
+            gateway.sendSwitchMode(sid, nextMode, null);
         }
     }
 
@@ -644,14 +691,21 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
         VoiceDuplex nextDuplex = next.voice().defaultDuplex();
         boolean duplexChanged = !switchingDuplexInProgress && prevDuplex != nextDuplex;
 
-        if (!modelChanged && !duplexChanged) {
-            return;
-        }
-
         String modelSid = null;
         String duplexSid = null;
+        String modeSid = null;
+        AgentRealtimeMode nextMode = null;
         String key = nextModel.id() + ":" + nextResolved;
         synchronized (stateLock) {
+            AgentEndpointPort primary = resolvePrimaryNodeLocked();
+            boolean wearableProfile = primary != null && primary.dispatchProfile().retainAmbientOnUiRelease();
+            AiMessageTiming prevTiming = previous.voice().messageTimingForWearable(wearableProfile);
+            AiMessageTiming nextTiming = next.voice().messageTimingForWearable(wearableProfile);
+            boolean timingChanged = prevTiming != nextTiming;
+
+            if (!modelChanged && !duplexChanged && !timingChanged) {
+                return;
+            }
             String sid = resolveRunningSessionIdLocked(gatewayRunningSid);
             if (sid == null) {
                 return;
@@ -663,6 +717,14 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
             if (duplexChanged && nextDuplex != lastDispatchedDuplex) {
                 lastDispatchedDuplex = nextDuplex;
                 duplexSid = sid;
+            }
+            if (timingChanged) {
+                AgentRealtimeMode candidate = nextTiming.toRealtimeMode();
+                if (candidate != lastDispatchedMode) {
+                    lastDispatchedMode = candidate;
+                    modeSid = sid;
+                    nextMode = candidate;
+                }
             }
         }
         if (modelSid != null) {
@@ -676,6 +738,12 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                     "Voice defaultDuplex changed while session active -> hot-syncing sid=" + duplexSid
                             + " duplex=" + nextDuplex.name());
             gateway.sendSetDuplex(duplexSid, nextDuplex);
+        }
+        if (modeSid != null && nextMode != null) {
+            AppLog.i("AgentSessionOrchestrator",
+                    "Voice messageTiming changed while session active -> hot-syncing sid=" + modeSid
+                            + " mode=" + nextMode.name());
+            gateway.sendSwitchMode(modeSid, nextMode, null);
         }
     }
 
@@ -769,6 +837,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                 boolean usePrivate = endpoint.audioTransportMode() == AiAudioTransportMode.DEVICE_PRIVATE_STREAM;
                 setOwnershipLocked(SessionOwnership.DEVICE_SINGLE_TURN, "physical_activity_start");
                 sessionObservedActive = false;
+                lastDispatchedMode = AgentRealtimeMode.SINGLE_TURN_QA;
                 lastDispatchedDuplex = VoiceDuplex.HALF_DUPLEX;
                 if (usePrivate) {
                     activePrivateStreamEndpoint = endpoint;
@@ -839,6 +908,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                 VoiceDuplex duplex = configuredInteractiveDuplex();
                 setOwnershipLocked(SessionOwnership.HOST_CALL, "hybrid_wakeup_accepted");
                 sessionObservedActive = false;
+                lastDispatchedMode = AgentRealtimeMode.INTERACTIVE_CALL;
                 lastDispatchedDuplex = duplex;
                 if (usePrivate && endpoint != null) {
                     activePrivateStreamEndpoint = endpoint;
@@ -900,8 +970,12 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                     activePrivateStreamEndpoint = endpoint;
                     if (ownership == SessionOwnership.NONE || ownership == SessionOwnership.DEVICE_SINGLE_TURN) {
                         setOwnershipLocked(SessionOwnership.DEVICE_AMBIENT, "ambient_stream_active");
-                        switchModeSid = existingSid;
-                        switchMode = configuredSessionMode(true);
+                        AgentRealtimeMode desiredAmbientMode = configuredSessionMode(true);
+                        if (lastDispatchedMode != desiredAmbientMode) {
+                            lastDispatchedMode = desiredAmbientMode;
+                            switchModeSid = existingSid;
+                            switchMode = desiredAmbientMode;
+                        }
                     }
                     if (selectedInputSource == AiAudioInputSource.BLUETOOTH_DEVICE) {
                         switchAudioRouteSid = existingSid;
@@ -913,17 +987,19 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                     }
                 } else if (globalEnabled) {
                     VoiceDuplex duplex = configuredInteractiveDuplex();
+                    AgentRealtimeMode ambientMode = configuredSessionMode(true);
                     activeAmbientEndpoint = endpoint;
                     activePrivateStreamEndpoint = endpoint;
                     setOwnershipLocked(SessionOwnership.DEVICE_AMBIENT, "ambient_stream_open");
                     sessionObservedActive = false;
+                    lastDispatchedMode = ambientMode;
                     lastDispatchedDuplex = duplex;
                     openCommand = new OpenCommand(
                             endpoint,
                             true,
                             hasVideo,
                             duplex,
-                            configuredSessionMode(true),
+                            ambientMode,
                             null,
                             16_000);
                 }
@@ -936,6 +1012,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                     sessionObservedActive = false;
                     activePrivateStreamEndpoint = null;
                     lastDispatchedDuplex = null;
+                    lastDispatchedMode = null;
                     closingSid = resolveActiveOrTrackedSessionIdLocked(gatewayLastSid);
                     trackedSessionId = null;
                 } else {
@@ -992,6 +1069,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                         singleTurn ? SessionOwnership.DEVICE_SINGLE_TURN : SessionOwnership.HOST_CALL,
                         singleTurn ? "explicit_single_turn_start" : "explicit_session_start");
                 sessionObservedActive = false;
+                lastDispatchedMode = mode;
                 lastDispatchedDuplex = duplex;
                 if (usePrivate) {
                     activePrivateStreamEndpoint = endpoint;
@@ -1071,6 +1149,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                 if (remainingAudio == null || ownership == SessionOwnership.NONE) {
                     sessionObservedActive = false;
                     lastDispatchedDuplex = null;
+                    lastDispatchedMode = null;
                     closingSid = resolveActiveOrTrackedSessionIdLocked(gatewayLastSid);
                     trackedSessionId = null;
                 }

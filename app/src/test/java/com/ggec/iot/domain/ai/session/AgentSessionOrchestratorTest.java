@@ -15,6 +15,7 @@ import com.ggec.iot.domain.ai.bot.BotVisualState;
 import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.model.AiAudioTransportMode;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
+import com.ggec.iot.domain.ai.model.AiMessageTiming;
 import com.ggec.iot.domain.ai.model.AiModel;
 import com.ggec.iot.domain.ai.model.AiModelCategory;
 import com.ggec.iot.domain.ai.model.AiSettings;
@@ -171,6 +172,93 @@ public final class AgentSessionOrchestratorTest {
         assertFalse("未持有外设流时挂断不得盲停 pendant 媒体流", log.contains("stopMediaStream:ep.pendant"));
     }
 
+    @Test
+    public void threeModesStayOrthogonalToFullscreenUiReleaseAndHotSyncViaSettings() {
+        List<String> log = new ArrayList<>();
+        RecordingNode pendant = new RecordingNode("ep.pendant", log);
+        DeviceNodeFederation federation = new DeviceNodeFederation(List.of(pendant));
+        RecordingGateway gateway = new RecordingGateway(log);
+        gateway.runningSid = null;
+
+        java.util.concurrent.atomic.AtomicReference<AiSettings> settingsRef = new java.util.concurrent.atomic.AtomicReference<>(
+                AiSettingsChanges.voiceMessageTiming(true, AiMessageTiming.REALTIME_CONVERSATION).apply(AiSettings.EMPTY));
+        AgentSessionOrchestrator orchestrator = new AgentSessionOrchestrator(
+                federation,
+                gateway,
+                settingsRef::get,
+                new AgentSessionOrchestrator.HostCallbacks() {
+                    @Override public void onPersistDefaultDuplex(@NonNull VoiceDuplex duplex) {}
+                    @NonNull @Override public String onPersistVoiceModel(@NonNull AiVoiceModel model) { return "resolved"; }
+                    @Override public void onDeviceAvailabilityChanged() {}
+                    @Override public void onGlobalEnabledSyncedFromEndpoint(boolean enabled) {}
+                });
+
+        // 1. 实时对话模式启动全屏通话页 -> 初始打开 INTERACTIVE_CALL
+        orchestrator.openOrAttachVoiceCall(VoiceDuplex.FULL_DUPLEX);
+        assertTrue(log.contains("open:INTERACTIVE_CALL"));
+        gateway.runningSid = "rt-1";
+
+        // 2. 返回上一级页面（releaseVoiceCallUi）-> 必须保持 INTERACTIVE_CALL 在悬浮球持续监听，严禁降级为 TOUCH_TO_TALK 或挂断
+        log.clear();
+        orchestrator.releaseVoiceCallUi();
+        assertFalse("实时对话模式返回上一级页面严禁降级为 TOUCH_TO_TALK",
+                log.contains("switchMode:rt-1:TOUCH_TO_TALK"));
+        assertFalse("返回上一级页面严禁挂断会话", log.contains("close:rt-1"));
+        assertEquals(AgentSessionOrchestrator.SessionOwnership.DEVICE_AMBIENT, orchestrator.ownership());
+
+        // 3. 再次进入全屏页（同模式同双工）-> 幂等零抖动，不重复发送 SwitchMode
+        log.clear();
+        orchestrator.openOrAttachVoiceCall(VoiceDuplex.FULL_DUPLEX);
+        assertTrue("同模式同双工重附着不应产生冗余 SwitchMode",
+                log.stream().noneMatch(e -> e.startsWith("switchMode:")));
+
+        // 4. 在设置页热切换为「主动陪伴」-> 立即同步 AMBIENT_COMPANION，重复通知去重
+        log.clear();
+        AiSettings prev = settingsRef.get();
+        AiSettings nextCompanion = AiSettingsChanges.voiceMessageTiming(true, AiMessageTiming.PROACTIVE_COMPANION).apply(prev);
+        settingsRef.set(nextCompanion);
+        orchestrator.onVoiceSettingsChanged(prev, nextCompanion);
+        assertTrue(log.contains("switchMode:rt-1:AMBIENT_COMPANION"));
+        int afterCompanion = log.size();
+        orchestrator.onVoiceSettingsChanged(prev, nextCompanion);
+        assertEquals(afterCompanion, log.size());
+
+        // 5. 热切换为「触摸时」-> 立即同步 TOUCH_TO_TALK，返回上一级仍保持 TOUCH_TO_TALK 不重复下发
+        log.clear();
+        AiSettings nextTouch = AiSettingsChanges.voiceMessageTiming(true, AiMessageTiming.ON_TOUCH).apply(nextCompanion);
+        settingsRef.set(nextTouch);
+        orchestrator.onVoiceSettingsChanged(nextCompanion, nextTouch);
+        assertTrue(log.contains("switchMode:rt-1:TOUCH_TO_TALK"));
+        log.clear();
+        orchestrator.releaseVoiceCallUi();
+        assertTrue(log.stream().noneMatch(e -> e.startsWith("switchMode:")));
+
+        // 6. 手机无穿戴设备模式下的 HOST_CALL 返回上一级同样由悬浮球承接，仅显式 hangUpVoiceCall 结束
+        List<String> hostLog = new ArrayList<>();
+        RecordingGateway hostGateway = new RecordingGateway(hostLog);
+        hostGateway.runningSid = null;
+        AgentSessionOrchestrator hostOrchestrator = new AgentSessionOrchestrator(
+                new DeviceNodeFederation(List.of()),
+                hostGateway,
+                () -> AiSettingsChanges.voiceMessageTiming(false, AiMessageTiming.REALTIME_CONVERSATION).apply(AiSettings.EMPTY),
+                new AgentSessionOrchestrator.HostCallbacks() {
+                    @Override public void onPersistDefaultDuplex(@NonNull VoiceDuplex duplex) {}
+                    @NonNull @Override public String onPersistVoiceModel(@NonNull AiVoiceModel model) { return "resolved"; }
+                    @Override public void onDeviceAvailabilityChanged() {}
+                    @Override public void onGlobalEnabledSyncedFromEndpoint(boolean enabled) {}
+                });
+        hostOrchestrator.openOrAttachVoiceCall(VoiceDuplex.FULL_DUPLEX);
+        assertTrue(hostLog.contains("open:INTERACTIVE_CALL"));
+        hostGateway.runningSid = "rt-1";
+        hostLog.clear();
+        hostOrchestrator.releaseVoiceCallUi();
+        assertFalse("手机端实时对话返回上一级应交由悬浮球而非挂断", hostLog.contains("close:rt-1"));
+        assertEquals(AgentSessionOrchestrator.SessionOwnership.HOST_CALL, hostOrchestrator.ownership());
+        hostOrchestrator.hangUpVoiceCall();
+        assertTrue(hostLog.contains("close:rt-1"));
+        assertEquals(AgentSessionOrchestrator.SessionOwnership.NONE, hostOrchestrator.ownership());
+    }
+
     private static final class RecordingNode implements AgentEndpointPort {
         final String id;
         final List<String> log;
@@ -229,6 +317,8 @@ public final class AgentSessionOrchestratorTest {
 
     private static final class RecordingGateway implements AgentSessionOrchestrator.SessionGateway {
         final List<String> log;
+        @Nullable
+        String runningSid = "rt-1";
 
         RecordingGateway(List<String> log) {
             this.log = log;
@@ -238,24 +328,27 @@ public final class AgentSessionOrchestratorTest {
         @Override
         public String openSession(@NonNull AgentSessionOrchestrator.OpenCommand command) {
             log.add("open");
+            log.add("open:" + command.mode().name());
+            runningSid = "rt-1";
             return "rt-1";
         }
 
         @Override
         public void closeSession(@NonNull String sessionId) {
             log.add("close:" + sessionId);
+            runningSid = null;
         }
 
         @Nullable
         @Override
         public String activeRunningSessionId() {
-            return "rt-1";
+            return runningSid;
         }
 
         @Nullable
         @Override
         public String activeOrLastSessionId() {
-            return "rt-1";
+            return runningSid != null ? runningSid : "rt-1";
         }
 
         @Override
@@ -266,6 +359,7 @@ public final class AgentSessionOrchestratorTest {
         @Override
         public void sendSwitchMode(@NonNull String sessionId, @NonNull AgentRealtimeMode mode,
                                    @Nullable VoiceDuplex duplex) {
+            log.add("switchMode:" + sessionId + ":" + mode.name());
         }
 
         @Override

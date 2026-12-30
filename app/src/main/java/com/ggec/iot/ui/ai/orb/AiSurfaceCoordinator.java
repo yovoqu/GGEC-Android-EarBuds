@@ -5,6 +5,7 @@ import android.app.Application;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -13,7 +14,6 @@ import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.agent.AgentRealtimePort;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeSnapshot;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
-import com.ggec.iot.domain.ai.agent.AgentUiActivity;
 import com.ggec.iot.domain.ai.port.Subscription;
 import com.ggec.iot.domain.ai.usecase.ObserveAiSettings;
 import com.ggec.iot.ui.ai.call.AiCallActivity;
@@ -24,23 +24,22 @@ import com.ggec.iot.ui.splash.SplashActivity;
 import java.util.Objects;
 
 /**
- * 纯 UI 表面显隐协调器（与 `:biz_agent` 运行时彻底解耦）：
+ * 纯 Android 生命周期与定时器宿主协调器（零气泡业务状态机逻辑）：
  * <ul>
  *   <li>在 {@link AiCallActivity} 与 {@link SplashActivity} 前台时自动隐藏悬浮球，切回其他页瞬时恢复；</li>
- *   <li>点击悬浮球/气泡打开全屏通话页（底层由 `:biz_agent` 零断连热交接复用同一活连接）；</li>
- *   <li>订阅 AI 设置项「气泡显示用户消息」，动态控制上下双气泡或仅显示助手气泡；</li>
- *   <li>播报完全结束后再启动 6 秒自动淡出定时器；新轮次开始立即清空上一轮停留文本。</li>
+ *   <li>将快照、前后台可见性、用户侧滑与单调时钟事件统一委派给纯状态机 {@link OrbBubbleStateMachine}，
+ *       经 {@link OrbUiMapper} 合成不可变 {@link OrbUiState} 交由 {@link AiOrbOverlayHost} 渲染；</li>
+ *   <li>依据状态机返回的精确到期时间 {@code remainingDelayMs(nowMs)} 调度单一定时器，杜绝气泡永久驻留。</li>
  * </ul>
  */
 public final class AiSurfaceCoordinator {
-
-    private static final long BUBBLE_AUTO_HIDE_MS = 6_000L;
 
     private final Application application;
     private final AgentRealtimePort realtimePort;
     private final ObserveAiSettings observeSettings;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AiOrbOverlayHost.DockPosition dockPosition = new AiOrbOverlayHost.DockPosition();
+    private final OrbBubbleStateMachine bubbleStateMachine = new OrbBubbleStateMachine();
 
     @Nullable
     private Subscription hostSubscription;
@@ -54,21 +53,9 @@ public final class AiSurfaceCoordinator {
     private AiOrbOverlayHost overlayHost;
     private AgentRealtimeSnapshot latestSnapshot = AgentRealtimeSnapshot.INITIAL;
     private boolean showUserBubbleWithReply = true;
-    private boolean bubbleDismissed;
-    @Nullable
-    private String holdUserText;
-    @Nullable
-    private String holdAssistantText;
-    @Nullable
-    private AgentUiActivity lastActivityState;
     private boolean started;
 
-    private final Runnable autoHideBubbleTask = () -> {
-        bubbleDismissed = true;
-        holdUserText = null;
-        holdAssistantText = null;
-        renderNow();
-    };
+    private final Runnable bubbleExpiryTask = this::renderNow;
 
     private final Application.ActivityLifecycleCallbacks lifecycleCallbacks =
             new Application.ActivityLifecycleCallbacks() {
@@ -141,7 +128,10 @@ public final class AiSurfaceCoordinator {
                         renderNow();
                     }
                 }));
-        hostSubscription = realtimePort.observeRealtime(snapshot -> mainHandler.post(() -> onSnapshot(snapshot)));
+        hostSubscription = realtimePort.observeRealtime(snapshot -> mainHandler.post(() -> {
+            latestSnapshot = snapshot;
+            renderNow();
+        }));
     }
 
     public void release() {
@@ -159,70 +149,9 @@ public final class AiSurfaceCoordinator {
             settingsSubscription.cancel();
             settingsSubscription = null;
         }
+        bubbleStateMachine.reset();
         resumedActivity = null;
         detachOverlay();
-    }
-
-    private void onSnapshot(@NonNull AgentRealtimeSnapshot snapshot) {
-        latestSnapshot = snapshot;
-        AgentRealtimeView rt = snapshot.activeRealtime();
-        AgentUiActivity nextAct = rt != null ? rt.activity() : AgentUiActivity.IDLE;
-
-        if (rt != null) {
-            if (nextAct == AgentUiActivity.LISTENING || nextAct == AgentUiActivity.THINKING
-                    || nextAct == AgentUiActivity.SPEAKING) {
-                String u = latestTextForRole(rt, true);
-                if (u != null) {
-                    holdUserText = u;
-                }
-            }
-            if (nextAct == AgentUiActivity.SPEAKING) {
-                String a = latestTextForRole(rt, false);
-                if (a != null) {
-                    holdAssistantText = a;
-                }
-            }
-        }
-
-        if (nextAct != lastActivityState) {
-            mainHandler.removeCallbacks(autoHideBubbleTask);
-            if (nextAct == AgentUiActivity.LISTENING
-                    || nextAct == AgentUiActivity.CONNECTING
-                    || nextAct == AgentUiActivity.ERROR) {
-                bubbleDismissed = false;
-                holdUserText = null;
-                holdAssistantText = null;
-            } else if (nextAct == AgentUiActivity.THINKING) {
-                bubbleDismissed = false;
-                holdAssistantText = null;
-            } else if (nextAct == AgentUiActivity.SPEAKING) {
-                bubbleDismissed = false;
-            } else if (lastActivityState == AgentUiActivity.SPEAKING && holdAssistantText != null) {
-                // 此时 AudioTrack 已真实播完（由 RealtimeRunner 排空后才退出 SPEAKING），开始 6s 淡出计时。
-                mainHandler.postDelayed(autoHideBubbleTask, BUBBLE_AUTO_HIDE_MS);
-            } else if (nextAct == AgentUiActivity.IDLE || nextAct == AgentUiActivity.ENDED) {
-                holdUserText = null;
-                holdAssistantText = null;
-            }
-            lastActivityState = nextAct;
-        }
-        renderNow();
-    }
-
-    @Nullable
-    private static String latestTextForRole(@NonNull AgentRealtimeView rt, boolean user) {
-        String live = user ? rt.liveUserText() : rt.liveAssistantText();
-        if (live != null && !live.isBlank()) {
-            return live.trim();
-        }
-        var turns = rt.turns();
-        for (int i = turns.size() - 1; i >= 0; i--) {
-            var turn = turns.get(i);
-            if (turn.user() == user && !turn.text().isBlank()) {
-                return turn.text().trim();
-            }
-        }
-        return null;
     }
 
     private void renderNow() {
@@ -237,18 +166,28 @@ public final class AiSurfaceCoordinator {
         int errorRes = (activeRt != null && activeRt.errorKind() != null)
                 ? AiMessages.failure(activeRt.errorKind())
                 : R.string.ai_call_phase_failed;
-        OrbUiState uiState = OrbUiMapper.map(
-                latestSnapshot,
-                hideForScreen,
-                bubbleDismissed,
-                showUserBubbleWithReply,
-                holdUserText,
-                holdAssistantText,
+
+        long nowMs = SystemClock.elapsedRealtime();
+        OrbBubbleStateMachine.StatusHints hints = new OrbBubbleStateMachine.StatusHints(
                 application.getString(R.string.ai_call_phase_connecting),
                 application.getString(R.string.ai_call_phase_listening),
                 application.getString(thinkingRes),
                 application.getString(errorRes));
 
+        OrbBubbleStateMachine.BubbleContent bubble = bubbleStateMachine.update(
+                latestSnapshot,
+                hideForScreen,
+                showUserBubbleWithReply,
+                nowMs,
+                hints);
+
+        mainHandler.removeCallbacks(bubbleExpiryTask);
+        long expiryDelayMs = bubble.remainingDelayMs(nowMs);
+        if (expiryDelayMs > 0L) {
+            mainHandler.postDelayed(bubbleExpiryTask, expiryDelayMs);
+        }
+
+        OrbUiState uiState = OrbUiMapper.map(latestSnapshot, hideForScreen, bubble);
         if (!uiState.isVisible() || current == null || current.isFinishing() || current.isDestroyed()) {
             detachOverlay();
             return;
@@ -289,9 +228,7 @@ public final class AiSurfaceCoordinator {
 
                 @Override
                 public void onSwipeDismissBubble() {
-                    bubbleDismissed = true;
-                    holdUserText = null;
-                    holdAssistantText = null;
+                    bubbleStateMachine.onUserDismiss(latestSnapshot);
                     renderNow();
                 }
             });

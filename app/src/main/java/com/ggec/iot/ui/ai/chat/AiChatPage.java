@@ -279,6 +279,7 @@ public final class AiChatPage implements AiMessageActions {
 
     @Override
     public void onRegenerate() {
+        content.jumpToEnd();
         viewModel.regenerate();
     }
 

@@ -28,9 +28,14 @@ public final class AiSubtitleMapper {
             if (normalized.isEmpty() && !turn.hasImage()) {
                 continue;
             }
+            AiSubtitleItem.Speaker speaker = switch (turn.role()) {
+                case USER -> AiSubtitleItem.Speaker.USER;
+                case TOOL -> AiSubtitleItem.Speaker.TOOL;
+                case ASSISTANT -> AiSubtitleItem.Speaker.AI;
+            };
             items.add(new AiSubtitleItem(
                     turn.id(),
-                    turn.user() ? AiSubtitleItem.Speaker.USER : AiSubtitleItem.Speaker.AI,
+                    speaker,
                     normalized,
                     turn.finalTranscript(),
                     turn.imageBytes(),

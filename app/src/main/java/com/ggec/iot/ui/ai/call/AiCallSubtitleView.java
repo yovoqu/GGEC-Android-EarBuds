@@ -141,7 +141,7 @@ public final class AiCallSubtitleView extends FrameLayout {
                     @Override
                     public int getContentHeight() {
                         View content = scrollView.getChildAt(0);
-                        return content != null ? content.getBottom() : 0;
+                        return content != null ? content.getHeight() : 0;
                     }
 
                     @Override
@@ -151,32 +151,47 @@ public final class AiCallSubtitleView extends FrameLayout {
 
                     @Override
                     public int getViewportHeight() {
-                        return scrollView.getHeight();
+                        return Math.max(0, scrollView.getHeight()
+                                - scrollView.getPaddingTop()
+                                - scrollView.getPaddingBottom());
                     }
 
                     @Override
                     public void scrollToBottomImmediate() {
+                        long token = scrollEngine.programmaticToken();
+                        if (!scrollEngine.isScrolledUp() && !scrollEngine.isUserTouching()) {
+                            scrollView.scrollTo(0, computeMaxScrollY());
+                        }
                         scrollView.post(() -> {
                             if (!scrollEngine.isScrolledUp() && !scrollEngine.isUserTouching()) {
-                                scrollView.fullScroll(ScrollView.FOCUS_DOWN);
+                                scrollView.scrollTo(0, computeMaxScrollY());
                             }
-                            scrollView.post(scrollEngine::onProgrammaticScrollFinished);
+                            scrollView.post(() -> scrollEngine.onProgrammaticScrollFinished(token));
                         });
                     }
 
                     @Override
                     public void smoothScrollToBottom() {
-                        View content = scrollView.getChildAt(0);
-                        if (content != null) {
-                            scrollView.smoothScrollTo(0, content.getBottom());
-                        }
-                        scrollView.postDelayed(scrollEngine::onProgrammaticScrollFinished,
+                        long token = scrollEngine.programmaticToken();
+                        scrollView.smoothScrollTo(0, computeMaxScrollY());
+                        scrollView.postDelayed(() -> scrollEngine.onProgrammaticScrollFinished(token),
                                 AiTheme.DURATION_SCROLL_SETTLE);
                     }
                 },
                 this::animatePillVisibility,
                 theme.dp(24f)
         );
+
+        textContainer.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if ((bottom - top) != (oldBottom - oldTop)) {
+                scrollEngine.onLayoutHeightChanged();
+            }
+        });
+        scrollView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if ((bottom - top) != (oldBottom - oldTop)) {
+                scrollEngine.onLayoutHeightChanged();
+            }
+        });
 
         scrollPill.setClickable(true);
         scrollPill.setFocusable(true);
@@ -239,11 +254,18 @@ public final class AiCallSubtitleView extends FrameLayout {
         if (visible == lastCaptionsEnabled && items.equals(lastRenderedItems)) {
             return;
         }
+        int prevCount = lastRenderedItems.size();
+        String prevLastId = prevCount > 0 ? lastRenderedItems.get(prevCount - 1).id() : "";
         lastRenderedItems = List.copyOf(items);
         lastCaptionsEnabled = visible;
 
         int count = items.size();
-        if (wasVisible && count != itemViews.size() && isAttachedToWindow() && isLaidOut()) {
+        AiSubtitleItem newest = items.get(count - 1);
+        boolean appendedNewUserTurn = count > prevCount
+                && !newest.id().equals(prevLastId)
+                && newest.isUser();
+        boolean atMaxHeight = getHeight() >= theme.dp(MAX_HEIGHT_DP);
+        if (wasVisible && count != itemViews.size() && !atMaxHeight && isAttachedToWindow() && isLaidOut()) {
             LayoutBoundsChoreographer.beginHeightTransition(this, scrollPill);
         }
 
@@ -259,14 +281,25 @@ public final class AiCallSubtitleView extends FrameLayout {
             if (i < itemViews.size()) {
                 itemView = itemViews.get(i);
             } else {
-                itemView = new AiSubtitleItemView(getContext(), theme);
+                itemView = new AiSubtitleItemView(getContext(), theme, scrollEngine::onLayoutHeightChanged);
                 itemViews.add(itemView);
                 textContainer.addView(itemView);
             }
             itemView.bind(item, i == count - 1);
         }
 
-        scrollEngine.onContentUpdated(true);
+        scrollEngine.onContentUpdated(true, appendedNewUserTurn);
+    }
+
+    private int computeMaxScrollY() {
+        View content = scrollView.getChildAt(0);
+        if (content == null) {
+            return 0;
+        }
+        int visibleHeight = Math.max(0, scrollView.getHeight()
+                - scrollView.getPaddingTop()
+                - scrollView.getPaddingBottom());
+        return Math.max(0, content.getHeight() - visibleHeight);
     }
 
     private void animatePillVisibility(boolean visible) {

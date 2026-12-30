@@ -35,6 +35,8 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 设备节点工具与 {@code SKILL.md} 生命周期桥接适配器：
@@ -51,6 +53,7 @@ public final class DeviceNodeBridgeAdapter {
 
     private final ExtensionApi extensions;
     private final Map<String, DomainDeviceSkill.Snapshot> connectedSkills = new LinkedHashMap<>();
+    private final Map<String, String> alignedPromptSummaries = new LinkedHashMap<>();
     private final Map<String, String> registeredFingerprints = new LinkedHashMap<>();
     private final Map<String, AgentSubscription> skillSubscriptions = new LinkedHashMap<>();
     private final Set<String> registeredToolOwners = new LinkedHashSet<>();
@@ -86,20 +89,6 @@ public final class DeviceNodeBridgeAdapter {
             return;
         }
 
-        unregisterSkillSubLocked(ownerId);
-        if (skillSnapshot != null) {
-            connectedSkills.put(ownerId, skillSnapshot);
-            SkillDescriptor descriptor = new SkillDescriptor(
-                    skillSnapshot.skillId(),
-                    skillSnapshot.displayName(),
-                    skillSnapshot.summary(),
-                    Set.of("device", skillSnapshot.deviceCategory()),
-                    List.of(SKILLS_RESOURCE_URI));
-            skillSubscriptions.put(ownerId, extensions.registerSkill(descriptor, skillSnapshot.skillMarkdown()));
-        } else {
-            connectedSkills.remove(ownerId);
-        }
-
         if (declared.isEmpty()) {
             if (registeredToolOwners.remove(ownerId)) {
                 extensions.unregisterToolsByOwner(ownerId);
@@ -112,12 +101,33 @@ public final class DeviceNodeBridgeAdapter {
             extensions.registerTools(ownerId, executors);
             registeredToolOwners.add(ownerId);
         }
+
+        unregisterSkillSubLocked(ownerId);
+        if (skillSnapshot != null) {
+            connectedSkills.put(ownerId, skillSnapshot);
+            String alignedMarkdown = alignToolNamesWithCanonical(
+                    ownerId, skillSnapshot.skillMarkdown(), declared);
+            String alignedSummary = alignToolNamesWithCanonical(
+                    ownerId, skillSnapshot.compactPromptSummary(), declared);
+            alignedPromptSummaries.put(ownerId, alignedSummary);
+            SkillDescriptor descriptor = new SkillDescriptor(
+                    skillSnapshot.skillId(),
+                    skillSnapshot.displayName(),
+                    skillSnapshot.summary(),
+                    Set.of("device", skillSnapshot.deviceCategory()),
+                    List.of(SKILLS_RESOURCE_URI));
+            skillSubscriptions.put(ownerId, extensions.registerSkill(descriptor, alignedMarkdown));
+        } else {
+            connectedSkills.remove(ownerId);
+            alignedPromptSummaries.remove(ownerId);
+        }
         registeredFingerprints.put(ownerId, fingerprint);
     }
 
     public synchronized void clearEndpoint(@NonNull String endpointId) {
         Objects.requireNonNull(endpointId, "endpointId");
         connectedSkills.remove(endpointId);
+        alignedPromptSummaries.remove(endpointId);
         registeredFingerprints.remove(endpointId);
         unregisterSkillSubLocked(endpointId);
         registeredToolOwners.remove(endpointId);
@@ -135,6 +145,7 @@ public final class DeviceNodeBridgeAdapter {
             extensions.unregisterToolsByOwner(owner);
         }
         connectedSkills.clear();
+        alignedPromptSummaries.clear();
         registeredFingerprints.clear();
         registeredToolOwners.clear();
         resourceSubscription.cancel();
@@ -169,20 +180,41 @@ public final class DeviceNodeBridgeAdapter {
 
     @NonNull
     private String buildConnectedSkillsContext() {
-        List<DomainDeviceSkill.Snapshot> snapshots;
+        List<String> summaries;
         synchronized (this) {
-            if (connectedSkills.isEmpty()) {
+            if (alignedPromptSummaries.isEmpty()) {
                 return "Connected Personal Hardware Skills: None currently connected.";
             }
-            snapshots = List.copyOf(connectedSkills.values());
+            summaries = List.copyOf(alignedPromptSummaries.values());
         }
         StringBuilder sb = new StringBuilder(512);
         sb.append("Connected Personal Hardware Skills (live, authoritative):\n");
-        for (DomainDeviceSkill.Snapshot snap : snapshots) {
-            sb.append(snap.compactPromptSummary()).append('\n');
+        for (String summary : summaries) {
+            sb.append(summary).append('\n');
         }
-        sb.append("Invoke the listed tools directly when the user asks to see, check status, or adjust settings on these devices.");
+        sb.append("Invoke the listed tools immediately using their exact tool names when the user asks to see, check battery/status, or adjust settings on these devices.");
         return sb.toString().trim();
+    }
+
+    @NonNull
+    private String alignToolNamesWithCanonical(
+            @NonNull String ownerId,
+            @NonNull String sourceText,
+            @NonNull List<AiToolSpec> operations) {
+        if (sourceText.isEmpty() || operations.isEmpty()) {
+            return sourceText;
+        }
+        String aligned = sourceText;
+        for (AiToolSpec op : operations) {
+            String rawName = op.name();
+            String canonical = extensions.canonicalToolName(ownerId, rawName);
+            if (!canonical.equals(rawName)) {
+                Pattern tokenPattern = Pattern.compile(
+                        "(?<![A-Za-z0-9_])" + Pattern.quote(rawName) + "(?![A-Za-z0-9_])");
+                aligned = tokenPattern.matcher(aligned).replaceAll(Matcher.quoteReplacement(canonical));
+            }
+        }
+        return aligned;
     }
 
     private final class ConnectedDeviceSkillsResource implements ResourceProvider {

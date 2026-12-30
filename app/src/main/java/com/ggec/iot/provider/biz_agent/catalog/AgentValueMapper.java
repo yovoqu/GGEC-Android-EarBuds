@@ -194,37 +194,61 @@ public final class AgentValueMapper {
     public static AgentRealtimeView mapRealtime(@NonNull AgentSessionSnapshot s) {
         List<AgentTurnView> turns = new ArrayList<>(s.messages().size() + 2);
         for (AgentMessage m : s.messages()) {
-            if (m.role() != AgentMessage.Role.USER && m.role() != AgentMessage.Role.ASSISTANT) {
+            if (m.role() != AgentMessage.Role.USER
+                    && m.role() != AgentMessage.Role.ASSISTANT
+                    && m.role() != AgentMessage.Role.TOOL) {
                 continue;
             }
             byte[] img = null;
             String mime = null;
             for (ContentPart p : m.parts()) {
-                if (p instanceof ContentPart.Image i) {
+                if (p instanceof ContentPart.Image i && i.data().length > 0) {
                     img = i.data();
                     mime = i.mimeType();
                     break;
                 }
             }
+            if (m.role() == AgentMessage.Role.TOOL) {
+                // 仅透传携带图片的 TOOL 消息（如设备主动拍照），过滤纯 JSON 工具输出，避免污染实时字幕
+                if (img == null) {
+                    continue;
+                }
+                turns.add(new AgentTurnView(
+                        m.id(), AiRole.TOOL, false, "", true, img, mime));
+                continue;
+            }
             String text = m.plainText().trim();
             if (text.isEmpty() && img == null) {
                 continue;
             }
+            AiRole role = m.role() == AgentMessage.Role.USER ? AiRole.USER : AiRole.ASSISTANT;
             turns.add(new AgentTurnView(
-                    m.id(), m.role() == AgentMessage.Role.USER, text, true, img, mime));
+                    m.id(), role, role == AiRole.USER, text, true, img, mime));
         }
         if (s.liveUserText() != null && !s.liveUserText().isBlank()) {
             String trimmedUser = s.liveUserText().trim();
-            if (!matchesLastTurnOfRole(turns, true, trimmedUser)) {
+            // 若本轮即时消息已先写入纯图 USER 回合而语音转写仍在流式到达，则原地合并到同一条图文回合
+            if (!turns.isEmpty()) {
+                int lastIdx = turns.size() - 1;
+                AgentTurnView last = turns.get(lastIdx);
+                if (last.role() == AiRole.USER && last.hasImage() && last.text().isEmpty()) {
+                    turns.set(lastIdx, new AgentTurnView(
+                            last.id(), AiRole.USER, true, trimmedUser, false,
+                            last.imageBytes(), last.imageMimeType()));
+                } else if (!matchesLastTurnOfRole(turns, AiRole.USER, trimmedUser)) {
+                    turns.add(new AgentTurnView(
+                            "live_user", AiRole.USER, true, trimmedUser, false, null, null));
+                }
+            } else {
                 turns.add(new AgentTurnView(
-                        "live_user", true, trimmedUser, false, null, null));
+                        "live_user", AiRole.USER, true, trimmedUser, false, null, null));
             }
         }
         if (s.liveAssistantText() != null && !s.liveAssistantText().isBlank()) {
             String trimmedAssistant = s.liveAssistantText().trim();
-            if (!matchesLastTurnOfRole(turns, false, trimmedAssistant)) {
+            if (!matchesLastTurnOfRole(turns, AiRole.ASSISTANT, trimmedAssistant)) {
                 turns.add(new AgentTurnView(
-                        "live_assistant", false, s.liveAssistantText(), false, null, null));
+                        "live_assistant", AiRole.ASSISTANT, false, s.liveAssistantText(), false, null, null));
             }
         }
         AiVoiceModel activeVoiceModel = s.activeModelRef() != null
@@ -258,7 +282,8 @@ public final class AgentValueMapper {
                 null,
                 s.startedAtMs(),
                 s.activeToolName(),
-                activityView);
+                activityView,
+                s.userSpeaking());
     }
 
     @NonNull
@@ -464,11 +489,11 @@ public final class AgentValueMapper {
 
     private static boolean matchesLastTurnOfRole(
             @NonNull List<AgentTurnView> turns,
-            boolean userRole,
+            @NonNull AiRole targetRole,
             @NonNull String trimmedCandidate) {
         for (int i = turns.size() - 1; i >= 0; i--) {
             AgentTurnView t = turns.get(i);
-            if (t.user() == userRole) {
+            if (t.role() == targetRole) {
                 return t.text().trim().equals(trimmedCandidate);
             }
         }

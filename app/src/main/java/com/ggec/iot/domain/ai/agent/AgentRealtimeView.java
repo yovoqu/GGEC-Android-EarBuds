@@ -40,7 +40,8 @@ public record AgentRealtimeView(
         @Nullable String errorDetail,
         long startedAtMs,
         @Nullable String activeToolName,
-        @NonNull AgentActivityView activityView) {
+        @NonNull AgentActivityView activityView,
+        boolean userSpeaking) {
 
     public AgentRealtimeView {
         Objects.requireNonNull(sessionId, "sessionId");
@@ -76,10 +77,41 @@ public record AgentRealtimeView(
             @Nullable AiFailureKind errorKind,
             @Nullable String errorDetail,
             long startedAtMs,
+            @Nullable String activeToolName,
+            @NonNull AgentActivityView activityView) {
+        this(sessionId, activeAgentId, mode, activity, botState, running, cloudConnected, paused,
+                activeModelLabel, activeVoiceModel, duplex, muted, visualStreamActive, explicitTurnActive,
+                ambientCompanionAgent, audioLevel, liveUserText, liveAssistantText, turns, errorKind,
+                errorDetail, startedAtMs, activeToolName, activityView, explicitTurnActive);
+    }
+
+    public AgentRealtimeView(
+            @NonNull String sessionId,
+            @NonNull String activeAgentId,
+            @NonNull AgentRealtimeMode mode,
+            @NonNull AgentUiActivity activity,
+            @NonNull BotVisualState botState,
+            boolean running,
+            boolean cloudConnected,
+            boolean paused,
+            @Nullable String activeModelLabel,
+            @Nullable AiVoiceModel activeVoiceModel,
+            @NonNull VoiceDuplex duplex,
+            boolean muted,
+            boolean visualStreamActive,
+            boolean explicitTurnActive,
+            boolean ambientCompanionAgent,
+            float audioLevel,
+            @Nullable String liveUserText,
+            @Nullable String liveAssistantText,
+            @NonNull List<AgentTurnView> turns,
+            @Nullable AiFailureKind errorKind,
+            @Nullable String errorDetail,
+            long startedAtMs,
             @Nullable String activeToolName) {
         this(sessionId, activeAgentId, mode, activity, botState, running, cloudConnected, paused,
                 activeModelLabel, activeVoiceModel, duplex, muted, visualStreamActive, explicitTurnActive,
                 ambientCompanionAgent, audioLevel, liveUserText, liveAssistantText, turns, errorKind,
-                errorDetail, startedAtMs, activeToolName, AgentActivityView.IDLE);
+                errorDetail, startedAtMs, activeToolName, AgentActivityView.IDLE, explicitTurnActive);
     }
 }

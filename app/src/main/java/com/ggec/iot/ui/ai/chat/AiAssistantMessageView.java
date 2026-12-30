@@ -1,14 +1,20 @@
 package com.ggec.iot.ui.ai.chat;
 
+import android.graphics.Outline;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
+import com.ggec.iot.ui.ai.common.AiMessageImageLoader;
 import com.ggec.iot.ui.ai.widget.AiTypingDotsView;
 import com.ggec.iot.ui.ai.widget.MarkdownView;
 import com.ggec.iot.ui.design.motion.AppMotion;
@@ -16,42 +22,55 @@ import com.ggec.iot.ui.design.motion.AppMotion;
 import java.util.Objects;
 
 /**
- * 助手的一条回复：头部（头像和模型名）、可折叠的思考过程、正文（Markdown）、
- * 异常说明（停止、截断、出错）、底部的复制重试删除和耗时。
+ * 助手或工具的一条消息：头部（头像和模型/工具名）、可折叠的思考过程、图片附件（如设备拍照结果）、
+ * 正文（Markdown）、异常说明（停止、截断、出错）、底部的复制重试删除和耗时。
  * 流式输出时同一个视图会被反复 {@link #bind}，只有真正变化的部分才会重画。
  */
 final class AiAssistantMessageView extends LinearLayout {
 
-    private final AiTheme theme;
-    private final AiMessageActions actions;
+    private static final float IMAGE_WIDTH_DP = 216f;
+    private static final float IMAGE_HEIGHT_DP = 152f;
+    private static final float IMAGE_RADIUS_DP = 14f;
+    private static final int IMAGE_DECODE_MAX_PX = 640;
+    private static final int TOOL_BADGE_BG = 0xFF2CE5A7;
 
+    private final AiTheme theme;
+    private final ImageView badge;
     private final TextView name;
     private final AiReasoningView reasoning;
     private final AiTypingDotsView typing;
+    private final ImageView imageView;
     private final MarkdownView markdown;
     private final AiMessageNoticeView notice;
     private final AiAssistantFooterView footer;
+    @Nullable
+    private final Runnable onImageHeightChanged;
 
     private AiMessageUi message;
     private String shownText = "";
     private String boundMessageId = "";
+    @Nullable
+    private Boolean renderedToolBadge;
 
-    AiAssistantMessageView(@NonNull AiTheme theme, @NonNull AiMessageActions actions) {
+    AiAssistantMessageView(
+            @NonNull AiTheme theme,
+            @NonNull AiMessageActions actions,
+            @Nullable Runnable onImageHeightChanged) {
         super(theme.context);
         this.theme = theme;
-        this.actions = actions;
+        this.onImageHeightChanged = onImageHeightChanged;
         setOrientation(VERTICAL);
         setLayoutParams(new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setPadding(theme.dp(AiTheme.PAGE_INSET), theme.dp(AiTheme.SPACE_M),
                 theme.dp(AiTheme.PAGE_INSET), theme.dp(AiTheme.SPACE_S));
 
-        // 头部：极光微徽标 + 模型名，一眼区分助手与用户回合
+        // 头部：极光微徽标 + 模型名 / 工具调用名，清晰区分用户、工具与助手回合
         LinearLayout header = new LinearLayout(theme.context);
         header.setOrientation(HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        android.widget.ImageView badge = theme.icon(R.drawable.ic_ai_bolt, theme.onBrand);
+        badge = theme.icon(R.drawable.ic_ai_bolt, theme.onBrand);
         int badgeSize = theme.dp(20f);
         int badgePad = theme.dp(4f);
         badge.setPadding(badgePad, badgePad, badgePad, badgePad);
@@ -80,6 +99,24 @@ final class AiAssistantMessageView extends LinearLayout {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         typingParams.topMargin = theme.dp(6);
         addView(typing, typingParams);
+
+        // 图片附件（例如工具调用设备拍照回传，与右侧用户即时消息图片清晰区分）
+        imageView = new ImageView(theme.context);
+        imageView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        imageView.setContentDescription(theme.context.getString(R.string.ai_call_subtitle_image_desc));
+        int radiusPx = theme.dp(IMAGE_RADIUS_DP);
+        imageView.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radiusPx);
+            }
+        });
+        imageView.setClipToOutline(true);
+        imageView.setVisibility(GONE);
+        LinearLayout.LayoutParams imageParams = new LinearLayout.LayoutParams(
+                theme.dp(IMAGE_WIDTH_DP), theme.dp(IMAGE_HEIGHT_DP));
+        imageParams.topMargin = theme.dp(8);
+        addView(imageView, imageParams);
 
         // 正文
         markdown = new MarkdownView(theme, AiTheme.TEXT_BODY, theme.text1, new MarkdownView.Callbacks() {
@@ -150,10 +187,26 @@ final class AiAssistantMessageView extends LinearLayout {
         boolean animate = sameMessage && isAttachedToWindow() && isLaidOut();
 
         message = next;
+        boolean isTool = next.isTool();
+        if (renderedToolBadge == null || renderedToolBadge != isTool) {
+            renderedToolBadge = isTool;
+            badge.setBackground(isTool
+                    ? theme.rounded(TOOL_BADGE_BG, 10f)
+                    : theme.gradient(theme.aiGlowStart, theme.aiGlowMid, 10f));
+        }
         name.setText(next.modelLabel().isEmpty() ? theme.context.getString(R.string.ai_assistant_name)
                 : next.modelLabel());
         reasoning.bind(next);
         AppMotion.setVisibilityFade(typing, next.waitingForFirstToken(), animate);
+
+        byte[] imageBytes = next.imageBytes();
+        if (imageBytes != null && imageBytes.length > 0) {
+            AiMessageImageLoader.bind(
+                    imageView, next.id(), imageBytes, IMAGE_DECODE_MAX_PX, onImageHeightChanged);
+        } else {
+            AiMessageImageLoader.clear(imageView);
+        }
+
         boolean hasText = !next.text().isEmpty();
         markdown.setVisibility(hasText ? VISIBLE : GONE);
         if (hasText && !next.text().equals(shownText)) {

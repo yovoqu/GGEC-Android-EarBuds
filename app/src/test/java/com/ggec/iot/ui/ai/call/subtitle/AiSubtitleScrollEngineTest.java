@@ -89,6 +89,65 @@ public class AiSubtitleScrollEngineTest {
         assertEquals(1, target.smoothScrollCount);
     }
 
+    @Test
+    public void longConversationContentGrowthWithoutUserGestureNeverLocksAutoScroll() {
+        target.contentHeight = 800;
+        target.viewportScrollY = 500;
+        target.viewportHeight = 300; // 贴底
+
+        engine.onContentUpdated(true);
+        long firstToken = engine.programmaticToken();
+        assertEquals(1, target.immediateScrollCount);
+
+        // 模拟长对话新增一条高消息或图片异步展开，layout 完成后内容暴增至 1200，scrollY 尚停在 500
+        engine.onProgrammaticScrollFinished(firstToken);
+        target.contentHeight = 1200;
+        engine.onScrollChanged(500);
+
+        // 因为用户从未触摸上滑，绝不能误锁为历史阅读态
+        assertFalse(engine.isScrolledUp());
+        assertFalse(pillListener.lastPillVisible);
+
+        // 布局高度变化钩子触发自动贴底
+        engine.onLayoutHeightChanged();
+        assertEquals(2, target.immediateScrollCount);
+    }
+
+    @Test
+    public void staleProgrammaticScrollCompletionDoesNotClearNewerToken() {
+        target.contentHeight = 900;
+        target.viewportScrollY = 600;
+        target.viewportHeight = 300;
+
+        engine.onContentUpdated(true);
+        long t1 = engine.programmaticToken();
+        engine.onContentUpdated(true);
+        long t2 = engine.programmaticToken();
+
+        engine.onProgrammaticScrollFinished(t1);
+        assertTrue(engine.isProgrammaticScrolling());
+
+        engine.onProgrammaticScrollFinished(t2);
+        assertFalse(engine.isProgrammaticScrolling());
+    }
+
+    @Test
+    public void newUserTurnForcesScrollBackToBottomEvenIfPreviouslyScrolledUp() {
+        target.contentHeight = 1500;
+        target.viewportScrollY = 200;
+        target.viewportHeight = 300;
+        engine.onTouchDownOrMove();
+        engine.onScrollChanged(200);
+        engine.onTouchUpOrCancel();
+        assertTrue(engine.isScrolledUp());
+
+        engine.onContentUpdated(true, true);
+
+        assertFalse(engine.isScrolledUp());
+        assertFalse(pillListener.lastPillVisible);
+        assertEquals(1, target.immediateScrollCount);
+    }
+
     private static final class FakeScrollTarget implements AiSubtitleScrollEngine.ScrollTarget {
         int contentHeight = 0;
         int viewportScrollY = 0;

@@ -3,6 +3,7 @@ package com.ggec.iot.ui.ai.chat;
 import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.ListAdapter;
 import androidx.recyclerview.widget.RecyclerView;
@@ -20,8 +21,13 @@ final class AiMessageAdapter extends ListAdapter<AiMessageUi, RecyclerView.ViewH
 
     private final AiTheme theme;
     private final AiMessageActions actions;
+    @Nullable
+    private final Runnable onItemHeightChanged;
 
-    AiMessageAdapter(@NonNull AiTheme theme, @NonNull AiMessageActions actions) {
+    AiMessageAdapter(
+            @NonNull AiTheme theme,
+            @NonNull AiMessageActions actions,
+            @Nullable Runnable onItemHeightChanged) {
         super(new DiffUtil.ItemCallback<>() {
             @Override
             public boolean areItemsTheSame(@NonNull AiMessageUi oldItem, @NonNull AiMessageUi newItem) {
@@ -35,6 +41,7 @@ final class AiMessageAdapter extends ListAdapter<AiMessageUi, RecyclerView.ViewH
         });
         this.theme = theme;
         this.actions = actions;
+        this.onItemHeightChanged = onItemHeightChanged;
         setHasStableIds(false);
     }
 
@@ -47,9 +54,9 @@ final class AiMessageAdapter extends ListAdapter<AiMessageUi, RecyclerView.ViewH
     @Override
     public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
         if (viewType == TYPE_USER) {
-            return new UserHolder(new AiUserMessageView(theme, actions));
+            return new UserHolder(new AiUserMessageView(theme, actions, onItemHeightChanged));
         }
-        return new AssistantHolder(new AiAssistantMessageView(theme, actions));
+        return new AssistantHolder(new AiAssistantMessageView(theme, actions, onItemHeightChanged));
     }
 
     @Override

@@ -95,6 +95,7 @@
     <string name="ai_call_duplex_half_hint">已开启半双工 · 一问一答不被打断</string>
     <string name="ai_call_duplex_toggle_desc">切换双工模式，当前：%1$s</string>
     <string name="ai_call_tag_user">你</string>
+    <string name="ai_call_tag_tool">设备拍照</string>
     <string name="ai_call_tag_ai">GGEC Bot</string>
     <string name="ai_call_transcript_empty">开始说话，实时字幕将在此显示</string>
     <string name="ai_call_failure_title">连接遇到问题</string>
@@ -130,7 +131,7 @@
     <string name="ai_orb_state_standby">GGEC Bot · 待命唤醒</string>
     <string name="ai_orb_state_connected_ready">GGEC Bot · 已接通</string>
     <string name="ai_orb_state_waking">GGEC Bot · 正在唤醒</string>
-    <string name="ai_orb_state_listening">GGEC Bot · 监听中</string>
+    <string name="ai_orb_state_listening">GGEC Bot · 正在聆听</string>
     <string name="ai_orb_state_connecting">GGEC Bot · 连接中</string>
     <string name="ai_orb_state_reconnecting">GGEC Bot · 重连中</string>
     <string name="ai_orb_state_muted">GGEC Bot · 已静音</string>
