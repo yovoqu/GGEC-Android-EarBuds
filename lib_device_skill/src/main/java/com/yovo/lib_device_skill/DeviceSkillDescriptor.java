@@ -3,7 +3,6 @@ package com.yovo.lib_device_skill;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 
@@ -59,7 +58,19 @@ public record DeviceSkillDescriptor(
             hashBoolean(digest, op.requiresVision());
             hashLong(digest, op.timeoutMs());
         }
-        return HexFormat.of().formatHex(digest.digest());
+        return toLowerHex(digest.digest());
+    }
+
+    private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
+
+    private static String toLowerHex(byte[] bytes) {
+        char[] chars = new char[bytes.length * 2];
+        for (int i = 0; i < bytes.length; i++) {
+            int v = bytes[i] & 0xFF;
+            chars[i * 2] = HEX_DIGITS[v >>> 4];
+            chars[i * 2 + 1] = HEX_DIGITS[v & 0x0F];
+        }
+        return new String(chars);
     }
 
     /** 渲染符合 agentskills.io 规范的 SKILL.md（含 YAML Frontmatter + 设备简介 + 操作指南）。 */
