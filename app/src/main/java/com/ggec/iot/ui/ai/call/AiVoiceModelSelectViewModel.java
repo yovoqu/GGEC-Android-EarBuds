@@ -128,7 +128,6 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
                 publish(latestSettings, false);
             }
         });
-        controlPort.refreshGlobalEnable();
         subscription = observeSettings.execute(settings -> {
             latestSettings = settings;
             settingsLoaded = true;
@@ -227,6 +226,9 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
         }
         try {
             saveSettings.execute(AiSettingsChanges.voiceDefaultDuplex(duplex));
+            if (realtimePort != null) {
+                realtimePort.setVoiceDuplex(duplex);
+            }
         } catch (AiFailure failure) {
             toasts.postValue(AiMessages.failure(failure.kind()));
         }

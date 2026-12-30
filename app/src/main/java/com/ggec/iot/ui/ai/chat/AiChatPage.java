@@ -11,7 +11,9 @@ import android.view.ViewGroup;
 import android.widget.LinearLayout;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.lifecycle.Observer;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.agent.AgentApprovalDecision;
@@ -22,6 +24,7 @@ import com.ggec.iot.ui.ai.call.AiVoiceModelSelectActivity;
 import com.ggec.iot.ui.ai.settings.AiSettingsActivity;
 import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
+import com.yohu.youi.api.feedback.YoDialog;
 import com.yohu.youi.api.feedback.YoToast;
 
 /**
@@ -48,7 +51,11 @@ public final class AiChatPage implements AiMessageActions {
     private final AiChatInsets insets;
     private final AiChatMenus menus;
     private final Runnable onHistory;
+    private final Observer<AiChatUiState> stateObserver = this::render;
+    @Nullable
     private String shownApprovalId;
+    @Nullable
+    private YoDialog approvalDialog;
 
     public AiChatPage(@NonNull AppCompatActivity activity, @NonNull AiChatViewModel viewModel,
                       @NonNull Runnable onBack, @NonNull Runnable onHistory) {
@@ -159,6 +166,8 @@ public final class AiChatPage implements AiMessageActions {
     }
 
     public void destroy() {
+        viewModel.uiState().removeObserver(stateObserver);
+        dismissApprovalDialog();
         components.close();
     }
 
@@ -186,7 +195,7 @@ public final class AiChatPage implements AiMessageActions {
     }
 
     private void observe() {
-        viewModel.uiState().observe(activity, this::render);
+        viewModel.uiState().observe(activity, stateObserver);
     }
 
     // ---- 渲染 ----
@@ -218,23 +227,41 @@ public final class AiChatPage implements AiMessageActions {
     private void renderPendingApprovalIfNeeded(@NonNull AiChatUiState state) {
         if (state.pendingApprovals().isEmpty()) {
             shownApprovalId = null;
+            dismissApprovalDialog();
             return;
         }
         AgentPendingApproval approval = state.pendingApprovals().get(0);
         if (approval.approvalId().equals(shownApprovalId)) {
             return;
         }
+        dismissApprovalDialog();
         shownApprovalId = approval.approvalId();
         String runId = approval.runId() != null ? approval.runId() : approval.sessionId();
-        String detail = "工具：" + approval.toolName() + "\n风险级别：" + approval.riskTier();
-        AiDialogs.confirm(
+        String detail = activity.getString(
+                R.string.ai_approval_detail, approval.toolName(), approval.riskTier());
+        approvalDialog = AiDialogs.confirmApproval(
                 activity,
                 activity.getString(R.string.ai_call_phase_awaiting_approval),
                 detail,
-                "允许本次执行",
-                false,
-                () -> viewModel.resolveApproval(
-                        runId, approval.approvalId(), AgentApprovalDecision.ALLOW_ONCE, null, "user_approved"));
+                activity.getString(R.string.ai_approval_allow_once),
+                activity.getString(R.string.ai_approval_deny),
+                () -> {
+                    approvalDialog = null;
+                    viewModel.resolveApproval(
+                            runId, approval.approvalId(), AgentApprovalDecision.ALLOW_ONCE, null, "user_approved");
+                },
+                () -> {
+                    approvalDialog = null;
+                    viewModel.resolveApproval(
+                            runId, approval.approvalId(), AgentApprovalDecision.DENY_ONCE, null, "user_denied");
+                });
+    }
+
+    private void dismissApprovalDialog() {
+        if (approvalDialog != null) {
+            approvalDialog.dismiss();
+            approvalDialog = null;
+        }
     }
 
     // ---- 消息操作 ----

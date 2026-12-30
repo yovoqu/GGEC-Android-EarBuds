@@ -78,7 +78,7 @@ public final class AiCallViewModel extends ViewModel {
         @Override
         public void run() {
             AiCallUiState current = requireState(uiState.getValue());
-            if (!current.live() || current.phase() == AiCallUiState.Phase.PAUSED) {
+            if (!shouldRunTimer(current)) {
                 return;
             }
             int elapsed = computeDurationSeconds(current.durationSeconds() + 1);
@@ -86,6 +86,13 @@ public final class AiCallViewModel extends ViewModel {
             ticker.postDelayed(this, 1000L);
         }
     };
+
+    private static boolean shouldRunTimer(@NonNull AiCallUiState state) {
+        return state.cloudConnected()
+                && state.live()
+                && state.phase() != AiCallUiState.Phase.CONNECTING
+                && state.phase() != AiCallUiState.Phase.PAUSED;
+    }
 
     private int computeDurationSeconds(int fallbackSeconds) {
         if (activeSessionStartedAtMs <= 0L) {
@@ -190,10 +197,11 @@ public final class AiCallViewModel extends ViewModel {
         if (current.micMuted()) {
             realtimePort.setVoiceMuted(true);
         }
-        if (alreadyLive && existing.paused()) {
-            stopTimer();
-        } else {
+        if (alreadyLive && existing.cloudConnected() && !existing.paused()
+                && existing.activity() != AgentUiActivity.CONNECTING) {
             startTimer();
+        } else {
+            stopTimer();
         }
     }
 
@@ -227,7 +235,7 @@ public final class AiCallViewModel extends ViewModel {
     public void setPaused(boolean paused) {
         if (paused) {
             stopTimer();
-        } else if (requireState(uiState.getValue()).live()) {
+        } else if (shouldRunTimer(requireState(uiState.getValue()))) {
             startTimer();
         }
         realtimePort.setVoicePaused(paused);
@@ -340,10 +348,13 @@ public final class AiCallViewModel extends ViewModel {
         }
     }
 
-    /** 用户显式点击挂断：彻底结束底层实时会话，呈现静谧 ENDED 态（非红球异常态）。 */
+    /** 用户显式点击挂断：彻底结束底层实时会话，呈现静谧 ENDED 态（回到 IDLE 以继续响应物理键唤醒）。 */
     public void hangUp() {
-        attachState = AttachState.DETACHED;
+        attachState = AttachState.IDLE;
         stopTimer();
+        activeSessionStartedAtMs = 0L;
+        pausedSinceMs = 0L;
+        accumulatedPausedMs = 0L;
         realtimePort.hangUpVoiceCall();
         AiCallUiState current = requireState(uiState.getValue());
         if (current.live()) {
@@ -426,25 +437,30 @@ public final class AiCallViewModel extends ViewModel {
         float level = (rt.activity() == AgentUiActivity.LISTENING
                 || rt.activity() == AgentUiActivity.SILENT_LISTENING)
                 ? rt.audioLevel() : 0f;
-        if (rt.startedAtMs() > 0L && rt.startedAtMs() != activeSessionStartedAtMs) {
+        if (rt.cloudConnected() && rt.startedAtMs() > 0L && rt.startedAtMs() != activeSessionStartedAtMs) {
             activeSessionStartedAtMs = rt.startedAtMs();
             pausedSinceMs = 0L;
             accumulatedPausedMs = 0L;
         }
-        int duration = rt.paused()
-                ? previous.durationSeconds()
-                : computeDurationSeconds(previous.durationSeconds());
+        int duration = (!rt.cloudConnected() || rt.activity() == AgentUiActivity.CONNECTING)
+                ? 0
+                : (rt.paused()
+                        ? previous.durationSeconds()
+                        : computeDurationSeconds(previous.durationSeconds()));
         AiVoiceModel resolvedModel = rt.activeVoiceModel() != null
                 ? rt.activeVoiceModel()
                 : previous.activeVoiceModel();
         AiCallUiState mapped = AiCallUiState.fromRealtime(
-                        rt, audioRoutePort.snapshot(), privateCapable, selectedInputSource)
-                .withCaptionsVisible(previous.captionsVisible())
-                .withActiveVoiceModel(resolvedModel)
-                .withConfiguredVoiceModels(previous.configuredVoiceModels())
-                .withDurationSeconds(duration)
-                .withMeter(level)
-                .withSubtitleItems(AiSubtitleMapper.fromAgentTurns(rt.turns()));
+                rt,
+                audioRoutePort.snapshot(),
+                privateCapable,
+                selectedInputSource,
+                duration,
+                previous.captionsVisible(),
+                level,
+                AiSubtitleMapper.fromAgentTurns(rt.turns()),
+                resolvedModel,
+                previous.configuredVoiceModels());
 
         if (!mapped.live()) {
             stopTimer();
@@ -457,7 +473,9 @@ public final class AiCallViewModel extends ViewModel {
                 pausedSinceMs = System.currentTimeMillis();
             }
             stopTimer();
-        } else if (!previous.live() || previous.phase() == AiCallUiState.Phase.PAUSED) {
+        } else if (!shouldRunTimer(mapped)) {
+            stopTimer();
+        } else if (!shouldRunTimer(previous)) {
             if (pausedSinceMs > 0L) {
                 accumulatedPausedMs += Math.max(0L, System.currentTimeMillis() - pausedSinceMs);
                 pausedSinceMs = 0L;

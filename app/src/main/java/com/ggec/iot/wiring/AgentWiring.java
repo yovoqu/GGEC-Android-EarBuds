@@ -84,15 +84,13 @@ public final class AgentWiring {
             deviceSubscriptions.add(endpoint.observeEvents(event -> {
                 if (event instanceof AgentEndpointPort.EndpointEvent.Connected) {
                     AppLog.i("AgentWiring", "Endpoint connected: " + endpoint.endpointId()
-                            + ", syncing online=" + online + " aiEnabled=" + controlPort.isGlobalEnabled());
+                            + ", syncing online=" + online + " and refreshing endpoint aiEnable");
                     endpoint.syncHostNetworkState(online);
-                    endpoint.syncHostAiEnable(controlPort.isGlobalEnabled());
                     endpoint.refreshEndpointAiEnable();
                 }
                 deviceBridge.onEndpointEvent(endpoint, event);
             }));
             endpoint.syncHostNetworkState(online);
-            endpoint.syncHostAiEnable(controlPort.isGlobalEnabled());
             if (endpoint.isConnected()) {
                 deviceBridge.onEndpointEvent(endpoint, new AgentEndpointPort.EndpointEvent.Connected());
                 endpoint.refreshEndpointAiEnable();

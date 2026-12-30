@@ -433,13 +433,6 @@ public final class AiCallScreen {
 
     @NonNull
     private static OrbVisualState mapOrbVisualState(@NonNull AiCallUiState state) {
-        if (state.micMuted() && state.live()
-                && state.phase() != AiCallUiState.Phase.SPEAKING
-                && state.phase() != AiCallUiState.Phase.THINKING
-                && state.phase() != AiCallUiState.Phase.CONNECTING
-                && state.phase() != AiCallUiState.Phase.RECONNECTING) {
-            return OrbVisualState.MUTED;
-        }
         return switch (state.phase()) {
             case IDLE -> OrbVisualState.IDLE_READY;
             case STANDBY -> OrbVisualState.WAKEUP_STANDBY;

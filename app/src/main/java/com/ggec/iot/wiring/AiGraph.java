@@ -157,6 +157,10 @@ public final class AiGraph {
         return new AiHistoryViewModel(agentProviders.textChat(), clock, new AiHistoryUiMapper());
     }
 
+    public void close() {
+        audioRouter.close();
+    }
+
     private final class Factory implements ViewModelProvider.Factory {
 
         @NonNull

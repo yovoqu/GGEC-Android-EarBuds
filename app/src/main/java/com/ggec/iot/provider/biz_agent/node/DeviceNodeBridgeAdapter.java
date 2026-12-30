@@ -1,5 +1,7 @@
 package com.ggec.iot.provider.biz_agent.node;
 
+import android.os.Looper;
+
 import androidx.annotation.NonNull;
 
 import com.ggec.iot.domain.ai.model.AiToolSpec;
@@ -30,6 +32,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
 /**
@@ -51,10 +55,16 @@ public final class DeviceNodeBridgeAdapter {
     private final Map<String, AgentSubscription> skillSubscriptions = new LinkedHashMap<>();
     private final Set<String> registeredToolOwners = new LinkedHashSet<>();
     private final AgentSubscription resourceSubscription;
+    private final ExecutorService imageCompressionExecutor;
 
     public DeviceNodeBridgeAdapter(@NonNull ExtensionApi extensions) {
         this.extensions = Objects.requireNonNull(extensions, "extensions");
         this.resourceSubscription = this.extensions.registerResource(new ConnectedDeviceSkillsResource());
+        this.imageCompressionExecutor = Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "ai-tool-image-compress");
+            thread.setDaemon(true);
+            return thread;
+        });
     }
 
     public synchronized void syncEndpoint(@NonNull AgentEndpointPort endpoint) {
@@ -128,6 +138,7 @@ public final class DeviceNodeBridgeAdapter {
         registeredFingerprints.clear();
         registeredToolOwners.clear();
         resourceSubscription.cancel();
+        imageCompressionExecutor.shutdownNow();
     }
 
     private void unregisterSkillSubLocked(@NonNull String ownerId) {
@@ -199,7 +210,7 @@ public final class DeviceNodeBridgeAdapter {
     }
 
     @NonNull
-    private static ToolExecutor toToolExecutor(
+    private ToolExecutor toToolExecutor(
             @NonNull AgentEndpointPort endpoint,
             @NonNull AiToolSpec spec) {
         Set<ModelCapability> requiredCaps = EnumSet.of(ModelCapability.TOOL_CALLING);
@@ -244,13 +255,22 @@ public final class DeviceNodeBridgeAdapter {
                         return;
                     }
                     byte[] imgBytes = result.imageBytes();
-                    List<ContentPart> atts = result.hasImage() && imgBytes != null
-                            ? List.of(new ContentPart.Image(
-                                    imgBytes,
-                                    result.imageMimeType() != null ? result.imageMimeType() : "image/jpeg",
-                                    System.currentTimeMillis()))
-                            : List.of();
-                    callback.accept(new ToolOutcome.Respond(result.outputJson(), atts));
+                    if (!result.hasImage() || imgBytes == null) {
+                        callback.accept(new ToolOutcome.Respond(result.outputJson(), List.of()));
+                        return;
+                    }
+                    String mime = result.imageMimeType() != null ? result.imageMimeType() : "image/jpeg";
+                    Runnable compressAndRespond = () -> {
+                        byte[] compressed = ImageFrameCompressor.compressForRealtime(imgBytes, mime);
+                        List<ContentPart> atts = List.of(new ContentPart.Image(
+                                compressed, mime, System.currentTimeMillis()));
+                        callback.accept(new ToolOutcome.Respond(result.outputJson(), atts));
+                    };
+                    if (Looper.myLooper() == Looper.getMainLooper() && !imageCompressionExecutor.isShutdown()) {
+                        imageCompressionExecutor.execute(compressAndRespond);
+                    } else {
+                        compressAndRespond.run();
+                    }
                 });
             }
         };

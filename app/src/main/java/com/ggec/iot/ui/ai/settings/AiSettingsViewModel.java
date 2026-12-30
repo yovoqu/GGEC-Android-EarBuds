@@ -179,7 +179,18 @@ public final class AiSettingsViewModel extends ViewModel {
     }
 
     public void saveVoiceApiKey(@NonNull String apiKey) {
-        saveVoiceKey.execute(editingProvider(), apiKey);
+        AiVoiceModel target = editingProvider();
+        io.execute(() -> {
+            try {
+                saveVoiceKey.execute(target, apiKey);
+            } catch (AiValidationException invalid) {
+                events.postValue(AiSettingsEvent.toast(AiMessages.validation(invalid.error())));
+            } catch (AiFailure failure) {
+                events.postValue(AiSettingsEvent.toast(AiMessages.failure(failure.kind())));
+            } catch (IllegalArgumentException invalid) {
+                events.postValue(AiSettingsEvent.toast(R.string.ai_settings_value_invalid));
+            }
+        });
     }
 
     public void saveVoiceBaseUrl(@NonNull String baseUrl) {

@@ -16,6 +16,8 @@ import androidx.core.content.ContextCompat;
 
 import com.ggec.iot.domain.ai.model.AiFailureKind;
 import com.ggec.iot.domain.ai.port.AiAudioCapture;
+import com.ggec.iot.domain.diagnostics.AppFault;
+import com.ggec.iot.domain.diagnostics.AppLog;
 
 import java.util.Arrays;
 import java.util.Objects;
@@ -31,9 +33,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class AndroidVoiceCapture implements AiAudioCapture {
 
+    private static final String TAG = "AndroidVoiceCapture";
     private static final int[] CANDIDATE_RATES_HZ = {16_000, 48_000, 8_000};
     private static final int FRAME_MS = 20;
     private static final long STOP_JOIN_MILLIS = 400L;
+    private static final long RELEASE_WAIT_EXTRA_MILLIS = 600L;
 
     private final Context context;
     private final Object lock = new Object();
@@ -43,6 +47,8 @@ public final class AndroidVoiceCapture implements AiAudioCapture {
     private AudioRecord activeRecord;
     @Nullable
     private Thread readerThread;
+    @Nullable
+    private Thread releasingThread;
 
     public AndroidVoiceCapture(@NonNull Context context) {
         this.context = Objects.requireNonNull(context, "context").getApplicationContext();
@@ -52,6 +58,14 @@ public final class AndroidVoiceCapture implements AiAudioCapture {
     public void start(@NonNull Listener listener) {
         Objects.requireNonNull(listener, "listener");
         stop();
+
+        if (!awaitPreviousHardwareRelease()) {
+            AppLog.w(TAG, "Previous AudioRecord reader thread did not finish releasing hardware in time");
+            AppFault.report(AppFault.Domain.MEDIA, "AUDIO_RECORD_RELEASE_TIMEOUT", TAG,
+                    "Previous AudioRecord hardware release timed out", true, null);
+            listener.onFailure(AiFailureKind.UNKNOWN, "AudioRecord hardware busy");
+            return;
+        }
 
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
@@ -72,14 +86,21 @@ public final class AndroidVoiceCapture implements AiAudioCapture {
                 }
             }
         } catch (SecurityException denied) {
+            AppLog.w(TAG, "AudioRecord open denied by permission", denied);
             listener.onFailure(AiFailureKind.PERMISSION, detailOf(denied));
             return;
         } catch (RuntimeException broken) {
+            AppLog.w(TAG, "AudioRecord open failed", broken);
+            AppFault.report(AppFault.Domain.MEDIA, "AUDIO_RECORD_OPEN_FAILED", TAG,
+                    "AudioRecord open failed: " + detailOf(broken), true, broken);
             listener.onFailure(AiFailureKind.UNKNOWN, detailOf(broken));
             return;
         }
 
         if (created == null) {
+            AppLog.w(TAG, "AudioRecord initialization failed for all candidate rates");
+            AppFault.report(AppFault.Domain.MEDIA, "AUDIO_RECORD_INIT_FAILED", TAG,
+                    "AudioRecord initialization failed", true, null);
             listener.onFailure(AiFailureKind.UNKNOWN, "AudioRecord initialization failed");
             return;
         }
@@ -95,6 +116,7 @@ public final class AndroidVoiceCapture implements AiAudioCapture {
                     "ai-voice-capture");
             worker.setDaemon(true);
             this.readerThread = worker;
+            this.releasingThread = worker;
             worker.start();
         }
     }
@@ -115,7 +137,8 @@ public final class AndroidVoiceCapture implements AiAudioCapture {
                 if (toStop.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
                     toStop.stop();
                 }
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException ex) {
+                AppLog.w(TAG, "AudioRecord.stop failed during stop()", ex);
             }
         }
         if (toJoin != null && toJoin != Thread.currentThread()) {
@@ -125,6 +148,23 @@ public final class AndroidVoiceCapture implements AiAudioCapture {
                 Thread.currentThread().interrupt();
             }
         }
+    }
+
+    private boolean awaitPreviousHardwareRelease() {
+        Thread pending;
+        synchronized (lock) {
+            pending = releasingThread;
+        }
+        if (pending == null || pending == Thread.currentThread() || !pending.isAlive()) {
+            return true;
+        }
+        try {
+            pending.join(RELEASE_WAIT_EXTRA_MILLIS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        return !pending.isAlive();
     }
 
     private void readLoop(
@@ -143,7 +183,8 @@ public final class AndroidVoiceCapture implements AiAudioCapture {
                     if (aec != null) {
                         aec.setEnabled(true);
                     }
-                } catch (RuntimeException ignored) {
+                } catch (RuntimeException ex) {
+                    AppLog.w(TAG, "Failed to attach AcousticEchoCanceler", ex);
                 }
             }
             if (NoiseSuppressor.isAvailable()) {
@@ -152,7 +193,8 @@ public final class AndroidVoiceCapture implements AiAudioCapture {
                     if (ns != null) {
                         ns.setEnabled(true);
                     }
-                } catch (RuntimeException ignored) {
+                } catch (RuntimeException ex) {
+                    AppLog.w(TAG, "Failed to attach NoiseSuppressor", ex);
                 }
             }
             if (AutomaticGainControl.isAvailable()) {
@@ -161,7 +203,8 @@ public final class AndroidVoiceCapture implements AiAudioCapture {
                     if (agc != null) {
                         agc.setEnabled(true);
                     }
-                } catch (RuntimeException ignored) {
+                } catch (RuntimeException ex) {
+                    AppLog.w(TAG, "Failed to attach AutomaticGainControl", ex);
                 }
             }
 
@@ -182,19 +225,57 @@ public final class AndroidVoiceCapture implements AiAudioCapture {
                         listener.onPcm(frame, sampleRateHz);
                     }
                 } else if (read < 0 && running && failureSent.compareAndSet(false, true)) {
+                    AppLog.w(TAG, "AudioRecord.read error=" + read);
                     listener.onFailure(AiFailureKind.UNKNOWN, "AudioRecord read error: " + read);
                     break;
                 }
             }
         } catch (SecurityException denied) {
+            AppLog.w(TAG, "AudioRecord readLoop SecurityException", denied);
             if (running && failureSent.compareAndSet(false, true)) {
                 listener.onFailure(AiFailureKind.PERMISSION, detailOf(denied));
             }
         } catch (RuntimeException broken) {
+            AppLog.w(TAG, "AudioRecord readLoop RuntimeException", broken);
+            AppFault.report(AppFault.Domain.MEDIA, "AUDIO_RECORD_READ_FAILED", TAG,
+                    "AudioRecord read failed: " + detailOf(broken), true, broken);
             if (running && failureSent.compareAndSet(false, true)) {
                 listener.onFailure(AiFailureKind.UNKNOWN, detailOf(broken));
             }
         } finally {
+            if (aec != null) {
+                try {
+                    aec.release();
+                } catch (RuntimeException ex) {
+                    AppLog.w(TAG, "Failed to release AcousticEchoCanceler", ex);
+                }
+            }
+            if (ns != null) {
+                try {
+                    ns.release();
+                } catch (RuntimeException ex) {
+                    AppLog.w(TAG, "Failed to release NoiseSuppressor", ex);
+                }
+            }
+            if (agc != null) {
+                try {
+                    agc.release();
+                } catch (RuntimeException ex) {
+                    AppLog.w(TAG, "Failed to release AutomaticGainControl", ex);
+                }
+            }
+            try {
+                if (recorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                    recorder.stop();
+                }
+            } catch (RuntimeException ex) {
+                AppLog.w(TAG, "Failed to stop AudioRecord in finally", ex);
+            }
+            try {
+                recorder.release();
+            } catch (RuntimeException ex) {
+                AppLog.w(TAG, "Failed to release AudioRecord in finally", ex);
+            }
             synchronized (lock) {
                 if (activeRecord == recorder) {
                     activeRecord = null;
@@ -202,34 +283,9 @@ public final class AndroidVoiceCapture implements AiAudioCapture {
                 if (readerThread == Thread.currentThread()) {
                     readerThread = null;
                 }
-            }
-            if (aec != null) {
-                try {
-                    aec.release();
-                } catch (RuntimeException ignored) {
+                if (releasingThread == Thread.currentThread()) {
+                    releasingThread = null;
                 }
-            }
-            if (ns != null) {
-                try {
-                    ns.release();
-                } catch (RuntimeException ignored) {
-                }
-            }
-            if (agc != null) {
-                try {
-                    agc.release();
-                } catch (RuntimeException ignored) {
-                }
-            }
-            try {
-                if (recorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
-                    recorder.stop();
-                }
-            } catch (RuntimeException ignored) {
-            }
-            try {
-                recorder.release();
-            } catch (RuntimeException ignored) {
             }
         }
     }

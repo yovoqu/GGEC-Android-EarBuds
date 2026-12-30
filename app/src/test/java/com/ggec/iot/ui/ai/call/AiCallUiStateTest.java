@@ -160,4 +160,67 @@ public final class AiCallUiStateTest {
                 AgentActivityStage.AWAITING_APPROVAL, List.of(), false, null, null, null);
         assertEquals(R.string.ai_call_phase_awaiting_approval, AiCallUiState.titleResForActivity(approvalActivity));
     }
+
+    @Test
+    public void enforcesCanonicalPrecedenceErrorOverReconnectingOverPausedOverListeningOverMuted() {
+        // ERROR 高于 PAUSED 与 MUTED
+        AgentRealtimeView errorWhilePaused = new AgentRealtimeView(
+                "s1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
+                AgentUiActivity.ERROR, BotVisualState.ERROR,
+                false, false, true, "gpt-realtime", null,
+                VoiceDuplex.FULL_DUPLEX, true, false, false, false,
+                0f, null, null, List.of(), AiFailureKind.NETWORK, null, 1000L, null);
+        AiCallUiState uiError = AiCallUiState.fromRealtime(
+                errorWhilePaused, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);
+        assertEquals(AiCallUiState.Phase.ERROR, uiError.phase());
+        assertEquals(R.string.ai_call_phase_failed, uiError.title());
+
+        // RECONNECTING (SUSPENDED) 高于 PAUSED 与 MUTED
+        AgentRealtimeView reconnectingWhilePaused = new AgentRealtimeView(
+                "s1", "agent.yobot", AgentRealtimeMode.AMBIENT_COMPANION,
+                AgentUiActivity.SUSPENDED, BotVisualState.CONNECTING,
+                true, false, true, "gpt-realtime", null,
+                VoiceDuplex.FULL_DUPLEX, true, false, false, true,
+                0f, null, null, List.of(), null, null, 1000L, null);
+        AiCallUiState uiReconnecting = AiCallUiState.fromRealtime(
+                reconnectingWhilePaused, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);
+        assertEquals(AiCallUiState.Phase.RECONNECTING, uiReconnecting.phase());
+        assertEquals(R.string.ai_call_phase_reconnecting, uiReconnecting.title());
+
+        // PAUSED 高于 MUTED
+        AgentRealtimeView pausedAndMuted = new AgentRealtimeView(
+                "s1", "agent.yobot", AgentRealtimeMode.AMBIENT_COMPANION,
+                AgentUiActivity.PAUSED, BotVisualState.PAUSED,
+                true, true, true, "gpt-realtime", null,
+                VoiceDuplex.FULL_DUPLEX, true, false, false, true,
+                0f, null, null, List.of(), null, null, 1000L, null);
+        AiCallUiState uiPaused = AiCallUiState.fromRealtime(
+                pausedAndMuted, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);
+        assertEquals(AiCallUiState.Phase.PAUSED, uiPaused.phase());
+        assertEquals(R.string.ai_call_phase_paused, uiPaused.title());
+
+        // LISTENING 高于 MUTED
+        AgentRealtimeView listeningAndMuted = new AgentRealtimeView(
+                "s1", "agent.yobot", AgentRealtimeMode.TOUCH_TO_TALK,
+                AgentUiActivity.LISTENING, BotVisualState.LISTENING,
+                true, true, false, "gpt-realtime", null,
+                VoiceDuplex.HALF_DUPLEX, true, false, true, false,
+                0.5f, null, null, List.of(), null, null, 1000L, null);
+        AiCallUiState uiListening = AiCallUiState.fromRealtime(
+                listeningAndMuted, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);
+        assertEquals(AiCallUiState.Phase.LISTENING, uiListening.phase());
+        assertEquals(R.string.ai_call_phase_listening, uiListening.title());
+
+        // MUTED 高于 OBSERVING (SILENT_LISTENING)
+        AgentRealtimeView mutedObserving = new AgentRealtimeView(
+                "s1", "agent.yobot", AgentRealtimeMode.AMBIENT_COMPANION,
+                AgentUiActivity.SILENT_LISTENING, BotVisualState.OBSERVING,
+                true, true, false, "gpt-realtime", null,
+                VoiceDuplex.FULL_DUPLEX, true, false, false, true,
+                0f, null, null, List.of(), null, null, 1000L, null);
+        AiCallUiState uiMuted = AiCallUiState.fromRealtime(
+                mutedObserving, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);
+        assertEquals(AiCallUiState.Phase.MUTED, uiMuted.phase());
+        assertEquals(R.string.ai_call_phase_muted, uiMuted.title());
+    }
 }

@@ -51,6 +51,7 @@ final class AiOrbBubbleView extends LinearLayout {
     private String lastAssistantText;
     @Nullable
     private OrbVisualState lastState;
+    private boolean hiding;
 
     AiOrbBubbleView(
             @NonNull Context context,
@@ -162,10 +163,16 @@ final class AiOrbBubbleView extends LinearLayout {
         boolean visibleAny = visibleUser || visibleAssistant;
 
         if (!visibleAny) {
-            if (getVisibility() == VISIBLE) {
+            if (getVisibility() == VISIBLE && !hiding) {
+                hiding = true;
+                animate().cancel();
                 animate().alpha(0f).scaleX(0.92f).scaleY(0.92f)
                         .setDuration(AppTokens.DURATION_FAST)
                         .withEndAction(() -> {
+                            if (!hiding) {
+                                return;
+                            }
+                            hiding = false;
                             setTranslationX(0f);
                             setVisibility(GONE);
                             userBubble.setVisibility(GONE);
@@ -208,13 +215,18 @@ final class AiOrbBubbleView extends LinearLayout {
             assistantBubble.setVisibility(GONE);
         }
 
-        if (getVisibility() != VISIBLE) {
-            animate().cancel();
+        // 无条件取消在途动画（尤其是正在淡出的隐藏动画），防止旧 withEndAction 吞掉新消息。
+        animate().cancel();
+        if (getVisibility() != VISIBLE || hiding || getAlpha() < 1f || getScaleX() < 1f) {
+            boolean wasGone = getVisibility() != VISIBLE;
+            hiding = false;
             setTranslationX(0f);
-            setAlpha(0f);
-            setScaleX(0.92f);
-            setScaleY(0.92f);
-            setVisibility(VISIBLE);
+            if (wasGone) {
+                setAlpha(0f);
+                setScaleX(0.92f);
+                setScaleY(0.92f);
+                setVisibility(VISIBLE);
+            }
             animate().alpha(1f).scaleX(1f).scaleY(1f)
                     .setDuration(AppTokens.DURATION_FAST)
                     .start();

@@ -342,7 +342,7 @@ public final class AudioRouteStateMachine {
 
         if (event instanceof Event.AudioFocusChanged focusChanged) {
             FocusState nextFocus = focusChanged.focusState();
-            if (current.lifecycle() != Lifecycle.ACTIVE || current.focusState() == nextFocus) {
+            if (current.focusState() == nextFocus) {
                 return new Transition(current, List.of());
             }
             Model next = new Model(
@@ -354,7 +354,8 @@ public final class AudioRouteStateMachine {
                     current.userPinnedNonBluetooth(),
                     nextFocus);
             List<Action> actions = new ArrayList<>(2);
-            boolean regainedAfterLoss = nextFocus == FocusState.GAINED
+            boolean regainedAfterLoss = current.lifecycle() == Lifecycle.ACTIVE
+                    && nextFocus == FocusState.GAINED
                     && (current.focusState() == FocusState.TRANSIENT_LOSS
                     || current.focusState() == FocusState.LOST);
             if (regainedAfterLoss) {

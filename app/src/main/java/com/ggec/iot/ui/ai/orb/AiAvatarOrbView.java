@@ -1,6 +1,5 @@
 package com.ggec.iot.ui.ai.orb;
 
-import android.animation.ArgbEvaluator;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
@@ -15,6 +14,7 @@ import android.view.View;
 import android.view.animation.LinearInterpolator;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.core.graphics.ColorUtils;
 
 /**
@@ -31,9 +31,13 @@ public final class AiAvatarOrbView extends View {
 
     private static final float TOTAL_SIZE_DP = 68f;
     private static final float CORE_RADIUS_DP = 24f;
+    private static final float[] AURA_STOPS = {0.55f, 1f};
+    private static final float[] CORE_STOPS = {0f, 0.58f, 1f};
+    private static final int[] HIGHLIGHT_COLORS = {0x88FFFFFF, Color.TRANSPARENT};
+    private static final float[] HIGHLIGHT_STOPS = {0f, 1f};
+    private static final float[] SWEEP_STOPS = {0f, 0.7f, 1f};
 
     private final float density;
-    private final ArgbEvaluator argbEvaluator = new ArgbEvaluator();
     private final Paint auraPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint corePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -44,6 +48,37 @@ public final class AiAvatarOrbView extends View {
     private final RectF arcRect = new RectF();
     private final RectF eyeRect = new RectF();
     private final Path eyePath = new Path();
+    private final int[] auraColors = new int[2];
+    private final int[] coreColors = new int[3];
+    private final int[] sweepColors = new int[3];
+
+    @Nullable
+    private RadialGradient cachedAuraShader;
+    private float cachedAuraCx = Float.NaN;
+    private float cachedAuraCy = Float.NaN;
+    private float cachedAuraR = Float.NaN;
+    private int cachedAuraColor;
+
+    @Nullable
+    private RadialGradient cachedCoreShader;
+    private float cachedCoreCx = Float.NaN;
+    private float cachedCoreCy = Float.NaN;
+    private float cachedCoreR = Float.NaN;
+    private int cachedCorePrimary;
+    private int cachedCoreSecondary;
+
+    @Nullable
+    private RadialGradient cachedHighlightShader;
+    private float cachedHlCx = Float.NaN;
+    private float cachedHlCy = Float.NaN;
+    private float cachedHlR = Float.NaN;
+
+    @Nullable
+    private SweepGradient cachedSweepShader;
+    private float cachedSweepCx = Float.NaN;
+    private float cachedSweepCy = Float.NaN;
+    private int cachedSweepPrimary;
+    private int cachedSweepSecondary;
 
     private final ValueAnimator ticker;
     private OrbVisualState state = OrbVisualState.HIDDEN;
@@ -85,7 +120,11 @@ public final class AiAvatarOrbView extends View {
         this.hasVideo = hasVideo;
         this.targetAudioLevel = Math.max(0f, Math.min(1f, audioLevel));
         applyTargetPalette(nextState);
-        if (nextState == OrbVisualState.HIDDEN) {
+        if (nextState == OrbVisualState.HIDDEN
+                || (isStaticState(nextState) && colorsConverged())) {
+            if (isStaticState(nextState)) {
+                smoothAudioLevel = 0f;
+            }
             stopTicker();
         } else if (isAttachedToWindow()) {
             startTicker();
@@ -105,7 +144,7 @@ public final class AiAvatarOrbView extends View {
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        if (state != OrbVisualState.HIDDEN) {
+        if (state != OrbVisualState.HIDDEN && !(isStaticState(state) && colorsConverged())) {
             startTicker();
         }
     }
@@ -136,10 +175,48 @@ public final class AiAvatarOrbView extends View {
         phase += dt;
 
         float colorLerp = Math.min(1f, dt * 7f);
-        currentPrimary = (int) argbEvaluator.evaluate(colorLerp, currentPrimary, targetPrimary);
-        currentSecondary = (int) argbEvaluator.evaluate(colorLerp, currentSecondary, targetSecondary);
+        currentPrimary = lerpArgbConverging(currentPrimary, targetPrimary, colorLerp);
+        currentSecondary = lerpArgbConverging(currentSecondary, targetSecondary, colorLerp);
         smoothAudioLevel += (targetAudioLevel - smoothAudioLevel) * Math.min(1f, dt * 12f);
         invalidate();
+
+        if (isStaticState(state) && colorsConverged()) {
+            smoothAudioLevel = 0f;
+            stopTicker();
+        }
+    }
+
+    private static boolean isStaticState(@NonNull OrbVisualState s) {
+        return s == OrbVisualState.ENDED
+                || s == OrbVisualState.MUTED
+                || s == OrbVisualState.PAUSED;
+    }
+
+    private boolean colorsConverged() {
+        return currentPrimary == targetPrimary && currentSecondary == targetSecondary;
+    }
+
+    private static int lerpArgbConverging(int from, int to, float fraction) {
+        if (from == to || fraction >= 1f) {
+            return to;
+        }
+        int a = lerpChannel((from >>> 24) & 0xFF, (to >>> 24) & 0xFF, fraction);
+        int r = lerpChannel((from >>> 16) & 0xFF, (to >>> 16) & 0xFF, fraction);
+        int g = lerpChannel((from >>> 8) & 0xFF, (to >>> 8) & 0xFF, fraction);
+        int b = lerpChannel(from & 0xFF, to & 0xFF, fraction);
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    private static int lerpChannel(int start, int end, float fraction) {
+        int diff = end - start;
+        if (Math.abs(diff) <= 2) {
+            return end;
+        }
+        int step = Math.round(diff * fraction);
+        if (step == 0) {
+            step = diff > 0 ? 1 : -1;
+        }
+        return start + step;
     }
 
     private void applyTargetPalette(@NonNull OrbVisualState s) {
@@ -283,11 +360,22 @@ public final class AiAvatarOrbView extends View {
             case SILENT_LISTENING -> 85;
             default -> 112;
         };
-        auraPaint.setShader(new RadialGradient(
-                cx, cy, auraR,
-                new int[]{ColorUtils.setAlphaComponent(currentSecondary, alpha), Color.TRANSPARENT},
-                new float[]{0.55f, 1f},
-                Shader.TileMode.CLAMP));
+        int auraColor = ColorUtils.setAlphaComponent(currentSecondary, alpha);
+        if (cachedAuraShader == null
+                || cachedAuraCx != cx
+                || cachedAuraCy != cy
+                || cachedAuraR != auraR
+                || cachedAuraColor != auraColor) {
+            auraColors[0] = auraColor;
+            auraColors[1] = Color.TRANSPARENT;
+            cachedAuraShader = new RadialGradient(
+                    cx, cy, auraR, auraColors, AURA_STOPS, Shader.TileMode.CLAMP);
+            cachedAuraCx = cx;
+            cachedAuraCy = cy;
+            cachedAuraR = auraR;
+            cachedAuraColor = auraColor;
+        }
+        auraPaint.setShader(cachedAuraShader);
         canvas.drawCircle(cx, cy, auraR, auraPaint);
         auraPaint.setShader(null);
     }
@@ -318,9 +406,21 @@ public final class AiAvatarOrbView extends View {
             }
             case CONNECTING -> {
                 ringPaint.setStrokeWidth(2.4f * unit);
-                ringPaint.setShader(new SweepGradient(cx, cy,
-                        new int[]{Color.TRANSPARENT, currentSecondary, currentPrimary},
-                        new float[]{0f, 0.7f, 1f}));
+                if (cachedSweepShader == null
+                        || cachedSweepCx != cx
+                        || cachedSweepCy != cy
+                        || cachedSweepPrimary != currentPrimary
+                        || cachedSweepSecondary != currentSecondary) {
+                    sweepColors[0] = Color.TRANSPARENT;
+                    sweepColors[1] = currentSecondary;
+                    sweepColors[2] = currentPrimary;
+                    cachedSweepShader = new SweepGradient(cx, cy, sweepColors, SWEEP_STOPS);
+                    cachedSweepCx = cx;
+                    cachedSweepCy = cy;
+                    cachedSweepPrimary = currentPrimary;
+                    cachedSweepSecondary = currentSecondary;
+                }
+                ringPaint.setShader(cachedSweepShader);
                 canvas.save();
                 canvas.rotate((phase * 220f) % 360f, cx, cy);
                 canvas.drawArc(arcRect, 0f, 250f, false, ringPaint);
@@ -435,21 +535,42 @@ public final class AiAvatarOrbView extends View {
     }
 
     private void drawCoreSphere(Canvas canvas, float cx, float cy, float coreR) {
-        int deep = ColorUtils.blendARGB(currentPrimary, 0xFF0A1024, 0.35f);
-        corePaint.setShader(new RadialGradient(
-                cx - coreR * 0.32f, cy - coreR * 0.35f, coreR * 1.45f,
-                new int[]{currentSecondary, currentPrimary, deep},
-                new float[]{0f, 0.58f, 1f},
-                Shader.TileMode.CLAMP));
+        if (cachedCoreShader == null
+                || cachedCoreCx != cx
+                || cachedCoreCy != cy
+                || cachedCoreR != coreR
+                || cachedCorePrimary != currentPrimary
+                || cachedCoreSecondary != currentSecondary) {
+            int deep = ColorUtils.blendARGB(currentPrimary, 0xFF0A1024, 0.35f);
+            coreColors[0] = currentSecondary;
+            coreColors[1] = currentPrimary;
+            coreColors[2] = deep;
+            cachedCoreShader = new RadialGradient(
+                    cx - coreR * 0.32f, cy - coreR * 0.35f, coreR * 1.45f,
+                    coreColors, CORE_STOPS, Shader.TileMode.CLAMP);
+            cachedCoreCx = cx;
+            cachedCoreCy = cy;
+            cachedCoreR = coreR;
+            cachedCorePrimary = currentPrimary;
+            cachedCoreSecondary = currentSecondary;
+        }
+        corePaint.setShader(cachedCoreShader);
         canvas.drawCircle(cx, cy, coreR, corePaint);
         corePaint.setShader(null);
 
         // 左上角琉璃高光
-        highlightPaint.setShader(new RadialGradient(
-                cx - coreR * 0.35f, cy - coreR * 0.42f, coreR * 0.52f,
-                new int[]{0x88FFFFFF, Color.TRANSPARENT},
-                new float[]{0f, 1f},
-                Shader.TileMode.CLAMP));
+        if (cachedHighlightShader == null
+                || cachedHlCx != cx
+                || cachedHlCy != cy
+                || cachedHlR != coreR) {
+            cachedHighlightShader = new RadialGradient(
+                    cx - coreR * 0.35f, cy - coreR * 0.42f, coreR * 0.52f,
+                    HIGHLIGHT_COLORS, HIGHLIGHT_STOPS, Shader.TileMode.CLAMP);
+            cachedHlCx = cx;
+            cachedHlCy = cy;
+            cachedHlR = coreR;
+        }
+        highlightPaint.setShader(cachedHighlightShader);
         canvas.drawCircle(cx - coreR * 0.24f, cy - coreR * 0.30f, coreR * 0.48f, highlightPaint);
         highlightPaint.setShader(null);
     }

@@ -118,4 +118,62 @@ public final class AiCallViewModelTest {
         assertTrue(vm.isStarted());
         assertEquals(AiCallUiState.Phase.LISTENING, vm.uiState().getValue().phase());
     }
+
+    @Test
+    public void hangUpKeepsIdleForPhysicalWakeupAndTimerWaitsUntilCloudConnected() {
+        int[] delayedCount = {0};
+        AiCallViewModel.Ticker countingTicker = new AiCallViewModel.Ticker() {
+            @Override
+            public void post(@NonNull Runnable r) {
+                r.run();
+            }
+
+            @Override
+            public void postDelayed(@NonNull Runnable r, long delayMs) {
+                delayedCount[0]++;
+            }
+
+            @Override
+            public void removeCallbacks(@NonNull Runnable r) {
+            }
+        };
+        FakeAgentPorts ports = new FakeAgentPorts();
+        MemorySettingsRepository repo = new MemorySettingsRepository(AiSettings.EMPTY, new MemorySecretStore());
+        AiCallViewModel vm = new AiCallViewModel(
+                ports, countingTicker, new LoadAiSettings(repo), new ObserveAiSettings(repo), new FakeAudioRoutePort());
+
+        vm.start();
+        assertEquals("CONNECTING 阶段尚未建连不得启动计时器", 0, delayedCount[0]);
+
+        AgentRealtimeView connecting = new AgentRealtimeView(
+                "rt-1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
+                AgentUiActivity.CONNECTING, BotVisualState.CONNECTING,
+                true, false, false, "gpt-realtime", null,
+                VoiceDuplex.FULL_DUPLEX, false, false, false, false,
+                0f, null, null, List.of(), null, null, System.currentTimeMillis(), null);
+        ports.setRealtimeSnapshot(new AgentRealtimeSnapshot(true, true, connecting, 1L));
+        assertEquals("cloudConnected=false 期间计时器必须保持停止", 0, delayedCount[0]);
+
+        AgentRealtimeView connected = new AgentRealtimeView(
+                "rt-1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
+                AgentUiActivity.LISTENING, BotVisualState.LISTENING,
+                true, true, false, "gpt-realtime", null,
+                VoiceDuplex.FULL_DUPLEX, false, false, false, false,
+                0.2f, null, null, List.of(), null, null, System.currentTimeMillis(), null);
+        ports.setRealtimeSnapshot(new AgentRealtimeSnapshot(true, true, connected, 2L));
+        assertTrue("云端建连且非 PAUSED 后计时器启动", delayedCount[0] > 0);
+
+        // 挂断后回到 IDLE，后续外部物理按键唤醒必须仍可自动接管显示
+        vm.hangUp();
+        assertEquals(AiCallUiState.Phase.ENDED, vm.uiState().getValue().phase());
+        AgentRealtimeView reawakened = new AgentRealtimeView(
+                "rt-2", "agent.yobot", AgentRealtimeMode.SINGLE_TURN_QA,
+                AgentUiActivity.LISTENING, BotVisualState.LISTENING,
+                true, true, false, "gpt-realtime", null,
+                VoiceDuplex.HALF_DUPLEX, false, false, true, false,
+                0.3f, null, null, List.of(), null, null, System.currentTimeMillis(), null);
+        ports.setRealtimeSnapshot(new AgentRealtimeSnapshot(true, true, reawakened, 3L));
+        assertTrue(vm.isStarted());
+        assertEquals(AiCallUiState.Phase.LISTENING, vm.uiState().getValue().phase());
+    }
 }

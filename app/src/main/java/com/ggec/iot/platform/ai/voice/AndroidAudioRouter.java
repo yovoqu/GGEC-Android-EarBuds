@@ -21,6 +21,8 @@ import com.ggec.iot.domain.ai.port.AiAudioRoute;
 import com.ggec.iot.domain.ai.port.AiAudioRoutePort;
 import com.ggec.iot.domain.ai.port.AiAudioRouteSnapshot;
 import com.ggec.iot.domain.ai.port.Subscription;
+import com.ggec.iot.domain.diagnostics.AppFault;
+import com.ggec.iot.domain.diagnostics.AppLog;
 import com.ggec.iot.platform.ai.voice.AudioRouteStateMachine.Action;
 import com.ggec.iot.platform.ai.voice.AudioRouteStateMachine.CommunicationDevice;
 import com.ggec.iot.platform.ai.voice.AudioRouteStateMachine.Event;
@@ -56,6 +58,7 @@ public final class AndroidAudioRouter implements AiAudioRoutePort, AiAudioFocusP
         void onVolumeChanged(float volume);
     }
 
+    private static final String TAG = "AndroidAudioRouter";
     private static final int MAX_DRIFT_RETRIES = 2;
 
     private final Context context;
@@ -75,6 +78,7 @@ public final class AndroidAudioRouter implements AiAudioRoutePort, AiAudioFocusP
     private long snapshotVersion;
     private long notifiedVersion;
     private int driftRetries;
+    private int activeLeaseCount;
     @Nullable
     private Handler mainHandler;
     @Nullable
@@ -118,9 +122,12 @@ public final class AndroidAudioRouter implements AiAudioRoutePort, AiAudioFocusP
         long versionToNotify = -1L;
         AiAudioRouteSnapshot snapshotToNotify = null;
         synchronized (routerLock) {
+            activeLeaseCount++;
             ensureDeviceCallbackRegisteredLocked();
             boolean changed = applyEventLocked(queryBluetoothEvent());
-            changed |= applyEventLocked(new Event.Activate());
+            if (activeLeaseCount == 1 || model.lifecycle() != Lifecycle.ACTIVE) {
+                changed |= applyEventLocked(new Event.Activate());
+            }
             if (changed) {
                 versionToNotify = snapshotVersion;
                 snapshotToNotify = latestSnapshot;
@@ -151,7 +158,37 @@ public final class AndroidAudioRouter implements AiAudioRoutePort, AiAudioFocusP
 
     @Override
     public void release() {
-        applyEvent(new Event.Release());
+        long versionToNotify = -1L;
+        AiAudioRouteSnapshot snapshotToNotify = null;
+        synchronized (routerLock) {
+            if (activeLeaseCount > 0) {
+                activeLeaseCount--;
+            }
+            if (activeLeaseCount > 0) {
+                return;
+            }
+            if (applyEventLocked(new Event.Release())) {
+                versionToNotify = snapshotVersion;
+                snapshotToNotify = latestSnapshot;
+            }
+        }
+        if (versionToNotify >= 0L) {
+            notifyObserversIfNewer(versionToNotify, snapshotToNotify);
+        }
+    }
+
+    /** 进程退出或装配根释放时彻底解绑全部系统监听与音频焦点。 */
+    public void close() {
+        synchronized (routerLock) {
+            activeLeaseCount = 0;
+            applyEventLocked(new Event.Release());
+            abandonVoiceAudioFocusLocked();
+            unregisterActiveListenersLocked();
+            unregisterDeviceCallbackLocked();
+        }
+        observers.clear();
+        volumeListeners.clear();
+        focusObservers.clear();
     }
 
     @Override
@@ -199,6 +236,9 @@ public final class AndroidAudioRouter implements AiAudioRoutePort, AiAudioFocusP
         boolean granted;
         synchronized (routerLock) {
             granted = requestVoiceAudioFocusLocked();
+            if (granted) {
+                applyEventLocked(new Event.AudioFocusChanged(FocusState.GAINED));
+            }
         }
         notifyFocusIfChanged(granted);
         return granted;
@@ -208,6 +248,9 @@ public final class AndroidAudioRouter implements AiAudioRoutePort, AiAudioFocusP
     public void abandonFocus() {
         synchronized (routerLock) {
             abandonVoiceAudioFocusLocked();
+            if (model.lifecycle() == Lifecycle.RELEASED) {
+                applyEventLocked(new Event.AudioFocusChanged(FocusState.GAINED));
+            }
         }
         notifyFocusIfChanged(false);
     }
@@ -231,7 +274,8 @@ public final class AndroidAudioRouter implements AiAudioRoutePort, AiAudioFocusP
             for (Consumer<Boolean> observer : focusObservers) {
                 try {
                     observer.accept(focused);
-                } catch (RuntimeException ignored) {
+                } catch (RuntimeException ex) {
+                    AppLog.w(TAG, "Focus observer threw exception", ex);
                 }
             }
         }
@@ -337,7 +381,10 @@ public final class AndroidAudioRouter implements AiAudioRoutePort, AiAudioFocusP
             } else {
                 applyLegacyRoute(manager, device);
             }
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException ex) {
+            AppLog.w(TAG, "applySystemRouteLocked failed for device=" + device, ex);
+            AppFault.report(AppFault.Domain.MEDIA, "AUDIO_ROUTE_APPLY_FAILED", TAG,
+                    "applySystemRoute failed: " + ex.getMessage(), true, ex);
         }
     }
 
@@ -379,7 +426,8 @@ public final class AndroidAudioRouter implements AiAudioRoutePort, AiAudioFocusP
             if (manager.getMode() != AudioManager.MODE_NORMAL) {
                 manager.setMode(AudioManager.MODE_NORMAL);
             }
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException ex) {
+            AppLog.w(TAG, "restoreSystemAudioLocked failed", ex);
         }
     }
 
@@ -407,10 +455,17 @@ public final class AndroidAudioRouter implements AiAudioRoutePort, AiAudioFocusP
         try {
             int result = manager.requestAudioFocus(request);
             boolean granted = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+            if (!granted) {
+                audioFocusRequest = null;
+            }
             latestFocused = granted;
             return granted;
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException ex) {
             audioFocusRequest = null;
+            latestFocused = false;
+            AppLog.w(TAG, "requestAudioFocus failed", ex);
+            AppFault.report(AppFault.Domain.MEDIA, "AUDIO_FOCUS_REQUEST_FAILED", TAG,
+                    "requestAudioFocus failed: " + ex.getMessage(), true, ex);
             return false;
         }
     }
@@ -418,11 +473,13 @@ public final class AndroidAudioRouter implements AiAudioRoutePort, AiAudioFocusP
     private void abandonVoiceAudioFocusLocked() {
         AudioFocusRequest request = audioFocusRequest;
         audioFocusRequest = null;
+        latestFocused = false;
         AudioManager manager = manager();
         if (manager != null && request != null) {
             try {
                 manager.abandonAudioFocusRequest(request);
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException ex) {
+                AppLog.w(TAG, "abandonAudioFocusRequest failed", ex);
             }
         }
     }
@@ -435,8 +492,9 @@ public final class AndroidAudioRouter implements AiAudioRoutePort, AiAudioFocusP
         deviceCallbackRegistered = true;
         try {
             manager.registerAudioDeviceCallback(deviceCallback, mainHandler());
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException ex) {
             deviceCallbackRegistered = false;
+            AppLog.w(TAG, "registerAudioDeviceCallback failed", ex);
         }
     }
 
@@ -449,7 +507,8 @@ public final class AndroidAudioRouter implements AiAudioRoutePort, AiAudioFocusP
         if (manager != null) {
             try {
                 manager.unregisterAudioDeviceCallback(deviceCallback);
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException ex) {
+                AppLog.w(TAG, "unregisterAudioDeviceCallback failed", ex);
             }
         }
     }
@@ -479,8 +538,9 @@ public final class AndroidAudioRouter implements AiAudioRoutePort, AiAudioFocusP
                 IntentFilter filter = new IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED);
                 registerInternalReceiver(receiver, filter);
             }
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException ex) {
             activeListenersRegistered = false;
+            AppLog.w(TAG, "ensureActiveListenersRegisteredLocked failed", ex);
         }
     }
 
@@ -508,13 +568,15 @@ public final class AndroidAudioRouter implements AiAudioRoutePort, AiAudioFocusP
                 && activeCommListener instanceof AudioManager.OnCommunicationDeviceChangedListener listener) {
             try {
                 manager.removeOnCommunicationDeviceChangedListener(listener);
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException ex) {
+                AppLog.w(TAG, "removeOnCommunicationDeviceChangedListener failed", ex);
             }
         }
         if (receiver != null) {
             try {
                 context.unregisterReceiver(receiver);
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException ex) {
+                AppLog.w(TAG, "unregisterReceiver(scoStateReceiver) failed", ex);
             }
         }
     }
@@ -577,7 +639,8 @@ public final class AndroidAudioRouter implements AiAudioRoutePort, AiAudioFocusP
                 if (manager != null && wantBt) {
                     try {
                         manager.setBluetoothScoOn(true);
-                    } catch (RuntimeException ignored) {
+                    } catch (RuntimeException ex) {
+                        AppLog.w(TAG, "setBluetoothScoOn(true) failed on SCO connected", ex);
                     }
                 }
             }
@@ -612,7 +675,8 @@ public final class AndroidAudioRouter implements AiAudioRoutePort, AiAudioFocusP
                     return new BluetoothHeadsetInfo(true, productNameOf(device));
                 }
             }
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException ex) {
+            AppLog.w(TAG, "queryBluetoothHeadset failed", ex);
         }
         return new BluetoothHeadsetInfo(false, null);
     }
@@ -689,7 +753,8 @@ public final class AndroidAudioRouter implements AiAudioRoutePort, AiAudioFocusP
             for (Observer observer : observers) {
                 try {
                     observer.onRouteChanged(snapshot);
-                } catch (RuntimeException ignored) {
+                } catch (RuntimeException ex) {
+                    AppLog.w(TAG, "Route observer threw exception", ex);
                 }
             }
         }

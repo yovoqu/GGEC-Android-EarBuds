@@ -71,6 +71,7 @@ public final class AiVoiceModelSelectViewModelTest {
                 new LoadAiSettings(repository),
                 new ObserveAiSettings(repository),
                 new SaveAiSettings(repository),
+                ports,
                 ports);
         viewModel.start();
 
@@ -79,6 +80,7 @@ public final class AiVoiceModelSelectViewModelTest {
         viewModel.selectDefaultDuplex(VoiceDuplex.HALF_DUPLEX.id());
         assertEquals(VoiceDuplex.HALF_DUPLEX, repository.load().voice().defaultDuplex());
         assertEquals(VoiceDuplex.HALF_DUPLEX.id(), viewModel.uiState().getValue().defaultDuplexId());
+        assertTrue(ports.log.contains("setVoiceDuplex:HALF_DUPLEX"));
 
         viewModel.selectDefaultDuplex("alien_mode");
         assertEquals(VoiceDuplex.HALF_DUPLEX, repository.load().voice().defaultDuplex());
@@ -98,7 +100,9 @@ public final class AiVoiceModelSelectViewModelTest {
         viewModel.openCall().observeForever(openEvents::add);
         viewModel.start();
 
-        assertTrue(ports.log.contains("refreshGlobalEnable"));
+        assertFalse("start() 不得重复下发 refreshGlobalEnable", ports.log.contains("refreshGlobalEnable"));
+        viewModel.refreshDeviceCapabilities();
+        assertTrue("refreshDeviceCapabilities() 必须刷新设备开关状态", ports.log.contains("refreshGlobalEnable"));
         // 未连接支持 AI 开关的设备（如普通耳机或纯手机）时，设备控制分区不渲染，统一对话入口保持可用
         assertEquals(null, viewModel.uiState().getValue().deviceControl());
         viewModel.enterAiChat();

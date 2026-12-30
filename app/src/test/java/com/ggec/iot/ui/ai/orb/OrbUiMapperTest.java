@@ -116,6 +116,34 @@ public final class OrbUiMapperTest {
         assertEquals(OrbVisualState.SPEAKING, mutedSpeakingUi.visualState());
         assertTrue(mutedSpeakingUi.muted());
         assertTrue(mutedSpeakingUi.assistantBubbleVisible());
+
+        // LISTENING 高于 MUTED：即使 muted=true，显式聆听/用户发声也不得被 MUTED 覆盖
+        AgentRealtimeView mutedListeningView = new AgentRealtimeView(
+                "rt_1", "agent.yobot",
+                com.ggec.iot.domain.ai.agent.AgentRealtimeMode.TOUCH_TO_TALK,
+                AgentUiActivity.LISTENING,
+                com.ggec.iot.domain.ai.bot.BotVisualState.LISTENING,
+                true, true, false, "gpt-realtime", null,
+                VoiceDuplex.HALF_DUPLEX, true, false, true, false, 0.5f,
+                "你好", null, List.of(), null, null, 1_000L, null);
+        OrbUiState mutedListeningUi = OrbUiMapper.map(
+                new AgentRealtimeSnapshot(true, true, mutedListeningView, 1L),
+                false, false, true, null, null, "connecting", "listening", "thinking", "error");
+        assertEquals(OrbVisualState.LISTENING_ACTIVE, mutedListeningUi.visualState());
+
+        // ERROR 与 SUSPENDED 高于 PAUSED 与 MUTED
+        AgentRealtimeView errorPausedView = new AgentRealtimeView(
+                "rt_1", "agent.yobot",
+                com.ggec.iot.domain.ai.agent.AgentRealtimeMode.AMBIENT_COMPANION,
+                AgentUiActivity.ERROR,
+                com.ggec.iot.domain.ai.bot.BotVisualState.ERROR,
+                false, false, true, "gpt-realtime", null,
+                VoiceDuplex.FULL_DUPLEX, true, false, false, true, 0f,
+                null, null, List.of(), null, null, 1_000L, null);
+        OrbUiState errorPausedUi = OrbUiMapper.map(
+                new AgentRealtimeSnapshot(true, true, errorPausedView, 1L),
+                false, false, true, null, null, "connecting", "listening", "thinking", "error");
+        assertEquals(OrbVisualState.ERROR, errorPausedUi.visualState());
     }
 
     private static AgentRealtimeSnapshot snapshot(

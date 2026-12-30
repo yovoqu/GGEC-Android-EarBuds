@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Outline;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.text.LineBreaker;
+import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -23,6 +24,9 @@ import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
 import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * 单条字幕回合独立视图组件 (Single Subtitle Turn Item View)。
@@ -43,6 +47,19 @@ public final class AiSubtitleItemView extends LinearLayout {
     private static final float IMAGE_HEIGHT_DP = 108f;
     private static final float IMAGE_RADIUS_DP = 12f;
     private static final int IMAGE_DECODE_MAX_PX = 480;
+    private static final int BITMAP_CACHE_MAX_KB = 4 * 1024;
+
+    private static final LruCache<String, Bitmap> BITMAP_CACHE = new LruCache<>(BITMAP_CACHE_MAX_KB) {
+        @Override
+        protected int sizeOf(@NonNull String key, @NonNull Bitmap value) {
+            return Math.max(1, value.getAllocationByteCount() / 1024);
+        }
+    };
+    private static final ExecutorService DECODE_EXECUTOR = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "ai-subtitle-image-decode");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private final AiTheme theme;
     private final View roleDot;
@@ -129,18 +146,37 @@ public final class AiSubtitleItemView extends LinearLayout {
         AppMotion.animateTextColor(contentText, isLast ? theme.text1 : theme.text2,
                 animate ? AppTokens.DURATION_EDGE : 0L);
 
-        // 图片缩略图绑定（按 id + 字节数缓存，避免流式字幕刷新时反复解码）
+        // 图片缩略图绑定（按 itemId LRU 缓存 + 后台线程异步降采样解码，绝不阻塞主线程）
         if (item.hasImage() && item.imageBytes() != null) {
-            String key = item.id() + ":" + item.imageBytes().length;
+            String key = item.id();
             if (!key.equals(boundImageKey)) {
                 boundImageKey = key;
-                Bitmap bitmap = decodeSampled(item.imageBytes(), IMAGE_DECODE_MAX_PX);
-                if (bitmap != null) {
-                    imageView.setImageBitmap(bitmap);
+                Bitmap cached = BITMAP_CACHE.get(key);
+                if (cached != null) {
+                    imageView.setImageBitmap(cached);
                     imageView.setVisibility(VISIBLE);
                 } else {
                     imageView.setImageDrawable(null);
                     imageView.setVisibility(GONE);
+                    byte[] rawBytes = item.imageBytes();
+                    DECODE_EXECUTOR.execute(() -> {
+                        Bitmap decoded = decodeSampled(rawBytes, IMAGE_DECODE_MAX_PX);
+                        if (decoded != null) {
+                            BITMAP_CACHE.put(key, decoded);
+                        }
+                        post(() -> {
+                            if (!key.equals(boundImageKey)) {
+                                return;
+                            }
+                            if (decoded != null) {
+                                imageView.setImageBitmap(decoded);
+                                imageView.setVisibility(VISIBLE);
+                            } else {
+                                imageView.setImageDrawable(null);
+                                imageView.setVisibility(GONE);
+                            }
+                        });
+                    });
                 }
             } else if (imageView.getDrawable() != null) {
                 imageView.setVisibility(VISIBLE);
@@ -180,6 +216,7 @@ public final class AiSubtitleItemView extends LinearLayout {
         }
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inSampleSize = sample;
+        opts.inPreferredConfig = Bitmap.Config.RGB_565;
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
     }
 

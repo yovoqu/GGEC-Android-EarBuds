@@ -73,6 +73,7 @@ public final class AppContainer {
 
     public void release() {
         agentWiring.release();
+        ai.close();
         device.release();
     }
 

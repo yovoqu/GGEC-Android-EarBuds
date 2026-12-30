@@ -57,6 +57,9 @@
     <string name="ai_continue_prompt">请接着上面的回答继续。</string>
     <string name="ai_code_copy">复制代码</string>
     <string name="ai_message_delete_title">删除这条消息？</string>
+    <string name="ai_approval_detail">工具：%1$s\n风险级别：%2$s</string>
+    <string name="ai_approval_allow_once">允许本次执行</string>
+    <string name="ai_approval_deny">拒绝</string>
 
     <!-- 失败提示 -->
     <string name="ai_failure_no_platform">还没有配置 AI 平台。</string>

@@ -253,12 +253,39 @@ public record AiCallUiState(
             @NonNull AiAudioRouteSnapshot audioRoute,
             boolean privateStreamCapable,
             @NonNull AiAudioInputSource inputSource) {
+        return fromRealtime(
+                realtime,
+                audioRoute,
+                privateStreamCapable,
+                inputSource,
+                0,
+                true,
+                0f,
+                List.of(),
+                realtime.activeVoiceModel() != null ? realtime.activeVoiceModel() : AiVoiceModel.defaultModel(),
+                Set.of());
+    }
+
+    /** 单次构造完整帧状态，消除每帧多次 {@code with*} 链式记录分配与集合拷贝。 */
+    @NonNull
+    public static AiCallUiState fromRealtime(
+            @NonNull AgentRealtimeView realtime,
+            @NonNull AiAudioRouteSnapshot audioRoute,
+            boolean privateStreamCapable,
+            @NonNull AiAudioInputSource inputSource,
+            int durationSeconds,
+            boolean captionsVisible,
+            float meter,
+            @NonNull List<AiSubtitleItem> subtitleItems,
+            @NonNull AiVoiceModel activeVoiceModel,
+            @NonNull Set<AiVoiceModel> configuredVoiceModels) {
         Objects.requireNonNull(realtime, "realtime");
         AgentUiActivity act = realtime.activity();
         boolean failed = act == AgentUiActivity.ERROR;
         AiFailureKind kind = realtime.errorKind();
         boolean interruptible = act == AgentUiActivity.SPEAKING || act == AgentUiActivity.THINKING;
         AiAudioInputSource effectiveInput = realtime.muted() ? AiAudioInputSource.MUTED : inputSource;
+        float clampedMeter = Math.max(0f, Math.min(1f, meter));
         return new AiCallUiState(
                 phase(act, realtime.running(), realtime.muted(), realtime.paused()),
                 title(act, realtime.running(), realtime.muted(), realtime.paused(),
@@ -273,15 +300,15 @@ public record AiCallUiState(
                 realtime.cloudConnected(),
                 realtime.explicitTurnActive(),
                 audioRoute,
-                0,
-                true,
+                durationSeconds,
+                captionsVisible,
                 realtime.duplex(),
-                0f,
-                List.of(),
+                clampedMeter,
+                subtitleItems,
                 privateStreamCapable,
                 effectiveInput,
-                realtime.activeVoiceModel() != null ? realtime.activeVoiceModel() : AiVoiceModel.defaultModel(),
-                Set.of()
+                activeVoiceModel,
+                configuredVoiceModels
         );
     }
 
@@ -423,30 +450,44 @@ public record AiCallUiState(
                 subtitleItems, privateStreamCapable, inputSource, activeVoiceModel, Set.copyOf(configured));
     }
 
+    /**
+     * 严格统一优先级（与 {@code BotPresentationMapper} / {@code OrbUiMapper} 完全一致）：
+     * {@code ERROR > CONNECTING/RECONNECTING > PAUSED > SPEAKING > THINKING > LISTENING > MUTED > OBSERVING}。
+     */
     @NonNull
     private static Phase phase(@NonNull AgentUiActivity act, boolean running, boolean muted, boolean paused) {
+        if (act == AgentUiActivity.ERROR) {
+            return Phase.ERROR;
+        }
+        if (act == AgentUiActivity.CONNECTING) {
+            return Phase.CONNECTING;
+        }
+        if (act == AgentUiActivity.SUSPENDED) {
+            return Phase.RECONNECTING;
+        }
         if (paused || act == AgentUiActivity.PAUSED) {
             return Phase.PAUSED;
         }
-        if (muted && running && act != AgentUiActivity.SPEAKING && act != AgentUiActivity.THINKING
-                && act != AgentUiActivity.CONNECTING && act != AgentUiActivity.SUSPENDED) {
+        if (act == AgentUiActivity.SPEAKING) {
+            return Phase.SPEAKING;
+        }
+        if (act == AgentUiActivity.THINKING) {
+            return Phase.THINKING;
+        }
+        if (act == AgentUiActivity.LISTENING) {
+            return Phase.LISTENING;
+        }
+        if (act == AgentUiActivity.MUTED || (muted && running)) {
             return Phase.MUTED;
         }
         return switch (act) {
             case IDLE -> running ? Phase.CONNECTING : Phase.ENDED;
             case STANDBY -> Phase.STANDBY;
             case WAKING -> Phase.WAKING;
-            case CONNECTING -> Phase.CONNECTING;
             case CONNECTED_READY -> running ? Phase.CONNECTED_READY : Phase.ENDED;
-            case SUSPENDED -> Phase.RECONNECTING;
             case SILENT_LISTENING -> Phase.SILENT_LISTENING;
-            case LISTENING -> Phase.LISTENING;
-            case MUTED -> Phase.MUTED;
-            case PAUSED -> Phase.PAUSED;
-            case THINKING -> Phase.THINKING;
-            case SPEAKING -> Phase.SPEAKING;
             case ENDED -> Phase.ENDED;
-            case ERROR -> Phase.ERROR;
+            default -> Phase.ENDED;
         };
     }
 
@@ -458,34 +499,44 @@ public record AiCallUiState(
             boolean paused,
             boolean visualStreamActive,
             @NonNull AgentActivityView activityView) {
+        if (act == AgentUiActivity.ERROR) {
+            return R.string.ai_call_phase_failed;
+        }
+        if (act == AgentUiActivity.CONNECTING) {
+            return R.string.ai_call_phase_connecting;
+        }
+        if (act == AgentUiActivity.SUSPENDED) {
+            return R.string.ai_call_phase_reconnecting;
+        }
         if (paused || act == AgentUiActivity.PAUSED) {
             return R.string.ai_call_phase_paused;
         }
-        if (muted && running && act != AgentUiActivity.SPEAKING && act != AgentUiActivity.THINKING
-                && act != AgentUiActivity.CONNECTING && act != AgentUiActivity.SUSPENDED) {
+        if (act == AgentUiActivity.SPEAKING) {
+            return R.string.ai_call_phase_speaking;
+        }
+        if (act == AgentUiActivity.THINKING) {
+            return titleResForActivity(activityView);
+        }
+        if (act == AgentUiActivity.LISTENING) {
+            return activityView.mediaUploading()
+                    ? R.string.ai_call_phase_uploading_media
+                    : R.string.ai_call_phase_listening;
+        }
+        if (act == AgentUiActivity.MUTED || (muted && running)) {
             return R.string.ai_call_phase_muted;
         }
         return switch (act) {
             case IDLE -> running ? R.string.ai_call_phase_connecting : R.string.ai_call_phase_ended;
             case STANDBY -> R.string.ai_call_phase_standby;
             case WAKING -> R.string.ai_call_phase_waking;
-            case CONNECTING -> R.string.ai_call_phase_connecting;
             case CONNECTED_READY -> running ? R.string.ai_call_phase_connected_ready : R.string.ai_call_phase_ended;
-            case SUSPENDED -> R.string.ai_call_phase_reconnecting;
             case SILENT_LISTENING -> activityView.stage() == AgentActivityStage.ARBITRATING
                     ? R.string.ai_call_phase_arbitrating
                     : (visualStreamActive
                             ? R.string.ai_call_phase_visual_observing
                             : R.string.ai_call_phase_silent_listening);
-            case LISTENING -> activityView.mediaUploading()
-                    ? R.string.ai_call_phase_uploading_media
-                    : R.string.ai_call_phase_listening;
-            case MUTED -> R.string.ai_call_phase_muted;
-            case PAUSED -> R.string.ai_call_phase_paused;
-            case THINKING -> titleResForActivity(activityView);
-            case SPEAKING -> R.string.ai_call_phase_speaking;
             case ENDED -> R.string.ai_call_phase_ended;
-            case ERROR -> R.string.ai_call_phase_failed;
+            default -> R.string.ai_call_phase_ended;
         };
     }
 

@@ -1,6 +1,7 @@
 package com.ggec.iot.domain.ai.session;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import androidx.annotation.NonNull;
@@ -112,6 +113,62 @@ public final class AgentSessionOrchestratorTest {
         int countBefore = log.size();
         orchestrator.onVoiceSettingsChanged(prev, next);
         assertEquals(countBefore, log.size());
+
+        // 6. 设置仓库修改默认双工模式必须热同步至活跃实时会话，且重复通知去重（步骤 4 已下发 HALF_DUPLEX，此处切换至 FULL_DUPLEX）
+        log.clear();
+        AiSettings halfDuplexSettings = AiSettingsChanges.voiceDefaultDuplex(VoiceDuplex.HALF_DUPLEX).apply(next);
+        AiSettings fullDuplexSettings = AiSettingsChanges.voiceDefaultDuplex(VoiceDuplex.FULL_DUPLEX).apply(halfDuplexSettings);
+        orchestrator.onVoiceSettingsChanged(halfDuplexSettings, fullDuplexSettings);
+        assertTrue(log.contains("setDuplex:rt-1:FULL_DUPLEX"));
+        int afterDuplexCount = log.size();
+        orchestrator.onVoiceSettingsChanged(halfDuplexSettings, fullDuplexSettings);
+        assertEquals(afterDuplexCount, log.size());
+    }
+
+    @Test
+    public void muteInputSourceDoesNotClobberBluetoothAndHangUpDoesNotBlindStopUnownedStream() {
+        List<String> log = new ArrayList<>();
+        RecordingNode pendant = new RecordingNode("ep.pendant", log);
+        DeviceNodeFederation federation = new DeviceNodeFederation(List.of(pendant));
+        RecordingGateway gateway = new RecordingGateway(log);
+        AgentSessionOrchestrator orchestrator = new AgentSessionOrchestrator(
+                federation,
+                gateway,
+                () -> AiSettings.EMPTY,
+                new AgentSessionOrchestrator.HostCallbacks() {
+                    @Override
+                    public void onPersistDefaultDuplex(@NonNull VoiceDuplex duplex) {
+                    }
+
+                    @NonNull
+                    @Override
+                    public String onPersistVoiceModel(@NonNull AiVoiceModel model) {
+                        return "resolved-model";
+                    }
+
+                    @Override
+                    public void onDeviceAvailabilityChanged() {
+                    }
+
+                    @Override
+                    public void onGlobalEnabledSyncedFromEndpoint(boolean enabled) {
+                    }
+                });
+
+        // 1. 闭麦与输入源严格正交：setAudioInputSource(MUTED) 不得覆盖 BLUETOOTH_DEVICE
+        assertEquals(AiAudioInputSource.BLUETOOTH_DEVICE, orchestrator.selectedInputSource());
+        orchestrator.setAudioInputSource(AiAudioInputSource.MUTED);
+        assertEquals(AiAudioInputSource.BLUETOOTH_DEVICE, orchestrator.selectedInputSource());
+        assertTrue(log.contains("setMuted:rt-1:true"));
+        assertFalse(log.contains("stopMediaStream:ep.pendant"));
+
+        // 2. 切到 PHONE_MIC 后挂断：orchestrator 未持有 pendant 私有流，hangUpVoiceCall 不得盲停外设流
+        log.clear();
+        orchestrator.setAudioInputSource(AiAudioInputSource.PHONE_MIC);
+        log.clear();
+        orchestrator.hangUpVoiceCall();
+        assertTrue(log.contains("close:rt-1"));
+        assertFalse("未持有外设流时挂断不得盲停 pendant 媒体流", log.contains("stopMediaStream:ep.pendant"));
     }
 
     private static final class RecordingNode implements AgentEndpointPort {
@@ -213,6 +270,7 @@ public final class AgentSessionOrchestratorTest {
 
         @Override
         public void sendSetMuted(@NonNull String sessionId, boolean muted) {
+            log.add("setMuted:" + sessionId + ":" + muted);
         }
 
         @Override
@@ -221,6 +279,7 @@ public final class AgentSessionOrchestratorTest {
 
         @Override
         public void sendSetDuplex(@NonNull String sessionId, @NonNull VoiceDuplex duplex) {
+            log.add("setDuplex:" + sessionId + ":" + duplex.name());
         }
 
         @Override

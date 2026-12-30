@@ -72,10 +72,10 @@ public final class BotPresentationMapperTest {
                 AgentTurnState.THINKING, AudioGateState.GATED, false, false, null);
         assertEquals(BotVisualState.THINKING, BotPresentationMapper.projectBotVisualState(thinking));
 
-        // 6. HOLDING -> LISTENING
+        // 6. HOLDING -> LISTENING（即使 muted=true，显式聆听仍高于 MUTED）
         AgentSessionSnapshot holding = snapshot(
                 RealtimeSessionMode.AMBIENT_COMPANION, SessionPhase.RUNNING, TransportState.CONNECTED,
-                AgentTurnState.IDLE, AudioGateState.HOLDING, false, true, null);
+                AgentTurnState.IDLE, AudioGateState.HOLDING, true, true, null);
         assertEquals(BotVisualState.LISTENING, BotPresentationMapper.projectBotVisualState(holding));
         assertEquals(AgentUiActivity.LISTENING, BotPresentationMapper.projectUiActivity(holding));
 

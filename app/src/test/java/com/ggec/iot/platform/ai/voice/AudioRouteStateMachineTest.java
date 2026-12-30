@@ -258,4 +258,29 @@ public class AudioRouteStateMachineTest {
         assertEquals(0f, regainedWhileMuted.model().volume(), 0.0001f);
         assertTrue(regainedWhileMuted.actions().isEmpty());
     }
+
+    @Test
+    public void audioFocusDuckingAndLossApplyVolumeEvenWhenReleasedForMediaUsagePlayback() {
+        Model released = Model.initial();
+        assertEquals(Lifecycle.RELEASED, released.lifecycle());
+
+        Transition ducked = AudioRouteStateMachine.reduce(
+                released, new Event.AudioFocusChanged(FocusState.DUCKED));
+        assertEquals(Lifecycle.RELEASED, ducked.model().lifecycle());
+        assertEquals(FocusState.DUCKED, ducked.model().focusState());
+        assertEquals(0.25f, ducked.model().volume(), 0.0001f);
+        assertEquals(List.of(new Action.SetVolume(0.25f)), ducked.actions());
+
+        Transition lost = AudioRouteStateMachine.reduce(
+                ducked.model(), new Event.AudioFocusChanged(FocusState.TRANSIENT_LOSS));
+        assertEquals(0f, lost.model().volume(), 0.0001f);
+        assertEquals(List.of(new Action.SetVolume(0f)), lost.actions());
+
+        // RELEASED 态重获焦点只恢复音量，绝不拉起 MODE_IN_COMMUNICATION 路由
+        Transition regained = AudioRouteStateMachine.reduce(
+                lost.model(), new Event.AudioFocusChanged(FocusState.GAINED));
+        assertEquals(Lifecycle.RELEASED, regained.model().lifecycle());
+        assertEquals(1f, regained.model().volume(), 0.0001f);
+        assertEquals(List.of(new Action.SetVolume(1f)), regained.actions());
+    }
 }

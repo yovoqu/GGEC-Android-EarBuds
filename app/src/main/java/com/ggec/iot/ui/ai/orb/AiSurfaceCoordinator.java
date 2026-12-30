@@ -47,7 +47,7 @@ public final class AiSurfaceCoordinator {
     @Nullable
     private Subscription settingsSubscription;
     @Nullable
-    private Activity topActivity;
+    private Activity resumedActivity;
     @Nullable
     private Activity overlayActivity;
     @Nullable
@@ -78,17 +78,19 @@ public final class AiSurfaceCoordinator {
 
                 @Override
                 public void onActivityStarted(@NonNull Activity activity) {
-                    topActivity = activity;
                 }
 
                 @Override
                 public void onActivityResumed(@NonNull Activity activity) {
-                    topActivity = activity;
+                    resumedActivity = activity;
                     renderNow();
                 }
 
                 @Override
                 public void onActivityPaused(@NonNull Activity activity) {
+                    if (activity == resumedActivity) {
+                        resumedActivity = null;
+                    }
                     if (activity == overlayActivity) {
                         detachOverlay();
                     }
@@ -96,8 +98,8 @@ public final class AiSurfaceCoordinator {
 
                 @Override
                 public void onActivityStopped(@NonNull Activity activity) {
-                    if (activity == topActivity) {
-                        topActivity = null;
+                    if (activity == resumedActivity) {
+                        resumedActivity = null;
                     }
                 }
 
@@ -110,8 +112,8 @@ public final class AiSurfaceCoordinator {
                     if (activity == overlayActivity) {
                         detachOverlay();
                     }
-                    if (activity == topActivity) {
-                        topActivity = null;
+                    if (activity == resumedActivity) {
+                        resumedActivity = null;
                     }
                 }
             };
@@ -157,6 +159,7 @@ public final class AiSurfaceCoordinator {
             settingsSubscription.cancel();
             settingsSubscription = null;
         }
+        resumedActivity = null;
         detachOverlay();
     }
 
@@ -223,7 +226,7 @@ public final class AiSurfaceCoordinator {
     }
 
     private void renderNow() {
-        Activity current = topActivity;
+        Activity current = resumedActivity;
         boolean hideForScreen = current == null
                 || current instanceof AiCallActivity
                 || current instanceof SplashActivity;
@@ -256,7 +259,7 @@ public final class AiSurfaceCoordinator {
             overlayHost = new AiOrbOverlayHost(current, dockPosition, new AiOrbOverlayHost.Actions() {
                 @Override
                 public void onTapOrb() {
-                    Activity host = topActivity;
+                    Activity host = resumedActivity;
                     if (host != null && !host.isFinishing()) {
                         host.startActivity(AiCallActivity.intentFromDevice(host));
                     }

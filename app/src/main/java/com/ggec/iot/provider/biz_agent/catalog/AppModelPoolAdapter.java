@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 模型池只读投影适配器：将宿主 {@link AiSettingsRepository} + {@link AiCredentialStore}
@@ -46,6 +47,7 @@ public final class AppModelPoolAdapter implements ModelPoolPort {
     private final AiCredentialStore credentialStore;
     private final Map<String, ModelRef> agentBindings = new ConcurrentHashMap<>();
     private final Object cacheLock = new Object();
+    private final AtomicLong cacheGeneration = new AtomicLong();
     @Nullable
     private volatile ProviderCatalogApi catalogApi;
     private volatile List<ModelDescriptor> cachedDescriptors = List.of();
@@ -65,6 +67,7 @@ public final class AppModelPoolAdapter implements ModelPoolPort {
 
     public void invalidateCache() {
         synchronized (cacheLock) {
+            cacheGeneration.incrementAndGet();
             cachedDescriptors = List.of();
             cachedByRef = Map.of();
         }
@@ -73,6 +76,10 @@ public final class AppModelPoolAdapter implements ModelPoolPort {
     @NonNull
     @Override
     public List<ModelDescriptor> listModels() {
+        List<ModelDescriptor> cached = cachedDescriptors;
+        if (!cached.isEmpty()) {
+            return cached;
+        }
         return refreshDescriptorCache();
     }
 
@@ -93,7 +100,7 @@ public final class AppModelPoolAdapter implements ModelPoolPort {
         }
 
         // 从已配置模型中自动匹配推理、高速轻量工具与向量嵌入槽位（不回写设置仓库）。
-        List<ModelDescriptor> all = refreshDescriptorCache();
+        List<ModelDescriptor> all = listModels();
         for (ModelDescriptor d : all) {
             if (!d.configured()) {
                 continue;
@@ -210,6 +217,7 @@ public final class AppModelPoolAdapter implements ModelPoolPort {
 
     @NonNull
     private List<ModelDescriptor> refreshDescriptorCache() {
+        long generation = cacheGeneration.get();
         AiSettings settings = currentSettings();
         List<ModelDescriptor> out = new ArrayList<>();
         Map<ModelRef, ModelDescriptor> byRef = new HashMap<>();
@@ -287,8 +295,10 @@ public final class AppModelPoolAdapter implements ModelPoolPort {
         List<ModelDescriptor> immutable = List.copyOf(out);
         Map<ModelRef, ModelDescriptor> immutableMap = Map.copyOf(byRef);
         synchronized (cacheLock) {
-            cachedDescriptors = immutable;
-            cachedByRef = immutableMap;
+            if (cacheGeneration.get() == generation) {
+                cachedDescriptors = immutable;
+                cachedByRef = immutableMap;
+            }
         }
         return immutable;
     }

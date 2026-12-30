@@ -7,10 +7,10 @@ import androidx.annotation.NonNull;
 import com.ggec.iot.R;
 import com.yohu.youi.api.feedback.YoDialog;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 /**
  * AI 页面用到的确认对话框。
- *
- * <p>配置界面撤掉之后，剩下的对话框只有"确认删除"这一种；输入框、滑块都随设置页与平台页一起删了。</p>
  */
 public final class AiDialogs {
 
@@ -27,5 +27,41 @@ public final class AiDialogs {
                         YoDialog.Action.negative(context.getString(R.string.ai_cancel), null),
                         destructive ? ok.alert() : ok)
                 .show();
+    }
+
+    /**
+     * HITL 人工审批对话框：确保确认、拒绝、返回键或意外关闭都确定性裁决一次，绝不悬空挂起 Run。
+     */
+    @NonNull
+    public static YoDialog confirmApproval(
+            @NonNull Context context,
+            @NonNull CharSequence title,
+            @NonNull CharSequence message,
+            @NonNull CharSequence positive,
+            @NonNull CharSequence negative,
+            @NonNull Runnable onConfirm,
+            @NonNull Runnable onDeny) {
+        AtomicBoolean resolved = new AtomicBoolean(false);
+        Runnable approveOnce = () -> {
+            if (resolved.compareAndSet(false, true)) {
+                onConfirm.run();
+            }
+        };
+        Runnable denyOnce = () -> {
+            if (resolved.compareAndSet(false, true)) {
+                onDeny.run();
+            }
+        };
+        YoDialog dialog = YoDialog.create(context)
+                .setTitle(title)
+                .setMessage(message)
+                .setCancelableOnTouchOutside(false)
+                .setActions(
+                        YoDialog.Action.negative(negative, denyOnce),
+                        YoDialog.Action.positive(positive, approveOnce))
+                .setOnDismissListener(denyOnce::run)
+                .build();
+        dialog.show();
+        return dialog;
     }
 }

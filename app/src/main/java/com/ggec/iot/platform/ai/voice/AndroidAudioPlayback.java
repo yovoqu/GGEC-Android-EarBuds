@@ -8,6 +8,8 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.ggec.iot.domain.ai.port.AiAudioPlayback;
+import com.ggec.iot.domain.diagnostics.AppFault;
+import com.ggec.iot.domain.diagnostics.AppLog;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -21,13 +23,18 @@ import java.util.Objects;
  */
 public final class AndroidAudioPlayback implements AiAudioPlayback {
 
+    private static final String TAG = "AndroidAudioPlayback";
     /** 队列上限 1MB ≈ 16kHz/16bit 单声道 32 秒：超过就丢最旧的，音频不许越播越延迟。 */
     private static final int MAX_QUEUED_BYTES = 1 << 20;
 
     private static final long STOP_JOIN_MILLIS = 500L;
+    private static final long WRITE_BACKOFF_MILLIS = 10L;
     private static final int DEFAULT_SAMPLE_RATE_HZ = 24_000;
 
+    /** 仅保护内存队列与状态字段，绝不在持有此锁时构造 AudioTrack 或执行原生阻塞写入。 */
     private final Object lock = new Object();
+    /** 串行化对原生 AudioTrack 的 write / flush / setVolume / release 调用，绝不与 lock 嵌套。 */
+    private final Object trackOpLock = new Object();
     private final Deque<Chunk> queue = new ArrayDeque<>();
     private final AndroidAudioRouter router;
     private final boolean mediaUsage;
@@ -49,12 +56,15 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
     private long lastEnqueuedAtMs;
     private long itemStartHeadFrames = -1L;
     private long flushGeneration;
+    private long pendingFlushGeneration;
+    private long appliedFlushGeneration;
     private int playedSampleRateHz = DEFAULT_SAMPLE_RATE_HZ;
     @Nullable
     private Thread writer;
     private int queuedBytes;
     private boolean playbackOpen;
     private boolean running;
+    private boolean volumeListenerRegistered;
 
     public AndroidAudioPlayback(@NonNull AndroidAudioRouter router) {
         this(router, false);
@@ -72,8 +82,19 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
     @Override
     public void start(int sampleRateHz) {
         int rate = sampleRateHz > 0 ? sampleRateHz : DEFAULT_SAMPLE_RATE_HZ;
-        router.addVolumeListener(volumeListener);
-        openOrRebuildTrack(rate);
+        boolean ready = openOrRebuildTrack(rate);
+        if (ready) {
+            boolean shouldRegister;
+            synchronized (lock) {
+                shouldRegister = playbackOpen && track != null && !volumeListenerRegistered;
+                if (shouldRegister) {
+                    volumeListenerRegistered = true;
+                }
+            }
+            if (shouldRegister) {
+                router.addVolumeListener(volumeListener);
+            }
+        }
     }
 
     @Override
@@ -97,10 +118,9 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
 
     @Override
     public void flush() {
-        AudioTrack active;
-        long gen;
         synchronized (lock) {
-            gen = ++flushGeneration;
+            long gen = ++flushGeneration;
+            pendingFlushGeneration = gen;
             queue.clear();
             queuedBytes = 0;
             lastEnqueuedAtMs = 0L;
@@ -108,24 +128,7 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
             playedItemId = null;
             playedBytes = 0L;
             itemStartHeadFrames = -1L;
-            active = track;
-        }
-        if (active == null || active.getState() != AudioTrack.STATE_INITIALIZED) {
-            return;
-        }
-        try {
-            active.pause();
-            active.flush();
-            active.play();
-        } catch (RuntimeException ignored) {
-        }
-        // AudioTrack.flush() 会把硬件 PlaybackHeadPosition 复位到 0；必须在 flush 之后对齐 totalWrittenFrames，
-        // 避免 head(0) < oldTotalWrittenFrames 导致 isPlaying() 永久返回 true。
-        synchronized (lock) {
-            if (track == active && flushGeneration == gen && queue.isEmpty()
-                    && active.getState() == AudioTrack.STATE_INITIALIZED) {
-                totalWrittenFrames = active.getPlaybackHeadPosition() & 0xFFFFFFFFL;
-            }
+            lock.notifyAll();
         }
     }
 
@@ -200,10 +203,12 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
 
     @Override
     public void stop() {
-        router.removeVolumeListener(volumeListener);
+        boolean shouldUnregister;
         AudioTrack stopping;
         Thread working;
         synchronized (lock) {
+            shouldUnregister = volumeListenerRegistered;
+            volumeListenerRegistered = false;
             playbackOpen = false;
             running = false;
             queue.clear();
@@ -216,16 +221,19 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
             writer = null;
             lock.notifyAll();
         }
+        if (shouldUnregister) {
+            router.removeVolumeListener(volumeListener);
+        }
         releaseTrack(stopping, working);
     }
 
-    private void openOrRebuildTrack(int rate) {
+    private boolean openOrRebuildTrack(int rate) {
         AudioTrack previousTrack = null;
         Thread previousWriter = null;
         synchronized (lock) {
             playbackOpen = true;
             if (track != null && playedSampleRateHz == rate) {
-                return;
+                return true;
             }
             if (track != null) {
                 running = false;
@@ -242,23 +250,32 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
             releaseTrack(previousTrack, previousWriter);
         }
 
+        // 在锁外执行 AudioTrack Binder IPC 构造，避免持锁阻塞写入或生命周期线程。
         float volume = router.currentVolume();
+        AudioTrack created = buildTrack(rate, volume, mediaUsage);
 
+        boolean installed = false;
         synchronized (lock) {
-            if (!playbackOpen) {
-                return;
+            if (playbackOpen && track == null) {
+                track = created;
+                playedSampleRateHz = rate;
+                totalWrittenFrames = 0L;
+                lastEnqueuedAtMs = 0L;
+                pendingFlushGeneration = flushGeneration;
+                appliedFlushGeneration = flushGeneration;
+                running = true;
+                writer = new Thread(this::drainQueue, "ai-voice-playback");
+                writer.setDaemon(true);
+                writer.start();
+                lock.notifyAll();
+                installed = true;
             }
-            AudioTrack created = buildTrack(rate, volume, mediaUsage);
-            track = created;
-            playedSampleRateHz = rate;
-            totalWrittenFrames = 0L;
-            lastEnqueuedAtMs = 0L;
-            running = true;
-            writer = new Thread(this::drainQueue, "ai-voice-playback");
-            writer.setDaemon(true);
-            writer.start();
-            lock.notifyAll();
         }
+        if (!installed) {
+            releaseTrack(created, null);
+            return false;
+        }
+        return true;
     }
 
     @NonNull
@@ -284,6 +301,8 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
                 .build();
         if (created.getState() != AudioTrack.STATE_INITIALIZED) {
             created.release();
+            AppFault.report(AppFault.Domain.MEDIA, "AUDIO_TRACK_INIT_FAILED", TAG,
+                    "AudioTrack init failed rate=" + rate + " mediaUsage=" + mediaUsage, true, null);
             throw new IllegalStateException("AudioTrack init failed");
         }
         created.setVolume(volume);
@@ -296,15 +315,21 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
         synchronized (lock) {
             active = track;
         }
-        if (active != null && active.getState() == AudioTrack.STATE_INITIALIZED) {
-            try {
-                active.setVolume(volume);
-            } catch (RuntimeException ignored) {
+        if (active == null) {
+            return;
+        }
+        synchronized (trackOpLock) {
+            if (active.getState() == AudioTrack.STATE_INITIALIZED) {
+                try {
+                    active.setVolume(volume);
+                } catch (RuntimeException ex) {
+                    AppLog.w(TAG, "AudioTrack.setVolume failed", ex);
+                }
             }
         }
     }
 
-    private static void releaseTrack(@Nullable AudioTrack stopping, @Nullable Thread working) {
+    private void releaseTrack(@Nullable AudioTrack stopping, @Nullable Thread working) {
         if (working != null && working != Thread.currentThread()) {
             try {
                 working.join(STOP_JOIN_MILLIS);
@@ -313,29 +338,35 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
             }
         }
         if (stopping != null) {
-            try {
-                if (stopping.getState() == AudioTrack.STATE_INITIALIZED) {
-                    stopping.pause();
-                    stopping.flush();
+            synchronized (trackOpLock) {
+                try {
+                    if (stopping.getState() == AudioTrack.STATE_INITIALIZED) {
+                        stopping.pause();
+                        stopping.flush();
+                    }
+                    stopping.stop();
+                } catch (RuntimeException ex) {
+                    AppLog.w(TAG, "AudioTrack stop/flush failed during release", ex);
                 }
-                stopping.stop();
-            } catch (RuntimeException ignored) {
-            }
-            try {
-                stopping.release();
-            } catch (RuntimeException ignored) {
+                try {
+                    stopping.release();
+                } catch (RuntimeException ex) {
+                    AppLog.w(TAG, "AudioTrack.release failed", ex);
+                }
             }
         }
     }
 
-    /** 排空线程：队列空就等，有数据就阻塞写。写失败说明设备没了，直接退出，不空转。 */
+    /** 排空线程：统一串行执行挂起的 flush 与非阻塞切片写入，杜绝与 flush/release 竞态。 */
     private void drainQueue() {
         while (true) {
-            Chunk chunk;
+            Chunk chunk = null;
             AudioTrack active;
             long writeGen;
+            long flushGenToApply = -1L;
+
             synchronized (lock) {
-                while (running && queue.isEmpty()) {
+                while (running && queue.isEmpty() && pendingFlushGeneration == appliedFlushGeneration) {
                     try {
                         lock.wait();
                     } catch (InterruptedException interrupted) {
@@ -346,17 +377,93 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
                 if (!running) {
                     return;
                 }
-                chunk = queue.removeFirst();
-                queuedBytes -= chunk.pcm16().length;
                 active = track;
-                writeGen = flushGeneration;
+                if (active == null) {
+                    return;
+                }
+                if (pendingFlushGeneration != appliedFlushGeneration) {
+                    flushGenToApply = pendingFlushGeneration;
+                    writeGen = flushGenToApply;
+                } else {
+                    chunk = queue.removeFirst();
+                    queuedBytes -= chunk.pcm16().length;
+                    writeGen = flushGeneration;
+                }
             }
-            if (active == null) {
-                return;
+
+            if (flushGenToApply >= 0L) {
+                long headAfterFlush = 0L;
+                synchronized (trackOpLock) {
+                    if (active.getState() == AudioTrack.STATE_INITIALIZED) {
+                        try {
+                            active.pause();
+                            active.flush();
+                            active.play();
+                            headAfterFlush = active.getPlaybackHeadPosition() & 0xFFFFFFFFL;
+                        } catch (RuntimeException ex) {
+                            AppLog.w(TAG, "AudioTrack flush failed", ex);
+                        }
+                    }
+                }
+                // AudioTrack.flush() 会把硬件 PlaybackHeadPosition 复位到 0；必须在 flush 之后对齐 totalWrittenFrames，
+                // 避免 head(0) < oldTotalWrittenFrames 导致 isPlaying() 永久返回 true。
+                synchronized (lock) {
+                    appliedFlushGeneration = flushGenToApply;
+                    if (track == active && flushGeneration == flushGenToApply && queue.isEmpty()) {
+                        totalWrittenFrames = headAfterFlush;
+                    }
+                }
+                continue;
             }
-            int written = active.write(chunk.pcm16(), 0, chunk.pcm16().length);
-            if (written < 0) {
-                return;
+
+            if (chunk == null) {
+                continue;
+            }
+            byte[] pcm = chunk.pcm16();
+            int offset = 0;
+            int totalChunkWritten = 0;
+            while (offset < pcm.length) {
+                synchronized (lock) {
+                    if (!running || writeGen != flushGeneration || active != track) {
+                        break;
+                    }
+                }
+                int written;
+                synchronized (trackOpLock) {
+                    if (active.getState() != AudioTrack.STATE_INITIALIZED) {
+                        return;
+                    }
+                    try {
+                        written = active.write(pcm, offset, pcm.length - offset, AudioTrack.WRITE_NON_BLOCKING);
+                    } catch (RuntimeException ex) {
+                        AppLog.w(TAG, "AudioTrack.write threw exception", ex);
+                        return;
+                    }
+                }
+                if (written < 0) {
+                    AppLog.w(TAG, "AudioTrack.write returned error=" + written);
+                    return;
+                }
+                if (written == 0) {
+                    synchronized (lock) {
+                        if (!running || writeGen != flushGeneration || active != track) {
+                            break;
+                        }
+                        try {
+                            lock.wait(WRITE_BACKOFF_MILLIS);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            return;
+                        }
+                    }
+                    continue;
+                }
+                offset += written;
+                totalChunkWritten += written;
+            }
+
+            if (totalChunkWritten <= 0) {
+                continue;
             }
             synchronized (lock) {
                 if (writeGen != flushGeneration || active != track) {
@@ -372,9 +479,9 @@ public final class AndroidAudioPlayback implements AiAudioPlayback {
                             : -1L;
                 }
                 if (id != null) {
-                    playedBytes += written;
+                    playedBytes += totalChunkWritten;
                 }
-                totalWrittenFrames += written / 2L;
+                totalWrittenFrames += totalChunkWritten / 2L;
             }
         }
     }

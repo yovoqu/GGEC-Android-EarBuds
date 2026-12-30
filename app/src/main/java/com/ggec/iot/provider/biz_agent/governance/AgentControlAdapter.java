@@ -149,8 +149,18 @@ public final class AgentControlAdapter implements AgentControlPort {
     }
 
     public void syncGlobalEnabledFromEndpoint(boolean enabled) {
+        boolean changed;
+        synchronized (stateLock) {
+            changed = (enabled != lastGlobalEnabled);
+            if (changed) {
+                lastGlobalEnabled = enabled;
+            }
+        }
+        if (!changed) {
+            return;
+        }
         governance.setGlobalEnabled(enabled);
-        updateAndNotifyGlobalEnabled(enabled);
+        notifyEnableListeners(enabled);
     }
 
     @Override
@@ -430,10 +440,14 @@ public final class AgentControlAdapter implements AgentControlPort {
     }
 
     private void updateAndNotifyGlobalEnabled(boolean enabled) {
+        boolean changed;
         synchronized (stateLock) {
+            changed = (enabled != lastGlobalEnabled);
             lastGlobalEnabled = enabled;
         }
-        notifyEnableListeners(enabled);
+        if (changed) {
+            notifyEnableListeners(enabled);
+        }
     }
 
     private void notifyEnableListeners(boolean enabled) {

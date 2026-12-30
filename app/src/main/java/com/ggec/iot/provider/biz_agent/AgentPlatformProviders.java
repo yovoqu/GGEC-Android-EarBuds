@@ -26,6 +26,7 @@ import com.ggec.iot.domain.ai.session.AgentSessionOrchestrator;
 import com.ggec.iot.domain.ai.session.DeviceNodeFederation;
 import com.ggec.iot.domain.ai.voice.VoiceDuplex;
 import com.ggec.iot.domain.device.port.AgentEndpointPort;
+import com.ggec.iot.domain.diagnostics.AppLog;
 import com.ggec.iot.provider.biz_agent.catalog.AgentCatalogAdapter;
 import com.ggec.iot.provider.biz_agent.catalog.AgentValueMapper;
 import com.ggec.iot.provider.biz_agent.catalog.AppModelPoolAdapter;
@@ -37,6 +38,11 @@ import com.ggec.iot.provider.biz_agent.realtime.RealtimeChannelAdapter;
 import com.ggec.iot.provider.biz_agent.runtime.AgentRuntimeAssembler;
 import com.yovo.biz_agent.YoAgentPlatform;
 import com.yovo.biz_agent.api.AgentSubscription;
+import com.yovo.biz_agent.model.session.AgentRuntimeSnapshot;
+import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
+import com.yovo.biz_agent.model.session.AgentSessionSummary;
+import com.yovo.biz_agent.model.tool.PendingApproval;
+import com.yovo.biz_agent.model.wakeup.WakeupStandbyStatus;
 
 import java.util.List;
 import java.util.Objects;
@@ -74,23 +80,54 @@ public final class AgentPlatformProviders {
     private final AgentCatalogAdapter catalogAdapter;
     private final AgentSubscription runtimeSub;
     private final Subscription settingsSub;
+    private volatile boolean closed;
 
-    private final AgentPlatformProviders.TextPublishSignature lastTextPublishSignature = new TextPublishSignature();
+    private final RealtimePublishSignature lastRealtimePublishSignature = new RealtimePublishSignature();
+    private final TextPublishSignature lastTextPublishSignature = new TextPublishSignature();
     private volatile AiSettings latestSettings = AiSettings.EMPTY;
+
+    private static final class RealtimePublishSignature {
+        boolean initialized;
+        boolean lastGlobalEnabled;
+        boolean lastNetworkAvailable;
+        @Nullable
+        WakeupStandbyStatus lastStandbyStatus;
+        @Nullable
+        AgentSessionSnapshot lastRealtimeSession;
+        long lastBeliefVersion = -1L;
+
+        synchronized boolean shouldPublish(@NonNull AgentRuntimeSnapshot raw) {
+            boolean changed = !initialized
+                    || lastGlobalEnabled != raw.globalEnabled()
+                    || lastNetworkAvailable != raw.networkAvailable()
+                    || lastStandbyStatus != raw.wakeupStandbyStatus()
+                    || lastRealtimeSession != raw.activeRealtimeSession()
+                    || lastBeliefVersion != raw.workingBelief().version();
+            if (changed) {
+                initialized = true;
+                lastGlobalEnabled = raw.globalEnabled();
+                lastNetworkAvailable = raw.networkAvailable();
+                lastStandbyStatus = raw.wakeupStandbyStatus();
+                lastRealtimeSession = raw.activeRealtimeSession();
+                lastBeliefVersion = raw.workingBelief().version();
+            }
+            return changed;
+        }
+    }
 
     private static final class TextPublishSignature {
         @Nullable
-        com.yovo.biz_agent.model.session.AgentSessionSnapshot lastTextSession;
+        AgentSessionSnapshot lastTextSession;
         @Nullable
-        java.util.List<com.yovo.biz_agent.model.session.AgentSessionSummary> lastHistory;
+        List<AgentSessionSummary> lastHistory;
         @Nullable
-        java.util.List<com.yovo.biz_agent.model.tool.PendingApproval> lastApprovals;
+        List<PendingApproval> lastApprovals;
         long lastBeliefVersion = -1L;
 
-        synchronized boolean shouldPublish(@NonNull com.yovo.biz_agent.model.session.AgentRuntimeSnapshot raw) {
+        synchronized boolean shouldPublish(@NonNull AgentRuntimeSnapshot raw) {
             boolean changed = lastTextSession != raw.activeTextSession()
-                    || !java.util.Objects.equals(lastHistory, raw.sessionHistory())
-                    || !java.util.Objects.equals(lastApprovals, raw.pendingApprovals())
+                    || !Objects.equals(lastHistory, raw.sessionHistory())
+                    || !Objects.equals(lastApprovals, raw.pendingApprovals())
                     || lastBeliefVersion != raw.workingBelief().version();
             if (changed) {
                 lastTextSession = raw.activeTextSession();
@@ -179,12 +216,27 @@ public final class AgentPlatformProviders {
         };
         this.textChatAdapter = new TextChatAdapter(platform.conversations(), platform.governance());
 
-        try {
-            AiSettings loaded = settingsRepository.load();
-            if (loaded != null) {
-                this.latestSettings = loaded;
+        if (settingsRepository.ready()) {
+            try {
+                AiSettings loaded = settingsRepository.load();
+                if (loaded != null) {
+                    this.latestSettings = loaded;
+                }
+            } catch (RuntimeException ex) {
+                AppLog.w("AgentPlatformProviders", "Failed to load ready AiSettings", ex);
             }
-        } catch (RuntimeException ignored) {
+        } else {
+            settingsRepository.loadAsync().whenComplete((loaded, failure) -> {
+                if (failure != null) {
+                    AppLog.w("AgentPlatformProviders", "Async initial AiSettings load failed", failure);
+                    return;
+                }
+                if (!closed && loaded != null && latestSettings == AiSettings.EMPTY) {
+                    latestSettings = loaded;
+                    modelPool.invalidateCache();
+                    textChatAdapter.publish(platform.governance().snapshot(), loaded);
+                }
+            });
         }
 
         this.settingsSub = settingsRepository.observe(s -> {
@@ -196,7 +248,9 @@ public final class AgentPlatformProviders {
         });
         this.runtimeSub = platform.governance().observe(raw -> {
             controlAdapter.onRuntimeSnapshot(raw);
-            orchestrator.onRuntimeSnapshot(AgentValueMapper.mapRealtimeSnapshot(raw));
+            if (lastRealtimePublishSignature.shouldPublish(raw)) {
+                orchestrator.onRuntimeSnapshot(AgentValueMapper.mapRealtimeSnapshot(raw));
+            }
             if (lastTextPublishSignature.shouldPublish(raw)) {
                 textChatAdapter.publish(raw, latestSettings);
             }
@@ -244,6 +298,7 @@ public final class AgentPlatformProviders {
     }
 
     public void close() {
+        closed = true;
         runtimeSub.cancel();
         settingsSub.cancel();
         realtimeChannel.clear();

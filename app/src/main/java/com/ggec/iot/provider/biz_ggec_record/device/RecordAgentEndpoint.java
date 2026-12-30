@@ -28,6 +28,8 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
 
     public static final String ENDPOINT_ID = "endpoint.record_wearable";
     private static final int ERR_NOT_READY = 16;
+    private static final long REFRESH_AI_ENABLE_COOLDOWN_MS = 1_500L;
+    private static final long REFRESH_AI_ENABLE_IN_FLIGHT_TIMEOUT_MS = 3_000L;
 
     private final RecordRuntime runtime;
     private final YoRecordClient client;
@@ -36,25 +38,37 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
     private final CopyOnWriteArrayList<ImageConsumer> imageConsumers = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<Consumer<EndpointEvent>> eventListeners = new CopyOnWriteArrayList<>();
 
-    private final Object vadStateLock = new Object();
+    private final Object stateLock = new Object();
     private final Object listenerLock = new Object();
     private volatile boolean hostOnline = true;
     private volatile boolean hostAiEnabled = true;
-    private volatile boolean lastReadyNotified;
-    private volatile Boolean lastAmbientAudioActive;
-    private volatile Boolean lastAmbientVisualActive;
+    private boolean lastReadyNotified;
+    @androidx.annotation.Nullable
+    private Boolean lastAmbientAudioActive;
+    @androidx.annotation.Nullable
+    private Boolean lastAmbientVisualActive;
     @androidx.annotation.Nullable
     private Integer activePhysicalVadSessionId;
     private boolean lastPhysicalVadStandalone;
+    private boolean refreshAiEnableInFlight;
+    private long lastRefreshAiEnableRequestMs;
 
     private final YoRecordClient.AiAudioStreamListener pcmBridge = (pcm16Mono, sampleRateHz) -> {
         for (PcmConsumer consumer : audioConsumers) {
-            consumer.onPcm16(pcm16Mono, sampleRateHz);
+            try {
+                consumer.onPcm16(pcm16Mono, sampleRateHz);
+            } catch (RuntimeException ex) {
+                AppLog.w("RecordAgentEndpoint", "Audio consumer failed", ex);
+            }
         }
     };
     private final YoRecordClient.AiImageStreamListener imageBridge = (jpegBytes, timestampMs) -> {
         for (ImageConsumer consumer : imageConsumers) {
-            consumer.onJpeg(jpegBytes, timestampMs);
+            try {
+                consumer.onJpeg(jpegBytes, timestampMs);
+            } catch (RuntimeException ex) {
+                AppLog.w("RecordAgentEndpoint", "Image consumer failed", ex);
+            }
         }
     };
     private final RecordControl.EventListener eventBridge = this::onRecordEvent;
@@ -63,20 +77,32 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
         public void onConnectionChanged(
                 @NonNull RecordControl.State state,
                 @androidx.annotation.Nullable RecordControl.Failure failure) {
+            EndpointEvent toEmit = null;
             if (state == RecordControl.State.READY) {
-                if (!lastReadyNotified) {
-                    lastReadyNotified = true;
+                synchronized (stateLock) {
+                    if (!lastReadyNotified) {
+                        lastReadyNotified = true;
+                        toEmit = new EndpointEvent.Connected();
+                    }
+                }
+                if (toEmit != null) {
                     AppLog.stateTransition("RecordAgentEndpoint", "Link", "NOT_READY", "READY", null);
-                    dispatchEvent(new EndpointEvent.Connected());
                 }
             } else if (state == RecordControl.State.DISCONNECTED) {
-                if (lastReadyNotified) {
-                    lastReadyNotified = false;
+                synchronized (stateLock) {
+                    if (lastReadyNotified) {
+                        lastReadyNotified = false;
+                        resetEndpointStateLocked();
+                        toEmit = new EndpointEvent.Disconnected();
+                    }
+                }
+                if (toEmit != null) {
                     AppLog.stateTransition("RecordAgentEndpoint", "Link", "READY", "DISCONNECTED",
                             failure != null ? failure.name() : null);
-                    resetEndpointState();
-                    dispatchEvent(new EndpointEvent.Disconnected());
                 }
+            }
+            if (toEmit != null) {
+                dispatchEvent(toEmit);
             }
         }
     };
@@ -219,15 +245,18 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
 
     @Override
     public void stopMediaStream() {
-        synchronized (vadStateLock) {
+        synchronized (stateLock) {
             activePhysicalVadSessionId = null;
             lastPhysicalVadStandalone = false;
         }
         // 对齐固件 pendant_proto_ai.c §3.8：若当前存在设备端发起的 AI 会话，必须下发 CmdAiSessionEnd(5)
-        // 通知固件停掉独立音频采集并切回 IDLE；否则仅停止宿主拉起的 AV 流。
-        if (client.aiSessionState().isInSession()) {
+        // 通知固件停掉独立音频采集并切回 IDLE；若环境 AV 流同时活跃（或仅存在宿主 AV 流），同步停掉 AV 流杜绝泄漏。
+        boolean inSession = client.aiSessionState().isInSession();
+        boolean ambientActive = isAmbientStreamActive();
+        if (inSession) {
             client.endAiSession();
-        } else {
+        }
+        if (ambientActive || !inSession) {
             client.stopAppAiStream();
         }
     }
@@ -235,7 +264,9 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
     @Override
     public void syncHostNetworkState(boolean online) {
         this.hostOnline = online;
-        client.sendPhoneNetworkState(online);
+        if (client.isReady()) {
+            client.sendPhoneNetworkState(online);
+        }
     }
 
     @Override
@@ -248,14 +279,27 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
 
     @Override
     public void refreshEndpointAiEnable() {
-        if (client.isReady()) {
-            client.refreshAiEnable();
+        if (!client.isReady()) {
+            return;
         }
+        long now = System.currentTimeMillis();
+        synchronized (stateLock) {
+            long elapsed = now - lastRefreshAiEnableRequestMs;
+            if (elapsed < REFRESH_AI_ENABLE_COOLDOWN_MS
+                    || (refreshAiEnableInFlight && elapsed < REFRESH_AI_ENABLE_IN_FLIGHT_TIMEOUT_MS)) {
+                return;
+            }
+            refreshAiEnableInFlight = true;
+            lastRefreshAiEnableRequestMs = now;
+        }
+        client.refreshAiEnable();
     }
 
     public void close() {
-        lastReadyNotified = false;
-        resetEndpointState();
+        synchronized (stateLock) {
+            lastReadyNotified = false;
+            resetEndpointStateLocked();
+        }
         synchronized (listenerLock) {
             audioConsumers.clear();
             imageConsumers.clear();
@@ -267,18 +311,22 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
         runtime.unwatchEvents(eventBridge);
     }
 
-    private void resetEndpointState() {
-        synchronized (vadStateLock) {
-            activePhysicalVadSessionId = null;
-            lastPhysicalVadStandalone = false;
-        }
+    private void resetEndpointStateLocked() {
+        activePhysicalVadSessionId = null;
+        lastPhysicalVadStandalone = false;
         lastAmbientAudioActive = null;
         lastAmbientVisualActive = null;
+        refreshAiEnableInFlight = false;
+        lastRefreshAiEnableRequestMs = 0L;
     }
 
     private void dispatchEvent(@NonNull EndpointEvent event) {
         for (Consumer<EndpointEvent> listener : eventListeners) {
-            listener.accept(event);
+            try {
+                listener.accept(event);
+            } catch (RuntimeException ex) {
+                AppLog.w("RecordAgentEndpoint", "Event listener failed for " + event.getClass().getSimpleName(), ex);
+            }
         }
     }
 
@@ -300,7 +348,7 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
             client.acceptAiSessionOpen();
             boolean standaloneAudio = open.avType() == 0;
             String token = "pendant:" + open.sessionId();
-            synchronized (vadStateLock) {
+            synchronized (stateLock) {
                 activePhysicalVadSessionId = open.sessionId();
                 lastPhysicalVadStandalone = standaloneAudio;
             }
@@ -308,7 +356,7 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
         } else if (event instanceof RecordControl.Event.AiSessionStopRequested stop) {
             boolean standalone;
             String token = "pendant:" + stop.sessionId();
-            synchronized (vadStateLock) {
+            synchronized (stateLock) {
                 if (activePhysicalVadSessionId != null && activePhysicalVadSessionId != stop.sessionId()) {
                     // 忽略旧回合乱序或滞后的 Stop 信号，防止误提交当前活跃物理 VAD 回合
                     return;
@@ -324,7 +372,7 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
             if (statusChanged.status() == 0) {
                 Integer clearedId;
                 boolean standalone;
-                synchronized (vadStateLock) {
+                synchronized (stateLock) {
                     clearedId = activePhysicalVadSessionId;
                     standalone = lastPhysicalVadStandalone;
                     activePhysicalVadSessionId = null;
@@ -337,23 +385,35 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
             }
         } else if (event instanceof RecordControl.Event.AiEnableChanged enable) {
             hostAiEnabled = enable.enabled();
+            synchronized (stateLock) {
+                refreshAiEnableInFlight = false;
+            }
             mapped = new EndpointEvent.GlobalAiEnableSynced(enable.enabled());
         } else if (event instanceof RecordControl.Event.AvStatusChanged av) {
             boolean active = av.status().status() == 1 || av.status().status() == 2;
             boolean hasVideo = active && av.status().avType() == 0;
-            if (Boolean.valueOf(active).equals(lastAmbientAudioActive)
-                    && Boolean.valueOf(hasVideo).equals(lastAmbientVisualActive)) {
-                return;
+            synchronized (stateLock) {
+                if (Boolean.valueOf(active).equals(lastAmbientAudioActive)
+                        && Boolean.valueOf(hasVideo).equals(lastAmbientVisualActive)) {
+                    return;
+                }
+                lastAmbientAudioActive = active;
+                lastAmbientVisualActive = hasVideo;
             }
-            lastAmbientAudioActive = active;
-            lastAmbientVisualActive = hasVideo;
             mapped = new EndpointEvent.AmbientStreamChanged(active, hasVideo);
         } else if (event instanceof RecordControl.Event.AiSessionDisconnected) {
-            boolean shouldEmit = lastReadyNotified;
-            lastReadyNotified = false;
-            resetEndpointState();
-            if (shouldEmit) {
-                mapped = new EndpointEvent.Disconnected();
+            // AI 逻辑会话断开绝不等价于 BLE 链路断开（工具注册仍有效）；仅清理遗留的物理 VAD 状态。
+            Integer clearedId;
+            boolean standalone;
+            synchronized (stateLock) {
+                clearedId = activePhysicalVadSessionId;
+                standalone = lastPhysicalVadStandalone;
+                activePhysicalVadSessionId = null;
+                lastPhysicalVadStandalone = false;
+            }
+            if (clearedId != null) {
+                AppLog.w("RecordAgentEndpoint", "AiSessionDisconnected cleared physical VAD sid=" + clearedId);
+                mapped = new EndpointEvent.PhysicalVadChanged(false, 0.0f, standalone, "pendant:" + clearedId);
             }
         }
         if (mapped == null) {

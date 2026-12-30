@@ -13,11 +13,13 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
-import com.ggec.iot.ui.design.AppTokens;
-import com.ggec.iot.ui.design.motion.AppMotion;
 
 /**
  * 应用内全局 GGEC Bot AI 悬浮球宿主容器：
@@ -69,6 +71,8 @@ public final class AiOrbOverlayHost {
     private boolean layoutRightOrder = true;
     private boolean currentMuted;
     private boolean currentPaused;
+    @Nullable
+    private OrbUiState lastUiState;
 
     public AiOrbOverlayHost(
             @NonNull Activity activity,
@@ -90,16 +94,19 @@ public final class AiOrbOverlayHost {
         quickPillView = new AiOrbQuickPillView(activity, theme, new AiOrbQuickPillView.ActionListener() {
             @Override
             public void onTogglePause() {
+                restoreBubbleFromLastState();
                 actions.onTogglePause();
             }
 
             @Override
             public void onToggleMute() {
+                restoreBubbleFromLastState();
                 actions.onToggleMute();
             }
 
             @Override
             public void onInterrupt() {
+                restoreBubbleFromLastState();
                 actions.onInterrupt();
             }
 
@@ -111,13 +118,13 @@ public final class AiOrbOverlayHost {
 
         orbView = new AiAvatarOrbView(activity);
         orbView.setContentDescription(activity.getString(R.string.ai_floating_orb_desc));
-        AppMotion.attachPressFeedback(orbView, AppTokens.PRESS_SCALE_BUTTON);
         installGestures(orbView);
 
         rebuildOrder(dock.dockedRight);
     }
 
     public void render(@NonNull OrbUiState state) {
+        lastUiState = state;
         if (!state.isVisible()) {
             detach();
             return;
@@ -129,6 +136,26 @@ public final class AiOrbOverlayHost {
         if (quickPillView.isShowing()) {
             bubbleView.render(state.visualState(), null, false, null, false);
         } else {
+            bubbleView.render(
+                    state.visualState(),
+                    state.userBubbleText(),
+                    state.userBubbleVisible(),
+                    state.assistantBubbleText(),
+                    state.assistantBubbleVisible());
+        }
+    }
+
+    private void hideQuickPillAndRestoreBubble() {
+        if (!quickPillView.isShowing()) {
+            return;
+        }
+        quickPillView.hide();
+        restoreBubbleFromLastState();
+    }
+
+    private void restoreBubbleFromLastState() {
+        OrbUiState state = lastUiState;
+        if (state != null && state.isVisible()) {
             bubbleView.render(
                     state.visualState(),
                     state.userBubbleText(),
@@ -177,9 +204,9 @@ public final class AiOrbOverlayHost {
             if (!attached) {
                 return;
             }
-            int parentH = root.getHeight();
-            int minTop = theme.dp(88f);
-            int maxTop = Math.max(minTop, parentH - container.getHeight() - theme.dp(120f));
+            int[] bounds = computeVerticalBounds(root);
+            int minTop = bounds[0];
+            int maxTop = bounds[1];
             int top = Math.round(minTop + (maxTop - minTop) * clamp(dock.yFraction, 0f, 1f));
             FrameLayout.LayoutParams updated = (FrameLayout.LayoutParams) container.getLayoutParams();
             updated.topMargin = top;
@@ -228,7 +255,7 @@ public final class AiOrbOverlayHost {
                     longPressTriggered = true;
                     dragHandle.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                     if (quickPillView.isShowing()) {
-                        quickPillView.hide();
+                        hideQuickPillAndRestoreBubble();
                     } else {
                         bubbleView.render(OrbVisualState.HIDDEN, null, false, null, false);
                         quickPillView.show(currentMuted, currentPaused);
@@ -256,7 +283,7 @@ public final class AiOrbOverlayHost {
                         if (!dragging && Math.hypot(dx, dy) > touchSlop) {
                             dragging = true;
                             mainHandler.removeCallbacks(longPressTask);
-                            quickPillView.hide();
+                            hideQuickPillAndRestoreBubble();
                         }
                         if (dragging) {
                             container.setTranslationX(startTx + dx);
@@ -270,7 +297,7 @@ public final class AiOrbOverlayHost {
                             snapToNearestEdge();
                         } else if (!longPressTriggered) {
                             if (quickPillView.isShowing()) {
-                                quickPillView.hide();
+                                hideQuickPillAndRestoreBubble();
                             } else {
                                 actions.onTapOrb();
                             }
@@ -307,8 +334,9 @@ public final class AiOrbOverlayHost {
         boolean dockRight = orbCenterX >= parentW * 0.5f;
 
         float currentTop = container.getTop() + container.getTranslationY();
-        int minTop = theme.dp(88f);
-        int maxTop = Math.max(minTop, parentH - container.getHeight() - theme.dp(120f));
+        int[] bounds = computeVerticalBounds(root);
+        int minTop = bounds[0];
+        int maxTop = bounds[1];
         int clampedTop = Math.round(clamp(currentTop, minTop, maxTop));
 
         dock.dockedRight = dockRight;
@@ -329,6 +357,25 @@ public final class AiOrbOverlayHost {
                 .setDuration(240L)
                 .setInterpolator(new DecelerateInterpolator(2.0f))
                 .start();
+    }
+
+    @NonNull
+    private int[] computeVerticalBounds(@NonNull View root) {
+        int parentH = root.getHeight();
+        WindowInsetsCompat rootInsets = ViewCompat.getRootWindowInsets(root);
+        int topInset = 0;
+        int bottomInset = 0;
+        if (rootInsets != null) {
+            Insets topBars = rootInsets.getInsets(
+                    WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.displayCutout());
+            Insets bottomBars = rootInsets.getInsets(
+                    WindowInsetsCompat.Type.navigationBars() | WindowInsetsCompat.Type.ime());
+            topInset = topBars.top;
+            bottomInset = bottomBars.bottom;
+        }
+        int minTop = Math.max(topInset + theme.dp(12f), theme.dp(56f));
+        int maxTop = Math.max(minTop, parentH - container.getHeight() - bottomInset - theme.dp(24f));
+        return new int[]{minTop, maxTop};
     }
 
     private static float clamp(float value, float min, float max) {

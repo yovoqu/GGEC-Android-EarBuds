@@ -38,9 +38,11 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
     private final RecordRuntime runtime;
     private final YoRecordClient client;
     private final YoRecordNearby nearby;
+    private final Object observerLock = new Object();
 
     @Nullable
-    private RecordObserver observer;
+    private volatile RecordObserver observer;
+    private boolean bridgesRegistered;
 
     /** 最近一次 WIFI CmdStatus 上报的设备 ip（供下载卡片显示）。 */
     @Nullable
@@ -558,21 +560,28 @@ public final class RecordPortAdapter implements RecordControlPort, RecordScanPor
 
     @Override
     public void setObserver(RecordObserver observer) {
-        this.observer = observer;
-        if (observer == null) {
-            client.removeConnectionObserver(connectionBridge);
-            client.removeSessionObserver(sessionBridge);
-            client.setMediaDownloadObserver(null);
-        } else {
-            client.addConnectionObserver(connectionBridge);
-            client.addSessionObserver(sessionBridge);
-            client.setMediaDownloadObserver(downloadBridge);
+        synchronized (observerLock) {
+            this.observer = observer;
+            if (observer == null) {
+                if (bridgesRegistered) {
+                    bridgesRegistered = false;
+                    client.removeConnectionObserver(connectionBridge);
+                    client.removeSessionObserver(sessionBridge);
+                    client.setMediaDownloadObserver(null);
+                }
+            } else if (!bridgesRegistered) {
+                bridgesRegistered = true;
+                client.addConnectionObserver(connectionBridge);
+                client.addSessionObserver(sessionBridge);
+                client.setMediaDownloadObserver(downloadBridge);
+            }
         }
     }
 
     @Override
     public void close() {
-        runtime.close();
+        // runtime 由 RecordDeviceProviders 单一持有并统一关闭；此处仅解绑本适配器的观察者。
+        setObserver(null);
     }
 
     // ---- RecordScanPort ----

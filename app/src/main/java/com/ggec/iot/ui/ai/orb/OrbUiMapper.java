@@ -101,6 +101,18 @@ public final class OrbUiMapper {
                 assistantText = clean(thinkingHint);
                 showAssistant = assistantText != null;
             }
+        } else if (act == AgentUiActivity.LISTENING) {
+            visual = OrbVisualState.LISTENING_ACTIVE;
+            if (!bubbleDismissed) {
+                String effectiveUser = liveUser != null ? liveUser : heldUser;
+                if (showUserBubbleWithReply && effectiveUser != null) {
+                    userText = effectiveUser;
+                    showUser = true;
+                } else if (effectiveUser == null) {
+                    assistantText = clean(listeningHint);
+                    showAssistant = assistantText != null;
+                }
+            }
         } else if (rt.muted() || act == AgentUiActivity.MUTED) {
             visual = OrbVisualState.MUTED;
         } else {
@@ -145,20 +157,7 @@ public final class OrbUiMapper {
                         }
                     }
                 }
-                case LISTENING -> {
-                    visual = OrbVisualState.LISTENING_ACTIVE;
-                    if (!bubbleDismissed) {
-                        String effectiveUser = liveUser != null ? liveUser : heldUser;
-                        if (showUserBubbleWithReply && effectiveUser != null) {
-                            userText = effectiveUser;
-                            showUser = true;
-                        } else if (effectiveUser == null) {
-                            assistantText = clean(listeningHint);
-                            showAssistant = assistantText != null;
-                        }
-                    }
-                }
-                case IDLE, ENDED, MUTED, PAUSED, ERROR, CONNECTING, SUSPENDED, SPEAKING, THINKING ->
+                case IDLE, ENDED, LISTENING, MUTED, PAUSED, ERROR, CONNECTING, SUSPENDED, SPEAKING, THINKING ->
                         visual = OrbVisualState.HIDDEN;
             }
         }

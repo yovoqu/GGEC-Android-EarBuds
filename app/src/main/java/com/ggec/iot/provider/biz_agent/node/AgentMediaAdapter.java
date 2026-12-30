@@ -20,6 +20,7 @@ import com.yovo.biz_agent.model.media.MediaSourceDescriptor;
 import com.yovo.biz_agent.model.session.AgentError;
 
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -144,15 +145,23 @@ public final class AgentMediaAdapter {
     public AudioOutputSink wrapAudioPlayback(boolean mediaUsage) {
         AiAudioPlayback playback = playbackFactory.apply(mediaUsage);
         return new AudioOutputSink() {
+            private final AtomicBoolean routeHeld = new AtomicBoolean(false);
             private volatile boolean started;
 
             @Override
             public void start(int sampleRateHz, @NonNull AudioOutputProfile profile) {
-                if (!mediaUsage) {
+                if (!mediaUsage && routeHeld.compareAndSet(false, true)) {
                     audioRoutePort.activate();
                 }
-                playback.start(sampleRateHz);
-                started = true;
+                try {
+                    playback.start(sampleRateHz);
+                    started = true;
+                } catch (RuntimeException ex) {
+                    if (!mediaUsage && routeHeld.compareAndSet(true, false)) {
+                        audioRoutePort.release();
+                    }
+                    throw ex;
+                }
             }
 
             @Override
@@ -184,7 +193,7 @@ public final class AgentMediaAdapter {
             public void stop() {
                 started = false;
                 playback.stop();
-                if (!mediaUsage) {
+                if (!mediaUsage && routeHeld.compareAndSet(true, false)) {
                     audioRoutePort.release();
                 }
             }
