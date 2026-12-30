@@ -43,7 +43,6 @@ import androidx.annotation.NonNull;
  * @see MediaFrame
  * @see JpegAssembler
  * @see com.yovo.biz_ggec_record.internal.protocol.BfMediaDemuxer
- * @see MediaFrameReassembler
  * @see PendantMediaRecorder
  */
 public final class PendantMediaProtocol {

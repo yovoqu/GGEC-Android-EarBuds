@@ -42,6 +42,7 @@ import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * Record 音视频 BLE 链路适配。
@@ -314,14 +315,25 @@ public final class YoBleRecordLink {
     }
 
     public void disconnect() {
+        disconnectInternal(true);
+    }
+
+    /** 断开并回收当前链路世代，不回调 {@link Listener#onDisconnected()}，避免调用方重复清理或覆盖失败原因。 */
+    public void disconnectQuietly() {
+        disconnectInternal(false);
+    }
+
+    private void disconnectInternal(boolean notifyListener) {
         Retired retired;
         synchronized (lock) {
             retired = retireLocked();
         }
         retired.cancel(client);
-        Listener current = listener;
-        if (current != null) {
-            current.onDisconnected();
+        if (notifyListener) {
+            Listener current = listener;
+            if (current != null) {
+                current.onDisconnected();
+            }
         }
     }
 
@@ -374,6 +386,14 @@ public final class YoBleRecordLink {
     }
 
     public void writeBytes(@NonNull byte[] payload) {
+        writeBytes(payload, null);
+    }
+
+    /**
+     * 写入 BLE 字节；单次 GATT 写入失败仅通过 {@code onWriteError} 回调结算当前指令，
+     * 不再直接触发整条 BLE 链路断连（真正的链路断开由连接状态监听统一上报）。
+     */
+    public void writeBytes(@NonNull byte[] payload, @Nullable Consumer<String> onWriteError) {
         if (payload.length == 0) {
             return;
         }
@@ -383,6 +403,9 @@ public final class YoBleRecordLink {
         BleWriteType writeType;
         synchronized (lock) {
             if (!ready || deviceId == null || released) {
+                if (onWriteError != null) {
+                    onWriteError.accept("BLE 链路未就绪");
+                }
                 return;
             }
             target = deviceId;
@@ -397,7 +420,7 @@ public final class YoBleRecordLink {
         if (snap != null && snap.isSuccess() && snap.getValue() != null) {
             mtu = snap.getValue().mtu();
         }
-        int maxChunk = Math.max(0, Math.min(mtu - 3, 512));
+        int maxChunk = Math.max(1, Math.min(mtu - 3, 512));
         if (payload.length > maxChunk) {
             RecordLog.i(TAG, "BLE TX split: len=" + payload.length + " maxChunk=" + maxChunk
                     + " mtu=" + mtu + " type=" + writeType);
@@ -406,7 +429,11 @@ public final class YoBleRecordLink {
                         @Override
                         public void onFailed(@NonNull BleFailure failure) {
                             if (isCurrent(currentGeneration)) {
-                                notifyFailed("RX 写入失败: " + failure.message());
+                                String reason = "RX 写入失败: " + failure.message();
+                                RecordLog.w(TAG, reason);
+                                if (onWriteError != null) {
+                                    onWriteError.accept(reason);
+                                }
                             }
                         }
                     });
@@ -416,7 +443,11 @@ public final class YoBleRecordLink {
             @Override
             public void onFailed(@NonNull BleFailure failure) {
                 if (isCurrent(currentGeneration)) {
-                    notifyFailed("RX 写入失败: " + failure.message());
+                    String reason = "RX 写入失败: " + failure.message();
+                    RecordLog.w(TAG, reason);
+                    if (onWriteError != null) {
+                        onWriteError.accept(reason);
+                    }
                 }
             }
         });

@@ -25,13 +25,16 @@ public final class JpegAssembler {
     /** START/DATA 之后超过这么久没有收到 DATA/END → 判本张图超时。 */
     public static final long IMAGE_TIMEOUT_MS = 10_000L;
 
+    private static final byte[] EMPTY_BYTES = new byte[0];
+
+    private final CRC32 crc32 = new CRC32();
     private boolean open;
     private int expected;
     /** 本张图 DATA 每片载荷大小（START 的 chunk_size，缺省 240）。 */
     private int chunkSize = PendantMediaProtocol.JPEG_DATA_PAYLOAD_MAX_BYTES;
     private long timestampMs;
     private int imageId = -1;
-    private byte[] body = new byte[0];
+    private byte[] body = EMPTY_BYTES;
     private int filled;
     /** 当前这张图已收到的 DATA 帧数。 */
     private int dataFrames;
@@ -159,15 +162,16 @@ public final class JpegAssembler {
             }
             return null;
         }
-        if (open && frame.id != imageId) {
+        if (frame.id != imageId) {
             dataIdMismatch++;
             if (dataIdMismatch <= 5 || (dataIdMismatch % 20) == 0) {
-                RecordLog.w(TAG, "JPEG DATA id 不匹配 frameId=" + frame.id
+                RecordLog.w(TAG, "JPEG DATA id 不匹配，丢弃 frameId=" + frame.id
                         + " imageId=" + imageId
                         + " seq=" + frame.seq
                         + " len=" + frame.payload.length
                         + " mismatch=" + dataIdMismatch);
             }
+            return null;
         }
         if (frame.payload.length > chunkSize) {
             dataChunkOver++;
@@ -241,6 +245,16 @@ public final class JpegAssembler {
                     + " len=" + frame.payload.length);
             return null;
         }
+        if (frame.id != imageId) {
+            dataIdMismatch++;
+            if (dataIdMismatch <= 5 || (dataIdMismatch % 20) == 0) {
+                RecordLog.w(TAG, "JPEG END id 不匹配，丢弃 frameId=" + frame.id
+                        + " imageId=" + imageId
+                        + " seq=" + frame.seq
+                        + " mismatch=" + dataIdMismatch);
+            }
+            return null;
+        }
         if (frame.payload.length < PendantMediaProtocol.JPEG_END_PAYLOAD_BYTES) {
             failSizeMismatch++;
             RecordLog.w(TAG, "JPEG END payload 过短 len=" + frame.payload.length
@@ -256,17 +270,17 @@ public final class JpegAssembler {
                     + " seq=" + frame.seq
                     + " filled=" + filled
                     + " expected=" + expected
-                    + " dataFrames~=" + dataCount);
+                    + " dataFrames=" + dataFrames);
             logImageStat(imageId, expected, filled, dataFrames, false, "sizeMismatch", currentDurationMs());
             totalReceivedBytes += filled;
             resetImage();
             return null;
         }
         int crc = readInt(frame.payload, 0);
-        CRC32 calc = new CRC32();
-        calc.update(body, 0, filled);
-        int actual = (int) calc.getValue();
-        byte[] jpeg = Arrays.copyOf(body, filled);
+        crc32.reset();
+        crc32.update(body, 0, filled);
+        int actual = (int) crc32.getValue();
+        byte[] jpeg = filled == body.length ? body : Arrays.copyOf(body, filled);
         long ts = timestampMs;
         int id = imageId;
         boolean crcOk = crc == actual;
@@ -346,7 +360,7 @@ public final class JpegAssembler {
         missingDataSeqs.clear();
         imageStartElapsedMs = 0;
         lastActivityElapsedMs = 0;
-        body = new byte[0];
+        body = EMPTY_BYTES;
     }
 
     /**

@@ -23,6 +23,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 /**
  * 持续媒体流：FF FF 拆帧后，Opus 逐包解码成 PCM 落盘，JPEG 校验通过后另存文件。
@@ -40,6 +42,8 @@ public final class PendantMediaRecorder {
     /** HS CBR 常见单帧长度，挂件 240B 也可能是这些长度的拼接。 */
     private static final int[] OPUS_SLICE_CANDIDATES = {40, 80, 160};
     private static final long STOP_POLL_MS = 100L;
+    /** 正常停流后该窗口内的在途尾帧降级为 DEBUG 日志，不计入 opusBeforeOpen。 */
+    private static final long TRAILING_FRAME_GRACE_MS = 1_500L;
     /** seq 缺帧明细最多保留条数，避免日志过长。 */
     private static final int MAX_MISSING_SEQ_SAMPLES = 64;
     /** 超过该缺口视为乱序/回绕异常，不记入缺帧列表。 */
@@ -74,7 +78,6 @@ public final class PendantMediaRecorder {
     }
 
     private final AudioCodecProviderPort codecs;
-    private final MediaFrameReassembler frames = new MediaFrameReassembler();
     private final JpegAssembler jpeg = new JpegAssembler();
     private final Handler stopHandler = new Handler(Looper.getMainLooper());
     private final Runnable stopPollTask = this::onGracefulStopPoll;
@@ -84,8 +87,8 @@ public final class PendantMediaRecorder {
      * 通用只读音频帧异步分发器（有界丢最旧），将外部消费者与媒体主轨线程彻底隔离，
      * 确保外部回调耗时、背压或异常绝不影响 AV 解码与落盘。
      */
-    private final java.util.concurrent.atomic.AtomicLong audioTapDropped = new java.util.concurrent.atomic.AtomicLong();
-    private final java.util.concurrent.atomic.AtomicLong imageTapDropped = new java.util.concurrent.atomic.AtomicLong();
+    private final AtomicLong audioTapDropped = new AtomicLong();
+    private final AtomicLong imageTapDropped = new AtomicLong();
     private final ExecutorService mediaTapAudioExecutor = RecordFault.newBoundedExecutor(
             RecordFault.Domain.AUDIO,
             1, 1, 0L,
@@ -120,8 +123,9 @@ public final class PendantMediaRecorder {
                 }
             });
     /** JPEG 图片超时定时器：START/DATA 后 10s 无 DATA/END → 到 worker 线程判超时。 */
-    private final Runnable jpegTimeoutTask = () -> worker.execute(this::checkJpegTimeout);
+    private final Runnable jpegTimeoutTask = () -> submitWorker(this::checkJpegTimeout);
 
+    private volatile boolean released;
     @Nullable
     private AudioDecoder decoder;
     @Nullable
@@ -134,6 +138,8 @@ public final class PendantMediaRecorder {
     private int imageIndex;
     /** 本次会话是否已开流（含收尾）；用于避免二次 close 打出 packets=0。 */
     private volatile boolean sessionActive;
+    /** 上一次正常关闭会话的时间（elapsedRealtime ms），用于收敛停流后短时在途尾帧日志级别。 */
+    private volatile long lastClosedElapsedMs;
     /** 会话内收到的 Opus 帧总数（含未开盘/丢弃），对齐设备 packets=。 */
     private volatile int rxPackets;
     /** 最近一次会话内 Opus 收包时间；停流静默只看音频，不等待 JPEG。 */
@@ -147,6 +153,12 @@ public final class PendantMediaRecorder {
     private long stopMaxElapsedMs;
     private boolean quietArmed;
     private long quietArmedElapsedMs;
+    @Nullable
+    private Supplier<List<MediaFrame>> gracefulStopFlusher;
+    @Nullable
+    private Runnable gracefulStopCallback;
+    /** 本会话已探测到的 CBR 切片字节数（40/80/160）；0 表示未锁定或单包直解。 */
+    private int detectedOpusSliceBytes;
     /** 成功抽出 240B 并落 .opus 的帧数。 */
     private int opusFrames;
     private int opusDropped;
@@ -234,28 +246,23 @@ public final class PendantMediaRecorder {
     }
 
     public void start(@NonNull File pcmFile) {
-        worker.execute(() -> openLocked(pcmFile));
+        submitWorker(() -> openLocked(pcmFile));
     }
 
     /**
      * 纯流式模式（AI 对话期间使用）：只做 Opus 解码与 JPEG 内存最新帧缓存，不写任何本地文件。
      */
     public void startStreamOnly() {
-        worker.execute(this::openStreamOnlyLocked);
-    }
-
-    public void feed(@NonNull byte[] chunk) {
-        byte[] copy = chunk.clone();
-        worker.execute(() -> ingest(copy));
+        submitWorker(this::openStreamOnlyLocked);
     }
 
     /** 共享 Notify 通道已拆出的媒体帧，直接投递解码。 */
     public void feedFrames(@NonNull List<MediaFrame> parsed) {
-        if (parsed.isEmpty()) {
+        if (parsed.isEmpty() || released) {
             return;
         }
         List<MediaFrame> copy = List.copyOf(parsed);
-        worker.execute(() -> ingestFrames(copy));
+        submitWorker(() -> ingestFrames(copy));
     }
 
     /**
@@ -263,20 +270,80 @@ public final class PendantMediaRecorder {
      * 须满足最短等待 + 两轮静默确认，或达到最长等待。
      */
     public void stopGracefully(long quietMs, long minMs, long maxMs) {
-        worker.execute(() -> beginGracefulStopLocked(quietMs, minMs, maxMs));
+        stopGracefully(quietMs, minMs, maxMs, null, null);
+    }
+
+    /**
+     * 静默收尾（支持关盘前冲刷 demuxer 残留尾帧与关盘完成通知）。
+     */
+    public void stopGracefully(long quietMs, long minMs, long maxMs,
+                               @Nullable Supplier<List<MediaFrame>> pendingFrameFlusher,
+                               @Nullable Runnable onClosed) {
+        submitWorker(() -> beginGracefulStopLocked(
+                quietMs, minMs, maxMs, pendingFrameFlusher, onClosed));
     }
 
     /** 断开/立即结束：取消静默收尾并马上关盘。 */
     public void stop() {
         stopHandler.removeCallbacks(stopPollTask);
-        worker.execute(() -> {
+        submitWorker(() -> {
             gracefulStopping = false;
+            gracefulStopFlusher = null;
+            gracefulStopCallback = null;
             closeLocked();
         });
     }
 
-    private void beginGracefulStopLocked(long quietMs, long minMs, long maxMs) {
+    /** 彻底释放所有后台执行器与监听器，仅在客户端 close 时调用。 */
+    public void release() {
+        if (released) {
+            return;
+        }
+        released = true;
+        stopHandler.removeCallbacks(stopPollTask);
+        stopHandler.removeCallbacks(jpegTimeoutTask);
+        statsListener = null;
+        mediaSavedListener = null;
+        pcmFrameListener = null;
+        jpegFrameListener = null;
+        latestJpegFrame = null;
+        try {
+            worker.execute(() -> {
+                gracefulStopping = false;
+                gracefulStopFlusher = null;
+                gracefulStopCallback = null;
+                closeLocked();
+            });
+        } catch (RuntimeException ignored) {
+            // executor already terminated
+        }
+        worker.shutdown();
+        mediaTapAudioExecutor.shutdownNow();
+        mediaTapImageExecutor.shutdownNow();
+    }
+
+    private void submitWorker(@NonNull Runnable task) {
+        if (released || worker.isShutdown()) {
+            return;
+        }
+        try {
+            worker.execute(task);
+        } catch (RuntimeException ignored) {
+            // shutdown race
+        }
+    }
+
+    private void beginGracefulStopLocked(long quietMs, long minMs, long maxMs,
+                                         @Nullable Supplier<List<MediaFrame>> pendingFrameFlusher,
+                                         @Nullable Runnable onClosed) {
         if (!sessionActive) {
+            if (onClosed != null) {
+                try {
+                    onClosed.run();
+                } catch (RuntimeException e) {
+                    RecordLog.w(TAG, "gracefulStop onClosed callback failed: " + e.getMessage());
+                }
+            }
             return;
         }
         long now = SystemClock.elapsedRealtime();
@@ -286,6 +353,8 @@ public final class PendantMediaRecorder {
         stopMaxElapsedMs = now + Math.max(minMs, maxMs);
         quietArmed = false;
         quietArmedElapsedMs = 0L;
+        gracefulStopFlusher = pendingFrameFlusher;
+        gracefulStopCallback = onClosed;
         gracefulStopping = true;
         RecordLog.i(TAG, "开始静默收尾 quietMs=" + stopQuietMs
                 + " minMs=" + minMs
@@ -296,7 +365,7 @@ public final class PendantMediaRecorder {
     }
 
     private void onGracefulStopPoll() {
-        worker.execute(this::pollGracefulStopLocked);
+        submitWorker(this::pollGracefulStopLocked);
     }
 
     private void pollGracefulStopLocked() {
@@ -312,6 +381,7 @@ public final class PendantMediaRecorder {
         boolean quiet = quietFor >= stopQuietMs;
         boolean timedOut = now >= stopMaxElapsedMs;
         if (timedOut) {
+            flushPendingBeforeCloseLocked();
             RecordLog.i(TAG, "静默收尾超时关盘 quietForMs=" + quietFor
                     + " rxPackets=" + rxPackets);
             gracefulStopping = false;
@@ -328,6 +398,7 @@ public final class PendantMediaRecorder {
                 quietArmed = false;
                 RecordLog.i(TAG, "确认期又收到音频，重新静默 rxPackets=" + rxPackets);
             } else if ((now - quietArmedElapsedMs) >= stopQuietMs) {
+                flushPendingBeforeCloseLocked();
                 RecordLog.i(TAG, "音频静默确认完成，关盘（未完成 JPEG 将丢弃）"
                         + " rxPackets=" + rxPackets);
                 gracefulStopping = false;
@@ -338,6 +409,22 @@ public final class PendantMediaRecorder {
             quietArmed = false;
         }
         stopHandler.postDelayed(stopPollTask, STOP_POLL_MS);
+    }
+
+    private void flushPendingBeforeCloseLocked() {
+        Supplier<List<MediaFrame>> flusher = gracefulStopFlusher;
+        gracefulStopFlusher = null;
+        if (flusher == null) {
+            return;
+        }
+        try {
+            List<MediaFrame> pending = flusher.get();
+            if (pending != null && !pending.isEmpty()) {
+                ingestFrames(pending);
+            }
+        } catch (RuntimeException e) {
+            RecordLog.w(TAG, "flushPendingBeforeClose failed: " + e.getMessage());
+        }
     }
 
     private void openLocked(@NonNull File file) {
@@ -365,7 +452,6 @@ public final class PendantMediaRecorder {
         }
         pcmFile = file;
         openOpusFile(file);
-        frames.reset();
         jpeg.reset();
         imageIndex = 0;
         RecordLog.i(TAG, "PCM 文件 " + file.getAbsolutePath());
@@ -387,17 +473,9 @@ public final class PendantMediaRecorder {
             decoder = null;
             return;
         }
-        frames.reset();
         jpeg.reset();
         imageIndex = 0;
         RecordLog.i(TAG, "Opus 流式模式开始（不落盘）");
-    }
-
-    private void ingest(@NonNull byte[] chunk) {
-        if (decoder == null || (!streamOnly && writer == null)) {
-            return;
-        }
-        ingestFrames(frames.feed(chunk));
     }
 
     private void ingestFrames(@NonNull List<MediaFrame> parsed) {
@@ -410,23 +488,35 @@ public final class PendantMediaRecorder {
             quietArmed = false;
         }
         if (decoder == null || (!streamOnly && writer == null)) {
+            long closedAt = lastClosedElapsedMs;
+            long nowElapsed = SystemClock.elapsedRealtime();
+            boolean recentlyClosed = !sessionActive
+                    && closedAt > 0L
+                    && (nowElapsed - closedAt) <= TRAILING_FRAME_GRACE_MS;
             int audio = 0;
-            int jpeg = 0;
+            int jpegCount = 0;
             for (MediaFrame frame : parsed) {
                 noteMediaSeq(frame);
                 if (frame.type == MediaFrame.TYPE_OPUS) {
                     audio++;
                     noteRxPacket(Math.max(0, frame.payload.length - OPUS_TS_BYTES));
                 } else if (frame.type == MediaFrame.TYPE_JPEG) {
-                    jpeg++;
+                    jpegCount++;
                     noteJpegFrame();
                 }
             }
-            if (audio > 0 || jpeg > 0) {
+            if (audio > 0 || jpegCount > 0) {
+                if (recentlyClosed) {
+                    RecordLog.d(TAG, "忽略停流后在途尾帧 count=" + parsed.size()
+                            + " opus=" + audio
+                            + " jpeg=" + jpegCount
+                            + " sinceCloseMs=" + (nowElapsed - closedAt));
+                    return;
+                }
                 opusBeforeOpen += audio;
                 RecordLog.w(TAG, "收到媒体帧但未开流，丢弃 count=" + parsed.size()
                         + " opus=" + audio
-                        + " jpeg=" + jpeg
+                        + " jpeg=" + jpegCount
                         + " beforeOpen=" + opusBeforeOpen
                         + " rxPackets=" + rxPackets
                         + " jpegRxFrames=" + jpegRxFrames
@@ -567,7 +657,8 @@ public final class PendantMediaRecorder {
         if (current == null || (!streamOnly && sink == null)) {
             return;
         }
-        byte[] pcm = decodeOpus(current, opus);
+        int expectedOpusLen = Math.max(opus.length, frame.expectedPayloadLen - OPUS_TS_BYTES);
+        byte[] pcm = decodeOpus(current, opus, expectedOpusLen);
         if (pcm == null || pcm.length == 0) {
             decodeFail++;
             if (decodeFail <= 5 || (decodeFail % 50) == 0) {
@@ -584,16 +675,20 @@ public final class PendantMediaRecorder {
         }
         pcmBytes += pcm.length;
         PcmFrameListener pcmListener = pcmFrameListener;
-        if (pcmListener != null) {
+        if (pcmListener != null && !released && !mediaTapAudioExecutor.isShutdown()) {
             byte[] mono = stereoToMonoPcm16(pcm);
             if (mono.length > 0) {
-                mediaTapAudioExecutor.execute(() -> {
-                    try {
-                        pcmListener.onPcmFrame(mono, 16_000);
-                    } catch (RuntimeException e) {
-                        RecordLog.w(TAG, "PCM tap listener failed: " + e.getMessage());
-                    }
-                });
+                try {
+                    mediaTapAudioExecutor.execute(() -> {
+                        try {
+                            pcmListener.onPcmFrame(mono, 16_000);
+                        } catch (RuntimeException e) {
+                            RecordLog.w(TAG, "PCM tap listener failed: " + e.getMessage());
+                        }
+                    });
+                } catch (RuntimeException ignored) {
+                    // executor shut down during release
+                }
             }
         }
         if (decodeOk == 1 || (decodeOk % 50) == 0) {
@@ -686,35 +781,111 @@ public final class PendantMediaRecorder {
     }
 
     @Nullable
-    private static byte[] decodeOpus(@NonNull AudioDecoder decoder, @NonNull byte[] opus) {
+    byte[] decodeOpus(@NonNull AudioDecoder liveDecoder, @NonNull byte[] opus) {
+        return decodeOpus(liveDecoder, opus, opus.length);
+    }
+
+    @Nullable
+    byte[] decodeOpus(@NonNull AudioDecoder liveDecoder, @NonNull byte[] opus, int expectedOpusLen) {
         if (opus.length == 0) {
             return null;
         }
-        byte[] pcm = decoder.decode(opus);
+        int lockedSlice = detectedOpusSliceBytes;
+        if (lockedSlice > 0 && opus.length >= lockedSlice) {
+            byte[] sliced = decodeSlicePrefix(liveDecoder, opus, lockedSlice);
+            if (sliced != null && sliced.length > 0) {
+                return sliced;
+            }
+            detectedOpusSliceBytes = 0;
+        }
+        byte[] pcm = liveDecoder.decode(opus);
         if (pcm != null && pcm.length > 0) {
             return pcm;
         }
-        for (int slice : OPUS_SLICE_CANDIDATES) {
-            if (opus.length < slice || opus.length % slice != 0) {
-                continue;
+        // BLE ATT MTU=251 截断 32kbps 60ms Code-3 CBR 3 帧包（240B -> 232B）时，
+        // 尾补零还原至帧头声明长度（240B）可恢复 RFC 6716 M=3 对齐，避免 100% OPUS_INVALID_PACKET。
+        if (expectedOpusLen > opus.length && expectedOpusLen <= OPUS_PACKET_BYTES) {
+            byte[] padded = Arrays.copyOf(opus, expectedOpusLen);
+            byte[] recovered = liveDecoder.decode(padded);
+            if (recovered != null && recovered.length > 0) {
+                return recovered;
             }
-            ByteArrayOutputStream merged = new ByteArrayOutputStream(opus.length / slice * 640);
-            boolean ok = true;
-            for (int offset = 0; offset < opus.length; offset += slice) {
-                byte[] part = decoder.decode(Arrays.copyOfRange(opus, offset, offset + slice));
-                if (part == null || part.length == 0) {
-                    ok = false;
-                    break;
-                }
-                merged.write(part, 0, part.length);
-            }
-            if (ok && merged.size() > 0) {
-                RecordLog.i(TAG, "Opus 按 " + slice + "B 切片解码成功 packets="
-                        + (opus.length / slice));
-                return merged.toByteArray();
+        }
+        // 使用临时探针解码器探测 CBR 切片尺寸，绝不用失败的切片猜测污染 liveDecoder 状态。
+        int detected = probeOpusSliceSize(opus);
+        if (detected > 0) {
+            detectedOpusSliceBytes = detected;
+            int fullSlices = opus.length / detected;
+            byte[] sliced = decodeSlicePrefix(liveDecoder, opus, detected);
+            if (sliced != null && sliced.length > 0) {
+                RecordLog.i(TAG, "Opus 按 " + detected + "B 切片解码成功 packets=" + fullSlices
+                        + " tailBytes=" + (opus.length - fullSlices * detected));
+                return sliced;
             }
         }
         return null;
+    }
+
+    private int probeOpusSliceSize(@NonNull byte[] opus) {
+        for (int slice : OPUS_SLICE_CANDIDATES) {
+            int fullSlices = opus.length / slice;
+            if (fullSlices <= 0) {
+                continue;
+            }
+            // 对截断负载（非整除）要求至少包含 2 个完整切片，避免把截断单包误判为大尺寸切片。
+            if (opus.length % slice != 0 && fullSlices < 2) {
+                continue;
+            }
+            if (verifySliceCandidate(opus, slice, fullSlices)) {
+                return slice;
+            }
+        }
+        return 0;
+    }
+
+    private boolean verifySliceCandidate(@NonNull byte[] opus, int slice, int fullSlices) {
+        AudioDecoder probe;
+        try {
+            probe = codecs.createDecoder();
+        } catch (RuntimeException e) {
+            return false;
+        }
+        try {
+            for (int i = 0; i < fullSlices; i++) {
+                int offset = i * slice;
+                byte[] part = probe.decode(Arrays.copyOfRange(opus, offset, offset + slice));
+                if (part == null || part.length == 0) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        } finally {
+            try {
+                probe.release();
+            } catch (RuntimeException ignored) {
+                // ignore probe release errors
+            }
+        }
+    }
+
+    @Nullable
+    private static byte[] decodeSlicePrefix(@NonNull AudioDecoder decoder, @NonNull byte[] opus, int slice) {
+        int fullSlices = opus.length / slice;
+        if (fullSlices <= 0) {
+            return null;
+        }
+        ByteArrayOutputStream merged = new ByteArrayOutputStream(fullSlices * 640);
+        for (int i = 0; i < fullSlices; i++) {
+            int offset = i * slice;
+            byte[] part = decoder.decode(Arrays.copyOfRange(opus, offset, offset + slice));
+            if (part == null || part.length == 0) {
+                return merged.size() > 0 ? merged.toByteArray() : null;
+            }
+            merged.write(part, 0, part.length);
+        }
+        return merged.size() > 0 ? merged.toByteArray() : null;
     }
 
     private void openOpusFile(@NonNull File pcm) {
@@ -804,17 +975,21 @@ public final class PendantMediaRecorder {
                     bytes.clone(), image.timestampMs(), SystemClock.elapsedRealtime(), true);
         }
         JpegFrameListener frameListener = jpegFrameListener;
-        if (frameListener != null && bytes.length > 0) {
+        if (frameListener != null && bytes.length > 0 && !released && !mediaTapImageExecutor.isShutdown()) {
             byte[] tapCopy = bytes.clone();
             long ts = image.timestampMs();
             boolean crcOk = image.crcOk();
-            mediaTapImageExecutor.execute(() -> {
-                try {
-                    frameListener.onJpegFrame(tapCopy, ts, crcOk);
-                } catch (RuntimeException e) {
-                    RecordLog.w(TAG, "JPEG tap listener failed: " + e.getMessage());
-                }
-            });
+            try {
+                mediaTapImageExecutor.execute(() -> {
+                    try {
+                        frameListener.onJpegFrame(tapCopy, ts, crcOk);
+                    } catch (RuntimeException e) {
+                        RecordLog.w(TAG, "JPEG tap listener failed: " + e.getMessage());
+                    }
+                });
+            } catch (RuntimeException ignored) {
+                // executor shut down during release
+            }
         }
         File audio = pcmFile;
         if (streamOnly || audio == null) {
@@ -853,6 +1028,9 @@ public final class PendantMediaRecorder {
         stopHandler.removeCallbacks(stopPollTask);
         stopHandler.removeCallbacks(jpegTimeoutTask);
         gracefulStopping = false;
+        gracefulStopFlusher = null;
+        Runnable onClosed = gracefulStopCallback;
+        gracefulStopCallback = null;
         AudioFileWriter sink = writer;
         AudioDecoder current = decoder;
         boolean hadSession = sessionActive;
@@ -876,17 +1054,24 @@ public final class PendantMediaRecorder {
         if (current != null) {
             current.release();
         }
-        frames.reset();
         // 停流时未完成 JPEG 直接丢弃，不等待 END。
         jpeg.discardIncompleteAndKeepStats();
         // 只在真正结束过一次会话时打总量；重复 stop / start 前的空 close 不再刷 packets=0。
         if (hadSession) {
+            lastClosedElapsedMs = SystemClock.elapsedRealtime();
             emitOpusStats(true);
             emitSessionMediaSummary();
             sessionActive = false;
             resetSessionCounters();
         }
         jpeg.reset();
+        if (onClosed != null) {
+            try {
+                onClosed.run();
+            } catch (RuntimeException e) {
+                RecordLog.w(TAG, "gracefulStop onClosed callback failed: " + e.getMessage());
+            }
+        }
     }
 
     private void resetSessionCounters() {
@@ -903,6 +1088,7 @@ public final class PendantMediaRecorder {
         jpegRxFrames = 0;
         jpegSavedImages = 0;
         jpegDataLogCount = 0;
+        detectedOpusSliceBytes = 0;
         audioSeq.reset();
         imageSeq.reset();
         imageSeqImageId = -1;

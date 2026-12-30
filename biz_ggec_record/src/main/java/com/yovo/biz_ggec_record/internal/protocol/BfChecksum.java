@@ -11,21 +11,34 @@ public final class BfChecksum {
 
     /** Sum {@code bytes[from..]} as signed bytes, return low 8 bits. */
     public static int sum(byte[] bytes, int from) {
+        return sum(bytes, from, bytes.length - from);
+    }
+
+    /** Sum {@code bytes[from .. from+length)} as signed bytes, return low 8 bits. */
+    public static int sum(byte[] bytes, int from, int length) {
         int crc = 0;
-        for (int i = from; i < bytes.length; i++) {
+        int end = from + length;
+        for (int i = from; i < end; i++) {
             crc += (byte) bytes[i];
         }
         return crc & 0xFF;
     }
 
     public static int sum(byte[] bytes) {
-        return sum(bytes, 0);
+        return sum(bytes, 0, bytes.length);
     }
 
     public static boolean verify(byte[] frame) {
-        if (frame == null || frame.length < 3) {
+        return frame != null && verify(frame, 0, frame.length);
+    }
+
+    /** Zero-allocation BF frame header + checksum verification over {@code buf[offset .. offset+length)}. */
+    public static boolean verify(byte[] buf, int offset, int length) {
+        if (buf == null || offset < 0 || length < 3 || offset + length > buf.length) {
             return false;
         }
-        return frame[0] == 0x42 && frame[1] == 0x46 && sum(frame, 3) == (frame[2] & 0xFF);
+        return buf[offset] == 0x42
+                && buf[offset + 1] == 0x46
+                && sum(buf, offset + 3, length - 3) == (buf[offset + 2] & 0xFF);
     }
 }

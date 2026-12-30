@@ -22,12 +22,29 @@ public final class MediaFrame {
     public final int flags;
     @NonNull
     public final byte[] payload;
+    /** 帧头声明解析后的期望 payload 长度（正常帧等于 payload.length；MTU 截断恢复帧大于 payload.length）。 */
+    public final int expectedPayloadLen;
 
     public MediaFrame(int type, int seq, int id, int flags, @NonNull byte[] payload) {
+        this(type, seq, id, flags, payload, payload.length);
+    }
+
+    public MediaFrame(
+            int type,
+            int seq,
+            int id,
+            int flags,
+            @NonNull byte[] payload,
+            int expectedPayloadLen) {
         this.type = type;
         this.seq = seq & 0xFF;
         this.id = id & 0xFF;
         this.flags = flags & 0xFF;
         this.payload = payload;
+        this.expectedPayloadLen = Math.max(payload.length, expectedPayloadLen);
+    }
+
+    public boolean isTruncated() {
+        return expectedPayloadLen > payload.length;
     }
 }

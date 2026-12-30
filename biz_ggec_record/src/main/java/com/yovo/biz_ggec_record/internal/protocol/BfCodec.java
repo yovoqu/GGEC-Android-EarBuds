@@ -57,10 +57,19 @@ public final class BfCodec {
 
     /** Total wire length of a frame given its first 8 bytes (needs 10 bytes for variable types). */
     public static int frameLength(byte[] header) {
-        if (header == null || header.length < 8) {
+        return header == null ? -1 : frameLength(header, 0, header.length);
+    }
+
+    /**
+     * Zero-allocation wire length probe starting at {@code buf[offset]} with {@code available} readable bytes.
+     *
+     * @return total frame length in bytes, or {@code -1} if more header bytes are needed
+     */
+    public static int frameLength(byte[] buf, int offset, int available) {
+        if (buf == null || offset < 0 || available < 8 || offset + available > buf.length) {
             return -1;
         }
-        int flag = header[7] & 0xFF;
+        int flag = buf[offset + 7] & 0xFF;
         int dataType = BfFlags.dataType(flag);
         int cmdType = BfFlags.cmdType(flag);
         if (cmdType == BfFlags.CMD_TYPE_NCK && dataType == BfFlags.DATA_TYPE_NONE) {
@@ -70,10 +79,10 @@ public final class BfCodec {
         if (!BfFlags.isVariableLength(dataType)) {
             return 8 + fixedDataLength(dataType);
         }
-        if (header.length < 10) {
+        if (available < 10) {
             return -1;
         }
-        int len = ((header[8] & 0xFF) << 8) | (header[9] & 0xFF);
+        int len = ((buf[offset + 8] & 0xFF) << 8) | (buf[offset + 9] & 0xFF);
         return 10 + len;
     }
 
