@@ -61,9 +61,46 @@ public final class RecordDeviceSkillTest {
         assertTrue(info.get().ok());
         JSONObject obj = new JSONObject(info.get().outputJson());
         assertEquals(76, obj.getInt("batteryPercent"));
+        assertTrue(obj.getBoolean("batteryAvailable"));
+        assertFalse(obj.getBoolean("liveRefreshed"));
         assertTrue(obj.getBoolean("hallDetectionEnabled"));
         assertFalse(obj.getBoolean("touchDetectionEnabled"));
         assertTrue(obj.getBoolean("avVideoActive"));
+    }
+
+    @Test
+    public void pendantGetDeviceInfoRefreshesLiveBatteryBeforeReturning() throws Exception {
+        AtomicInteger battery = new AtomicInteger(0);
+        AtomicInteger fetchCalls = new AtomicInteger(0);
+        YoRecordClient liveClient = new FakeRecordClient(
+                new AtomicBoolean(false), new AtomicBoolean(true), new byte[0], false) {
+            @NonNull
+            @Override
+            public RecordDeviceInfo deviceInfo() {
+                return RecordDeviceInfo.empty()
+                        .withBattery(battery.get())
+                        .withCharger(1)
+                        .withBluetoothName("AI_PENDANT_WU");
+            }
+
+            @Override
+            public void fetchDeviceInfo(@NonNull RecordControl.Callback callback) {
+                fetchCalls.incrementAndGet();
+                battery.set(88);
+                callback.onResult(new RecordControl.Outcome.Ok<>(null));
+            }
+        };
+
+        RecordDeviceSkill skill = new RecordDeviceSkill(liveClient);
+        AtomicReference<DeviceSkillResult> info = new AtomicReference<>();
+        skill.execute(RecordDeviceSkill.OP_GET_DEVICE_INFO, "{}", info::set);
+        assertTrue(info.get().ok());
+        assertEquals(1, fetchCalls.get());
+        JSONObject obj = new JSONObject(info.get().outputJson());
+        assertEquals(88, obj.getInt("batteryPercent"));
+        assertTrue(obj.getBoolean("batteryAvailable"));
+        assertTrue(obj.getBoolean("liveRefreshed"));
+        assertTrue(obj.getBoolean("charging"));
     }
 
     @Test
@@ -125,7 +162,7 @@ public final class RecordDeviceSkillTest {
         }
     }
 
-    private static final class FakeRecordClient implements YoRecordClient {
+    private static class FakeRecordClient implements YoRecordClient {
         private final AtomicBoolean hallEnabled;
         private final AtomicBoolean touchEnabled;
         private final byte[] jpegBytes;

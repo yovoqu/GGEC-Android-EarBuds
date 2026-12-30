@@ -21,6 +21,11 @@ import org.json.JSONObject;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
@@ -41,6 +46,13 @@ public final class RecordDeviceSkill implements DeviceSkill {
     public static final String OP_SET_HALL_DETECTION = "pendant_set_hall_detection";
     public static final String OP_SET_TOUCH_DETECTION = "pendant_set_touch_detection";
     public static final int DEFAULT_MAX_PHOTO_BYTES = 2 * 1024 * 1024;
+    private static final long LIVE_DEVICE_INFO_REFRESH_TIMEOUT_MS = 1_500L;
+    private static final ScheduledExecutorService REFRESH_TIMEOUT_SCHEDULER =
+            Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "record-device-info-timeout");
+                t.setDaemon(true);
+                return t;
+            });
 
     private static final String SET_HALL_SCHEMA =
             "{\"type\":\"object\",\"properties\":{"
@@ -201,11 +213,37 @@ public final class RecordDeviceSkill implements DeviceSkill {
         if (!validateEmptyArguments(OP_GET_DEVICE_INFO, argumentsJson, callback)) {
             return;
         }
+        AtomicBoolean finished = new AtomicBoolean(false);
+        ScheduledFuture<?> fallbackTimer = REFRESH_TIMEOUT_SCHEDULER.schedule(() -> {
+            if (finished.compareAndSet(false, true)) {
+                emitDeviceInfoSnapshot(false, callback);
+            }
+        }, LIVE_DEVICE_INFO_REFRESH_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        try {
+            client.fetchDeviceInfo(outcome -> {
+                fallbackTimer.cancel(false);
+                if (finished.compareAndSet(false, true)) {
+                    boolean refreshed = outcome instanceof RecordControl.Outcome.Ok<Void>;
+                    emitDeviceInfoSnapshot(refreshed, callback);
+                }
+            });
+        } catch (RuntimeException ex) {
+            fallbackTimer.cancel(false);
+            if (finished.compareAndSet(false, true)) {
+                emitDeviceInfoSnapshot(false, callback);
+            }
+        }
+    }
+
+    private void emitDeviceInfoSnapshot(
+            boolean liveRefreshed,
+            @NonNull Consumer<DeviceSkillResult> callback) {
         RecordDeviceInfo info = client.deviceInfo();
         RecordAvStatus av = client.avStatus();
         RecordAiSessionState ai = client.aiSessionState();
         boolean avActive = av.status() == 1 || av.status() == 2;
         boolean videoActive = avActive && av.avType() == 0;
+        boolean batteryAvailable = info.battery() >= 0;
         try {
             JSONObject root = new JSONObject();
             root.put("ok", true);
@@ -213,7 +251,9 @@ public final class RecordDeviceSkill implements DeviceSkill {
             root.put("model", info.model().isBlank() ? "CG01" : info.model());
             root.put("bluetoothName", info.btName());
             root.put("connected", client.isReady());
-            root.put("batteryPercent", info.battery() >= 0 ? info.battery() : JSONObject.NULL);
+            root.put("liveRefreshed", liveRefreshed);
+            root.put("batteryAvailable", batteryAvailable);
+            root.put("batteryPercent", batteryAvailable ? info.battery() : JSONObject.NULL);
             root.put("charging", info.charger() >= 0 ? (info.charger() > 0) : JSONObject.NULL);
             root.put("firmware", info.firmware());
             root.put("buildNo", info.buildNo());
