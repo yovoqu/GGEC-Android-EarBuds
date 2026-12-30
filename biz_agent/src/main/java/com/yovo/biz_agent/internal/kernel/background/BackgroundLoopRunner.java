@@ -134,6 +134,25 @@ public final class BackgroundLoopRunner {
             @NonNull String description,
             int urgency,
             @NonNull Callable<String> work) {
+        return submitTask(taskId, sessionId, agentId, description, urgency, true, work);
+    }
+
+    /**
+     * 提交指定 {@code taskId} 的后台任务，支持显式控制 {@code proactivePush}：
+     * <ul>
+     *   <li>{@code true}：任务完成后经由 {@link Listener#onTaskCompleted} 走主动推送链路；</li>
+     *   <li>{@code false}：调用方直接等待句柄结果（如文本 ReasoningLoop 升级），绝不二次主动推送。</li>
+     * </ul>
+     */
+    @NonNull
+    public String submitTask(
+            @NonNull String taskId,
+            @Nullable String sessionId,
+            @NonNull String agentId,
+            @NonNull String description,
+            int urgency,
+            boolean proactivePush,
+            @NonNull Callable<String> work) {
         Objects.requireNonNull(taskId, "taskId");
         Objects.requireNonNull(agentId, "agentId");
         Objects.requireNonNull(description, "description");
@@ -154,7 +173,9 @@ public final class BackgroundLoopRunner {
                 BackgroundTask done = running.withStatus(
                         BackgroundTask.Status.COMPLETED, summary != null ? summary : "", clock.nowMs());
                 putTask(done);
-                listener.onTaskCompleted(done, urgency);
+                if (proactivePush) {
+                    listener.onTaskCompleted(done, urgency);
+                }
             } catch (Exception ex) {
                 logger.w(TAG, "Background task failed id=" + taskId + " reason=" + ex.getMessage());
                 BackgroundTask failed = running.withStatus(
@@ -162,7 +183,9 @@ public final class BackgroundLoopRunner {
                         ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName(),
                         clock.nowMs());
                 putTask(failed);
-                listener.onTaskCompleted(failed, Math.max(1, urgency - 2));
+                if (proactivePush) {
+                    listener.onTaskCompleted(failed, Math.max(1, urgency - 2));
+                }
             }
         });
         return taskId;

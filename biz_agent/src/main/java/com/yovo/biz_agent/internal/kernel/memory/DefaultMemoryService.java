@@ -436,7 +436,12 @@ public final class DefaultMemoryService implements MemoryService, AutoCloseable 
         if (!isEnabled()) {
             return new BiTemporalConflictResolver.ForgetReport(0, 0, List.of());
         }
-        return conflictResolver.forgetByTopic(topic);
+        BiTemporalConflictResolver.ForgetReport report = conflictResolver.forgetByTopic(topic);
+        AsyncEmbeddingWorker worker = this.embeddingWorker;
+        if (worker != null && !report.forgottenFactIds().isEmpty()) {
+            worker.forgetFactStates(report.forgottenFactIds());
+        }
+        return report;
     }
 
     @Override
@@ -481,6 +486,10 @@ public final class DefaultMemoryService implements MemoryService, AutoCloseable 
             return;
         }
         conflictResolver.forgetFact(factId);
+        AsyncEmbeddingWorker worker = this.embeddingWorker;
+        if (worker != null) {
+            worker.forgetFactState(factId);
+        }
     }
 
     @Override
@@ -494,6 +503,10 @@ public final class DefaultMemoryService implements MemoryService, AutoCloseable 
     @Override
     public void clearAll() {
         store.clearAll();
+        AsyncEmbeddingWorker worker = this.embeddingWorker;
+        if (worker != null) {
+            worker.clearFactStates();
+        }
     }
 
     public void shutdown() {

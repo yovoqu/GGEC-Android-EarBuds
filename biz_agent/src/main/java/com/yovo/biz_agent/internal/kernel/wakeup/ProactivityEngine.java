@@ -101,6 +101,18 @@ public final class ProactivityEngine {
         spokenTimestampsMs.addLast(now);
     }
 
+    /**
+     * 原子执行主动性门禁判定并在放行时立即记账（消除 check-then-act TOCTOU 竞态）。
+     */
+    @NonNull
+    public synchronized Decision tryAcquire(int urgency, boolean userInActiveDialog, boolean globalEnabled) {
+        Decision decision = evaluate(urgency, userInActiveDialog, globalEnabled);
+        if (decision instanceof Decision.Allow) {
+            recordProactiveUtterance();
+        }
+        return decision;
+    }
+
     public synchronized void reset() {
         lastSpokenAtMs = Long.MIN_VALUE;
         spokenTimestampsMs.clear();

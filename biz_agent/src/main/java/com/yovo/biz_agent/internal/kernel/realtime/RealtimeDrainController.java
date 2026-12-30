@@ -29,7 +29,14 @@ final class RealtimeDrainController {
 
     private boolean awaitingDrainClose;
     private boolean sawResponseSinceDrainArmed;
+    private boolean fallbackSuspended;
+    private long fallbackGeneration;
+    private long fallbackTimeoutMs = DRAIN_FALLBACK_TIMEOUT_MS;
     private int playbackPollGeneration;
+    @Nullable
+    private Supplier<Boolean> pendingFallbackIsCurrentGen;
+    @Nullable
+    private Runnable pendingFallbackOnClose;
     @Nullable
     private ScheduledFuture<?> fallbackTimeoutTask;
     @Nullable
@@ -42,19 +49,61 @@ final class RealtimeDrainController {
         this.timerExecutor = timerExecutor;
     }
 
+    /** 仅限包内单测注入短兜底超时窗口以做确定性验证。 */
+    void setFallbackTimeoutMsForTest(long timeoutMs) {
+        this.fallbackTimeoutMs = Math.max(20L, timeoutMs);
+    }
+
     boolean isAwaitingDrainClose() {
         return awaitingDrainClose;
+    }
+
+    boolean isFallbackSuspended() {
+        return fallbackSuspended;
     }
 
     void arm(long generation, @NonNull Supplier<Boolean> isCurrentGen, @NonNull Runnable onClose) {
         awaitingDrainClose = true;
         sawResponseSinceDrainArmed = false;
+        fallbackSuspended = false;
+        pendingFallbackIsCurrentGen = isCurrentGen;
+        pendingFallbackOnClose = onClose;
+        scheduleFallbackTimer();
+    }
+
+    /** 工具或客户端委派执行期间挂起兜底回收定时器，防止长工具/审批期间提前关闭单轮会话。 */
+    void suspendFallback() {
+        fallbackSuspended = true;
         cancelFallbackTimeout();
+    }
+
+    /** 工具与客户端委派全部收敛后恢复兜底回收定时器（使用全新单调代数防旧定时器误杀）。 */
+    void resumeFallback() {
+        if (!fallbackSuspended) {
+            return;
+        }
+        fallbackSuspended = false;
+        if (awaitingDrainClose && pendingFallbackIsCurrentGen != null && pendingFallbackOnClose != null) {
+            scheduleFallbackTimer();
+        }
+    }
+
+    private void scheduleFallbackTimer() {
+        cancelFallbackTimeout();
+        final long fbGen = ++fallbackGeneration;
+        final Supplier<Boolean> isCurrentGen = pendingFallbackIsCurrentGen;
+        final Runnable onClose = pendingFallbackOnClose;
+        if (isCurrentGen == null || onClose == null) {
+            return;
+        }
         fallbackTimeoutTask = timerExecutor.schedule(() -> actorExecutor.execute(() -> {
-            if (isCurrentGen.get() && awaitingDrainClose) {
+            if (fbGen == fallbackGeneration
+                    && !fallbackSuspended
+                    && isCurrentGen.get()
+                    && awaitingDrainClose) {
                 onClose.run();
             }
-        }), DRAIN_FALLBACK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        }), fallbackTimeoutMs, TimeUnit.MILLISECONDS);
     }
 
     void onResponseStarted() {
@@ -117,11 +166,15 @@ final class RealtimeDrainController {
     void reset() {
         awaitingDrainClose = false;
         sawResponseSinceDrainArmed = false;
+        fallbackSuspended = false;
+        pendingFallbackIsCurrentGen = null;
+        pendingFallbackOnClose = null;
         cancelPlaybackPoll();
         cancelFallbackTimeout();
     }
 
     private void cancelFallbackTimeout() {
+        fallbackGeneration++;
         if (fallbackTimeoutTask != null) {
             fallbackTimeoutTask.cancel(false);
             fallbackTimeoutTask = null;

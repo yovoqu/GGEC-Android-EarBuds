@@ -166,6 +166,10 @@ final class TurnEngine {
         return explicitHoldActive || serverUserSpeaking;
     }
 
+    boolean isServerUserSpeaking() {
+        return serverUserSpeaking;
+    }
+
     boolean isExplicitOrigin() {
         return origin == TurnOrigin.EXPLICIT_AUDIO || origin == TurnOrigin.EXPLICIT_TEXT;
     }
@@ -507,17 +511,29 @@ final class TurnEngine {
         liveAudioIdleTask = null;
     }
 
-    /** 构建不可变细粒度活动快照（合并工具进度、审批态、环境仲裁与媒体传输状态）。 */
+    /** 构建不可变细粒度活动快照（合并工具进度、审批态、委派态、环境仲裁与媒体传输状态）。 */
     @NonNull
     SessionActivitySnapshot buildActivitySnapshot(
             @NonNull List<ActiveToolExecution> activeTools,
             @Nullable PendingApproval pendingApproval,
             boolean ambientArbitrating) {
+        return buildActivitySnapshot(activeTools, pendingApproval, ambientArbitrating, false);
+    }
+
+    /** 构建不可变细粒度活动快照（合并工具进度、审批态、委派态、环境仲裁与媒体传输状态）。 */
+    @NonNull
+    SessionActivitySnapshot buildActivitySnapshot(
+            @NonNull List<ActiveToolExecution> activeTools,
+            @Nullable PendingApproval pendingApproval,
+            boolean ambientArbitrating,
+            boolean hasActiveDelegations) {
         TurnActivityStage effectiveStage;
         if (pendingApproval != null) {
             effectiveStage = TurnActivityStage.AWAITING_APPROVAL;
         } else if (!activeTools.isEmpty()) {
             effectiveStage = TurnActivityStage.EXECUTING_TOOL;
+        } else if (hasActiveDelegations) {
+            effectiveStage = TurnActivityStage.DELEGATING;
         } else if (ambientArbitrating && turnState == AgentTurnState.IDLE) {
             effectiveStage = TurnActivityStage.ARBITRATING;
         } else if (mediaTransfer.isActive() && turnState != AgentTurnState.SPEAKING) {

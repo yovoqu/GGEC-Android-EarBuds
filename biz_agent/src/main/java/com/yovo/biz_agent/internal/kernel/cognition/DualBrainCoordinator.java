@@ -214,6 +214,12 @@ public final class DualBrainCoordinator {
         beliefState.upsertTask(taskId, sessionId, "工具执行: " + toolName, status, toolName, progressSummary, 1);
     }
 
+    /** 慢脑任务投递模式：区分实时后台主动推送与调用方同步/Future 汇聚，彻底杜绝双投递。 */
+    public enum DeliveryMode {
+        PROACTIVE_PUSH,
+        CALLER_AWAITED
+    }
+
     /**
      * 将复杂思考/总结/规划目标从 System 1 异步升级至 System 2 独立上下文执行（立即返回 {@code taskId}）。
      */
@@ -226,7 +232,7 @@ public final class DualBrainCoordinator {
             @Nullable ModelRequirement customRequirement,
             int urgency) {
         EscalationHandle handle = escalateGoalWithHandle(
-                sessionId, agentId, goal, extraContext, customRequirement, urgency);
+                sessionId, agentId, goal, extraContext, customRequirement, urgency, DeliveryMode.PROACTIVE_PUSH);
         return handle.taskId();
     }
 
@@ -241,7 +247,7 @@ public final class DualBrainCoordinator {
     }
 
     /**
-     * 升级至 System 2 并返回可等待句柄（供文本 {@code ReasoningLoop} 汇聚真实推理成果）。
+     * 升级至 System 2 并返回可等待句柄（默认主动推送模式，兼容既有调用方）。
      */
     @NonNull
     public EscalationHandle escalateGoalWithHandle(
@@ -251,8 +257,26 @@ public final class DualBrainCoordinator {
             @Nullable String extraContext,
             @Nullable ModelRequirement customRequirement,
             int urgency) {
+        return escalateGoalWithHandle(
+                sessionId, agentId, goal, extraContext, customRequirement, urgency, DeliveryMode.PROACTIVE_PUSH);
+    }
+
+    /**
+     * 升级至 System 2 并返回可等待句柄，按 {@link DeliveryMode} 决定是否向实时/会话通道主动推送结果。
+     */
+    @NonNull
+    public EscalationHandle escalateGoalWithHandle(
+            @Nullable String sessionId,
+            @NonNull String agentId,
+            @NonNull String goal,
+            @Nullable String extraContext,
+            @Nullable ModelRequirement customRequirement,
+            int urgency,
+            @NonNull DeliveryMode deliveryMode) {
         Objects.requireNonNull(agentId, "agentId");
         Objects.requireNonNull(goal, "goal");
+        Objects.requireNonNull(deliveryMode, "deliveryMode");
+        boolean proactivePush = deliveryMode == DeliveryMode.PROACTIVE_PUSH;
         ModelRequirement req = customRequirement != null ? customRequirement : DEFAULT_REASONER_REQUIREMENT;
         String taskId = "s2_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
         TaskCancellationHandle cancelHandle = new TaskCancellationHandle();
@@ -261,7 +285,7 @@ public final class DualBrainCoordinator {
 
         beliefState.upsertTask(taskId, sessionId, goal, SlowBrainTaskStatus.QUEUED, null, null, 0);
 
-        backgroundLoop.submitTask(taskId, sessionId, agentId, "System2: " + goal, urgency, () -> {
+        backgroundLoop.submitTask(taskId, sessionId, agentId, "System2: " + goal, urgency, proactivePush, () -> {
             try {
                 if (cancelHandle.cancelled.get()) {
                     beliefState.upsertTask(taskId, sessionId, goal, SlowBrainTaskStatus.CANCELLED, null, null, 0);
@@ -275,9 +299,14 @@ public final class DualBrainCoordinator {
                     resultFuture.cancel(false);
                     return "";
                 }
-                beliefState.upsertTask(
-                        taskId, sessionId, goal, SlowBrainTaskStatus.AWAITING_DELIVERY, null, answer, 1);
-                beliefState.addInsight(taskId, "reasoner", answer, urgency);
+                if (proactivePush) {
+                    beliefState.upsertTask(
+                            taskId, sessionId, goal, SlowBrainTaskStatus.AWAITING_DELIVERY, null, answer, 1);
+                    beliefState.addInsight(taskId, "reasoner", answer, urgency);
+                } else {
+                    beliefState.upsertTask(
+                            taskId, sessionId, goal, SlowBrainTaskStatus.COMPLETED, null, answer, 1);
+                }
                 if (memoryService.isEnabled() && sessionId != null) {
                     memoryService.recordEpisode(new MemoryEpisode(
                             "ep_" + taskId,

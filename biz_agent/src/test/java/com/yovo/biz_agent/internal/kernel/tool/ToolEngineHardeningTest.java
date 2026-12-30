@@ -580,15 +580,24 @@ public final class ToolEngineHardeningTest {
                 int t = toolCur.incrementAndGet();
                 globalMax.accumulateAndGet(g, Math::max);
                 toolMax.accumulateAndGet(t, Math::max);
+                boolean released = false;
                 try {
                     Thread.sleep(sleepMs);
+                    toolCur.decrementAndGet();
+                    globalCur.decrementAndGet();
+                    released = true;
                     callback.accept(ToolOutcome.Respond.json("{\"tool\":\"" + name + "\"}"));
                 } catch (InterruptedException ex) {
                     Thread.currentThread().interrupt();
-                    callback.accept(new ToolOutcome.Failure("INTERRUPTED", "interrupted"));
-                } finally {
                     toolCur.decrementAndGet();
                     globalCur.decrementAndGet();
+                    released = true;
+                    callback.accept(new ToolOutcome.Failure("INTERRUPTED", "interrupted"));
+                } finally {
+                    if (!released) {
+                        toolCur.decrementAndGet();
+                        globalCur.decrementAndGet();
+                    }
                 }
             }
         };

@@ -38,6 +38,7 @@ public final class AudioUplinkPipeline {
     private volatile boolean localGateEnabled;
     private volatile boolean muted;
     private volatile boolean paused;
+    private volatile boolean uplinkGated;
 
     public AudioUplinkPipeline(@NonNull AgentClock clock) {
         this.clock = Objects.requireNonNull(clock, "clock");
@@ -60,7 +61,7 @@ public final class AudioUplinkPipeline {
         this.streamSub = stream.open(new AudioInputStream.AudioFrameConsumer() {
             @Override
             public void onPcm16(@NonNull byte[] pcm16, int sampleRateHz, long timestampMs) {
-                if (muted || paused || pcm16.length < 2) {
+                if (muted || paused || uplinkGated || pcm16.length < 2) {
                     return;
                 }
                 float level = levelMeter.update(pcm16);
@@ -112,6 +113,19 @@ public final class AudioUplinkPipeline {
         if (paused) {
             resampler.reset();
         }
+    }
+
+    /** 实时内核将音频门控状态（MUTED/GATED）下推至采集线程，实现 O(1) 零分配短路丢弃。 */
+    public void setUplinkGated(boolean gated) {
+        boolean wasGated = this.uplinkGated;
+        this.uplinkGated = gated;
+        if (gated && !wasGated) {
+            resampler.reset();
+        }
+    }
+
+    public boolean isUplinkGated() {
+        return uplinkGated;
     }
 
     public boolean isLocalGateEnabled() {

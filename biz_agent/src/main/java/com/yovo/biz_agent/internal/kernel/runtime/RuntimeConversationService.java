@@ -422,9 +422,12 @@ final class RuntimeConversationService implements ConversationApi {
                 if (!sc.sessionId().equals(activeTextSessionId) || textSnapshot == null) {
                     return;
                 }
+                if (sc.currentState() == AgentRunState.COMPLETED) {
+                    // 等待紧随其后的 RunCompleted 原子刷新已持久化消息与 IDLE 状态，避免 UI 观测到“已 IDLE 但缺回复”的撕裂快照
+                    return;
+                }
                 TurnActivityStage nextStage = mapRunStateToStage(sc.currentState());
-                AgentTurnState nextTurn = sc.currentState() == AgentRunState.COMPLETED
-                        || sc.currentState() == AgentRunState.FAILED
+                AgentTurnState nextTurn = sc.currentState() == AgentRunState.FAILED
                         || sc.currentState() == AgentRunState.CANCELLED
                         ? AgentTurnState.IDLE : AgentTurnState.THINKING;
                 if (sc.currentState() != AgentRunState.AWAITING_APPROVAL) {

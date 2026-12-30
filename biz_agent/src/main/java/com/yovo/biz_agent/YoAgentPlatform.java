@@ -56,6 +56,7 @@ import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
 import com.yovo.biz_agent.internal.kernel.skill.LocalDirectorySkillSource;
 import com.yovo.biz_agent.internal.kernel.storage.FileSessionStore;
 import com.yovo.biz_agent.internal.kernel.telemetry.AgentTracer;
+import com.yovo.biz_agent.internal.kernel.telemetry.TelemetryAndFaultBridge;
 import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.internal.port.AgentEventBus;
 import com.yovo.biz_agent.internal.port.AgentLogger;
@@ -128,6 +129,7 @@ public final class YoAgentPlatform implements AutoCloseable {
     private final LibAiClientPool clientPool;
     private final AudioFocusPort audioFocusPort;
     private final AgentSubscription audioFocusSub;
+    private final TelemetryAndFaultBridge telemetryBridge;
     private final PlatformExecutors executors;
     @Nullable
     private final AutoCloseable closeableMemoryBackend;
@@ -140,6 +142,7 @@ public final class YoAgentPlatform implements AutoCloseable {
             @NonNull LibAiClientPool clientPool,
             @NonNull AudioFocusPort audioFocusPort,
             @NonNull AgentSubscription audioFocusSub,
+            @NonNull TelemetryAndFaultBridge telemetryBridge,
             @NonNull PlatformExecutors executors,
             @Nullable AutoCloseable closeableMemoryBackend,
             @NonNull DefaultMemoryService memoryService) {
@@ -149,6 +152,7 @@ public final class YoAgentPlatform implements AutoCloseable {
         this.clientPool = clientPool;
         this.audioFocusPort = audioFocusPort;
         this.audioFocusSub = audioFocusSub;
+        this.telemetryBridge = telemetryBridge;
         this.executors = executors;
         this.closeableMemoryBackend = closeableMemoryBackend;
         this.memoryService = memoryService;
@@ -230,6 +234,7 @@ public final class YoAgentPlatform implements AutoCloseable {
         audioFocusPort.abandonFocus();
         mcpClientManager.shutdownAll();
         core.shutdown();
+        telemetryBridge.close();
         memoryService.close();
         clientPool.close();
         if (closeableMemoryBackend != null) {
@@ -358,6 +363,8 @@ public final class YoAgentPlatform implements AutoCloseable {
             ResourceRegistry resourceRegistry = new DefaultResourceRegistry();
             AgentEventBus eventBus = new DefaultAgentEventBus(logger);
             AgentTracer tracer = new AgentTracer(clock, logger);
+            TelemetryAndFaultBridge telemetryBridge = new TelemetryAndFaultBridge(
+                    eventBus, tracer, AgentFaultAdapter.INSTANCE);
             GuardrailChain guardrailChain = new GuardrailChain();
             for (Guardrail g : extraGuardrails) {
                 guardrailChain.register(g);
@@ -416,7 +423,8 @@ public final class YoAgentPlatform implements AutoCloseable {
                     hostPersona,
                     ambientPolicy,
                     storageRootDir,
-                    tokenCounterPort);
+                    tokenCounterPort,
+                    AgentFaultAdapter.INSTANCE);
 
             ToolPort unifiedToolPort = core.toolPort();
             if (memoryInitiallyEnabled) {
@@ -494,7 +502,7 @@ public final class YoAgentPlatform implements AutoCloseable {
 
             return new YoAgentPlatform(
                     core, catalogApi, mcpClientManager, clientPool,
-                    audioFocusPort, focusSub, executors, closeableMemory, memoryService);
+                    audioFocusPort, focusSub, telemetryBridge, executors, closeableMemory, memoryService);
         }
 
         private static AudioFocusPort bridgeAudioFocusProvider(@NonNull AudioFocusProvider provider) {

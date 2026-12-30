@@ -7,6 +7,7 @@ import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.api.MemoryApi;
 import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.internal.port.AgentEventBus;
+import com.yovo.biz_agent.internal.port.AgentFaultPort;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.WorkflowPort;
 import com.yovo.biz_agent.model.memory.MemoryBackendMode;
@@ -39,9 +40,11 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -75,6 +78,7 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
     private final AgentLogger logger;
     @Nullable
     private final AgentEventBus eventBus;
+    private final AgentFaultPort faultPort;
     private final MemoryApi memoryApi;
     private final WorkflowExecutionContext.ModelInvoker modelInvoker;
     private final WorkflowExecutionContext.ToolInvoker toolInvoker;
@@ -102,6 +106,7 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
         this.clock = builder.clock != null ? builder.clock : System::currentTimeMillis;
         this.logger = builder.logger != null ? builder.logger : AgentLogger.SILENT;
         this.eventBus = builder.eventBus;
+        this.faultPort = builder.faultPort != null ? builder.faultPort : AgentFaultPort.NO_OP;
         this.memoryApi = builder.memoryApi != null ? builder.memoryApi : NoOpMemoryApi.INSTANCE;
         this.modelInvoker = builder.modelInvoker != null
                 ? builder.modelInvoker
@@ -129,9 +134,9 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
             this.ownsExecutors = false;
         } else {
             int cpus = Math.max(2, Runtime.getRuntime().availableProcessors());
-            this.workflowExecutor = newBoundedPool("wf-loop-", Math.max(4, Math.min(16, cpus * 2)));
-            this.branchExecutor = newBoundedPool("wf-branch-", Math.max(8, Math.min(32, cpus * 4)));
-            this.nodeWorkerExecutor = newBoundedPool("wf-node-", Math.max(8, Math.min(32, cpus * 4)));
+            this.workflowExecutor = newBoundedPool("wf-loop-", Math.min(4, Math.max(2, cpus)), this.faultPort);
+            this.branchExecutor = newBoundedPool("wf-branch-", Math.min(8, Math.max(4, cpus)), this.faultPort);
+            this.nodeWorkerExecutor = newBoundedPool("wf-node-", Math.min(8, Math.max(4, cpus)), this.faultPort);
             this.ownsExecutors = true;
         }
         this.retryAndSagaController = new RetryAndSagaController(
@@ -1723,7 +1728,10 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
     }
 
     @NonNull
-    private static ExecutorService newBoundedPool(@NonNull String namePrefix, int maxThreads) {
+    private static ExecutorService newBoundedPool(
+            @NonNull String namePrefix,
+            int maxThreads,
+            @NonNull AgentFaultPort faultPort) {
         int capped = Math.max(2, maxThreads);
         ThreadPoolExecutor pool = new ThreadPoolExecutor(
                 capped,
@@ -1731,17 +1739,61 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
                 60L,
                 TimeUnit.SECONDS,
                 new LinkedBlockingQueue<>(),
-                daemonFactory(namePrefix));
+                daemonFactory(namePrefix, faultPort)) {
+            @Override
+            protected void afterExecute(Runnable r, Throwable t) {
+                super.afterExecute(r, t);
+                Throwable effective = t;
+                if (effective == null && r instanceof Future<?> future && future.isDone()) {
+                    try {
+                        future.get();
+                    } catch (CancellationException ignored) {
+                        return;
+                    } catch (ExecutionException ex) {
+                        effective = ex.getCause() != null ? ex.getCause() : ex;
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+                if (effective != null) {
+                    faultPort.report(
+                            AgentFaultPort.Severity.ERROR,
+                            AgentFaultPort.Domain.WORKFLOW,
+                            "WORKFLOW_TASK_UNCAUGHT",
+                            namePrefix,
+                            effective.getClass().getSimpleName() + ": " + effective.getMessage(),
+                            false,
+                            null,
+                            null,
+                            effective);
+                }
+            }
+        };
         pool.allowCoreThreadTimeOut(true);
         return pool;
     }
 
     @NonNull
-    private static ThreadFactory daemonFactory(@NonNull String prefix) {
+    private static ThreadFactory daemonFactory(@NonNull String prefix, @NonNull AgentFaultPort faultPort) {
         AtomicInteger seq = new AtomicInteger(1);
         return runnable -> {
             Thread t = new Thread(runnable, prefix + seq.getAndIncrement());
             t.setDaemon(true);
+            t.setUncaughtExceptionHandler((thread, ex) -> {
+                if (ex != null) {
+                    faultPort.report(
+                            AgentFaultPort.Severity.ERROR,
+                            AgentFaultPort.Domain.WORKFLOW,
+                            "WORKFLOW_WORKER_UNCAUGHT",
+                            thread.getName() != null ? thread.getName() : prefix,
+                            ex.getClass().getSimpleName() + ": " + ex.getMessage(),
+                            false,
+                            null,
+                            null,
+                            ex);
+                }
+            });
             return t;
         };
     }
@@ -1981,6 +2033,8 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
         @Nullable
         private AgentEventBus eventBus;
         @Nullable
+        private AgentFaultPort faultPort;
+        @Nullable
         private WorkflowPort.ApprovalPublisher approvalPublisher;
         @Nullable
         private MemoryApi memoryApi;
@@ -2019,6 +2073,12 @@ public final class SuperstepWorkflowEngine implements WorkflowPort {
         @NonNull
         public Builder eventBus(@Nullable AgentEventBus eventBus) {
             this.eventBus = eventBus;
+            return this;
+        }
+
+        @NonNull
+        public Builder faultPort(@Nullable AgentFaultPort faultPort) {
+            this.faultPort = faultPort;
             return this;
         }
 

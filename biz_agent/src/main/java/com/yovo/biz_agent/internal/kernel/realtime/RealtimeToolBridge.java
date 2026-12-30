@@ -28,6 +28,7 @@ import java.util.Map;
 final class RealtimeToolBridge {
 
     private final Map<String, ActiveToolExecution> inFlightTools = new LinkedHashMap<>();
+    private final Map<String, PendingApproval> delegatedApprovals = new LinkedHashMap<>();
 
     boolean hasInFlightTools() {
         return !inFlightTools.isEmpty();
@@ -63,6 +64,23 @@ final class RealtimeToolBridge {
         inFlightTools.remove(callId);
     }
 
+    void trackDelegatedApproval(@NonNull String delegationId, @NonNull PendingApproval approval) {
+        delegatedApprovals.put(delegationId, approval);
+    }
+
+    void clearDelegatedApproval(@NonNull String delegationId) {
+        delegatedApprovals.remove(delegationId);
+    }
+
+    void clearAllDelegatedApprovals() {
+        delegatedApprovals.clear();
+    }
+
+    /** 当某张 HITL 审批票据被用户批准/拒绝或超时终结时，立即从委派跟踪表中移除。 */
+    boolean onApprovalResolved(@NonNull String ticketId) {
+        return delegatedApprovals.values().removeIf(a -> ticketId.equals(a.approvalId()));
+    }
+
     @Nullable
     String primaryToolName() {
         if (inFlightTools.isEmpty()) {
@@ -95,14 +113,28 @@ final class RealtimeToolBridge {
 
     @Nullable
     PendingApproval resolveSessionPendingApproval(@Nullable ToolPort toolPort, @Nullable String sessionId) {
-        if (toolPort == null || sessionId == null || sessionId.isBlank()) {
-            return null;
+        if (toolPort != null && sessionId != null && !sessionId.isBlank()) {
+            List<PendingApproval> approvals = toolPort.listPendingApprovals(sessionId);
+            if (!approvals.isEmpty()) {
+                return approvals.get(0);
+            }
         }
-        List<PendingApproval> approvals = toolPort.listPendingApprovals(sessionId);
-        return approvals.isEmpty() ? null : approvals.get(0);
+        if (!delegatedApprovals.isEmpty()) {
+            for (PendingApproval tracked : delegatedApprovals.values()) {
+                if (toolPort != null && tracked.sessionId() != null && !tracked.sessionId().isBlank()) {
+                    List<PendingApproval> live = toolPort.listPendingApprovals(tracked.sessionId());
+                    if (!live.isEmpty()) {
+                        return live.get(0);
+                    }
+                }
+                return tracked;
+            }
+        }
+        return null;
     }
 
     void clear() {
         inFlightTools.clear();
+        delegatedApprovals.clear();
     }
 }

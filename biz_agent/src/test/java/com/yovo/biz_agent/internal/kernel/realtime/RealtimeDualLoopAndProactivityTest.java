@@ -391,7 +391,7 @@ public final class RealtimeDualLoopAndProactivityTest {
             assertEquals(2, createResponseCount.get());
             assertEquals(BackgroundTask.Status.COMPLETED, completedBgTask.get().status());
 
-            // 5. 验证视觉帧先于音频到达时自动注入静音 PCM16 primer（避免 Qwen Omni Error append image before append audio）
+            // 5. 验证 OpenAI GA 通道发送视觉帧时不盲目注入静音 PCM16 primer（仅 Qwen 协议通道按 requiresAudioPrimerBeforeImage 按需注入）
             ProviderTemplate customTemplate = new ProviderTemplate(
                     "custom", "Custom", "", List.of("chat_completions"), true, "sk-...", null);
             assertEquals("custom", customTemplate.templateId());
@@ -417,7 +417,7 @@ public final class RealtimeDualLoopAndProactivityTest {
             }));
             now.addAndGet(5_000L);
             imageConsumer.get().accept(MediaFrame.image("test:image", new byte[]{1, 2, 3, 4}, "image/jpeg", now.get()));
-            assertEquals(audioCountBeforeImg + 1, sentAudio.size());
+            assertEquals(audioCountBeforeImg, sentAudio.size());
             assertEquals(1, sentImages.size());
 
             // 6. 关闭会话：严禁将静默未升格的环境转写写入上下文，仅回写升格后的核心对话，且不重复回写 seed_1

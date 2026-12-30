@@ -52,6 +52,7 @@ final class RealtimeSessionState {
 
     static final int MAX_PENDING_AUDIO_CHUNKS = 300;
     static final int MAX_PENDING_SYSTEM2_INSIGHTS = 8;
+    static final int MAX_IN_MEMORY_MESSAGES = 200;
 
     record PendingAudioChunk(@NonNull byte[] pcm16, int sampleRateHz) {
     }
@@ -100,6 +101,7 @@ final class RealtimeSessionState {
     long turnAudioBytesSent;
     long totalAudioFramesSent;
     float inputAudioLevel;
+    long lastAudioLevelPublishMs;
     int lastEstimatedInputTokens;
     @Nullable
     String liveUserText;
@@ -119,6 +121,9 @@ final class RealtimeSessionState {
     final Deque<SessionSignal.DeliverSystem2Insight> pendingSystem2Insights =
             new ArrayDeque<>(MAX_PENDING_SYSTEM2_INSIGHTS);
     final List<AgentMessage> sessionMessages = new ArrayList<>();
+    private long sessionMessagesVersion;
+    private long cachedMessagesVersion = -1L;
+    private List<AgentMessage> cachedMessagesCopy = List.of();
     final Map<String, AgentSubscription> activeDelegations = new LinkedHashMap<>();
 
     RealtimeSessionState(
@@ -159,11 +164,17 @@ final class RealtimeSessionState {
         return mode == RealtimeSessionMode.SINGLE_TURN_QA || closeAfterSingleTurnOverride;
     }
 
-    /** 当前是否处于静默陪伴观察态（非显式按住/文本提问，且未经核心语义仲裁放行）。 */
+    /** 当前是否处于静默陪伴观察态（仅在通道支持手动轮次与转写控制、非显式按住/文本提问且未经核心语义仲裁放行时生效）。 */
     boolean isSilentAmbientObservation() {
         return isAmbientCompanionMode()
+                && supportsManualTurnControl()
                 && !isExplicitInstantTurn()
                 && !ambientController.isPromotedForTurn();
+    }
+
+    @NonNull
+    TurnCommitOwnership turnCommitOwnership() {
+        return TurnCommitOwnership.resolve(supportsManualTurnControl(), activeTurnDetection);
     }
 
     boolean supportsManualTurnControl() {
@@ -187,6 +198,7 @@ final class RealtimeSessionState {
 
     void finishDelegation(@NonNull String delegationId) {
         activeDelegations.remove(delegationId);
+        toolBridge.clearDelegatedApproval(delegationId);
     }
 
     boolean hasActiveDelegations() {
@@ -194,6 +206,7 @@ final class RealtimeSessionState {
     }
 
     void cancelAllDelegations() {
+        toolBridge.clearAllDelegatedApprovals();
         if (activeDelegations.isEmpty()) {
             return;
         }
@@ -202,6 +215,37 @@ final class RealtimeSessionState {
         for (AgentSubscription sub : subs) {
             sub.cancel();
         }
+    }
+
+    void seedSessionMessages(@NonNull List<AgentMessage> seed) {
+        sessionMessages.clear();
+        if (seed.size() > MAX_IN_MEMORY_MESSAGES) {
+            sessionMessages.addAll(seed.subList(seed.size() - MAX_IN_MEMORY_MESSAGES, seed.size()));
+        } else {
+            sessionMessages.addAll(seed);
+        }
+        seedContextCount = sessionMessages.size();
+        sessionMessagesVersion++;
+    }
+
+    void appendSessionMessage(@NonNull AgentMessage message) {
+        sessionMessages.add(message);
+        while (sessionMessages.size() > MAX_IN_MEMORY_MESSAGES) {
+            sessionMessages.remove(0);
+            if (seedContextCount > 0) {
+                seedContextCount--;
+            }
+        }
+        sessionMessagesVersion++;
+    }
+
+    @NonNull
+    List<AgentMessage> snapshotSessionMessages() {
+        if (cachedMessagesVersion != sessionMessagesVersion) {
+            cachedMessagesCopy = sessionMessages.isEmpty() ? List.of() : List.copyOf(sessionMessages);
+            cachedMessagesVersion = sessionMessagesVersion;
+        }
+        return cachedMessagesCopy;
     }
 
     boolean hasTrueHardwareAec() {
@@ -303,6 +347,7 @@ final class RealtimeSessionState {
         turnAudioBytesSent = 0L;
         totalAudioFramesSent = 0L;
         inputAudioLevel = 0f;
+        lastAudioLevelPublishMs = 0L;
         lastEstimatedInputTokens = 0;
         liveUserText = null;
         liveAssistantText = null;
@@ -316,6 +361,9 @@ final class RealtimeSessionState {
         pendingSendContents.clear();
         pendingSystem2Insights.clear();
         sessionMessages.clear();
+        sessionMessagesVersion++;
+        cachedMessagesCopy = List.of();
+        cachedMessagesVersion = sessionMessagesVersion;
     }
 
     @Nullable
@@ -331,7 +379,8 @@ final class RealtimeSessionState {
         SessionActivitySnapshot activity = turnEngine.buildActivitySnapshot(
                 activeTools,
                 pendingApproval,
-                ambientController.hasActiveArbitrations());
+                ambientController.hasActiveArbitrations(),
+                hasActiveDelegations());
         return new AgentSessionSnapshot(
                 sessionId,
                 activePlugin.spec().descriptor().id(),
@@ -351,7 +400,7 @@ final class RealtimeSessionState {
                 inputAudioLevel,
                 liveUserText,
                 liveAssistantText,
-                List.copyOf(sessionMessages),
+                snapshotSessionMessages(),
                 pendingApproval,
                 lastError,
                 startedAtMs,

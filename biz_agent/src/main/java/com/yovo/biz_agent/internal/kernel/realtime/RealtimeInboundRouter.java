@@ -3,7 +3,6 @@ package com.yovo.biz_agent.internal.kernel.realtime;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.internal.kernel.perception.MediaPerceptionPort;
 import com.yovo.biz_agent.internal.kernel.pipeline.AudioUplinkPipeline;
 import com.yovo.biz_agent.internal.kernel.pipeline.PcmResampler;
@@ -25,18 +24,10 @@ import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentTurnState;
 import com.yovo.biz_agent.model.session.AgentUsage;
-import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.TurnActivityStage;
-import com.yovo.biz_agent.model.tool.PendingApproval;
-import com.yovo.biz_agent.model.tool.ToolCallOutput;
 import com.yovo.biz_agent.model.tool.ToolCallRequest;
-import com.yovo.biz_agent.model.tool.ToolOutcome;
 import com.yovo.biz_agent.model.tool.ToolSpec;
 import com.yovo.biz_agent.spi.Guardrail;
-import com.yovo.biz_agent.spi.RealtimeBehaviorHook;
-
-import org.json.JSONException;
-import org.json.JSONObject;
 
 import java.util.List;
 import java.util.Locale;
@@ -44,7 +35,12 @@ import java.util.Set;
 import java.util.concurrent.Executor;
 
 /**
- * 实时通道下行事件路由器（统一经由 {@link ToolPort} 执行全部工具，基于 {@code activeTurnEpoch} 精确拦截打断后迟到帧）。
+ * 实时通道下行事件路由器：
+ * <ul>
+ *   <li>基于 {@code activeTurnEpoch} 与通道代数严格隔离打断后迟到帧与过期回调；</li>
+ *   <li>将工具执行与客户端委派分别委托至高内聚协作者 {@link RealtimeToolExecutionHandler} 与 {@link RealtimeDelegationHandler}；</li>
+ *   <li>统一在 {@link Actions#onTurnSettledIdle()} 收敛 GoAway 换轨与 System 2 洞见排空。</li>
+ * </ul>
  */
 final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
 
@@ -88,7 +84,9 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
 
         void onGoAwayReceived(long gen, long timeLeftMs);
 
-        void onGoAwayTurnDrained();
+        void sleepTransportWhilePaused(@NonNull String event, @Nullable String detail);
+
+        void reportTransportFault(@NonNull AgentError error, boolean recovered);
 
         void scheduleReconnect(long gen);
 
@@ -100,7 +98,12 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
 
         void onGenerationWatchdogTimeout();
 
-        void onTurnSettledIdle();
+        /**
+         * 统一回合空闲收敛钩子：优先处理挂起的 GoAway 排空换轨，再尝试派发待播 System 2 洞见。
+         *
+         * @return {@code true} 表示已触发 GoAway 换轨并接管后续快照发布
+         */
+        boolean onTurnSettledIdle();
 
         long nowMs();
 
@@ -126,15 +129,14 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
     private final AudioUplinkPipeline audioPipeline;
     private final MediaPerceptionPort mediaPerception;
     private final ModelRoutingPort modelRouter;
-    private final ToolPort toolPort;
     private final GuardrailChain guardrailChain;
     @Nullable
     private final PolicyPort policyPort;
-    @Nullable
-    private final RealtimeDelegationPort delegationPort;
     private final AgentLogger logger;
     private final Executor actorExecutor;
     private final Actions actions;
+    private final RealtimeToolExecutionHandler toolHandler;
+    private final RealtimeDelegationHandler delegationHandler;
 
     RealtimeInboundRouter(
             long gen,
@@ -164,13 +166,16 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
         this.audioPipeline = audioPipeline;
         this.mediaPerception = mediaPerception;
         this.modelRouter = modelRouter;
-        this.toolPort = toolPort;
         this.guardrailChain = guardrailChain;
         this.policyPort = policyPort;
-        this.delegationPort = delegationPort;
         this.logger = logger;
         this.actorExecutor = actorExecutor;
         this.actions = actions;
+        this.toolHandler = new RealtimeToolExecutionHandler(
+                gen, state, reconnectPolicy, drainController, mediaPerception, toolPort, actorExecutor, actions);
+        this.delegationHandler = new RealtimeDelegationHandler(
+                gen, state, reconnectPolicy, drainController, delegationPort, logger, actorExecutor, actions,
+                this::sanitizeOutput, this::redactText);
     }
 
     @Override
@@ -211,7 +216,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             if (replayHistory && state.channel != null && !replayTurns.isEmpty()) {
                 if (state.channel.supportsLiveContextInjection()) {
                     // 原生全双工通道重连历史通过 silent thinking 静默回注，绝不走 commentary 避免复述朗读旧对话
-                    String silentSummary = buildCompactReplaySummary(replayTurns);
+                    String silentSummary = RealtimeContextBuilder.buildCompactReplaySummary(replayTurns);
                     if (!silentSummary.isEmpty()) {
                         state.channel.appendThinking(silentSummary, null);
                     }
@@ -381,8 +386,11 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
 
     @Override
     public void onSpeechStopped() {
+        final long capturedEpoch = state.currentTurnEpoch();
         actorExecutor.execute(() -> {
-            if (!reconnectPolicy.isCurrent(gen) || state.logicalSession.isPaused()) {
+            if (!reconnectPolicy.isCurrent(gen)
+                    || capturedEpoch != state.currentTurnEpoch()
+                    || state.logicalSession.isPaused()) {
                 return;
             }
             boolean playbackActive = state.turnEngine.isResponseActive()
@@ -407,8 +415,9 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
 
     @Override
     public void onInputCommitted(@Nullable String itemId) {
+        final long capturedEpoch = state.currentTurnEpoch();
         actorExecutor.execute(() -> {
-            if (!reconnectPolicy.isCurrent(gen)) {
+            if (!reconnectPolicy.isCurrent(gen) || capturedEpoch != state.currentTurnEpoch()) {
                 return;
             }
             long prevBytes = state.audioBytesSinceLastCommit;
@@ -424,7 +433,8 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                     + (itemId != null ? " itemId=" + itemId : ""));
             if (state.turnEngine.turnState() == AgentTurnState.THINKING
                     && !state.turnEngine.isExplicitHoldActive()
-                    && !state.toolBridge.hasInFlightTools()) {
+                    && !state.toolBridge.hasInFlightTools()
+                    && !state.hasActiveDelegations()) {
                 state.turnEngine.setActivityStage(TurnActivityStage.THINKING_FAST, null);
                 state.turnEngine.armGenerationWatchdog(actions::onGenerationWatchdogTimeout);
                 actions.publishSnapshot();
@@ -483,7 +493,9 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 state.liveAssistantText = null;
                 state.assistantTextBuffer.setLength(0);
                 state.turnEngine.onTurnSettled("proactivity_suppressed", "");
-                actions.publishSnapshot();
+                if (!actions.onTurnSettledIdle()) {
+                    actions.publishSnapshot();
+                }
                 return;
             }
             state.responseLedger.beginActive(state.currentTurnEpoch(), responseId);
@@ -492,7 +504,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             state.assistantTextBuffer.setLength(0);
             state.liveAssistantText = null;
             state.turnEngine.onGenerating("response_created", "responseId=" + responseId);
-            if (!state.toolBridge.hasInFlightTools()) {
+            if (!state.toolBridge.hasInFlightTools() && !state.hasActiveDelegations()) {
                 state.turnEngine.armGenerationWatchdog(actions::onGenerationWatchdogTimeout);
             }
             actions.publishSnapshot();
@@ -518,8 +530,10 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                     || state.isSilentAmbientObservation()) {
                 return;
             }
+            long nowMs = actions.nowMs();
             if (state.nativeFullDuplexChannel
-                    && state.responseLedger.isLiveInterruptSuppressed(actions.nowMs())) {
+                    && (state.responseLedger.isLiveInterruptSuppressed(nowMs)
+                    || state.responseLedger.isLiveAmbientSuppressed(nowMs))) {
                 return;
             }
             if (state.responseLedger.isSuppressedOrSilenced()) {
@@ -532,8 +546,6 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 boolean continuousLiveStream = !state.supportsManualTurnControl();
                 if (continuousLiveStream && !hasAudiblePcm16Energy(pcm16)) {
                     if (state.turnEngine.turnState() == AgentTurnState.SPEAKING && state.audioSink != null) {
-                        // 正在播报期间的词间短停顿保持平滑写入，但不刷新 liveAudioIdle 定时器，
-                        // 让连续数字静音帧在 1.2s 后自然触发 live_audio_idle 收敛回 IDLE 并重开麦克风闸门。
                         if (!state.audioSinkStarted) {
                             state.audioSink.start(state.outputSampleRateHz, state.outputProfile);
                             state.audioSinkStarted = true;
@@ -546,13 +558,19 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                     if (state.isAmbientCompanionMode() && !state.isExplicitInstantTurn()
                             && !state.ambientController.isPromotedForTurn()
                             && !actions.allowProactiveResponse()) {
-                        state.responseLedger.markDisposed(ActiveResponseLedger.ResponseDisposition.SUPPRESSED_AMBIENT);
+                        if (continuousLiveStream) {
+                            // 原生全双工通道无 response.done，使用有界静默窗而非永久 SUPPRESSED_AMBIENT 锁死
+                            state.responseLedger.armLiveAmbientSuppression(
+                                    nowMs, ActiveResponseLedger.LIVE_AMBIENT_SUPPRESS_WINDOW_MS);
+                        } else {
+                            state.responseLedger.markDisposed(
+                                    ActiveResponseLedger.ResponseDisposition.SUPPRESSED_AMBIENT);
+                        }
                         return;
                     }
                     state.responseLedger.adoptLiveStreamIfUnbound(state.currentTurnEpoch());
                     drainController.onResponseStarted();
                 } else if (!state.responseLedger.hasActiveResponse()) {
-                    // 原生全双工通道在 ActivityEnd 进入 THINKING 后可能省略 onResponseCreated 直接推音频帧
                     state.responseLedger.adoptLiveStreamIfUnbound(state.currentTurnEpoch());
                     drainController.onResponseStarted();
                 }
@@ -599,9 +617,17 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
         actorExecutor.execute(() -> {
             if (!reconnectPolicy.isCurrent(gen)
                     || capturedEpoch != state.currentTurnEpoch()
-                    || state.responseLedger.isSuppressedOrSilenced()
                     || state.logicalSession.isPaused()
                     || state.isSilentAmbientObservation()) {
+                return;
+            }
+            long nowMs = actions.nowMs();
+            if (state.nativeFullDuplexChannel
+                    && (state.responseLedger.isLiveInterruptSuppressed(nowMs)
+                    || state.responseLedger.isLiveAmbientSuppressed(nowMs))) {
+                return;
+            }
+            if (state.responseLedger.isSuppressedOrSilenced()) {
                 return;
             }
             if (isStaleResponseFrame(responseId)) {
@@ -623,9 +649,17 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
         actorExecutor.execute(() -> {
             if (!reconnectPolicy.isCurrent(gen)
                     || capturedEpoch != state.currentTurnEpoch()
-                    || state.responseLedger.isSuppressedOrSilenced()
                     || state.logicalSession.isPaused()
                     || state.isSilentAmbientObservation()) {
+                return;
+            }
+            long nowMs = actions.nowMs();
+            if (state.nativeFullDuplexChannel
+                    && (state.responseLedger.isLiveInterruptSuppressed(nowMs)
+                    || state.responseLedger.isLiveAmbientSuppressed(nowMs))) {
+                return;
+            }
+            if (state.responseLedger.isSuppressedOrSilenced()) {
                 return;
             }
             if (state.responseLedger.responseEpoch() != -1L
@@ -692,7 +726,6 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 state.lastTurnUserText = evaluated;
                 actions.recordFinalizedTurn(AgentMessage.Role.USER, evaluated);
             } else if (!fullText.trim().isEmpty()) {
-                // 输入策略阻断：撤销当前未落盘响应并保持实时会话安全
                 if (state.isTransportOpened() && state.channel != null) {
                     state.channel.cancelResponse();
                 }
@@ -701,11 +734,235 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
         });
     }
 
+    @Override
+    public void onToolCall(@NonNull String callId, @NonNull String name, @NonNull String argumentsJson) {
+        toolHandler.handleToolCall(callId, name, argumentsJson);
+    }
+
+    @Override
+    public void onDelegationCreated(
+            @NonNull String delegationId,
+            @NonNull String delegationType,
+            @Nullable String target,
+            @Nullable String payloadJson) {
+        delegationHandler.handleDelegationCreated(delegationId, delegationType, target, payloadJson);
+    }
+
+    @Override
+    public void onDelegationCompleted(@NonNull String delegationId) {
+        delegationHandler.handleDelegationCompleted(delegationId);
+    }
+
+    @Override
+    public void onUsageUpdated(@NonNull AgentUsage usage) {
+        actorExecutor.execute(() -> {
+            if (!reconnectPolicy.isCurrent(gen) || state.activePlugin == null) {
+                return;
+            }
+            actions.recordActualUsage(usage);
+        });
+    }
+
+    @Override
+    public void onResponseDone(@NonNull AgentUsage usage) {
+        final long capturedEpoch = state.currentTurnEpoch();
+        actorExecutor.execute(() -> {
+            if (!reconnectPolicy.isCurrent(gen)
+                    || capturedEpoch != state.currentTurnEpoch()
+                    || state.activePlugin == null) {
+                return;
+            }
+            actions.recordActualUsage(usage);
+            if (state.toolBridge.hasInFlightTools() || state.hasActiveDelegations()) {
+                state.responseLedger.clearResponseIdOnly();
+                logger.i(TAG, "Response done with in-flight tools=" + state.toolBridge.inFlightCount()
+                        + " delegations=" + state.activeDelegations.size() + ", keeping turn in THINKING");
+                return;
+            }
+            boolean matchedActiveResponse = state.responseLedger.matchesEpoch(state.currentTurnEpoch());
+            boolean matchedSuppressedResponse = state.responseLedger.isSuppressedOrSilenced();
+            if (!matchedActiveResponse && !matchedSuppressedResponse) {
+                logger.d(TAG, "Ignored stale/unmatched response.done (turn=" + state.turnEngine.turnState()
+                        + " explicitHold=" + state.turnEngine.isExplicitHoldActive()
+                        + " disposition=" + state.responseLedger.disposition() + ")");
+                return;
+            }
+            if (!matchedSuppressedResponse && !state.turnEngine.isResponseActive()) {
+                logger.d(TAG, "Ignored response.done while turn is not responding (turn="
+                        + state.turnEngine.turnState() + ")");
+                state.responseLedger.clearActive();
+                return;
+            }
+            finishModelResponseOutput("response_done");
+        });
+    }
+
+    private void finishModelResponseOutput(@NonNull String event) {
+        state.turnEngine.cancelAllWatchdogs();
+        boolean wasSilenced = state.responseLedger.isSuppressedOrSilenced();
+        state.responseLedger.clearActive();
+        if (wasSilenced) {
+            state.ambientController.settleTurn();
+            mediaPerception.onAssistantSpeakingChanged(false);
+            if (drainController.shouldScheduleDrainOnResponseDone()) {
+                actions.closeAfterDrain();
+                return;
+            }
+            state.turnEngine.onTurnSettled(event + "_silenced", "");
+            if (actions.onTurnSettledIdle()) {
+                return;
+            }
+            actions.publishSnapshot();
+            return;
+        }
+        if (state.turnEngine.isExplicitHoldActive()) {
+            mediaPerception.onAssistantSpeakingChanged(false);
+            actions.publishSnapshot();
+            return;
+        }
+        if (drainController.shouldScheduleDrainOnResponseDone()) {
+            state.turnEngine.onDrainingPlayback(event + "_drain_close");
+            actions.publishSnapshot();
+            drainController.pollUntilDrained(
+                    () -> reconnectPolicy.isCurrent(gen),
+                    () -> state.audioSink,
+                    () -> {
+                        state.ambientController.settleTurn();
+                        mediaPerception.onAssistantSpeakingChanged(false);
+                        actions.closeAfterDrain();
+                    });
+            return;
+        }
+        if (state.audioSink != null && state.audioSink.isPlaying()) {
+            state.turnEngine.onDrainingPlayback(event + "_await_playback");
+            actions.publishSnapshot();
+            drainController.pollPlaybackFinished(
+                    () -> reconnectPolicy.isCurrent(gen),
+                    () -> state.audioSink,
+                    () -> {
+                        state.ambientController.settleTurn();
+                        mediaPerception.onAssistantSpeakingChanged(false);
+                        if (state.turnEngine.isDrainingPlayback() && state.activePlugin != null) {
+                            state.turnEngine.onTurnSettled("playback_drained", "");
+                            if (actions.onTurnSettledIdle()) {
+                                return;
+                            }
+                            actions.publishSnapshot();
+                        }
+                    });
+            return;
+        }
+        state.ambientController.settleTurn();
+        mediaPerception.onAssistantSpeakingChanged(false);
+        state.turnEngine.onTurnSettled(event, "");
+        if (actions.onTurnSettledIdle()) {
+            return;
+        }
+        actions.publishSnapshot();
+    }
+
+    @Override
+    public void onError(@NonNull AgentError error) {
+        actorExecutor.execute(() -> {
+            if (!reconnectPolicy.isCurrent(gen)) {
+                return;
+            }
+            if (state.logicalSession.isPaused()) {
+                logger.i(TAG, "Realtime transport error while paused -> sleeping transport kind="
+                        + error.kind() + " detail=" + error.detail());
+                actions.sleepTransportWhilePaused("paused_transport_error", error.detail());
+                return;
+            }
+            if (error.kind() == AgentError.Kind.TURN_REJECTED
+                    && state.isTransportOpened()
+                    && state.activePlugin != null) {
+                boolean emptyCommit = isEmptyCommitBufferError(error.detail());
+                boolean activeResponseHealthy = emptyCommit
+                        && state.turnEngine.isResponseActive()
+                        && state.responseLedger.hasActiveResponse();
+                boolean pairedResponseStillInFlight = emptyCommit
+                        && state.turnEngine.isAwaitingPairedResponseAfterCommit()
+                        && state.turnEngine.turnState() == AgentTurnState.THINKING
+                        && state.isExplicitInstantTurn()
+                        && state.turnCommitOwnership() != TurnCommitOwnership.CLIENT_MANUAL;
+                if (activeResponseHealthy || pairedResponseStillInFlight) {
+                    if (!activeResponseHealthy) {
+                        state.turnEngine.clearUplinkCommitState();
+                    }
+                    logger.i(TAG, "Ignoring stale empty-buffer commit rejection while response is healthy/in-flight: "
+                            + error.detail());
+                    return;
+                }
+                actions.reportTransportFault(error, true);
+                state.turnEngine.clearUplinkCommitState();
+                logger.w(TAG, "Recoverable realtime turn error (keeping channel open): " + error.detail());
+                state.responseLedger.clearActive();
+                state.turnEngine.cancelAllWatchdogs();
+                mediaPerception.onAssistantSpeakingChanged(false);
+                if (state.transportFsm.isDrainClosePending() || drainController.isAwaitingDrainClose()) {
+                    actions.closeAfterDrain();
+                    return;
+                }
+                state.turnEngine.onTurnSettled("turn_rejected_recover", "");
+                if (actions.onTurnSettledIdle()) {
+                    return;
+                }
+                actions.publishSnapshot();
+                return;
+            }
+            if (error.retryable() && state.activeEndpoint != null) {
+                if (error.kind() == AgentError.Kind.RATE_LIMITED) {
+                    modelRouter.recordRateLimit(state.activeEndpoint.descriptor().ref(), error.retryAfterMs());
+                } else {
+                    modelRouter.recordFailure(state.activeEndpoint.descriptor().ref());
+                }
+            }
+            if (error.retryable() && reconnectPolicy.canRetry() && state.logicalSession.isRunning()) {
+                actions.reportTransportFault(error, true);
+                logger.w(TAG, "Realtime retryable error kind=" + error.kind()
+                        + " detail=" + error.detail() + " -> scheduling reconnect");
+                actions.scheduleReconnect(gen);
+                return;
+            }
+            actions.failSession(error);
+        });
+    }
+
+    @Override
+    public void onClosed(boolean normal, @Nullable String reason) {
+        actorExecutor.execute(() -> {
+            if (!reconnectPolicy.isCurrent(gen)) {
+                return;
+            }
+            if (state.logicalSession.isPaused()) {
+                state.transportFsm.onDisconnected("paused_remote_closed", reason);
+                actions.publishSnapshot();
+                return;
+            }
+            if (!normal && reconnectPolicy.canRetry() && state.logicalSession.isRunning()
+                    && !state.transportFsm.isSuspendedOffline()) {
+                actions.scheduleReconnect(gen);
+            } else if (!normal && !state.transportFsm.isSuspendedOffline()) {
+                actions.failSession(AgentError.of(AgentError.Kind.TRANSPORT_DROPPED, reason));
+            }
+        });
+    }
+
     private boolean isStaleResponseFrame(@Nullable String responseId) {
         if (state.responseLedger.isStaleFrame(responseId)) {
             return true;
         }
         return !state.turnEngine.isResponseActive() && state.responseLedger.responseId() != null;
+    }
+
+    static boolean isEmptyCommitBufferError(@Nullable String detail) {
+        if (detail == null || detail.isBlank()) {
+            return false;
+        }
+        String lower = detail.toLowerCase(Locale.ROOT);
+        return lower.contains("buffer too small")
+                || lower.contains("commit_empty")
+                || (lower.contains("committing input audio buffer") && lower.contains("0.00ms"));
     }
 
     /**
@@ -802,547 +1059,5 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
     @NonNull
     private String redactText(@NonNull String raw) {
         return policyPort != null ? policyPort.redactText(raw) : SecretRedactor.redact(raw);
-    }
-
-    @Override
-    public void onToolCall(@NonNull String callId, @NonNull String name, @NonNull String argumentsJson) {
-        final long capturedEpoch = state.currentTurnEpoch();
-        actorExecutor.execute(() -> {
-            if (!reconnectPolicy.isCurrent(gen)
-                    || capturedEpoch != state.currentTurnEpoch()
-                    || state.activePlugin == null
-                    || state.sessionId == null) {
-                return;
-            }
-            Set<ModelCapability> activeCaps = state.activeEndpoint != null
-                    ? state.activeEndpoint.descriptor().capabilities() : Set.of();
-            List<ToolSpec> visibleTools = toolPort.listVisibleTools(
-                    state.activePlugin.spec().toolPolicy(),
-                    state.activePlugin.spec().privateTools(),
-                    activeCaps);
-            ToolCallRequest request = new ToolCallRequest(callId, name, argumentsJson);
-            String runId = "rt_run_" + state.sessionId + "_" + capturedEpoch;
-            ToolPort.ExecutionContext execCtx = new ToolPort.ExecutionContext(
-                    state.traceId != null ? state.traceId : "",
-                    runId,
-                    state.sessionId,
-                    state.activePlugin.spec().descriptor().id(),
-                    state.activeEndpoint != null ? state.activeEndpoint.descriptor().ref().key() : null,
-                    state.activePlugin.spec().toolPolicy(),
-                    state.activePlugin.spec().privateTools(),
-                    activeCaps,
-                    state.activePlugin.spec().guardrailIds(),
-                    () -> !reconnectPolicy.isCurrent(gen) || capturedEpoch != state.currentTurnEpoch());
-
-            ToolSpec matchedSpec = null;
-            for (ToolSpec candidate : visibleTools) {
-                if (candidate.name().equals(name)) {
-                    matchedSpec = candidate;
-                    break;
-                }
-            }
-            if (matchedSpec != null && matchedSpec.asyncBackground()) {
-                if (actions.dispatchAsyncBackgroundTool(matchedSpec, request, execCtx)) {
-                    if (state.channel != null) {
-                        state.channel.sendToolOutput(callId,
-                                "{\"accepted\":true,\"status\":\"running_in_background\","
-                                        + "\"note\":\"Task dispatched to background loop; briefly acknowledge and continue.\"}");
-                        state.channel.createResponse(null);
-                    }
-                    return;
-                }
-            }
-
-            state.toolBridge.onToolStarted(callId, name, matchedSpec, actions.nowMs());
-            state.responseLedger.adoptLiveStreamIfUnbound(capturedEpoch);
-            // 工具与 HITL 审批期间挂起生成看门狗，防止 25s 看门狗误杀长工具或 60s 审批窗口
-            state.turnEngine.suspendWatchdogsForTools();
-            state.turnEngine.onGenerating(
-                    "tool_call_started",
-                    "callId=" + callId + ",tool=" + name,
-                    TurnActivityStage.EXECUTING_TOOL);
-            actions.publishSnapshot();
-
-            toolPort.executeSingle(request, execCtx, (ToolCallOutput toolOutput) ->
-                    actorExecutor.execute(() -> {
-                        if (!reconnectPolicy.isCurrent(gen)
-                                || capturedEpoch != state.currentTurnEpoch()
-                                || state.channel == null
-                                || state.activePlugin == null) {
-                            return;
-                        }
-                        state.toolBridge.onToolFinished(callId);
-                        ToolOutcome outcome = toolOutput.outcome();
-                        if (outcome instanceof ToolOutcome.Silence silence) {
-                            state.channel.sendToolOutput(callId, silence.resultJson());
-                            actions.recordSilentAmbientObservation(
-                                    state.liveUserText != null ? state.liveUserText : state.lastTurnUserText);
-                            state.responseLedger.markDisposed(ActiveResponseLedger.ResponseDisposition.SILENCED_BY_TOOL);
-                            state.ambientController.settleTurn();
-                            state.liveAssistantText = null;
-                            state.liveUserText = null;
-                            state.assistantTextBuffer.setLength(0);
-                            drainController.cancelPlaybackPoll();
-                            mediaPerception.onAssistantSpeakingChanged(false);
-                            if (!state.toolBridge.hasInFlightTools()) {
-                                state.turnEngine.onTurnSettled("tool_stay_silent", "");
-                                actions.onTurnSettledIdle();
-                            }
-                            actions.publishSnapshot();
-                        } else if (outcome instanceof ToolOutcome.EscalateToReasoner esc) {
-                            String taskId = actions.escalateToReasoner(esc.goal(), esc.extraContext(), esc.urgency());
-                            String replyJson = taskId != null && !taskId.isBlank()
-                                    ? "{\"accepted\":true,\"status\":\"running_in_background\",\"task_id\":\""
-                                            + taskId + "\",\"note\":\"System 2 reasoning started asynchronously; briefly reassure the user and continue.\"}"
-                                    : "{\"accepted\":false,\"error\":\"REASONER_UNAVAILABLE\"}";
-                            state.channel.sendToolOutput(callId, replyJson);
-                            if (!state.toolBridge.hasInFlightTools()) {
-                                state.turnEngine.onGenerating(
-                                        "tool_escalated_to_reasoner",
-                                        "callId=" + callId + ",taskId=" + taskId,
-                                        TurnActivityStage.DELEGATING);
-                                state.turnEngine.armGenerationWatchdog(actions::onGenerationWatchdogTimeout);
-                                state.channel.createResponse(null);
-                                actions.publishSnapshot();
-                            }
-                        } else if (outcome instanceof ToolOutcome.Handoff handoff) {
-                            state.channel.sendToolOutput(callId, "{\"handoff\":true}");
-                            state.turnEngine.setActivityStage(TurnActivityStage.HANDING_OFF, handoff.targetCapabilityOrAgentId());
-                            actions.publishSnapshot();
-                            actions.onHandoffRequested(state.sessionId, handoff.targetCapabilityOrAgentId());
-                        } else if (outcome instanceof ToolOutcome.Respond respond) {
-                            for (ContentPart att : respond.attachments()) {
-                                if (att instanceof ContentPart.Image img
-                                        && state.activeEndpoint != null
-                                        && state.activeEndpoint.descriptor().supports(ModelCapability.VISION_IMAGE)) {
-                                    state.channel.sendImage(img.data(), img.mimeType());
-                                }
-                            }
-                            state.channel.sendToolOutput(callId, respond.resultJson());
-                            if (!state.toolBridge.hasInFlightTools()) {
-                                state.turnEngine.onGenerating(
-                                        "tool_output_submitted",
-                                        "callId=" + callId + ",tool=" + name,
-                                        TurnActivityStage.THINKING_FAST);
-                                state.turnEngine.armGenerationWatchdog(actions::onGenerationWatchdogTimeout);
-                                state.channel.createResponse(null);
-                                actions.publishSnapshot();
-                            }
-                        } else if (outcome instanceof ToolOutcome.Failure failure) {
-                            state.channel.sendToolOutput(callId, encodeToolFailureJson(failure));
-                            if (!state.toolBridge.hasInFlightTools()) {
-                                state.turnEngine.onGenerating(
-                                        "tool_failure_submitted",
-                                        "callId=" + callId + ",error=" + failure.errorCode(),
-                                        TurnActivityStage.THINKING_FAST);
-                                state.turnEngine.armGenerationWatchdog(actions::onGenerationWatchdogTimeout);
-                                state.channel.createResponse(null);
-                                actions.publishSnapshot();
-                            }
-                        }
-                    }));
-        });
-    }
-
-    @NonNull
-    private static String encodeToolFailureJson(@NonNull ToolOutcome.Failure failure) {
-        try {
-            return new JSONObject()
-                    .put("ok", false)
-                    .put("error", failure.errorCode())
-                    .put("message", failure.message())
-                    .toString();
-        } catch (JSONException ignored) {
-            return "{\"ok\":false,\"error\":\"TOOL_ERROR\"}";
-        }
-    }
-
-    @Override
-    public void onDelegationCreated(
-            @NonNull String delegationId,
-            @NonNull String delegationType,
-            @Nullable String target,
-            @Nullable String payloadJson) {
-        actorExecutor.execute(() -> {
-            if (!reconnectPolicy.isCurrent(gen)
-                    || state.activePlugin == null
-                    || state.sessionId == null
-                    || state.channel == null) {
-                return;
-            }
-            // 仅接管客户端委派（OpenAI responses 托管委派由云端自行闭环，仅做状态观测）
-            if ("responses".equalsIgnoreCase(target)) {
-                logger.i(TAG, "Observed server-managed responses delegation id=" + delegationId);
-                state.turnEngine.setActivityStage(TurnActivityStage.DELEGATING, delegationId);
-                actions.publishSnapshot();
-                return;
-            }
-            state.responseLedger.clearLiveInterruptSuppression();
-            // 遵循全双工客户端委派规范：第一时间下发静默 thinking 确认，抑制快脑自行猜测或空口承诺
-            if (state.channel.supportsLiveContextInjection()) {
-                state.channel.appendThinking(
-                        "Backend agent accepted this request and is checking available tools and context.",
-                        delegationId);
-            }
-            state.turnEngine.setActivityStage(TurnActivityStage.DELEGATING, delegationId);
-            actions.publishSnapshot();
-
-            if (delegationPort == null) {
-                // 未配置完整 Harness 委派端口时回退至慢脑升级，绝不把 target="client" 误当工具名调用
-                String fallbackGoal = buildDelegationFallbackGoal(state, target, payloadJson);
-                String taskId = actions.escalateToReasoner(fallbackGoal, payloadJson, 8);
-                if (taskId == null && state.channel.supportsLiveContextInjection()) {
-                    state.channel.appendCommentary(
-                            "Sorry, my backend assistant is temporarily unavailable right now.",
-                            delegationId);
-                }
-                return;
-            }
-
-            List<ToolSpec> delegatableTools = actions.collectDelegatableTools();
-            PerceivedMediaFrame visualFrame = actions.captureFreshVisualFrameForDelegation();
-            RealtimeDelegationPort.DelegationRequest req = new RealtimeDelegationPort.DelegationRequest(
-                    delegationId,
-                    state.sessionId,
-                    state.activePlugin.spec().descriptor().id(),
-                    delegationType,
-                    target,
-                    payloadJson,
-                    List.copyOf(state.sessionMessages),
-                    state.liveUserText != null ? state.liveUserText : state.lastTurnUserText,
-                    visualFrame,
-                    delegatableTools);
-
-            logger.i(TAG, "Client delegation accepted id=" + delegationId
-                    + " type=" + delegationType
-                    + " target=" + target
-                    + " visual=" + (visualFrame != null)
-                    + " tools=" + delegatableTools.size());
-
-            AgentSubscription sub = delegationPort.execute(req, new RealtimeDelegationPort.ProgressSink() {
-                @Override
-                public void onSilentProgress(@NonNull String id, @NonNull String statusText) {
-                    actorExecutor.execute(() -> {
-                        if (!reconnectPolicy.isCurrent(gen) || state.channel == null || state.logicalSession.isPaused()) {
-                            return;
-                        }
-                        if (state.channel.supportsLiveContextInjection()) {
-                            state.channel.appendThinking(statusText, id);
-                        }
-                    });
-                }
-
-                @Override
-                public void onApprovalPrompt(@NonNull String id, @NonNull PendingApproval approval) {
-                    actorExecutor.execute(() -> {
-                        if (!reconnectPolicy.isCurrent(gen) || state.channel == null) {
-                            return;
-                        }
-                        state.responseLedger.clearLiveInterruptSuppression();
-                        String prompt = "Before executing " + approval.toolName()
-                                + ", please confirm or deny the approval request on your screen.";
-                        if (state.channel.supportsLiveContextInjection()) {
-                            state.channel.appendCommentary(prompt, id);
-                        }
-                        actions.publishSnapshot();
-                    });
-                }
-
-                @Override
-                public void onCompleted(@NonNull String id, @NonNull String speakableResult) {
-                    actorExecutor.execute(() -> {
-                        state.finishDelegation(id);
-                        if (!reconnectPolicy.isCurrent(gen) || state.channel == null) {
-                            return;
-                        }
-                        state.responseLedger.clearLiveInterruptSuppression();
-                        String safe = sanitizeOutput(speakableResult);
-                        String delivery = safe.isBlank() ? "Done." : safe;
-                        if (state.channel.supportsLiveContextInjection()) {
-                            state.channel.appendCommentary(delivery, id);
-                        } else {
-                            state.channel.sendToolOutput(id, delivery);
-                        }
-                        if (!state.hasActiveDelegations() && !state.turnEngine.isResponseActive()) {
-                            state.turnEngine.setActivityStage(TurnActivityStage.THINKING_FAST, null);
-                        }
-                        actions.publishSnapshot();
-                    });
-                }
-
-                @Override
-                public void onFailed(@NonNull String id, @NonNull String errorSummary) {
-                    actorExecutor.execute(() -> {
-                        state.finishDelegation(id);
-                        if (!reconnectPolicy.isCurrent(gen) || state.channel == null) {
-                            return;
-                        }
-                        state.responseLedger.clearLiveInterruptSuppression();
-                        String safeErr = redactText(errorSummary);
-                        if (state.channel.supportsLiveContextInjection()) {
-                            state.channel.appendCommentary(
-                                    "I could not complete that backend task: " + safeErr, id);
-                        }
-                        if (!state.hasActiveDelegations() && !state.turnEngine.isResponseActive()) {
-                            state.turnEngine.onTurnSettled("delegation_failed", "id=" + id);
-                        }
-                        actions.publishSnapshot();
-                    });
-                }
-            });
-            state.registerDelegation(delegationId, sub);
-        });
-    }
-
-    @Override
-    public void onDelegationCompleted(@NonNull String delegationId) {
-        actorExecutor.execute(() -> {
-            if (!reconnectPolicy.isCurrent(gen)) {
-                return;
-            }
-            logger.i(TAG, "Server acknowledged delegation completed id=" + delegationId);
-            if (!state.hasActiveDelegations() && !state.turnEngine.isResponseActive()) {
-                state.turnEngine.onTurnSettled("delegation_completed", "id=" + delegationId);
-                actions.publishSnapshot();
-            }
-        });
-    }
-
-    @Override
-    public void onUsageUpdated(@NonNull AgentUsage usage) {
-        actorExecutor.execute(() -> {
-            if (!reconnectPolicy.isCurrent(gen) || state.activePlugin == null) {
-                return;
-            }
-            actions.recordActualUsage(usage);
-        });
-    }
-
-    @NonNull
-    private static String buildCompactReplaySummary(@NonNull List<AgentMessage> turns) {
-        StringBuilder sb = new StringBuilder(
-                "Silent background context from earlier in this conversation (do NOT read aloud):\n");
-        int start = Math.max(0, turns.size() - 6);
-        boolean any = false;
-        for (int i = start; i < turns.size(); i++) {
-            AgentMessage m = turns.get(i);
-            if (m.role() != AgentMessage.Role.USER && m.role() != AgentMessage.Role.ASSISTANT) {
-                continue;
-            }
-            String txt = m.plainText().trim();
-            if (txt.isEmpty()) {
-                continue;
-            }
-            if (txt.length() > 140) {
-                txt = txt.substring(0, 140).trim() + "...";
-            }
-            sb.append(m.role() == AgentMessage.Role.USER ? "User: " : "Assistant: ")
-                    .append(txt).append('\n');
-            any = true;
-        }
-        return any ? sb.toString().trim() : "";
-    }
-
-    @NonNull
-    private static String buildDelegationFallbackGoal(
-            @NonNull RealtimeSessionState state,
-            @Nullable String target,
-            @Nullable String payloadJson) {
-        if (state.liveUserText != null && !state.liveUserText.isBlank()) {
-            return state.liveUserText.trim();
-        }
-        if (state.lastTurnUserText != null && !state.lastTurnUserText.isBlank()) {
-            return state.lastTurnUserText.trim();
-        }
-        if (target != null && !target.isBlank() && !"client".equalsIgnoreCase(target)) {
-            return target;
-        }
-        return payloadJson != null && !payloadJson.isBlank() ? payloadJson : "Fulfill live delegation";
-    }
-
-    @Override
-    public void onResponseDone(@NonNull AgentUsage usage) {
-        final long capturedEpoch = state.currentTurnEpoch();
-        actorExecutor.execute(() -> {
-            if (!reconnectPolicy.isCurrent(gen)
-                    || capturedEpoch != state.currentTurnEpoch()
-                    || state.activePlugin == null) {
-                return;
-            }
-            actions.recordActualUsage(usage);
-            if (state.toolBridge.hasInFlightTools()) {
-                state.responseLedger.clearResponseIdOnly();
-                logger.i(TAG, "Response done with in-flight tools=" + state.toolBridge.inFlightCount()
-                        + " (active=" + state.toolBridge.primaryToolName() + "), keeping turn in THINKING");
-                return;
-            }
-            boolean matchedActiveResponse = state.responseLedger.matchesEpoch(state.currentTurnEpoch());
-            boolean matchedSuppressedResponse = state.responseLedger.isSuppressedOrSilenced();
-            if (!matchedActiveResponse && !matchedSuppressedResponse) {
-                logger.d(TAG, "Ignored stale/unmatched response.done (turn=" + state.turnEngine.turnState()
-                        + " explicitHold=" + state.turnEngine.isExplicitHoldActive()
-                        + " disposition=" + state.responseLedger.disposition() + ")");
-                return;
-            }
-            if (!matchedSuppressedResponse && !state.turnEngine.isResponseActive()) {
-                logger.d(TAG, "Ignored response.done while turn is not responding (turn="
-                        + state.turnEngine.turnState() + ")");
-                state.responseLedger.clearActive();
-                return;
-            }
-            finishModelResponseOutput("response_done");
-        });
-    }
-
-    private void finishModelResponseOutput(@NonNull String event) {
-        state.turnEngine.cancelAllWatchdogs();
-        boolean wasSilenced = state.responseLedger.isSuppressedOrSilenced();
-        state.responseLedger.clearActive();
-        if (wasSilenced) {
-            state.ambientController.settleTurn();
-            mediaPerception.onAssistantSpeakingChanged(false);
-            if (drainController.shouldScheduleDrainOnResponseDone()) {
-                actions.closeAfterDrain();
-                return;
-            }
-            state.turnEngine.onTurnSettled(event + "_silenced", "");
-            if (state.transportFsm.isGoAwayDrainPending()) {
-                actions.onGoAwayTurnDrained();
-                return;
-            }
-            actions.onTurnSettledIdle();
-            actions.publishSnapshot();
-            return;
-        }
-        if (state.turnEngine.isExplicitHoldActive()) {
-            // 用户已进入新一轮显式按住发言，绝不可将新回合拉回 DRAINING_PLAYBACK
-            mediaPerception.onAssistantSpeakingChanged(false);
-            actions.publishSnapshot();
-            return;
-        }
-        if (drainController.shouldScheduleDrainOnResponseDone()) {
-            state.turnEngine.onDrainingPlayback(event + "_drain_close");
-            actions.publishSnapshot();
-            drainController.pollUntilDrained(
-                    () -> reconnectPolicy.isCurrent(gen),
-                    () -> state.audioSink,
-                    () -> {
-                        state.ambientController.settleTurn();
-                        mediaPerception.onAssistantSpeakingChanged(false);
-                        actions.closeAfterDrain();
-                    });
-            return;
-        }
-        if (state.audioSink != null && state.audioSink.isPlaying()) {
-            state.turnEngine.onDrainingPlayback(event + "_await_playback");
-            actions.publishSnapshot();
-            drainController.pollPlaybackFinished(
-                    () -> reconnectPolicy.isCurrent(gen),
-                    () -> state.audioSink,
-                    () -> {
-                        state.ambientController.settleTurn();
-                        mediaPerception.onAssistantSpeakingChanged(false);
-                        if (state.turnEngine.isDrainingPlayback() && state.activePlugin != null) {
-                            state.turnEngine.onTurnSettled("playback_drained", "");
-                            if (state.transportFsm.isGoAwayDrainPending()) {
-                                actions.onGoAwayTurnDrained();
-                                return;
-                            }
-                            actions.onTurnSettledIdle();
-                            actions.publishSnapshot();
-                        }
-                    });
-            return;
-        }
-        state.ambientController.settleTurn();
-        mediaPerception.onAssistantSpeakingChanged(false);
-        state.turnEngine.onTurnSettled(event, "");
-        if (state.transportFsm.isGoAwayDrainPending()) {
-            actions.onGoAwayTurnDrained();
-            return;
-        }
-        actions.onTurnSettledIdle();
-        actions.publishSnapshot();
-    }
-
-    @Override
-    public void onError(@NonNull AgentError error) {
-        actorExecutor.execute(() -> {
-            if (!reconnectPolicy.isCurrent(gen)) {
-                return;
-            }
-            if (error.kind() == AgentError.Kind.TURN_REJECTED
-                    && state.isTransportOpened()
-                    && state.activePlugin != null) {
-                boolean pairedResponseStillInFlight = state.turnEngine.isAwaitingPairedResponseAfterCommit()
-                        && state.turnEngine.turnState() == AgentTurnState.THINKING
-                        && state.isExplicitInstantTurn()
-                        && state.activeTurnDetection != RealtimeBehaviorHook.TurnDetectionPreference.MANUAL_COMMIT
-                        && isEmptyCommitBufferError(error.detail());
-                if (pairedResponseStillInFlight) {
-                    state.turnEngine.clearUplinkCommitState();
-                    logger.i(TAG, "Ignoring empty-buffer commit rejection while paired response.create is in flight: "
-                            + error.detail());
-                    return;
-                }
-                state.turnEngine.clearUplinkCommitState();
-                logger.w(TAG, "Recoverable realtime turn error (keeping channel open): " + error.detail());
-                state.responseLedger.clearActive();
-                state.turnEngine.cancelAllWatchdogs();
-                mediaPerception.onAssistantSpeakingChanged(false);
-                if (state.transportFsm.isDrainClosePending() || drainController.isAwaitingDrainClose()) {
-                    actions.closeAfterDrain();
-                    return;
-                }
-                state.turnEngine.onTurnSettled("turn_rejected_recover", "");
-                actions.onTurnSettledIdle();
-                actions.publishSnapshot();
-                return;
-            }
-            if (error.retryable() && state.activeEndpoint != null) {
-                if (error.kind() == AgentError.Kind.RATE_LIMITED) {
-                    modelRouter.recordRateLimit(state.activeEndpoint.descriptor().ref(), error.retryAfterMs());
-                } else {
-                    modelRouter.recordFailure(state.activeEndpoint.descriptor().ref());
-                }
-            }
-            if (error.retryable() && reconnectPolicy.canRetry() && state.logicalSession.isRunning()) {
-                logger.w(TAG, "Realtime retryable error kind=" + error.kind()
-                        + " detail=" + error.detail() + " -> scheduling reconnect");
-                actions.scheduleReconnect(gen);
-                return;
-            }
-            actions.failSession(error);
-        });
-    }
-
-    private static boolean isEmptyCommitBufferError(@Nullable String detail) {
-        if (detail == null || detail.isBlank()) {
-            return false;
-        }
-        String lower = detail.toLowerCase(Locale.ROOT);
-        return lower.contains("buffer too small")
-                || lower.contains("commit_empty")
-                || (lower.contains("committing input audio buffer") && lower.contains("0.00ms"));
-    }
-
-    @Override
-    public void onClosed(boolean normal, @Nullable String reason) {
-        actorExecutor.execute(() -> {
-            if (!reconnectPolicy.isCurrent(gen)) {
-                return;
-            }
-            if (state.logicalSession.isPaused()) {
-                state.transportFsm.onDisconnected("paused_remote_closed", reason);
-                actions.publishSnapshot();
-                return;
-            }
-            if (!normal && reconnectPolicy.canRetry() && state.logicalSession.isRunning()
-                    && !state.transportFsm.isSuspendedOffline()) {
-                actions.scheduleReconnect(gen);
-            } else if (!normal && !state.transportFsm.isSuspendedOffline()) {
-                actions.failSession(AgentError.of(AgentError.Kind.TRANSPORT_DROPPED, reason));
-            }
-        });
     }
 }

@@ -15,6 +15,8 @@ final class ActiveResponseLedger {
     private static final long ORPHAN_FENCE_WINDOW_MS = 15_000L;
     /** 原生全双工通道不支持服务端 response.cancel 时，手动打断后的本地在途音频丢弃静默窗口。 */
     static final long LIVE_INTERRUPT_SUPPRESS_WINDOW_MS = 1_800L;
+    /** 原生全双工通道无 response.done 时，环境陪伴被主动性策略抑制的有界静默窗口（防永久锁死）。 */
+    static final long LIVE_AMBIENT_SUPPRESS_WINDOW_MS = 2_000L;
 
     enum ResponseDisposition {
         NONE,
@@ -38,6 +40,7 @@ final class ActiveResponseLedger {
     private long orphanFenceUntilMs;
     private long orphanFenceTurnSeq = -1L;
     private long liveInterruptMuteUntilMs;
+    private long liveAmbientSuppressUntilMs;
 
     long responseEpoch() {
         return responseEpoch;
@@ -160,6 +163,7 @@ final class ActiveResponseLedger {
         this.itemId = null;
         this.contentIndex = 0;
         this.responseEpoch = -1L;
+        this.liveAmbientSuppressUntilMs = 0L;
     }
 
     void armLiveInterruptSuppression(long nowMs, long windowMs) {
@@ -184,9 +188,34 @@ final class ActiveResponseLedger {
         return true;
     }
 
+    void armLiveAmbientSuppression(long nowMs, long windowMs) {
+        this.liveAmbientSuppressUntilMs = nowMs + Math.max(200L, windowMs);
+        this.responseId = null;
+        this.responseEpoch = -1L;
+    }
+
+    void clearLiveAmbientSuppression() {
+        this.liveAmbientSuppressUntilMs = 0L;
+        if (this.disposition == ResponseDisposition.SUPPRESSED_AMBIENT) {
+            this.disposition = ResponseDisposition.NONE;
+        }
+    }
+
+    boolean isLiveAmbientSuppressed(long nowMs) {
+        if (this.liveAmbientSuppressUntilMs <= 0L) {
+            return false;
+        }
+        if (nowMs >= this.liveAmbientSuppressUntilMs) {
+            clearLiveAmbientSuppression();
+            return false;
+        }
+        return true;
+    }
+
     void resetAll() {
         resetForNewTurn();
         clearExpirationFence();
         clearLiveInterruptSuppression();
+        clearLiveAmbientSuppression();
     }
 }

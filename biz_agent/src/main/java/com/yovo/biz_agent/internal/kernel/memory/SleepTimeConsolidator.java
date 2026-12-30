@@ -32,6 +32,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -118,6 +119,7 @@ public final class SleepTimeConsolidator implements AutoCloseable {
     private final AgentClock clock;
     private final AgentLogger logger;
     private final ScheduledExecutorService scheduler;
+    private final Executor workExecutor;
     private final boolean ownsScheduler;
     private final long idleTriggerMs;
     private final int unconsolidatedThreshold;
@@ -144,7 +146,7 @@ public final class SleepTimeConsolidator implements AutoCloseable {
             @NonNull AgentClock clock,
             @NonNull AgentLogger logger) {
         this(store, conflictResolver, embeddingWorker, llmInvoker, clock, logger,
-                null, DEFAULT_IDLE_TRIGGER_MS, DEFAULT_UNCONSOLIDATED_THRESHOLD, DEFAULT_MAX_EPISODES_PER_RUN);
+                null, null, DEFAULT_IDLE_TRIGGER_MS, DEFAULT_UNCONSOLIDATED_THRESHOLD, DEFAULT_MAX_EPISODES_PER_RUN);
     }
 
     public SleepTimeConsolidator(
@@ -155,6 +157,26 @@ public final class SleepTimeConsolidator implements AutoCloseable {
             @NonNull AgentClock clock,
             @NonNull AgentLogger logger,
             @Nullable ScheduledExecutorService scheduler,
+            long idleTriggerMs,
+            int unconsolidatedThreshold,
+            int maxEpisodesPerRun) {
+        this(store, conflictResolver, embeddingWorker, llmInvoker, clock, logger,
+                scheduler, null, idleTriggerMs, unconsolidatedThreshold, maxEpisodesPerRun);
+    }
+
+    /**
+     * 支持物理分离定时派发器 {@code scheduler}（轻量只投递）与阻塞工作泳道 {@code workExecutor}
+     * （承载 LLM 抽取、冲突消解与向量刷新），彻底杜绝 20s 阻塞巩固饿死公共 {@code timerExecutor}。
+     */
+    public SleepTimeConsolidator(
+            @NonNull MemoryStore store,
+            @NonNull BiTemporalConflictResolver conflictResolver,
+            @Nullable AsyncEmbeddingWorker embeddingWorker,
+            @Nullable ConsolidationLlmInvoker llmInvoker,
+            @NonNull AgentClock clock,
+            @NonNull AgentLogger logger,
+            @Nullable ScheduledExecutorService scheduler,
+            @Nullable Executor workExecutor,
             long idleTriggerMs,
             int unconsolidatedThreshold,
             int maxEpisodesPerRun) {
@@ -176,6 +198,7 @@ public final class SleepTimeConsolidator implements AutoCloseable {
             });
             this.ownsScheduler = true;
         }
+        this.workExecutor = workExecutor != null ? workExecutor : this.scheduler;
         this.idleTriggerMs = Math.max(0L, idleTriggerMs);
         this.unconsolidatedThreshold = Math.max(1, unconsolidatedThreshold);
         this.maxEpisodesPerRun = Math.max(1, maxEpisodesPerRun);
@@ -330,8 +353,26 @@ public final class SleepTimeConsolidator implements AutoCloseable {
                     return;
                 }
             }
-            ConsolidationReport report = executeFromScheduled();
-            future.complete(report);
+            if (workExecutor == scheduler) {
+                ConsolidationReport report = executeFromScheduled();
+                future.complete(report);
+                return;
+            }
+            try {
+                workExecutor.execute(() -> {
+                    try {
+                        ConsolidationReport report = executeFromScheduled();
+                        future.complete(report);
+                    } catch (Throwable t) {
+                        transitionToDormant();
+                        future.completeExceptionally(t);
+                    }
+                });
+            } catch (RuntimeException ex) {
+                logger.w(TAG, "Sleep-Time workExecutor rejected consolidation task: " + ex.getMessage());
+                transitionToDormant();
+                future.complete(failedReport(false, 0, "work_executor_rejected:" + ex.getMessage()));
+            }
         }, Math.max(0L, delayMs), TimeUnit.MILLISECONDS);
     }
 

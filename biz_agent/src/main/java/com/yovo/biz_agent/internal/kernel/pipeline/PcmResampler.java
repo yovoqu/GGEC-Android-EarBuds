@@ -18,6 +18,8 @@ public final class PcmResampler {
     private boolean hasPrevSample;
     private int lastFromRate;
     private int lastToRate;
+    private short[] scratchIn = new short[0];
+    private short[] scratchOut = new short[0];
 
     public synchronized void reset() {
         phase = 0.0;
@@ -46,7 +48,10 @@ public final class PcmResampler {
         }
 
         int inSamples = input.length / 2;
-        short[] samples = new short[inSamples];
+        if (scratchIn.length < inSamples) {
+            scratchIn = new short[inSamples];
+        }
+        short[] samples = scratchIn;
         if (toSampleRateHz < fromSampleRateHz) {
             // 单极点低通抗混叠滤波（截止频率约 0.45 * toSampleRateHz），跨帧延续 filterState
             double cutoffHz = 0.45 * toSampleRateHz;
@@ -66,7 +71,10 @@ public final class PcmResampler {
 
         double step = (double) fromSampleRateHz / toSampleRateHz;
         int estimatedOut = Math.max(1, (int) Math.ceil((inSamples - phase) / step) + 1);
-        short[] outBuf = new short[estimatedOut];
+        if (scratchOut.length < estimatedOut) {
+            scratchOut = new short[estimatedOut];
+        }
+        short[] outBuf = scratchOut;
         int outCount = 0;
 
         double pos = phase;
@@ -86,6 +94,7 @@ public final class PcmResampler {
                 short[] grown = new short[outBuf.length * 2];
                 System.arraycopy(outBuf, 0, grown, 0, outCount);
                 outBuf = grown;
+                scratchOut = grown;
             }
             outBuf[outCount++] = clampToShort(s0 + (s1 - s0) * frac);
             pos += step;

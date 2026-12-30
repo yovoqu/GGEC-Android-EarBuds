@@ -258,6 +258,11 @@ public interface ModelGatewayPort {
             return false;
         }
 
+        /** 协议是否在发送图像帧前要求先发送静音音频引子帧（例如部分语音-视觉流式通道的帧序约束）。 */
+        default boolean requiresAudioPrimerBeforeImage() {
+            return false;
+        }
+
         /** 向全双工通道静默注入后台进度/历史摘要/记忆（不触发立即播报）。 */
         default void appendThinking(@NonNull String content, @Nullable String delegationId) {
         }

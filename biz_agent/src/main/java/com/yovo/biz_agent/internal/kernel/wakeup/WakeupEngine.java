@@ -19,7 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 离线唤醒路由器与主动性门控：
@@ -34,6 +34,7 @@ public final class WakeupEngine {
 
     private static final String TAG = "WakeupRouter";
     private static final float EDGE_VAD_SPEECH_THRESHOLD = 0.05f;
+    static final long OPENING_SESSION_GUARD_TIMEOUT_MS = 5_000L;
 
     public interface Actions {
         boolean isGlobalEnabled();
@@ -105,7 +106,8 @@ public final class WakeupEngine {
     private final AgentLogger logger;
     private final Actions actions;
     private final Map<String, EndpointSlot> endpoints = new LinkedHashMap<>();
-    private final AtomicBoolean openingSession = new AtomicBoolean(false);
+    private final AtomicLong openingSessionSinceMs = new AtomicLong(0L);
+    private final Object detectorLock = new Object();
 
     private WakeupDetector detector = new ModelSemanticWakeupDetector();
     private volatile WakeupStandbyStatus standbyStatus = WakeupStandbyStatus.DORMANT;
@@ -164,9 +166,11 @@ public final class WakeupEngine {
             prev = this.detector;
             this.detector = detector;
         }
-        detector.reset();
-        if (prev != detector) {
-            prev.reset();
+        synchronized (detectorLock) {
+            detector.reset();
+            if (prev != detector) {
+                prev.reset();
+            }
         }
     }
 
@@ -176,7 +180,7 @@ public final class WakeupEngine {
         synchronized (this) {
             toReset = this.detector;
             if (!enabled) {
-                openingSession.set(false);
+                clearOpeningSessionGuard();
                 for (EndpointSlot slot : endpoints.values()) {
                     slot.physicalVadSpeaking = false;
                     slot.activePhysicalVadToken = null;
@@ -189,13 +193,40 @@ public final class WakeupEngine {
             }
         }
         if (!enabled) {
-            toReset.reset();
+            synchronized (detectorLock) {
+                toReset.reset();
+            }
         }
     }
 
     /** 在会话建连失败或主动停止后释放原子建连守卫，允许后续再次触发唤醒。 */
     public void clearOpeningSessionGuard() {
-        openingSession.set(false);
+        openingSessionSinceMs.set(0L);
+    }
+
+    private boolean isOpeningSessionGuarded(long nowMs) {
+        long since = openingSessionSinceMs.get();
+        if (since <= 0L) {
+            return false;
+        }
+        if (nowMs - since >= OPENING_SESSION_GUARD_TIMEOUT_MS) {
+            openingSessionSinceMs.compareAndSet(since, 0L);
+            return false;
+        }
+        return true;
+    }
+
+    private boolean tryAcquireOpeningSessionGuard(long nowMs) {
+        long stamp = nowMs > 0L ? nowMs : 1L;
+        while (true) {
+            long cur = openingSessionSinceMs.get();
+            if (cur > 0L && (nowMs - cur) < OPENING_SESSION_GUARD_TIMEOUT_MS) {
+                return false;
+            }
+            if (openingSessionSinceMs.compareAndSet(cur, stamp)) {
+                return true;
+            }
+        }
     }
 
     @NonNull
@@ -222,7 +253,7 @@ public final class WakeupEngine {
         }
 
         if (trigger instanceof EndpointTrigger.SessionStop stop) {
-            openingSession.set(false);
+            clearOpeningSessionGuard();
             actions.onExplicitSessionStopped(stop.endpointId(), stop.reason());
             synchronized (this) {
                 recomputeStandbyStatusLocked(actions.isGlobalEnabled());
@@ -282,7 +313,9 @@ public final class WakeupEngine {
                 }
             }
             if (detectorToReset != null) {
-                detectorToReset.reset();
+                synchronized (detectorLock) {
+                    detectorToReset.reset();
+                }
             }
             if (deferredAction != null) {
                 deferredAction.run();
@@ -304,9 +337,8 @@ public final class WakeupEngine {
 
         if (trigger instanceof EndpointTrigger.ProactiveEvent ev) {
             boolean userBusy = actions.isUserInActiveTurn();
-            ProactivityEngine.Decision decision = proactivityEngine.evaluate(ev.urgency(), userBusy, globalEnabled);
+            ProactivityEngine.Decision decision = proactivityEngine.tryAcquire(ev.urgency(), userBusy, globalEnabled);
             if (decision instanceof ProactivityEngine.Decision.Allow) {
-                proactivityEngine.recordProactiveUtterance();
                 actions.onProactiveEventAllowed(ev.source(), ev.payloadJson(), ev.urgency());
             } else if (decision instanceof ProactivityEngine.Decision.Suppress sup) {
                 logger.i(TAG, "ProactiveEvent suppressed source=" + ev.source() + " reason=" + sup.reason());
@@ -316,7 +348,7 @@ public final class WakeupEngine {
         }
 
         if (trigger instanceof EndpointTrigger.EndpointDisconnected disc) {
-            openingSession.set(false);
+            clearOpeningSessionGuard();
             synchronized (this) {
                 EndpointSlot slot = endpoints.get(disc.endpointId());
                 if (slot != null) {
@@ -328,7 +360,9 @@ public final class WakeupEngine {
                 detectorToReset = this.detector;
                 recomputeStandbyStatusLocked(globalEnabled);
             }
-            detectorToReset.reset();
+            synchronized (detectorLock) {
+                detectorToReset.reset();
+            }
             actions.onEndpointDisconnected(disc.endpointId());
         }
     }
@@ -345,11 +379,12 @@ public final class WakeupEngine {
         boolean realtimeActive = actions.isRealtimeActive();
         if (!globalEnabled || realtimeActive) {
             if (realtimeActive) {
-                openingSession.set(false);
+                clearOpeningSessionGuard();
             }
             return;
         }
-        if (openingSession.get()) {
+        long nowMs = clock.nowMs();
+        if (isOpeningSessionGuarded(nowMs)) {
             return;
         }
 
@@ -390,11 +425,14 @@ public final class WakeupEngine {
         WakeupDetector.AudioSegmentWithPreRoll segment = new WakeupDetector.AudioSegmentWithPreRoll(
                 buffered, sampleRateHz, preRollMs, energy);
         WakeupDetector.WakeupContext ctx = new WakeupDetector.WakeupContext(
-                endpointId, null, physicalVad, clock.nowMs());
-        WakeupDetector.Verdict verdict = activeDetector.evaluate(segment, ctx);
+                endpointId, null, physicalVad, nowMs);
+        WakeupDetector.Verdict verdict;
+        synchronized (detectorLock) {
+            verdict = activeDetector.evaluate(segment, ctx);
+        }
 
         if (verdict instanceof WakeupDetector.Verdict.Accept accept) {
-            if (!openingSession.compareAndSet(false, true)) {
+            if (!tryAcquireOpeningSessionGuard(clock.nowMs())) {
                 return;
             }
             synchronized (this) {
@@ -406,16 +444,20 @@ public final class WakeupEngine {
                 }
                 recomputeStandbyStatusLocked(actions.isGlobalEnabled());
             }
-            activeDetector.reset();
+            synchronized (detectorLock) {
+                activeDetector.reset();
+            }
             try {
                 actions.onHybridWakeupAccepted(
                         endpointId, accept.keyword(), accept.confidence(), buffered, sampleRateHz);
             } catch (RuntimeException ex) {
-                openingSession.set(false);
+                clearOpeningSessionGuard();
                 throw ex;
             }
         } else if (verdict instanceof WakeupDetector.Verdict.Reject) {
-            activeDetector.reset();
+            synchronized (detectorLock) {
+                activeDetector.reset();
+            }
             synchronized (this) {
                 recomputeStandbyStatusLocked(actions.isGlobalEnabled());
             }

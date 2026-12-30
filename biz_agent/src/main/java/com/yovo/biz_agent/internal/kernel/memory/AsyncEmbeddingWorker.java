@@ -11,6 +11,7 @@ import com.yovo.biz_agent.model.memory.MemoryEpisode;
 import com.yovo.biz_agent.model.memory.MemoryFact;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -283,6 +284,30 @@ public final class AsyncEmbeddingWorker implements AutoCloseable {
     @Nullable
     public EmbeddingState stateOfFact(@NonNull String factId) {
         return factStates.get(factId);
+    }
+
+    /** 遗忘单条事实时同步清理向量状态表，防止长生命周期运行产生内存滞留。 */
+    public void forgetFactState(@NonNull String factId) {
+        Objects.requireNonNull(factId, "factId");
+        factStates.remove(factId);
+        inFlightFactIds.remove(factId);
+    }
+
+    /** 批量遗忘事实时同步清理向量状态表。 */
+    public void forgetFactStates(@NonNull Collection<String> factIds) {
+        Objects.requireNonNull(factIds, "factIds");
+        for (String id : factIds) {
+            if (id != null) {
+                factStates.remove(id);
+                inFlightFactIds.remove(id);
+            }
+        }
+    }
+
+    /** 全量清空记忆时同步清理事实状态表与情景向量缓存。 */
+    public void clearFactStates() {
+        factStates.clear();
+        clearEpisodeVectorCache();
     }
 
     @Nullable

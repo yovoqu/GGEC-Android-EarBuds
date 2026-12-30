@@ -305,7 +305,7 @@ final class AmbientCoreArbiter {
         if (proactivityEngine == null) {
             return new Decision.Promote(urgency, reason, responseDirective);
         }
-        ProactivityEngine.Decision gate = proactivityEngine.evaluate(urgency, false, true);
+        ProactivityEngine.Decision gate = proactivityEngine.tryAcquire(urgency, false, true);
         if (gate instanceof ProactivityEngine.Decision.Allow) {
             return new Decision.Promote(urgency, reason, responseDirective);
         }

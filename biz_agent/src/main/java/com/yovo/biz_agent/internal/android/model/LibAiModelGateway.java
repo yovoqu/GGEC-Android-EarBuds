@@ -1004,6 +1004,11 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             }
 
             @Override
+            public boolean requiresAudioPrimerBeforeImage() {
+                return dialect == YoRealtimeDialect.QWEN;
+            }
+
+            @Override
             public void appendThinking(@NonNull String content, @Nullable String delegationId) {
                 if (!content.isBlank() && dialect.supportsCommentaryAppend()) {
                     conn.send(new YoRealtimeInput.AppendThinking(content, delegationId));

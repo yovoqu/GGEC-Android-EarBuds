@@ -9,9 +9,12 @@ import com.yovo.biz_agent.internal.kernel.core.RunCoordinator;
 import com.yovo.biz_agent.internal.kernel.core.SessionLaneQueue;
 import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.internal.port.AgentLogger;
+import com.yovo.biz_agent.internal.port.ContextPort;
 import com.yovo.biz_agent.internal.port.ModelRoutingPort;
 import com.yovo.biz_agent.internal.port.RealtimeDelegationPort;
 import com.yovo.biz_agent.internal.port.SessionStore;
+import com.yovo.biz_agent.internal.port.SkillPort;
+import com.yovo.biz_agent.internal.port.ToolPort;
 import com.yovo.biz_agent.model.cognition.SlowBrainTaskStatus;
 import com.yovo.biz_agent.model.media.MediaModality;
 import com.yovo.biz_agent.model.media.PerceivedMediaFrame;
@@ -74,6 +77,12 @@ final class HarnessDelegationBridge implements RealtimeDelegationPort {
     private final RunCoordinator runCoordinator;
     private final ModelRoutingPort modelRouter;
     private final SessionStore sessionStore;
+    @Nullable
+    private final ToolPort toolPort;
+    @Nullable
+    private final ContextPort contextPort;
+    @Nullable
+    private final SkillPort skillPort;
     private final WorkingBeliefState workingBeliefState;
     private final AgentClock clock;
     private final AgentLogger logger;
@@ -85,9 +94,25 @@ final class HarnessDelegationBridge implements RealtimeDelegationPort {
             @NonNull WorkingBeliefState workingBeliefState,
             @NonNull AgentClock clock,
             @NonNull AgentLogger logger) {
+        this(runCoordinator, modelRouter, sessionStore, null, null, null, workingBeliefState, clock, logger);
+    }
+
+    HarnessDelegationBridge(
+            @NonNull RunCoordinator runCoordinator,
+            @NonNull ModelRoutingPort modelRouter,
+            @NonNull SessionStore sessionStore,
+            @Nullable ToolPort toolPort,
+            @Nullable ContextPort contextPort,
+            @Nullable SkillPort skillPort,
+            @NonNull WorkingBeliefState workingBeliefState,
+            @NonNull AgentClock clock,
+            @NonNull AgentLogger logger) {
         this.runCoordinator = Objects.requireNonNull(runCoordinator, "runCoordinator");
         this.modelRouter = Objects.requireNonNull(modelRouter, "modelRouter");
         this.sessionStore = Objects.requireNonNull(sessionStore, "sessionStore");
+        this.toolPort = toolPort;
+        this.contextPort = contextPort;
+        this.skillPort = skillPort;
         this.workingBeliefState = Objects.requireNonNull(workingBeliefState, "workingBeliefState");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.logger = Objects.requireNonNull(logger, "logger");
@@ -377,6 +402,16 @@ final class HarnessDelegationBridge implements RealtimeDelegationPort {
             sessionStore.delete(ephemeralSessionId);
         } catch (Exception ex) {
             logger.w(TAG, "Failed to cleanup ephemeral delegation session " + ephemeralSessionId + ": " + ex.getMessage());
+        }
+        if (toolPort != null) {
+            toolPort.cancelPendingForSession(ephemeralSessionId);
+            toolPort.clearSessionPolicies(ephemeralSessionId);
+        }
+        if (contextPort != null) {
+            contextPort.clearSession(ephemeralSessionId);
+        }
+        if (skillPort != null) {
+            skillPort.clearSession(ephemeralSessionId);
         }
     }
 

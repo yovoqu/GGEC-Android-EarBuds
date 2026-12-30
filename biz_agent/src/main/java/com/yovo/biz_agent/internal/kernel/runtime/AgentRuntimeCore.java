@@ -63,6 +63,7 @@ import com.yovo.biz_agent.internal.kernel.workflow.DurableWorkflowCheckpointStor
 import com.yovo.biz_agent.internal.kernel.workflow.SuperstepWorkflowEngine;
 import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.internal.port.AgentEventBus;
+import com.yovo.biz_agent.internal.port.AgentFaultPort;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.AgentRegistry;
 import com.yovo.biz_agent.internal.port.ArtifactSpillPort;
@@ -258,6 +259,35 @@ public final class AgentRuntimeCore {
             @NonNull AmbientPolicySpi ambientPolicy,
             @Nullable File storageRootDir,
             @Nullable TokenCounterPort tokenCounterPort) {
+        this(agentRegistry, toolRegistry, resourceRegistry, modelPool, modelRouter, modelGateway,
+                sessionStore, memoryService, guardrailChain, keepAlivePort, eventBus, tracer, clock,
+                logger, executors, callbackExecutor, hostPersona, ambientPolicy, storageRootDir,
+                tokenCounterPort, AgentFaultPort.NO_OP);
+    }
+
+    public AgentRuntimeCore(
+            @NonNull AgentRegistry agentRegistry,
+            @NonNull ToolRegistry toolRegistry,
+            @NonNull ResourceRegistry resourceRegistry,
+            @NonNull ModelPoolPort modelPool,
+            @NonNull ModelRouter modelRouter,
+            @NonNull ModelGatewayPort modelGateway,
+            @NonNull SessionStore sessionStore,
+            @NonNull MemoryService memoryService,
+            @NonNull GuardrailChain guardrailChain,
+            @NonNull KeepAlivePort keepAlivePort,
+            @NonNull AgentEventBus eventBus,
+            @NonNull AgentTracer tracer,
+            @NonNull AgentClock clock,
+            @NonNull AgentLogger logger,
+            @NonNull PlatformExecutors executors,
+            @NonNull Executor callbackExecutor,
+            @NonNull HostPersonaOverride hostPersona,
+            @NonNull AmbientPolicySpi ambientPolicy,
+            @Nullable File storageRootDir,
+            @Nullable TokenCounterPort tokenCounterPort,
+            @Nullable AgentFaultPort faultPort) {
+        AgentFaultPort effectiveFaultPort = faultPort != null ? faultPort : AgentFaultPort.NO_OP;
         this.agentRegistry = Objects.requireNonNull(agentRegistry, "agentRegistry");
         this.toolRegistry = Objects.requireNonNull(toolRegistry, "toolRegistry");
         this.resourceRegistry = Objects.requireNonNull(resourceRegistry, "resourceRegistry");
@@ -318,7 +348,12 @@ public final class AgentRuntimeCore {
 
             @Override
             public void onApprovalResolved(@NonNull String ticketId, @Nullable ApprovalDecisionKind decision) {
-                actorExecutor.execute(AgentRuntimeCore.this::publishRuntimeSnapshot);
+                actorExecutor.execute(() -> {
+                    if (AgentRuntimeCore.this.realtimeRunner != null) {
+                        AgentRuntimeCore.this.realtimeRunner.onApprovalResolved(ticketId);
+                    }
+                    publishRuntimeSnapshot();
+                });
             }
         });
 
@@ -358,6 +393,7 @@ public final class AgentRuntimeCore {
                     clock,
                     logger,
                     executors.timerExecutor(),
+                    executors.backgroundExecutor(),
                     180_000L,
                     10,
                     50);
@@ -449,7 +485,8 @@ public final class AgentRuntimeCore {
         ReasonerEscalator coreEscalator = escReq -> {
             DualBrainCoordinator.EscalationHandle handle = dualBrainCoordinator.escalateGoalWithHandle(
                     escReq.sessionId(), escReq.agentId(), escReq.goal(),
-                    escReq.extraContext(), null, escReq.urgency());
+                    escReq.extraContext(), null, escReq.urgency(),
+                    DualBrainCoordinator.DeliveryMode.CALLER_AWAITED);
             return handle.future().handle((answer, err) -> {
                 if (err != null) {
                     return ReasonerEscalator.EscalationResult.failure(
@@ -542,6 +579,7 @@ public final class AgentRuntimeCore {
                 .clock(clock)
                 .logger(logger)
                 .eventBus(eventBus)
+                .faultPort(effectiveFaultPort)
                 .memoryApi(this.memoryApi)
                 .modelInvoker(workflowBridge.modelInvoker())
                 .toolInvoker(workflowBridge.toolInvoker())
@@ -570,11 +608,14 @@ public final class AgentRuntimeCore {
                 this.runCoordinator,
                 modelRouter,
                 sessionStore,
+                this.toolEngine,
+                contextAssembler,
+                this.skillEngine,
                 this.workingBeliefState,
                 clock,
                 logger);
 
-        // Realtime 通道内核（通过 ToolPort + ContextPort + PolicyPort + RealtimeDelegationPort + AmbientPolicySpi 彻底解耦）
+        // Realtime 通道内核（通过 ToolPort + ContextPort + SkillPort + PolicyPort + RealtimeDelegationPort + AmbientPolicySpi 彻底解耦）
         this.realtimeRunner = new RealtimeRunner(
                 modelRouter,
                 modelGateway,
@@ -582,6 +623,7 @@ public final class AgentRuntimeCore {
                 resourceRegistry,
                 mediaPerceptionHub,
                 contextAssembler,
+                this.skillEngine,
                 guardrailChain,
                 this.policyEngine,
                 delegationBridge,
@@ -592,6 +634,8 @@ public final class AgentRuntimeCore {
                 proactivityEngine,
                 backgroundLoop,
                 dualBrainCoordinator,
+                eventBus,
+                effectiveFaultPort,
                 tracer,
                 clock,
                 logger,
@@ -617,6 +661,13 @@ public final class AgentRuntimeCore {
                         }
                         if (target != null) {
                             handoffInternal(sessionId, target.spec().descriptor().id(), HandoffOptions.PRESERVE_STREAMS);
+                        }
+                    }
+
+                    @Override
+                    public void onSessionFailed(@NonNull String sessionId, @NonNull AgentError error) {
+                        if (AgentRuntimeCore.this.wakeupEngine != null) {
+                            AgentRuntimeCore.this.wakeupEngine.clearOpeningSessionGuard();
                         }
                     }
                 });
@@ -767,7 +818,11 @@ public final class AgentRuntimeCore {
             public void onProactiveEventSuppressed(@NonNull String source, @NonNull String payloadJson, @NonNull String reason) {
                 actorExecutor.execute(() -> {
                     RealtimeRuntimeStateView view = realtimeRunner.runtimeStateView();
-                    if (source.startsWith("background_task:") && view.running()) {
+                    // 严格尊重 ProactivityEngine 的免打扰/静音/暂停/冷却/预算拦截；
+                    // 仅当用户正在进行当前回合（user_in_active_dialog）时，才延迟入队等待本轮空闲播报。
+                    if ("user_in_active_dialog".equals(reason)
+                            && source.startsWith("background_task:")
+                            && view.activelyRunning()) {
                         String taskId = "";
                         String summary = payloadJson;
                         try {
@@ -1534,6 +1589,7 @@ public final class AgentRuntimeCore {
             @NonNull String agentId,
             @NonNull AgentDuplex duplex,
             @NonNull AgentError error) {
+        wakeupEngine.clearOpeningSessionGuard();
         if (realtimeRunner.runtimeStateView().running()) {
             return;
         }
