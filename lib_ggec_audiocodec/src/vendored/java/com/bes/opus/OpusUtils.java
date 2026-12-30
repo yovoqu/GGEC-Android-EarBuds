@@ -127,14 +127,13 @@ public class OpusUtils {
      * @return 转换后的字节数组，长度为原数组长度的2倍
      */
     public static byte[] Shorts2Bytes(short[] s) {
-        byte bLength = 2; // 每个short占2字节
-        byte[] buf = new byte[s.length * bLength];
+        byte[] buf = new byte[s.length * 2];
         for (int iLoop = 0; iLoop < s.length; iLoop++) {
             // 固定小端：不依赖 testCPU() 的 CPU 端序探测，保证 PCM 落盘端序在任何设备上稳定一致。
-            byte[] temp = getBytes(s[iLoop], false);
-            for (int jLoop = 0; jLoop < bLength; jLoop++) {
-                buf[iLoop * bLength + jLoop] = temp[jLoop];
-            }
+            short v = s[iLoop];
+            int o = iLoop << 1;
+            buf[o] = (byte) v;
+            buf[o + 1] = (byte) (v >>> 8);
         }
         return buf;
     }

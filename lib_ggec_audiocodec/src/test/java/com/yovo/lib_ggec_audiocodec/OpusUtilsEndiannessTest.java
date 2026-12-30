@@ -38,4 +38,19 @@ public final class OpusUtilsEndiannessTest {
         assertEquals("两个样本 -> 四字节", 4, out.length);
         assertArrayEquals(new byte[] {0x02, 0x01, 0x04, 0x03}, out);
     }
+
+    @Test
+    public void shorts2Bytes_matchesGetBytesLittleEndianForAllShorts() {
+        short[] all = new short[65536];
+        for (int i = 0; i < 65536; i++) {
+            all[i] = (short) (Short.MIN_VALUE + i);
+        }
+        byte[] out = OpusUtils.Shorts2Bytes(all);
+        assertEquals(all.length * 2, out.length);
+        for (int i = 0; i < all.length; i++) {
+            byte[] expected = OpusUtils.getBytes(all[i], false);
+            assertEquals("low byte mismatch for " + all[i], expected[0], out[i * 2]);
+            assertEquals("high byte mismatch for " + all[i], expected[1], out[i * 2 + 1]);
+        }
+    }
 }
