@@ -1,11 +1,17 @@
 package com.yovo.lib_ai.internal.responses;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
 import com.yovo.lib_ai.internal.json.Jsons;
 import com.yovo.lib_ai.responses.YoResponseObject;
 
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 把 Responses 事件折成和一次性调用相同的对象。
@@ -15,7 +21,7 @@ import org.json.JSONObject;
 public final class ResponsesReducer {
 
     private JSONObject response = new JSONObject();
-    private JSONArray output = new JSONArray();
+    private List<ItemState> items = new ArrayList<>();
 
     public void apply(JSONObject event) throws JSONException {
         String type = event.optString("type");
@@ -31,7 +37,7 @@ public final class ResponsesReducer {
             case ResponsesEvents.OUTPUT_ITEM_ADDED, ResponsesEvents.OUTPUT_ITEM_DONE -> {
                 JSONObject item = Jsons.optObject(event, "item");
                 if (item != null) {
-                    putOutput(event.optInt("output_index", output.length()), Jsons.copy(item));
+                    putOutput(event.optInt("output_index", items.size()), Jsons.copy(item));
                 }
             }
             case ResponsesEvents.CONTENT_PART_ADDED -> {
@@ -88,7 +94,6 @@ public final class ResponsesReducer {
                 // 未识别的事件仍留在监听器收到的原始 JSON 里。
             }
         }
-        writeOutput();
     }
 
     public YoResponseObject toObject() {
@@ -105,209 +110,342 @@ public final class ResponsesReducer {
     }
 
     private void replaceOutput(JSONArray snapshotOutput) throws JSONException {
-        JSONArray replacement = new JSONArray();
+        List<ItemState> replacement = new ArrayList<>(snapshotOutput.length());
         for (int i = 0; i < snapshotOutput.length(); i++) {
             JSONObject item = snapshotOutput.optJSONObject(i);
-            replacement.put(item == null ? new JSONObject() : Jsons.copy(item));
+            replacement.add(new ItemState(item == null ? new JSONObject() : Jsons.copy(item)));
         }
-        output = replacement;
+        items = replacement;
     }
 
-    private void putOutput(int index, JSONObject item) throws JSONException {
-        while (output.length() <= index) {
-            output.put(new JSONObject());
+    private void putOutput(int index, JSONObject item) {
+        while (items.size() <= index) {
+            items.add(new ItemState(new JSONObject()));
         }
-        output.put(index, item);
+        items.set(index, new ItemState(item));
     }
 
-    private JSONObject slot(int index) throws JSONException {
-        while (output.length() <= index) {
-            output.put(new JSONObject());
+    @NonNull
+    private ItemState slot(int index) {
+        while (items.size() <= index) {
+            items.add(new ItemState(new JSONObject()));
         }
-        JSONObject item = output.optJSONObject(index);
-        if (item == null) {
-            item = new JSONObject();
-            output.put(index, item);
-        }
-        return item;
+        return items.get(index);
     }
 
-    private JSONObject typedItem(int index, String type) throws JSONException {
-        JSONObject item = slot(index);
-        if (item.length() == 0) {
-            item.put("type", type);
+    @Nullable
+    private ItemState typedItem(int index, String type) throws JSONException {
+        ItemState item = slot(index);
+        if (item.base.length() == 0) {
+            item.base.put("type", type);
             return item;
         }
-        if (!type.equals(item.optString("type"))) {
+        if (!type.equals(item.base.optString("type"))) {
             return null;
         }
         return item;
     }
 
     private void appendText(int outputIndex, int contentIndex, String delta) throws JSONException {
-        JSONObject part = textPart(outputIndex, contentIndex);
-        if (part == null) {
-            return;
+        PartState part = textPart(outputIndex, contentIndex);
+        if (part != null) {
+            part.appendText(delta);
         }
-        part.put("text", part.optString("text", "") + delta);
     }
 
     private void setText(int outputIndex, int contentIndex, String text) throws JSONException {
-        JSONObject part = textPart(outputIndex, contentIndex);
+        PartState part = textPart(outputIndex, contentIndex);
         if (part != null) {
-            part.put("text", text);
+            part.setText(text);
         }
     }
 
-    private JSONObject textPart(int outputIndex, int contentIndex) throws JSONException {
-        JSONObject item = typedItem(outputIndex, ResponsesEvents.ITEM_MESSAGE);
+    @Nullable
+    private PartState textPart(int outputIndex, int contentIndex) throws JSONException {
+        ItemState item = typedItem(outputIndex, ResponsesEvents.ITEM_MESSAGE);
         if (item == null) {
             return null;
         }
-        if (!item.has("role")) {
-            item.put("role", "assistant");
+        if (!item.base.has("role")) {
+            item.base.put("role", "assistant");
         }
-        return contentPart(item, contentIndex, ResponsesEvents.PART_OUTPUT_TEXT, "text");
+        return item.ensureContentPart(contentIndex, ResponsesEvents.PART_OUTPUT_TEXT, "text");
     }
 
     private void appendArguments(int outputIndex, String delta) throws JSONException {
-        JSONObject item = functionItem(outputIndex);
-        if (item == null) {
-            return;
+        ItemState item = functionItem(outputIndex);
+        if (item != null) {
+            item.appendArguments(delta);
         }
-        item.put("arguments", item.optString("arguments", "") + delta);
     }
 
     private void setArguments(int outputIndex, String arguments) throws JSONException {
-        JSONObject item = functionItem(outputIndex);
+        ItemState item = functionItem(outputIndex);
         if (item != null) {
-            item.put("arguments", arguments);
+            item.setArguments(arguments);
         }
     }
 
-    private JSONObject functionItem(int outputIndex) throws JSONException {
-        JSONObject item = typedItem(outputIndex, ResponsesEvents.ITEM_FUNCTION_CALL);
+    @Nullable
+    private ItemState functionItem(int outputIndex) throws JSONException {
+        ItemState item = typedItem(outputIndex, ResponsesEvents.ITEM_FUNCTION_CALL);
         if (item == null) {
             return null;
         }
-        if (!item.has("arguments")) {
-            item.put("arguments", "");
+        if (!item.base.has("arguments")) {
+            item.base.put("arguments", "");
         }
         return item;
     }
 
     private void appendSummary(int outputIndex, int summaryIndex, String delta) throws JSONException {
-        JSONObject part = summaryPart(outputIndex, summaryIndex);
-        if (part == null) {
-            return;
+        PartState part = summaryPart(outputIndex, summaryIndex);
+        if (part != null) {
+            part.appendText(delta);
         }
-        part.put("text", part.optString("text", "") + delta);
     }
 
     private void setSummary(int outputIndex, int summaryIndex, String text) throws JSONException {
-        JSONObject part = summaryPart(outputIndex, summaryIndex);
+        PartState part = summaryPart(outputIndex, summaryIndex);
         if (part != null) {
-            part.put("text", text);
+            part.setText(text);
         }
     }
 
-    private JSONObject summaryPart(int outputIndex, int summaryIndex) throws JSONException {
-        JSONObject item = typedItem(outputIndex, ResponsesEvents.ITEM_REASONING);
+    @Nullable
+    private PartState summaryPart(int outputIndex, int summaryIndex) throws JSONException {
+        ItemState item = typedItem(outputIndex, ResponsesEvents.ITEM_REASONING);
         if (item == null) {
             return null;
         }
-        JSONArray summary = Jsons.optArray(item, "summary");
-        if (summary == null) {
-            summary = new JSONArray();
-            item.put("summary", summary);
-        }
-        while (summary.length() <= summaryIndex) {
-            summary.put(new JSONObject());
-        }
-        JSONObject part = summary.optJSONObject(summaryIndex);
-        if (part == null || part.length() == 0) {
-            part = new JSONObject();
-            part.put("type", ResponsesEvents.PART_SUMMARY_TEXT);
-            part.put("text", "");
-            summary.put(summaryIndex, part);
-        }
-        return part;
+        return item.ensureSummaryPart(summaryIndex);
     }
 
     private void appendRefusal(int outputIndex, int contentIndex, String delta) throws JSONException {
-        JSONObject part = refusalPart(outputIndex, contentIndex);
-        if (part == null) {
-            return;
+        PartState part = refusalPart(outputIndex, contentIndex);
+        if (part != null) {
+            part.appendRefusal(delta);
         }
-        part.put("refusal", part.optString("refusal", "") + delta);
     }
 
     private void setRefusal(int outputIndex, int contentIndex, String refusal) throws JSONException {
-        JSONObject part = refusalPart(outputIndex, contentIndex);
+        PartState part = refusalPart(outputIndex, contentIndex);
         if (part != null) {
-            part.put("refusal", refusal);
+            part.setRefusal(refusal);
         }
     }
 
-    private JSONObject refusalPart(int outputIndex, int contentIndex) throws JSONException {
-        JSONObject item = typedItem(outputIndex, ResponsesEvents.ITEM_MESSAGE);
+    @Nullable
+    private PartState refusalPart(int outputIndex, int contentIndex) throws JSONException {
+        ItemState item = typedItem(outputIndex, ResponsesEvents.ITEM_MESSAGE);
         if (item == null) {
             return null;
         }
-        return contentPart(item, contentIndex, ResponsesEvents.PART_REFUSAL, "refusal");
-    }
-
-    private JSONObject contentPart(JSONObject item, int contentIndex, String partType, String valueField)
-            throws JSONException {
-        JSONArray content = Jsons.optArray(item, "content");
-        if (content == null) {
-            content = new JSONArray();
-            item.put("content", content);
-        }
-        while (content.length() <= contentIndex) {
-            content.put(new JSONObject());
-        }
-        JSONObject part = content.optJSONObject(contentIndex);
-        if (part == null || part.length() == 0) {
-            part = new JSONObject();
-            part.put("type", partType);
-            part.put(valueField, "");
-            content.put(contentIndex, part);
-        }
-        if (!part.has("type")) {
-            part.put("type", partType);
-        }
-        return part;
+        return item.ensureContentPart(contentIndex, ResponsesEvents.PART_REFUSAL, "refusal");
     }
 
     private void putPart(int outputIndex, int contentIndex, JSONObject part) throws JSONException {
-        JSONObject item = typedItem(outputIndex, ResponsesEvents.ITEM_MESSAGE);
+        ItemState item = typedItem(outputIndex, ResponsesEvents.ITEM_MESSAGE);
         if (item == null) {
             return;
         }
-        JSONArray content = Jsons.optArray(item, "content");
-        if (content == null) {
-            content = new JSONArray();
-            item.put("content", content);
-        }
-        while (content.length() <= contentIndex) {
-            content.put(new JSONObject());
-        }
-        content.put(contentIndex, part);
+        item.putContentPart(contentIndex, part);
     }
 
     private void writeOutput() {
         try {
-            JSONArray copy = new JSONArray();
-            for (int i = 0; i < output.length(); i++) {
-                JSONObject item = output.optJSONObject(i);
-                if (item != null && item.length() > 0) {
-                    copy.put(Jsons.copy(item));
+            JSONArray materialized = new JSONArray();
+            for (ItemState item : items) {
+                if (!item.isEmpty()) {
+                    materialized.put(item.materialize());
                 }
             }
-            response.put("output", copy);
+            response.put("output", materialized);
         } catch (JSONException exception) {
             throw new IllegalStateException(exception);
+        }
+    }
+
+    private static final class ItemState {
+        private final JSONObject base;
+        @Nullable
+        private StringBuilder arguments;
+        @Nullable
+        private List<PartState> contentParts;
+        @Nullable
+        private List<PartState> summaryParts;
+
+        ItemState(@NonNull JSONObject base) {
+            this.base = base;
+        }
+
+        void appendArguments(@NonNull String delta) {
+            if (arguments == null) {
+                arguments = new StringBuilder(base.optString("arguments", ""));
+            }
+            arguments.append(delta);
+        }
+
+        void setArguments(@NonNull String value) {
+            if (arguments == null) {
+                arguments = new StringBuilder(value);
+            } else {
+                arguments.setLength(0);
+                arguments.append(value);
+            }
+        }
+
+        @NonNull
+        private List<PartState> contentList() throws JSONException {
+            if (contentParts == null) {
+                contentParts = loadParts(Jsons.optArray(base, "content"));
+            }
+            return contentParts;
+        }
+
+        @NonNull
+        private List<PartState> summaryList() throws JSONException {
+            if (summaryParts == null) {
+                summaryParts = loadParts(Jsons.optArray(base, "summary"));
+            }
+            return summaryParts;
+        }
+
+        void putContentPart(int contentIndex, @NonNull JSONObject part) throws JSONException {
+            List<PartState> list = contentList();
+            while (list.size() <= contentIndex) {
+                list.add(new PartState(new JSONObject()));
+            }
+            list.set(contentIndex, new PartState(part));
+        }
+
+        @NonNull
+        PartState ensureContentPart(int contentIndex, String partType, String valueField) throws JSONException {
+            List<PartState> list = contentList();
+            while (list.size() <= contentIndex) {
+                list.add(new PartState(new JSONObject()));
+            }
+            PartState part = list.get(contentIndex);
+            if (part.base.length() == 0) {
+                part.base.put("type", partType);
+                part.base.put(valueField, "");
+            } else if (!part.base.has("type")) {
+                part.base.put("type", partType);
+            }
+            return part;
+        }
+
+        @NonNull
+        PartState ensureSummaryPart(int summaryIndex) throws JSONException {
+            List<PartState> list = summaryList();
+            while (list.size() <= summaryIndex) {
+                list.add(new PartState(new JSONObject()));
+            }
+            PartState part = list.get(summaryIndex);
+            if (part.base.length() == 0) {
+                part.base.put("type", ResponsesEvents.PART_SUMMARY_TEXT);
+                part.base.put("text", "");
+            }
+            return part;
+        }
+
+        boolean isEmpty() {
+            return base.length() == 0
+                    && arguments == null
+                    && contentParts == null
+                    && summaryParts == null;
+        }
+
+        @NonNull
+        JSONObject materialize() throws JSONException {
+            JSONObject copy = Jsons.copy(base);
+            if (arguments != null) {
+                copy.put("arguments", arguments.toString());
+            }
+            if (contentParts != null) {
+                JSONArray array = new JSONArray();
+                for (PartState part : contentParts) {
+                    array.put(part.materialize());
+                }
+                copy.put("content", array);
+            }
+            if (summaryParts != null) {
+                JSONArray array = new JSONArray();
+                for (PartState part : summaryParts) {
+                    array.put(part.materialize());
+                }
+                copy.put("summary", array);
+            }
+            return copy;
+        }
+
+        @NonNull
+        private static List<PartState> loadParts(@Nullable JSONArray existing) throws JSONException {
+            if (existing == null || existing.length() == 0) {
+                return new ArrayList<>();
+            }
+            List<PartState> list = new ArrayList<>(existing.length());
+            for (int i = 0; i < existing.length(); i++) {
+                JSONObject part = existing.optJSONObject(i);
+                list.add(new PartState(part == null ? new JSONObject() : Jsons.copy(part)));
+            }
+            return list;
+        }
+    }
+
+    private static final class PartState {
+        private final JSONObject base;
+        @Nullable
+        private StringBuilder text;
+        @Nullable
+        private StringBuilder refusal;
+
+        PartState(@NonNull JSONObject base) {
+            this.base = base;
+        }
+
+        void appendText(@NonNull String delta) {
+            if (text == null) {
+                text = new StringBuilder(base.optString("text", ""));
+            }
+            text.append(delta);
+        }
+
+        void setText(@NonNull String value) {
+            if (text == null) {
+                text = new StringBuilder(value);
+            } else {
+                text.setLength(0);
+                text.append(value);
+            }
+        }
+
+        void appendRefusal(@NonNull String delta) {
+            if (refusal == null) {
+                refusal = new StringBuilder(base.optString("refusal", ""));
+            }
+            refusal.append(delta);
+        }
+
+        void setRefusal(@NonNull String value) {
+            if (refusal == null) {
+                refusal = new StringBuilder(value);
+            } else {
+                refusal.setLength(0);
+                refusal.append(value);
+            }
+        }
+
+        @NonNull
+        JSONObject materialize() throws JSONException {
+            JSONObject copy = Jsons.copy(base);
+            if (text != null) {
+                copy.put("text", text.toString());
+            }
+            if (refusal != null) {
+                copy.put("refusal", refusal.toString());
+            }
+            return copy;
         }
     }
 }

@@ -54,6 +54,8 @@ final class OpenAiLiveProtocol implements RealtimeWireProtocol {
     static final String TYPE_SESSION_USAGE_UPDATED = "session.usage.updated";
     static final String TYPE_ERROR = "error";
     static final String TYPE_SESSION_ERROR = "session.error";
+    private static final String AUDIO_FRAME_PREFIX = "{\"type\":\"" + TYPE_INPUT_AUDIO_APPEND + "\",\"audio\":\"";
+    private static final String AUDIO_FRAME_SUFFIX = "\"}";
     /**
      * OpenAI Live API 官方对 {@code session.commentary/thinking/instructions.append} 单次内容硬限制为 500 tokens；
      * 协议层保守裁剪至 480 估算 tokens 安全余量内，杜绝超长文本触发服务端 {@code BAD_REQUEST}。
@@ -90,7 +92,7 @@ final class OpenAiLiveProtocol implements RealtimeWireProtocol {
         RealtimeWireCodec.putIfPresent(session, "instructions", config.instructions());
 
         JSONObject audio = new JSONObject();
-        audio.put("format", OpenAiRealtimeGaProtocol.encodeGaFormat(config.inputWireFormat()));
+        audio.put("format", RealtimeWireCodec.encodeGaFormat(config.inputWireFormat()));
         if (config.voice() != null) {
             audio.put("output", new JSONObject().put("voice", config.voice()));
         }
@@ -222,6 +224,18 @@ final class OpenAiLiveProtocol implements RealtimeWireProtocol {
                 yield InboundAction.Ignore.INSTANCE;
             }
         };
+    }
+
+    @NonNull
+    @Override
+    public String encodeAudioFrame(@NonNull byte[] pcm16, @NonNull YoRealtimeConfig config) {
+        int b64Len = ((pcm16.length + 2) / 3) * 4;
+        StringBuilder out = new StringBuilder(
+                AUDIO_FRAME_PREFIX.length() + b64Len + AUDIO_FRAME_SUFFIX.length());
+        out.append(AUDIO_FRAME_PREFIX);
+        RealtimeWireCodec.encodeInto(pcm16, out);
+        out.append(AUDIO_FRAME_SUFFIX);
+        return out.toString();
     }
 
     @Nullable

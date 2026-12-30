@@ -4,6 +4,8 @@ import androidx.annotation.Nullable;
 
 import com.yovo.lib_ai.error.YoAiException;
 import com.yovo.lib_ai.error.YoAiProtocolException;
+import com.yovo.lib_ai.internal.json.Jsons;
+import com.yovo.lib_ai.internal.protocol.ProtocolSupport;
 import com.yovo.lib_ai.responses.YoResponseObject;
 import com.yovo.lib_ai.responses.YoResponseStreamEvent;
 import com.yovo.lib_ai.responses.YoResponseStreamListener;
@@ -25,26 +27,31 @@ public final class ResponsesLaneTable {
     private final Map<String, Lane> lanes = new ConcurrentHashMap<>();
 
     public void begin(String laneKey, YoResponseStreamListener listener) {
-        Lane lane = lanes.computeIfAbsent(laneKey, key -> new Lane());
-        synchronized (lane) {
-            if (lane.open) {
-                throw new IllegalStateException("Responses stream is busy: " + display(laneKey));
+        lanes.compute(laneKey, (key, existing) -> {
+            if (existing != null) {
+                synchronized (existing) {
+                    if (existing.open) {
+                        throw new IllegalStateException("Responses stream is busy: " + display(laneKey));
+                    }
+                }
             }
-            lane.listener = listener;
-            lane.reducer = new ResponsesReducer();
-            lane.open = true;
-        }
+            Lane fresh = new Lane();
+            fresh.listener = listener;
+            fresh.reducer = new ResponsesReducer();
+            fresh.open = true;
+            return fresh;
+        });
     }
 
     public void cancel(String laneKey) {
-        Lane lane = lanes.get(laneKey);
-        if (lane == null) {
+        Lane removed = lanes.remove(laneKey);
+        if (removed == null) {
             return;
         }
-        synchronized (lane) {
-            lane.open = false;
-            lane.listener = null;
-            lane.reducer = new ResponsesReducer();
+        synchronized (removed) {
+            removed.open = false;
+            removed.listener = null;
+            removed.reducer = new ResponsesReducer();
         }
     }
 
@@ -58,71 +65,94 @@ public final class ResponsesLaneTable {
         }
     }
 
+    public int activeLaneCount() {
+        return lanes.size();
+    }
+
     @Nullable
     public ResponsesDispatch push(String laneKey, JSONObject event) {
         Lane lane = lanes.get(laneKey);
         if (lane == null) {
             return null;
         }
-        YoResponseStreamListener listener;
-        ResponsesReducer reducer;
-        ResponsesTurn.Kind kind;
+        boolean removeLane = false;
+        ResponsesDispatch dispatch = null;
         synchronized (lane) {
             if (!lane.open || lane.listener == null) {
                 return null;
             }
-            listener = lane.listener;
-            reducer = lane.reducer;
+            YoResponseStreamListener listener = lane.listener;
+            ResponsesReducer reducer = lane.reducer;
             try {
                 reducer.apply(event);
             } catch (JSONException exception) {
                 lane.open = false;
                 lane.listener = null;
                 lane.reducer = new ResponsesReducer();
-                return ResponsesDispatch.failure(
+                removeLane = true;
+                dispatch = ResponsesDispatch.failure(
                         listener,
                         ResponsesCodec.decodeEvent(event),
                         new YoAiProtocolException(exception.getMessage(), event.toString(), exception));
             }
-            kind = ResponsesTurn.classify(event);
-            YoResponseStreamEvent decoded = ResponsesCodec.decodeEvent(event);
-            if (kind == ResponsesTurn.Kind.FAIL) {
-                YoAiProtocolException failure = new YoAiProtocolException(
-                        ResponsesTurn.errorMessage(event),
-                        event.toString());
-                lane.open = false;
-                lane.listener = null;
-                lane.reducer = new ResponsesReducer();
-                return ResponsesDispatch.failure(listener, decoded, failure);
+            if (!removeLane) {
+                ResponsesTurn.Kind kind = ResponsesTurn.classify(event);
+                YoResponseStreamEvent decoded = ResponsesCodec.decodeEvent(event);
+                if (kind == ResponsesTurn.Kind.FAIL) {
+                    YoAiException failure = ProtocolSupport.streamErrorException(
+                            extractError(event),
+                            ResponsesTurn.errorMessage(event),
+                            event.toString());
+                    lane.open = false;
+                    lane.listener = null;
+                    lane.reducer = new ResponsesReducer();
+                    removeLane = true;
+                    dispatch = ResponsesDispatch.failure(listener, decoded, failure);
+                } else if (kind == ResponsesTurn.Kind.CONTINUE) {
+                    dispatch = ResponsesDispatch.event(listener, decoded);
+                } else {
+                    YoResponseObject snapshot = reducer.toObject();
+                    if (kind == ResponsesTurn.Kind.COMPLETE) {
+                        lane.open = false;
+                        lane.listener = null;
+                        lane.reducer = new ResponsesReducer();
+                        removeLane = true;
+                    }
+                    dispatch = ResponsesDispatch.completed(listener, decoded, snapshot);
+                }
             }
-            if (kind == ResponsesTurn.Kind.CONTINUE) {
-                return ResponsesDispatch.event(listener, decoded);
-            }
-            YoResponseObject snapshot = reducer.toObject();
-            if (kind == ResponsesTurn.Kind.COMPLETE) {
-                lane.open = false;
-                lane.listener = null;
-                lane.reducer = new ResponsesReducer();
-            }
-            return ResponsesDispatch.completed(listener, decoded, snapshot);
         }
+        if (removeLane) {
+            lanes.remove(laneKey, lane);
+        }
+        return dispatch;
     }
 
     public List<YoResponseStreamListener> failOpen() {
         List<YoResponseStreamListener> listeners = new ArrayList<>();
-        for (Lane lane : lanes.values()) {
+        for (Map.Entry<String, Lane> entry : lanes.entrySet()) {
+            Lane lane = entry.getValue();
             synchronized (lane) {
-                if (!lane.open || lane.listener == null) {
-                    lane.open = false;
-                    continue;
+                if (lane.open && lane.listener != null) {
+                    listeners.add(lane.listener);
                 }
-                listeners.add(lane.listener);
                 lane.open = false;
                 lane.listener = null;
                 lane.reducer = new ResponsesReducer();
             }
+            lanes.remove(entry.getKey(), lane);
         }
         return listeners;
+    }
+
+    @Nullable
+    private static JSONObject extractError(JSONObject event) {
+        JSONObject error = Jsons.optObject(event, "error");
+        if (error != null) {
+            return error;
+        }
+        JSONObject response = Jsons.optObject(event, "response");
+        return response == null ? null : Jsons.optObject(response, "error");
     }
 
     private static String display(String laneKey) {

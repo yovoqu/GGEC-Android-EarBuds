@@ -6,6 +6,7 @@ import androidx.annotation.Nullable;
 import com.yovo.lib_ai.error.YoAiErrorKind;
 import com.yovo.lib_ai.error.YoAiErrors;
 import com.yovo.lib_ai.error.YoAiException;
+import com.yovo.lib_ai.internal.security.YoRedactor;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -65,11 +66,17 @@ public final class YoAiDiagnosticsBus {
      */
     public void recordFailure(@NonNull YoAiException exception) {
         YoAiErrorKind kind = YoAiErrors.kindOf(exception);
-        String message = exception.getMessage();
-        YoAiLogger.e(TAG, "[" + kind + "] " + (message == null ? "" : message), exception);
-        append("failure:" + kind + ":" + (message == null ? "" : message));
+        String rawMessage = exception.getMessage();
+        String safeMessage = rawMessage == null ? null : YoRedactor.redact(rawMessage);
+        String logMessage = safeMessage == null ? "" : safeMessage;
+        YoAiLogger.e(TAG, "[" + kind + "] " + logMessage, exception);
+        append("failure:" + kind + ":" + logMessage);
         for (FailureObserver observer : observers) {
-            observer.onFailure(kind, message, exception);
+            try {
+                observer.onFailure(kind, safeMessage, exception);
+            } catch (RuntimeException ex) {
+                YoAiLogger.w(TAG, "FailureObserver threw; ignoring", ex);
+            }
         }
     }
 
@@ -78,15 +85,17 @@ public final class YoAiDiagnosticsBus {
      */
     public void recordException(@NonNull String tag, @NonNull String message,
                                 @NonNull Throwable throwable) {
-        YoAiLogger.e(tag, message, throwable);
-        append("exception:" + tag + ":" + message);
+        String safeMessage = YoRedactor.redact(message);
+        YoAiLogger.e(tag, safeMessage, throwable);
+        append("exception:" + tag + ":" + safeMessage);
     }
 
     /**
      * 记录诊断事件到时间线（不属于失败/异常）。
      */
     public void recordEvent(@NonNull String type, @Nullable Object payload) {
-        append(type + ":" + payload);
+        String safePayload = payload == null ? "null" : YoRedactor.redact(String.valueOf(payload));
+        append(type + ":" + safePayload);
     }
 
     @NonNull

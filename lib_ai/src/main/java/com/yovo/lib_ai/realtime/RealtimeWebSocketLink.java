@@ -9,6 +9,7 @@ import com.yovo.lib_ai.error.YoAiErrors;
 import com.yovo.lib_ai.error.YoAiHttpException;
 import com.yovo.lib_ai.error.YoAiProtocolException;
 import com.yovo.lib_ai.error.YoAiTransportException;
+import com.yovo.lib_ai.internal.security.YoRedactor;
 
 import com.yovo.lib_ai.provider.lib_common.network.AiWebSocket;
 import com.yovo.lib_ai.provider.lib_common.network.AiWebSocketListener;
@@ -28,6 +29,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -40,7 +43,9 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
     private static final String TAG = "YoRealtime";
     private static final long QWEN_HANDSHAKE_FALLBACK_MILLIS = 1_500L;
     private static final long SERVER_ERROR_CLOSE_SUPPRESS_NANOS = TimeUnit.SECONDS.toNanos(5L);
+    private static final long AUDIO_DROP_WARN_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(5L);
     private static final int MAX_BUFFERED_AUDIO_BYTES = 512 * 1024;
+    static final long MAX_OUTBOUND_AUDIO_QUEUE_BYTES = 256L * 1024L;
     private static final int QWEN_MAX_IMAGE_BYTES = YoRealtimeCapabilities.QWEN_MAX_IMAGE_BYTES;
     private static final ScheduledExecutorService HANDSHAKE_TIMER =
             Executors.newSingleThreadScheduledExecutor(runnable -> {
@@ -61,6 +66,10 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
     private final Object audioLock = new Object();
     private final ArrayDeque<byte[]> pendingAudio = new ArrayDeque<>();
     private int pendingAudioBytes;
+    private boolean audioReady;
+    private boolean drainingAudio;
+    private final AtomicLong lastAudioDropWarnNanos = new AtomicLong();
+    private final AtomicInteger droppedAudioFramesSinceWarn = new AtomicInteger();
     private final AtomicBoolean audioPendingSinceCommit = new AtomicBoolean();
     @Nullable
     private volatile YoRealtimeTurnDetection activeTurnDetection;
@@ -107,17 +116,23 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         @Override
         public void onOpen(@NonNull AiWebSocket webSocket) {
             socket.set(webSocket);
-            YoAiDiagnostics.i(TAG, "websocket opened");
             if (closed.get()) {
-                webSocket.close(1000, "bye");
+                socket.compareAndSet(webSocket, null);
+                webSocket.cancel();
                 return;
             }
+            YoAiDiagnostics.i(TAG, "websocket opened");
             sendStartupFrames(webSocket);
         }
 
         @Override
         public void onTextMessage(@NonNull AiWebSocket webSocket, @NonNull String text) {
             onFrame(text);
+        }
+
+        @Override
+        public void onBinaryMessage(@NonNull AiWebSocket webSocket, @NonNull byte[] bytes) {
+            onBinaryFrame(bytes);
         }
 
         @Override
@@ -151,18 +166,11 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
 
         @Override
         public void onClosing(@NonNull AiWebSocket webSocket, int code, @NonNull String reason) {
-            webSocket.close(1000, "bye");
-            if (closed.get()) {
-                return;
-            }
-            if (isRecentServerError()) {
-                terminate(false, null, null);
+            if (closed.get() || isRecentServerError()) {
                 return;
             }
             YoAiDiagnostics.w(TAG, "websocket closing code=" + code
                     + (reason.isEmpty() ? "" : " reason=" + reason));
-            terminate(false, YoAiErrorKind.NETWORK, "连接被服务端关闭（" + code
-                    + (reason.isEmpty() ? "" : " " + reason) + "）");
         }
 
         @Override
@@ -171,13 +179,13 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
                 return;
             }
             if (isRecentServerError()) {
-                terminate(false, null, null);
+                terminate(false, null, null, -1L, false);
                 return;
             }
             YoAiDiagnostics.i(TAG, "websocket closed code=" + code
                     + (reason.isEmpty() ? "" : " reason=" + reason));
             terminate(false, YoAiErrorKind.NETWORK, "连接被服务端关闭（" + code
-                    + (reason.isEmpty() ? "" : " " + reason) + "）");
+                    + (reason.isEmpty() ? "" : " " + reason) + "）", -1L, false);
         }
     };
 
@@ -205,6 +213,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
                     url, wire.handshakeHeaders(config), socketListener);
             socket.compareAndSet(null, handle);
             if (closed.get()) {
+                socket.compareAndSet(handle, null);
                 handle.cancel();
             }
         } catch (RuntimeException exception) {
@@ -238,8 +247,11 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             }
             if (cfg != null && cfg.dialect() == YoRealtimeDialect.QWEN) {
                 if (image.data().length > QWEN_MAX_IMAGE_BYTES) {
-                    YoAiDiagnostics.w(TAG, "Qwen image payload exceeds safe wire budget ("
-                            + image.data().length + " > " + QWEN_MAX_IMAGE_BYTES + " bytes)");
+                    String detail = "Qwen image payload exceeds safe wire budget ("
+                            + image.data().length + " > " + QWEN_MAX_IMAGE_BYTES + " bytes); frame rejected";
+                    YoAiDiagnostics.w(TAG, detail);
+                    post(new YoRealtimeOutput.Failed(YoAiErrorKind.BAD_REQUEST, detail, -1L));
+                    return;
                 }
                 // 百炼官方约束：每次 commit/clear 清空缓冲后，input_image_buffer.append 前必须至少存在一帧音频，否则返回 BAD_REQUEST
                 if (!audioPendingSinceCommit.get()) {
@@ -373,28 +385,55 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
     }
 
     private void appendAudio(@NonNull byte[] pcm16) {
-        if (pcm16.length < 2) {
+        if (pcm16.length < 2 || closed.get()) {
             return;
         }
         byte[] frame = (pcm16.length & 1) == 0 ? pcm16 : Arrays.copyOf(pcm16, pcm16.length - 1);
-        if (!sessionReady.get()) {
-            buffer(frame);
-            return;
+        boolean shouldDrain = false;
+        synchronized (audioLock) {
+            if (closed.get()) {
+                return;
+            }
+            enqueueAudioLocked(frame);
+            if (audioReady && !drainingAudio) {
+                drainingAudio = true;
+                shouldDrain = true;
+            }
         }
-        sendAudio(frame);
+        if (shouldDrain) {
+            drainPendingAudio();
+        }
     }
 
     private void sendAudio(@NonNull byte[] pcm16) {
+        if (closed.get()) {
+            return;
+        }
         RealtimeWireProtocol wire = protocol;
-        if (wire == null) {
+        YoRealtimeConfig snapshot = config;
+        AiWebSocket current = socket.get();
+        if (wire == null || snapshot == null || current == null) {
+            return;
+        }
+        long queued = current.queueSize();
+        if (queued > MAX_OUTBOUND_AUDIO_QUEUE_BYTES) {
+            recordDroppedAudioFrame(queued);
+            return;
+        }
+        String fastFrame = wire.encodeAudioFrame(pcm16, snapshot);
+        if (fastFrame != null) {
+            audioPendingSinceCommit.set(true);
+            if (!current.sendText(fastFrame) && !closed.get()) {
+                terminate(false, YoAiErrorKind.NETWORK, "上行音频发送失败");
+            }
             return;
         }
         try {
-            List<JSONObject> frames = wire.encodeInputs(new YoRealtimeInput.Audio(pcm16), config);
+            List<JSONObject> frames = wire.encodeInputs(new YoRealtimeInput.Audio(pcm16), snapshot);
             if (!frames.isEmpty()) {
                 audioPendingSinceCommit.set(true);
                 for (JSONObject frame : frames) {
-                    if (!sendFrame(frame)) {
+                    if (!current.sendText(frame.toString()) && !closed.get()) {
                         terminate(false, YoAiErrorKind.NETWORK, "上行音频发送失败");
                         return;
                     }
@@ -402,6 +441,20 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             }
         } catch (JSONException exception) {
             terminate(false, YoAiErrorKind.PROTOCOL, "上行音频编码失败：" + messageOf(exception));
+        }
+    }
+
+    private void recordDroppedAudioFrame(long queuedBytes) {
+        int dropped = droppedAudioFramesSinceWarn.incrementAndGet();
+        long now = System.nanoTime();
+        long prev = lastAudioDropWarnNanos.get();
+        if (prev == 0L || now - prev >= AUDIO_DROP_WARN_INTERVAL_NANOS) {
+            if (lastAudioDropWarnNanos.compareAndSet(prev, now)) {
+                int reported = droppedAudioFramesSinceWarn.getAndSet(0);
+                YoAiDiagnostics.w(TAG, "dropping outbound audio due to WebSocket queue pressure ("
+                        + queuedBytes + " > " + MAX_OUTBOUND_AUDIO_QUEUE_BYTES
+                        + " bytes, droppedFrames=" + Math.max(dropped, reported) + ")");
+            }
         }
     }
 
@@ -423,6 +476,31 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             terminate(false, YoAiErrorKind.PROTOCOL, messageOf(exception));
             return;
         }
+        dispatchAction(action, snapshot);
+    }
+
+    private void onBinaryFrame(@NonNull byte[] bytes) {
+        if (closed.get()) {
+            return;
+        }
+        YoRealtimeConfig snapshot = config;
+        RealtimeWireProtocol wire = protocol;
+        if (snapshot == null || wire == null) {
+            return;
+        }
+        RealtimeWireProtocol.InboundAction action;
+        try {
+            action = wire.onBinaryFrame(bytes, snapshot);
+        } catch (YoAiProtocolException exception) {
+            terminate(false, YoAiErrorKind.PROTOCOL, messageOf(exception));
+            return;
+        }
+        dispatchAction(action, snapshot);
+    }
+
+    private void dispatchAction(
+            @NonNull RealtimeWireProtocol.InboundAction action,
+            @NonNull YoRealtimeConfig snapshot) {
         switch (action) {
             case RealtimeWireProtocol.InboundAction.Ignore ignored -> {
             }
@@ -540,17 +618,15 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         return current.sendText(payload);
     }
 
-    private void buffer(@NonNull byte[] frame) {
-        synchronized (audioLock) {
-            pendingAudio.addLast(frame);
-            pendingAudioBytes += frame.length;
-            while (pendingAudioBytes > MAX_BUFFERED_AUDIO_BYTES) {
-                byte[] oldest = pendingAudio.pollFirst();
-                if (oldest == null) {
-                    break;
-                }
-                pendingAudioBytes -= oldest.length;
+    private void enqueueAudioLocked(@NonNull byte[] frame) {
+        pendingAudio.addLast(frame);
+        pendingAudioBytes += frame.length;
+        while (pendingAudioBytes > MAX_BUFFERED_AUDIO_BYTES) {
+            byte[] oldest = pendingAudio.pollFirst();
+            if (oldest == null) {
+                break;
             }
+            pendingAudioBytes -= oldest.length;
         }
     }
 
@@ -562,8 +638,20 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             return;
         }
         if (markReady && sessionReady.compareAndSet(false, true)) {
-            YoAiDiagnostics.i(TAG, "session ready, flushing buffered audio bytes=" + pendingAudioBytes);
-            flushBufferedAudio();
+            int bufferedBytes;
+            boolean shouldDrain = false;
+            synchronized (audioLock) {
+                bufferedBytes = pendingAudioBytes;
+                audioReady = true;
+                if (!drainingAudio && !pendingAudio.isEmpty()) {
+                    drainingAudio = true;
+                    shouldDrain = true;
+                }
+            }
+            YoAiDiagnostics.i(TAG, "session ready, flushing buffered audio bytes=" + bufferedBytes);
+            if (shouldDrain) {
+                drainPendingAudio();
+            }
         }
         if (emitOpened && openedEmitted.compareAndSet(false, true)) {
             clearServerErrorState();
@@ -639,26 +727,40 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         }
     }
 
-    private void flushBufferedAudio() {
-        while (!closed.get()) {
-            byte[] next;
-            synchronized (audioLock) {
-                next = pendingAudio.pollFirst();
-                if (next != null) {
+    private void drainPendingAudio() {
+        boolean finishedCleanly = false;
+        try {
+            while (!closed.get()) {
+                byte[] next;
+                synchronized (audioLock) {
+                    if (closed.get() || !audioReady) {
+                        drainingAudio = false;
+                        finishedCleanly = true;
+                        return;
+                    }
+                    next = pendingAudio.pollFirst();
+                    if (next == null) {
+                        drainingAudio = false;
+                        finishedCleanly = true;
+                        return;
+                    }
                     pendingAudioBytes -= next.length;
                 }
+                sendAudio(next);
             }
-            if (next == null) {
-                return;
+        } finally {
+            if (!finishedCleanly) {
+                synchronized (audioLock) {
+                    drainingAudio = false;
+                }
             }
-            sendAudio(next);
         }
     }
 
     // ---------------------------------------------------------------- 收尾
 
     private void terminate(boolean graceful, @Nullable YoAiErrorKind kind, @Nullable String message) {
-        terminate(graceful, kind, message, -1L);
+        terminate(graceful, kind, message, -1L, true);
     }
 
     private void terminate(
@@ -666,6 +768,15 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             @Nullable YoAiErrorKind kind,
             @Nullable String message,
             long retryAfterMs) {
+        terminate(graceful, kind, message, retryAfterMs, true);
+    }
+
+    private void terminate(
+            boolean graceful,
+            @Nullable YoAiErrorKind kind,
+            @Nullable String message,
+            long retryAfterMs,
+            boolean cancelTransport) {
         if (graceful) {
             gracefulClosed.set(true);
             listener = null;
@@ -694,11 +805,12 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
                     }
                 }
                 current.close(1000, "bye");
-            } else {
+            } else if (cancelTransport) {
                 current.cancel();
             }
         }
         synchronized (audioLock) {
+            audioReady = false;
             pendingAudio.clear();
             pendingAudioBytes = 0;
         }
@@ -755,7 +867,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
 
     @NonNull
     private static String failureMessage(int httpStatusCode, @NonNull Throwable throwable) {
-        String detail = messageOf(throwable);
+        String detail = YoRedactor.redact(messageOf(throwable));
         if (httpStatusCode <= 0) {
             return detail;
         }

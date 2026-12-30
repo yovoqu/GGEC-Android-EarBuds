@@ -35,14 +35,14 @@ final class OpenAiRealtimeGaProtocol extends BaseRealtimeProtocol {
                 modalityArray(config.outputModalities(), YoRealtimeOutputModality.AUDIO));
         RealtimeWireCodec.putIfPresent(session, "instructions", config.instructions());
         JSONObject input = new JSONObject();
-        input.put("format", encodeGaFormat(config.inputWireFormat()));
+        input.put("format", RealtimeWireCodec.encodeGaFormat(config.inputWireFormat()));
         input.put("turn_detection", encodeTurn(config.turnDetection(), true));
         if (config.transcription() != null) {
             input.put("transcription", transcriptionJson(config.transcription()));
         }
         putNoise(input, "noise_reduction", config.noiseReduction());
         JSONObject output = new JSONObject();
-        output.put("format", encodeGaFormat(config.outputWireFormat()));
+        output.put("format", RealtimeWireCodec.encodeGaFormat(config.outputWireFormat()));
         RealtimeWireCodec.putIfPresent(output, "voice", config.voice());
         session.put("audio", new JSONObject().put("input", input).put("output", output));
         putTools(session, config);
@@ -112,14 +112,5 @@ final class OpenAiRealtimeGaProtocol extends BaseRealtimeProtocol {
             throw new YoAiProtocolException("client_secrets 响应缺少 value", body);
         }
         return new YoRealtimeClientSecret(value, expiresAt);
-    }
-
-    @NonNull
-    static JSONObject encodeGaFormat(@NonNull YoRealtimeAudioFormat format) throws JSONException {
-        return switch (format.encoding()) {
-            case PCM16 -> new JSONObject().put("type", "audio/pcm").put("rate", format.sampleRateHz());
-            case PCMU -> new JSONObject().put("type", "audio/pcmu");
-            case PCMA -> new JSONObject().put("type", "audio/pcma");
-        };
     }
 }

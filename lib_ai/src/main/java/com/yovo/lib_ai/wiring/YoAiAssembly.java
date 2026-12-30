@@ -89,7 +89,7 @@ public final class YoAiAssembly {
                 maxRetries,
                 initialRetryDelayMillis,
                 maxRetryDelayMillis,
-                true);
+                false);
         // 测速专用：共用同一个连接池，但从不重试，退避等待不能算进延迟。
         AiNetworkPort probeTransport = transport.derive(
                 connectTimeoutMillis, readTimeoutMillis, writeTimeoutMillis, 0, 0L, 0L, false);

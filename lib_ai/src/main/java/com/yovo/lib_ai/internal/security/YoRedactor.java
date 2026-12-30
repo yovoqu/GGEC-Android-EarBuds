@@ -13,12 +13,18 @@ import java.util.regex.Pattern;
  */
 public final class YoRedactor {
 
+    private static final Pattern QUERY_SECRET = Pattern.compile(
+            "(?i)([?&](?:api_key|access_token|key|token)=)[^&#\\s\"']+");
+    private static final Pattern JSON_SECRET = Pattern.compile(
+            "(?i)\"(api[_-]?key|x-goog-api-key|x-api-key|authorization|access[_-]?token|secret)\"\\s*:\\s*\"[^\"]*\"");
+    private static final Pattern HEADER_SECRET = Pattern.compile(
+            "(?i)((?:x-goog-api-key|x-api-key)\\s*[:=]\\s*)[^\\s,;\"'\\r\\n]+");
     private static final Pattern BEARER = Pattern.compile("(?i)Bearer\\s+[A-Za-z0-9._\\-]+");
     private static final Pattern SK_KEY = Pattern.compile("\\bsk-[A-Za-z0-9._\\-]{8,}");
+    private static final Pattern GOOGLE_KEY = Pattern.compile("\\bAIza[A-Za-z0-9_\\-]{20,}");
+    private static final Pattern EPHEMERAL_KEY = Pattern.compile("\\bek_[A-Za-z0-9._\\-]+");
     private static final Pattern DATA_URL =
             Pattern.compile("data:([A-Za-z0-9.+\\-/]+);base64,[A-Za-z0-9+/=\\r\\n]{16,}");
-    private static final Pattern JSON_SECRET = Pattern.compile(
-            "(?i)\"(api[_-]?key|authorization|access[_-]?token|secret)\"\\s*:\\s*\"[^\"]*\"");
 
     private YoRedactor() {
     }
@@ -28,10 +34,14 @@ public final class YoRedactor {
         if (text == null || text.isEmpty()) {
             return "";
         }
-        String result = BEARER.matcher(text).replaceAll("Bearer ***");
-        result = SK_KEY.matcher(result).replaceAll("sk-***");
-        result = DATA_URL.matcher(result).replaceAll("data:$1;base64,***");
+        String result = QUERY_SECRET.matcher(text).replaceAll("$1***");
         result = JSON_SECRET.matcher(result).replaceAll("\"$1\":\"***\"");
+        result = HEADER_SECRET.matcher(result).replaceAll("$1***");
+        result = BEARER.matcher(result).replaceAll("Bearer ***");
+        result = SK_KEY.matcher(result).replaceAll("sk-***");
+        result = GOOGLE_KEY.matcher(result).replaceAll("AIza***");
+        result = EPHEMERAL_KEY.matcher(result).replaceAll("ek_***");
+        result = DATA_URL.matcher(result).replaceAll("data:$1;base64,***");
         return result;
     }
 }

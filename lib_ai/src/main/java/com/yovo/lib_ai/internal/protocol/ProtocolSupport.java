@@ -12,6 +12,7 @@ import com.yovo.lib_ai.internal.common.diagnostics.YoAiDiagnosticsBus;
 import com.yovo.lib_ai.internal.json.Jsons;
 import com.yovo.lib_ai.internal.runtime.CancelToken;
 import com.yovo.lib_ai.internal.runtime.OrderedCallbacks;
+import com.yovo.lib_ai.internal.security.YoRedactor;
 import com.yovo.lib_ai.provider.lib_common.network.AiHttpResponse;
 
 import org.json.JSONException;
@@ -107,8 +108,10 @@ public final class ProtocolSupport {
                 message = "HTTP " + status;
             }
         }
+        String safeMessage = YoRedactor.redact(message);
+        String safeBody = body == null ? null : YoRedactor.redact(Jsons.truncate(body, 8192));
         YoAiHttpException exception = new YoAiHttpException(
-                message, status, requestId, type, Jsons.truncate(body, 8192), retryAfterMs);
+                safeMessage, status, requestId, type, safeBody, retryAfterMs);
         YoAiDiagnosticsBus.get().recordFailure(exception);
         return exception;
     }
@@ -132,8 +135,10 @@ public final class ProtocolSupport {
         String type = errorObject == null ? null : resolveErrorType(errorObject);
         int status = inferStreamErrorStatus(errorObject, type, message);
         long retryAfterMs = errorObject == null ? -1L : parseStreamRetryAfterMs(errorObject);
+        String safeMessage = YoRedactor.redact(message);
+        String safeRaw = rawEvent == null ? null : YoRedactor.redact(Jsons.truncate(rawEvent, 8192));
         YoAiHttpException exception = new YoAiHttpException(
-                message, status, null, type, Jsons.truncate(rawEvent, 8192), retryAfterMs);
+                safeMessage, status, null, type, safeRaw, retryAfterMs);
         YoAiDiagnosticsBus.get().recordFailure(exception);
         return exception;
     }

@@ -1,5 +1,8 @@
 package com.yovo.lib_ai.internal.messages;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
 import com.yovo.lib_ai.error.YoAiProtocolException;
 import com.yovo.lib_ai.internal.json.Jsons;
 import com.yovo.lib_ai.messages.YoMessage;
@@ -8,8 +11,8 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.util.HashMap;
-import java.util.Map;
+import java.util.ArrayList;
+import java.util.List;
 
 public final class MessageAccumulator {
 
@@ -19,8 +22,7 @@ public final class MessageAccumulator {
     };
 
     private JSONObject message = new JSONObject();
-    private final JSONArray content = new JSONArray();
-    private final Map<Integer, StringBuilder> partialJson = new HashMap<>();
+    private final List<BlockState> blocks = new ArrayList<>();
     private boolean stop;
     private boolean error;
     private String errorMessage;
@@ -35,13 +37,12 @@ public final class MessageAccumulator {
                     message.put("content", new JSONArray());
                 }
             }
-            case "content_block_start" -> putBlock(event.optInt("index", content.length()), Jsons.optObject(event, "content_block"));
+            case "content_block_start" -> putBlock(
+                    event.optInt("index", blocks.size()),
+                    Jsons.optObject(event, "content_block"));
             case "content_block_delta" -> applyDelta(event);
             case "message_delta" -> applyMessageDelta(event);
-            case "message_stop" -> {
-                finishToolInput();
-                stop = true;
-            }
+            case "message_stop" -> stop = true;
             case "error" -> {
                 error = true;
                 errorMessage = errorMessage(event);
@@ -53,7 +54,6 @@ public final class MessageAccumulator {
                 // Keep unknown events on the listener payload only.
             }
         }
-        message.put("content", copyContent());
     }
 
     public boolean isStop() {
@@ -70,32 +70,26 @@ public final class MessageAccumulator {
 
     public YoMessage toMessage() {
         try {
-            message.put("content", copyContent());
+            message.put("content", materializeContent());
         } catch (JSONException exception) {
             throw new YoAiProtocolException(exception.getMessage(), message.toString(), exception);
         }
         return MessagesCodec.decode(message);
     }
 
-    private void applyDelta(JSONObject event) throws JSONException {
+    private void applyDelta(JSONObject event) {
         JSONObject delta = Jsons.optObject(event, "delta");
         if (delta == null) {
             return;
         }
         int index = event.optInt("index", 0);
         String deltaType = delta.optString("type");
-        JSONObject block = ensureBlock(index);
+        BlockState block = ensureBlock(index);
         switch (deltaType) {
-            case "text_delta" -> block.put("text", block.optString("text", "") + delta.optString("text", ""));
-            case "thinking_delta" -> block.put(
-                    "thinking",
-                    block.optString("thinking", "") + delta.optString("thinking", ""));
-            case "input_json_delta" -> partialJson
-                    .computeIfAbsent(index, ignored -> new StringBuilder())
-                    .append(delta.optString("partial_json", ""));
-            case "signature_delta" -> block.put(
-                    "signature",
-                    block.optString("signature", "") + delta.optString("signature", ""));
+            case "text_delta" -> block.appendText(delta.optString("text", ""));
+            case "thinking_delta" -> block.appendThinking(delta.optString("thinking", ""));
+            case "input_json_delta" -> block.appendPartialJson(delta.optString("partial_json", ""));
+            case "signature_delta" -> block.appendSignature(delta.optString("signature", ""));
             default -> {
                 // 未识别的增量仍留在监听器收到的原始事件里。
             }
@@ -129,52 +123,30 @@ public final class MessageAccumulator {
         }
     }
 
-    private void finishToolInput() throws JSONException {
-        for (Map.Entry<Integer, StringBuilder> entry : partialJson.entrySet()) {
-            JSONObject block = content.optJSONObject(entry.getKey());
-            if (block == null || !"tool_use".equals(block.optString("type"))) {
-                continue;
-            }
-            String raw = entry.getValue().toString();
-            if (raw.isBlank()) {
-                continue;
-            }
-            try {
-                block.put("input", new JSONObject(raw));
-            } catch (JSONException exception) {
-                block.put("input_json", raw);
-            }
+    private void putBlock(int index, @Nullable JSONObject block) throws JSONException {
+        while (blocks.size() <= index) {
+            blocks.add(new BlockState(new JSONObject()));
         }
+        blocks.set(index, new BlockState(block == null ? new JSONObject() : Jsons.copy(block)));
     }
 
-    private void putBlock(int index, JSONObject block) throws JSONException {
-        while (content.length() <= index) {
-            content.put(new JSONObject());
+    @NonNull
+    private BlockState ensureBlock(int index) {
+        while (blocks.size() <= index) {
+            blocks.add(new BlockState(new JSONObject()));
         }
-        content.put(index, block == null ? new JSONObject() : Jsons.copy(block));
+        return blocks.get(index);
     }
 
-    private JSONObject ensureBlock(int index) throws JSONException {
-        while (content.length() <= index) {
-            content.put(new JSONObject());
-        }
-        JSONObject block = content.optJSONObject(index);
-        if (block == null) {
-            block = new JSONObject();
-            content.put(index, block);
-        }
-        return block;
-    }
-
-    private JSONArray copyContent() throws JSONException {
-        JSONArray copy = new JSONArray();
-        for (int i = 0; i < content.length(); i++) {
-            JSONObject block = content.optJSONObject(i);
-            if (block != null && block.length() > 0) {
-                copy.put(Jsons.copy(block));
+    @NonNull
+    private JSONArray materializeContent() throws JSONException {
+        JSONArray materialized = new JSONArray();
+        for (BlockState block : blocks) {
+            if (!block.isEmpty()) {
+                materialized.put(block.materialize());
             }
         }
-        return copy;
+        return materialized;
     }
 
     private static String errorMessage(JSONObject event) {
@@ -183,5 +155,82 @@ public final class MessageAccumulator {
             return Jsons.optString(error, "message");
         }
         return "Anthropic stream error";
+    }
+
+    private static final class BlockState {
+        private final JSONObject base;
+        @Nullable
+        private StringBuilder text;
+        @Nullable
+        private StringBuilder thinking;
+        @Nullable
+        private StringBuilder signature;
+        @Nullable
+        private StringBuilder partialJson;
+
+        BlockState(@NonNull JSONObject base) {
+            this.base = base;
+        }
+
+        void appendText(@NonNull String delta) {
+            if (text == null) {
+                text = new StringBuilder(base.optString("text", ""));
+            }
+            text.append(delta);
+        }
+
+        void appendThinking(@NonNull String delta) {
+            if (thinking == null) {
+                thinking = new StringBuilder(base.optString("thinking", ""));
+            }
+            thinking.append(delta);
+        }
+
+        void appendSignature(@NonNull String delta) {
+            if (signature == null) {
+                signature = new StringBuilder(base.optString("signature", ""));
+            }
+            signature.append(delta);
+        }
+
+        void appendPartialJson(@NonNull String delta) {
+            if (partialJson == null) {
+                partialJson = new StringBuilder();
+            }
+            partialJson.append(delta);
+        }
+
+        boolean isEmpty() {
+            return base.length() == 0
+                    && text == null
+                    && thinking == null
+                    && signature == null
+                    && partialJson == null;
+        }
+
+        @NonNull
+        JSONObject materialize() throws JSONException {
+            JSONObject copy = Jsons.copy(base);
+            if (text != null) {
+                copy.put("text", text.toString());
+            }
+            if (thinking != null) {
+                copy.put("thinking", thinking.toString());
+            }
+            if (signature != null) {
+                copy.put("signature", signature.toString());
+            }
+            if (partialJson != null && "tool_use".equals(copy.optString("type"))) {
+                String raw = partialJson.toString();
+                if (!raw.isBlank()) {
+                    try {
+                        copy.put("input", new JSONObject(raw));
+                    } catch (JSONException exception) {
+                        copy.put("input_json", raw);
+                    }
+                }
+            }
+            return copy;
+        }
     }
 }

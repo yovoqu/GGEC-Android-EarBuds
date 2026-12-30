@@ -51,6 +51,9 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
     static final String TYPE_RESPONSE_DONE = "response.done";
     static final String TYPE_ERROR = "error";
 
+    private static final String AUDIO_FRAME_PREFIX = "{\"type\":\"" + TYPE_INPUT_APPEND + "\",\"audio\":\"";
+    private static final String AUDIO_FRAME_SUFFIX = "\"}";
+
     @NonNull
     @Override
     public Map<String, String> handshakeHeaders(@NonNull YoRealtimeConfig config) {
@@ -154,6 +157,18 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
             }
             default -> InboundAction.Ignore.INSTANCE;
         };
+    }
+
+    @NonNull
+    @Override
+    public final String encodeAudioFrame(@NonNull byte[] pcm16, @NonNull YoRealtimeConfig config) {
+        int b64Len = ((pcm16.length + 2) / 3) * 4;
+        StringBuilder out = new StringBuilder(
+                AUDIO_FRAME_PREFIX.length() + b64Len + AUDIO_FRAME_SUFFIX.length());
+        out.append(AUDIO_FRAME_PREFIX);
+        RealtimeWireCodec.encodeInto(pcm16, out);
+        out.append(AUDIO_FRAME_SUFFIX);
+        return out.toString();
     }
 
     @Nullable

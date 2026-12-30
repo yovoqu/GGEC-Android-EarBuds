@@ -11,6 +11,8 @@ import com.yovo.lib_ai.error.YoAiException;
 import com.yovo.lib_ai.error.YoAiHttpException;
 import com.yovo.lib_ai.error.YoAiProtocolException;
 import com.yovo.lib_ai.error.YoAiTransportException;
+import com.yovo.lib_ai.internal.json.Jsons;
+import com.yovo.lib_ai.internal.protocol.ProtocolSupport;
 import com.yovo.lib_ai.internal.protocol.WirePaths;
 import com.yovo.lib_ai.internal.runtime.OrderedCallbacks;
 import com.yovo.lib_ai.provider.lib_common.network.AiNetworkPort;
@@ -24,6 +26,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Responses 的全双工会话。读帧和发送 create、steer 分开。
@@ -34,8 +37,8 @@ public final class ResponsesSession implements YoResponsesConnection {
     private final ResponsesLaneTable lanes = new ResponsesLaneTable();
     private final OrderedCallbacks callbacks;
     private final YoResponsesPolicy policy;
+    private final AtomicBoolean closed = new AtomicBoolean();
     private volatile AiWebSocket pipe;
-    private volatile boolean closed;
 
     private ResponsesSession(OrderedCallbacks callbacks, YoResponsesPolicy policy) {
         this.callbacks = callbacks;
@@ -99,7 +102,10 @@ public final class ResponsesSession implements YoResponsesConnection {
             policy.check(request);
             JSONObject body = ResponsesCodec.encodeWebSocket(request, streamId);
             policy.apply(body);
-            pipe.sendText(body.toString());
+            if (!pipe.sendText(body.toString())) {
+                lanes.cancel(laneKey);
+                throw new YoAiTransportException("Failed to send response.create over WebSocket", null);
+            }
         } catch (JSONException exception) {
             lanes.cancel(laneKey);
             throw new YoAiProtocolException("Failed to encode response.create", null, exception);
@@ -118,7 +124,9 @@ public final class ResponsesSession implements YoResponsesConnection {
         ensureOpen();
         policy.checkSteer(previousResponseId);
         try {
-            pipe.sendText(ResponsesCodec.encodeSteer(previousResponseId, inputText).toString());
+            if (!pipe.sendText(ResponsesCodec.encodeSteer(previousResponseId, inputText).toString())) {
+                throw new YoAiTransportException("Failed to send response.steer over WebSocket", null);
+            }
         } catch (JSONException exception) {
             throw new YoAiProtocolException("Failed to encode response.steer", null, exception);
         }
@@ -135,7 +143,9 @@ public final class ResponsesSession implements YoResponsesConnection {
         ensureOpen();
         policy.checkSteer(previousResponseId);
         try {
-            pipe.sendText(ResponsesCodec.encodeSteer(previousResponseId, ResponsesCodec.encodeItems(inputItems)).toString());
+            if (!pipe.sendText(ResponsesCodec.encodeSteer(previousResponseId, ResponsesCodec.encodeItems(inputItems)).toString())) {
+                throw new YoAiTransportException("Failed to send response.steer over WebSocket", null);
+            }
         } catch (JSONException exception) {
             throw new YoAiProtocolException("Failed to encode response.steer", null, exception);
         }
@@ -143,16 +153,18 @@ public final class ResponsesSession implements YoResponsesConnection {
 
     @Override
     public void close() {
-        if (closed) {
+        if (!closed.compareAndSet(false, true)) {
             return;
         }
-        closed = true;
         failOpen(new YoAiTransportException("WebSocket closed", null));
-        pipe.close();
+        AiWebSocket socket = pipe;
+        if (socket != null) {
+            socket.close();
+        }
     }
 
     private void onText(String text) {
-        if (closed) {
+        if (closed.get()) {
             return;
         }
         try {
@@ -162,7 +174,8 @@ public final class ResponsesSession implements YoResponsesConnection {
                     ? event.optString("stream_id")
                     : "";
             if (ResponsesEvents.ERROR.equals(type) && laneKey.isEmpty()) {
-                failOpen(new YoAiProtocolException(ResponsesTurn.errorMessage(event), event.toString()));
+                failOpen(ProtocolSupport.streamErrorException(
+                        extractError(event), ResponsesTurn.errorMessage(event), event.toString()));
                 return;
             }
             deliver(laneKey, lanes.push(laneKey, event));
@@ -178,10 +191,9 @@ public final class ResponsesSession implements YoResponsesConnection {
     }
 
     private void onTransportClosed(Throwable cause) {
-        if (closed) {
+        if (!closed.compareAndSet(false, true)) {
             return;
         }
-        closed = true;
         YoAiException error = cause instanceof YoAiException ai
                 ? ai
                 : new YoAiTransportException(
@@ -222,7 +234,7 @@ public final class ResponsesSession implements YoResponsesConnection {
     }
 
     private void ensureOpen() {
-        if (closed) {
+        if (closed.get()) {
             throw new YoAiTransportException("WebSocket is closed", null);
         }
     }
@@ -237,14 +249,25 @@ public final class ResponsesSession implements YoResponsesConnection {
         }
     }
 
-    static String webSocketUrl(String baseUrl) {
-        String url = baseUrl;
-        if (url.startsWith("https://")) {
-            url = "wss://" + url.substring("https://".length());
-        } else if (url.startsWith("http://")) {
-            url = "ws://" + url.substring("http://".length());
+    public static String webSocketUrl(String baseUrl) {
+        String httpUrl = ProtocolSupport.url(baseUrl, WirePaths.RESPONSES);
+        if (httpUrl.startsWith("https://")) {
+            return "wss://" + httpUrl.substring("https://".length());
         }
-        return url + WirePaths.RESPONSES;
+        if (httpUrl.startsWith("http://")) {
+            return "ws://" + httpUrl.substring("http://".length());
+        }
+        return httpUrl;
+    }
+
+    @Nullable
+    private static JSONObject extractError(JSONObject event) {
+        JSONObject error = Jsons.optObject(event, "error");
+        if (error != null) {
+            return error;
+        }
+        JSONObject response = Jsons.optObject(event, "response");
+        return response == null ? null : Jsons.optObject(response, "error");
     }
 
     private static JSONObject unwrap(JSONObject event) {

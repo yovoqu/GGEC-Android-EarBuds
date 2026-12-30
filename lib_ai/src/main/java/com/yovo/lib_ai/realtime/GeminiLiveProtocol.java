@@ -11,6 +11,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,6 +40,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class GeminiLiveProtocol implements RealtimeWireProtocol {
 
     private static final String HEADER_API_KEY = "x-goog-api-key";
+    private static final String AUDIO_FRAME_PREFIX = "{\"realtimeInput\":{\"audio\":{\"mimeType\":\"audio/pcm;rate=";
+    private static final String AUDIO_FRAME_MID = "\",\"data\":\"";
+    private static final String AUDIO_FRAME_SUFFIX = "\"}}}";
     private final Map<String, String> toolCallNames = new ConcurrentHashMap<>();
     private final AtomicBoolean responseActive = new AtomicBoolean();
     private final AtomicBoolean manualActivityActive = new AtomicBoolean();
@@ -137,6 +141,37 @@ final class GeminiLiveProtocol implements RealtimeWireProtocol {
         }
 
         return new JSONObject().put("setup", setup);
+    }
+
+    @NonNull
+    @Override
+    public InboundAction onBinaryFrame(@NonNull byte[] payload, @NonNull YoRealtimeConfig config)
+            throws YoAiProtocolException {
+        if (payload.length == 0) {
+            return InboundAction.Ignore.INSTANCE;
+        }
+        return onTextFrame(new String(payload, StandardCharsets.UTF_8), config);
+    }
+
+    @Nullable
+    @Override
+    public String encodeAudioFrame(@NonNull byte[] pcm16, @NonNull YoRealtimeConfig config) {
+        if (config.turnDetection() instanceof YoRealtimeTurnDetection.Disabled
+                && !manualActivityActive.get()) {
+            return null;
+        }
+        int inputSampleRate = config.inputWireFormat().sampleRateHz();
+        String rateStr = Integer.toString(inputSampleRate);
+        int b64Len = ((pcm16.length + 2) / 3) * 4;
+        StringBuilder out = new StringBuilder(
+                AUDIO_FRAME_PREFIX.length() + rateStr.length()
+                        + AUDIO_FRAME_MID.length() + b64Len + AUDIO_FRAME_SUFFIX.length());
+        out.append(AUDIO_FRAME_PREFIX)
+                .append(rateStr)
+                .append(AUDIO_FRAME_MID);
+        RealtimeWireCodec.encodeInto(pcm16, out);
+        out.append(AUDIO_FRAME_SUFFIX);
+        return out.toString();
     }
 
     @NonNull

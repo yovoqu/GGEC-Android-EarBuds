@@ -4,11 +4,14 @@ import com.yovo.lib_ai.internal.common.diagnostics.YoAiLogger;
 
 import java.util.ArrayDeque;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * 把监听器回调按提交顺序排到指定执行器上。执行器是多线程时仍然保持顺序。
  */
 public final class OrderedCallbacks {
+
+    private static final String TAG = "OrderedCallbacks";
 
     private final Executor executor;
     private final Object lock = new Object();
@@ -27,27 +30,59 @@ public final class OrderedCallbacks {
             }
             draining = true;
         }
-        executor.execute(this::drain);
+        try {
+            executor.execute(this::drain);
+        } catch (RejectedExecutionException ex) {
+            synchronized (lock) {
+                draining = false;
+            }
+            YoAiLogger.w(TAG, "Callback executor rejected task; resetting draining state", ex);
+        } catch (RuntimeException | Error ex) {
+            synchronized (lock) {
+                draining = false;
+            }
+            throw ex;
+        }
     }
 
     private void drain() {
-        while (true) {
-            Runnable task;
-            synchronized (lock) {
-                task = queue.poll();
-                if (task == null) {
-                    draining = false;
-                    if (!queue.isEmpty()) {
-                        draining = true;
-                        continue;
+        boolean exitedNormally = false;
+        try {
+            while (true) {
+                Runnable task;
+                synchronized (lock) {
+                    task = queue.poll();
+                    if (task == null) {
+                        draining = false;
+                        exitedNormally = true;
+                        return;
                     }
-                    return;
+                }
+                try {
+                    task.run();
+                } catch (RuntimeException ex) {
+                    YoAiLogger.w(TAG, "Listener callback failed; continuing queue", ex);
                 }
             }
-            try {
-                task.run();
-            } catch (RuntimeException ex) {
-                YoAiLogger.w("OrderedCallbacks", "Listener callback failed; continuing queue", ex);
+        } finally {
+            if (!exitedNormally) {
+                boolean reschedule;
+                synchronized (lock) {
+                    reschedule = !queue.isEmpty();
+                    if (!reschedule) {
+                        draining = false;
+                    }
+                }
+                if (reschedule) {
+                    try {
+                        executor.execute(this::drain);
+                    } catch (RejectedExecutionException ex) {
+                        synchronized (lock) {
+                            draining = false;
+                        }
+                        YoAiLogger.w(TAG, "Failed to reschedule drain after abnormal exit", ex);
+                    }
+                }
             }
         }
     }

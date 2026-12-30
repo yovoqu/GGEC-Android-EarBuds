@@ -13,6 +13,9 @@ public interface AiWebSocketListener {
     default void onTextMessage(@NonNull AiWebSocket webSocket, @NonNull String text) {
     }
 
+    default void onBinaryMessage(@NonNull AiWebSocket webSocket, @NonNull byte[] bytes) {
+    }
+
     default void onClosing(@NonNull AiWebSocket webSocket, int code, @NonNull String reason) {
     }
 

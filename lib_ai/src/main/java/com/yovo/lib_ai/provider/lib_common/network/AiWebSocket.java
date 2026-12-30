@@ -14,6 +14,10 @@ public interface AiWebSocket extends AutoCloseable {
 
     void cancel();
 
+    default long queueSize() {
+        return 0L;
+    }
+
     @Override
     void close();
 }

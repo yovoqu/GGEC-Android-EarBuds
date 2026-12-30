@@ -341,6 +341,11 @@ public final class LibCommonNetworkProvider implements AiNetworkPort {
             }
 
             @Override
+            public void onBinaryMessage(@NonNull NetworkWebSocket webSocket, @NonNull byte[] bytes) {
+                listener.onBinaryMessage(wrap(webSocket), bytes);
+            }
+
+            @Override
             public void onClosing(@NonNull NetworkWebSocket webSocket, int code, @NonNull String reason) {
                 listener.onClosing(wrap(webSocket), code, reason);
             }
@@ -375,6 +380,11 @@ public final class LibCommonNetworkProvider implements AiNetworkPort {
             @Override
             public void cancel() {
                 socket.cancel();
+            }
+
+            @Override
+            public long queueSize() {
+                return socket.queueSize();
             }
 
             @Override

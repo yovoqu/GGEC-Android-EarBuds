@@ -18,6 +18,8 @@ import java.util.Objects;
  */
 final class RealtimeClientSecretClient {
 
+    private static final long CLIENT_SECRET_TIMEOUT_MILLIS = 20_000L;
+
     private RealtimeClientSecretClient() {
     }
 
@@ -35,6 +37,7 @@ final class RealtimeClientSecretClient {
                 AiHttpRequest.builder("POST", url)
                         .header("Authorization", "Bearer " + config.apiKey())
                         .jsonBody(payload)
+                        .timeoutMillis(CLIENT_SECRET_TIMEOUT_MILLIS)
                         .build());
         String bodyText = response.bodyString();
         if (!response.isSuccessful()) {

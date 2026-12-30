@@ -3,6 +3,7 @@ package com.yovo.lib_ai.internal.common.diagnostics;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.lib_ai.internal.security.YoRedactor;
 import com.yovo.lib_common.log.YoLog;
 import com.yovo.lib_common.log.YoLogBootstrap;
 
@@ -40,66 +41,66 @@ public final class YoAiLogger {
 
     public static void v(@NonNull String tag, @NonNull String message) {
         if (enabled) {
-            YoLog.v(tag, message);
+            YoLog.v(tag, YoRedactor.redact(message));
         }
     }
 
     public static void d(@NonNull String tag, @NonNull String message) {
         if (enabled) {
-            YoLog.d(tag, message);
+            YoLog.d(tag, YoRedactor.redact(message));
         }
     }
 
     public static void d(@NonNull String tag, @NonNull String message,
                          @Nullable Throwable throwable) {
         if (enabled) {
-            YoLog.d(tag, message, throwable);
+            YoLog.d(tag, YoRedactor.redact(message), throwable);
         }
     }
 
     public static void i(@NonNull String tag, @NonNull String message) {
         if (enabled) {
-            YoLog.i(tag, message);
+            YoLog.i(tag, YoRedactor.redact(message));
         }
     }
 
     public static void i(@NonNull String tag, @NonNull String message,
                          @Nullable Throwable throwable) {
         if (enabled) {
-            YoLog.i(tag, message, throwable);
+            YoLog.i(tag, YoRedactor.redact(message), throwable);
         }
     }
 
     public static void w(@NonNull String tag, @NonNull String message) {
         if (enabled) {
-            YoLog.w(tag, message);
+            YoLog.w(tag, YoRedactor.redact(message));
         }
     }
 
     public static void w(@NonNull String tag, @NonNull String message,
                          @Nullable Throwable throwable) {
         if (enabled) {
-            YoLog.w(tag, message, throwable);
+            YoLog.w(tag, YoRedactor.redact(message), throwable);
         }
     }
 
     public static void e(@NonNull String tag, @NonNull String message) {
         if (enabled) {
-            YoLog.e(tag, message);
+            YoLog.e(tag, YoRedactor.redact(message));
         }
     }
 
     public static void e(@NonNull String tag, @NonNull String message,
                          @Nullable Throwable throwable) {
         if (enabled) {
-            YoLog.e(tag, message, throwable);
+            YoLog.e(tag, YoRedactor.redact(message), throwable);
         }
     }
 
     // ── 上下文（类 MDC）────────────────────────────────────────
 
     public static void putContext(@NonNull String key, @NonNull String value) {
-        YoLog.putContext(key, value);
+        YoLog.putContext(key, YoRedactor.redact(value));
     }
 
     public static void removeContext(@NonNull String key) {

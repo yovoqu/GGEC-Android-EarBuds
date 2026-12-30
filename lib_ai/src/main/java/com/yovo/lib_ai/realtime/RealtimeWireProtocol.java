@@ -45,6 +45,17 @@ sealed interface RealtimeWireProtocol
     InboundAction onTextFrame(@NonNull String text, @NonNull YoRealtimeConfig config)
             throws YoAiProtocolException, JSONException;
 
+    @NonNull
+    default InboundAction onBinaryFrame(@NonNull byte[] payload, @NonNull YoRealtimeConfig config)
+            throws YoAiProtocolException {
+        return InboundAction.Ignore.INSTANCE;
+    }
+
+    @Nullable
+    default String encodeAudioFrame(@NonNull byte[] pcm16, @NonNull YoRealtimeConfig config) {
+        return null;
+    }
+
     @Nullable
     JSONObject encodeInput(@NonNull YoRealtimeInput input) throws JSONException;
 

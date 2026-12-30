@@ -63,6 +63,8 @@ final class QwenRealtimeProtocol extends BaseRealtimeProtocol {
         }
         if (update.voice() != null) {
             session.put("voice", update.voice());
+            session.put("audio", new JSONObject()
+                    .put("output", new JSONObject().put("voice", update.voice())));
         }
         if (update.turnDetection() != null) {
             session.put("turn_detection", encodeTurn(update.turnDetection(), false));

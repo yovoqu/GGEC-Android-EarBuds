@@ -11,6 +11,7 @@ import com.yovo.lib_ai.internal.protocol.UsageFields;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.Arrays;
 import java.util.Locale;
 
 /**
@@ -21,8 +22,16 @@ final class RealtimeWireCodec {
 
     static final String HEADER_AUTHORIZATION = "Authorization";
 
-    private static final String ALPHABET =
-            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    private static final char[] ENCODE_TABLE =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toCharArray();
+    private static final byte[] DECODE_TABLE = new byte[128];
+
+    static {
+        Arrays.fill(DECODE_TABLE, (byte) -1);
+        for (int i = 0; i < ENCODE_TABLE.length; i++) {
+            DECODE_TABLE[ENCODE_TABLE[i]] = (byte) i;
+        }
+    }
 
     private RealtimeWireCodec() {
     }
@@ -144,7 +153,7 @@ final class RealtimeWireCodec {
         if (containsAny(haystack, "server_error", "internal", "overloaded", "unavailable")) {
             return YoAiErrorKind.SERVER;
         }
-        return YoAiErrorKind.SERVER;
+        return YoAiErrorKind.UNKNOWN;
     }
 
     private static long parseRetryAfterMs(@Nullable JSONObject error, @NonNull JSONObject frame) {
@@ -314,81 +323,118 @@ final class RealtimeWireCodec {
     }
 
     @NonNull
-    static String base64(@NonNull byte[] data) {
-        StringBuilder out = new StringBuilder(((data.length + 2) / 3) * 4);
+    static JSONObject encodeGaFormat(@NonNull YoRealtimeAudioFormat format) throws JSONException {
+        return switch (format.encoding()) {
+            case PCM16 -> new JSONObject().put("type", "audio/pcm").put("rate", format.sampleRateHz());
+            case PCMU -> new JSONObject().put("type", "audio/pcmu");
+            case PCMA -> new JSONObject().put("type", "audio/pcma");
+        };
+    }
+
+    static void encodeInto(@NonNull byte[] data, @NonNull StringBuilder out) {
+        int len = data.length;
+        if (len == 0) {
+            return;
+        }
+        out.ensureCapacity(out.length() + ((len + 2) / 3) * 4);
         int index = 0;
-        while (index + 2 < data.length) {
+        int limit = len - 2;
+        while (index < limit) {
             int chunk = ((data[index] & 0xFF) << 16)
                     | ((data[index + 1] & 0xFF) << 8)
                     | (data[index + 2] & 0xFF);
-            out.append(ALPHABET.charAt((chunk >> 18) & 0x3F))
-                    .append(ALPHABET.charAt((chunk >> 12) & 0x3F))
-                    .append(ALPHABET.charAt((chunk >> 6) & 0x3F))
-                    .append(ALPHABET.charAt(chunk & 0x3F));
+            out.append(ENCODE_TABLE[(chunk >> 18) & 0x3F])
+                    .append(ENCODE_TABLE[(chunk >> 12) & 0x3F])
+                    .append(ENCODE_TABLE[(chunk >> 6) & 0x3F])
+                    .append(ENCODE_TABLE[chunk & 0x3F]);
             index += 3;
         }
-        int rest = data.length - index;
+        int rest = len - index;
         if (rest == 1) {
             int chunk = (data[index] & 0xFF) << 16;
-            out.append(ALPHABET.charAt((chunk >> 18) & 0x3F))
-                    .append(ALPHABET.charAt((chunk >> 12) & 0x3F))
+            out.append(ENCODE_TABLE[(chunk >> 18) & 0x3F])
+                    .append(ENCODE_TABLE[(chunk >> 12) & 0x3F])
                     .append("==");
         } else if (rest == 2) {
             int chunk = ((data[index] & 0xFF) << 16) | ((data[index + 1] & 0xFF) << 8);
-            out.append(ALPHABET.charAt((chunk >> 18) & 0x3F))
-                    .append(ALPHABET.charAt((chunk >> 12) & 0x3F))
-                    .append(ALPHABET.charAt((chunk >> 6) & 0x3F))
+            out.append(ENCODE_TABLE[(chunk >> 18) & 0x3F])
+                    .append(ENCODE_TABLE[(chunk >> 12) & 0x3F])
+                    .append(ENCODE_TABLE[(chunk >> 6) & 0x3F])
                     .append('=');
         }
+    }
+
+    @NonNull
+    static String base64(@NonNull byte[] data) {
+        if (data.length == 0) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder(((data.length + 2) / 3) * 4);
+        encodeInto(data, out);
         return out.toString();
     }
 
     @NonNull
     static byte[] unbase64(@NonNull String text) throws YoAiProtocolException {
-        String clean = stripWhitespace(text);
-        if (clean.isEmpty()) {
+        int len = text.length();
+        int cleanLen = 0;
+        char last = 0;
+        char secondLast = 0;
+        for (int i = 0; i < len; i++) {
+            char c = text.charAt(i);
+            if (c == ' ' || c == '\n' || c == '\r' || c == '\t') {
+                continue;
+            }
+            secondLast = last;
+            last = c;
+            cleanLen++;
+        }
+        if (cleanLen == 0) {
             return new byte[0];
         }
-        if (clean.length() % 4 != 0) {
+        if ((cleanLen & 3) != 0) {
             throw new YoAiProtocolException("base64 长度不是 4 的倍数", text);
         }
         int padding = 0;
-        if (clean.charAt(clean.length() - 1) == '=') {
-            padding++;
-            if (clean.length() >= 2 && clean.charAt(clean.length() - 2) == '=') {
-                padding++;
-            }
+        if (last == '=') {
+            padding = (secondLast == '=') ? 2 : 1;
         }
-        int payloadEnd = clean.length() - padding;
-        byte[] out = new byte[(clean.length() / 4) * 3 - padding];
+        int payloadEnd = cleanLen - padding;
+        byte[] out = new byte[(cleanLen >>> 2) * 3 - padding];
         int outIndex = 0;
-        for (int base = 0; base < clean.length(); base += 4) {
-            int chunk = 0;
-            for (int offset = 0; offset < 4; offset++) {
-                int position = base + offset;
-                char symbol = clean.charAt(position);
-                int value;
-                if (position >= payloadEnd) {
-                    if (symbol != '=') {
-                        throw new YoAiProtocolException("base64 的填充字符位置不合法", text);
-                    }
-                    value = 0;
-                } else {
-                    value = alphabetValue(symbol);
-                    if (value < 0) {
-                        throw new YoAiProtocolException("base64 含非法字符 '" + symbol + "'", text);
-                    }
+        int cleanPos = 0;
+        int chunk = 0;
+        int quartetPos = 0;
+        for (int i = 0; i < len; i++) {
+            char symbol = text.charAt(i);
+            if (symbol == ' ' || symbol == '\n' || symbol == '\r' || symbol == '\t') {
+                continue;
+            }
+            int value;
+            if (cleanPos >= payloadEnd) {
+                if (symbol != '=') {
+                    throw new YoAiProtocolException("base64 的填充字符位置不合法", text);
                 }
-                chunk = (chunk << 6) | value;
+                value = 0;
+            } else {
+                if (symbol >= 128 || (value = DECODE_TABLE[symbol]) < 0) {
+                    throw new YoAiProtocolException("base64 含非法字符 '" + symbol + "'", text);
+                }
             }
-            if (outIndex < out.length) {
-                out[outIndex++] = (byte) ((chunk >> 16) & 0xFF);
-            }
-            if (outIndex < out.length) {
-                out[outIndex++] = (byte) ((chunk >> 8) & 0xFF);
-            }
-            if (outIndex < out.length) {
-                out[outIndex++] = (byte) (chunk & 0xFF);
+            chunk = (chunk << 6) | value;
+            cleanPos++;
+            if (++quartetPos == 4) {
+                if (outIndex < out.length) {
+                    out[outIndex++] = (byte) ((chunk >> 16) & 0xFF);
+                }
+                if (outIndex < out.length) {
+                    out[outIndex++] = (byte) ((chunk >> 8) & 0xFF);
+                }
+                if (outIndex < out.length) {
+                    out[outIndex++] = (byte) (chunk & 0xFF);
+                }
+                chunk = 0;
+                quartetPos = 0;
             }
         }
         return out;
@@ -411,37 +457,6 @@ final class RealtimeWireCodec {
             return lowerMsg.contains("audio_end_ms") && lowerMsg.contains("already shorter");
         }
         return false;
-    }
-
-    @NonNull
-    private static String stripWhitespace(@NonNull String value) {
-        StringBuilder out = new StringBuilder(value.length());
-        for (int index = 0; index < value.length(); index++) {
-            char symbol = value.charAt(index);
-            if (symbol != ' ' && symbol != '\n' && symbol != '\r' && symbol != '\t') {
-                out.append(symbol);
-            }
-        }
-        return out.toString();
-    }
-
-    private static int alphabetValue(char symbol) {
-        if (symbol >= 'A' && symbol <= 'Z') {
-            return symbol - 'A';
-        }
-        if (symbol >= 'a' && symbol <= 'z') {
-            return symbol - 'a' + 26;
-        }
-        if (symbol >= '0' && symbol <= '9') {
-            return symbol - '0' + 52;
-        }
-        if (symbol == '+') {
-            return 62;
-        }
-        if (symbol == '/') {
-            return 63;
-        }
-        return -1;
     }
 
     private static boolean containsAny(@NonNull String haystack, @NonNull String... needles) {
