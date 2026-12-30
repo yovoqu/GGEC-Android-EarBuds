@@ -25,7 +25,7 @@ public final class AiSubtitleMapper {
         List<AiSubtitleItem> items = new ArrayList<>(turns.size());
         for (AgentTurnView turn : turns) {
             String normalized = normalizeText(turn.text(), turn.finalTranscript());
-            if (normalized.isEmpty() && !turn.hasImage()) {
+            if (normalized.isEmpty() && !turn.hasImage() && !turn.hasToolPresentation()) {
                 continue;
             }
             AiSubtitleItem.Speaker speaker = switch (turn.role()) {
@@ -39,7 +39,8 @@ public final class AiSubtitleMapper {
                     normalized,
                     turn.finalTranscript(),
                     turn.imageBytes(),
-                    turn.imageMimeType()
+                    turn.imageMimeType(),
+                    turn.toolPresentation()
             ));
         }
         return List.copyOf(items);

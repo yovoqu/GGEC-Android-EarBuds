@@ -76,6 +76,11 @@ public final class AiVoiceModelSelectActivity extends AppCompatActivity {
                     }
 
                     @Override
+                    public void onSelectProcessDisplayMode(@NonNull String modeId) {
+                        viewModel.selectProcessDisplayMode(modeId);
+                    }
+
+                    @Override
                     public void onEnterAiChat() {
                         viewModel.enterAiChat();
                     }

@@ -26,7 +26,10 @@ public record AiVoiceModelSelectUiState(
         @StringRes int messageTimingDescRes,
         @NonNull List<TimingOption> messageTimingOptions,
         @NonNull String defaultDuplexId,
-        @NonNull List<DuplexOption> duplexOptions) {
+        @NonNull List<DuplexOption> duplexOptions,
+        @NonNull String processDisplayId,
+        @StringRes int processDisplayDescRes,
+        @NonNull List<ProcessDisplayOption> processDisplayOptions) {
 
     public AiVoiceModelSelectUiState {
         Objects.requireNonNull(activeModelId, "activeModelId");
@@ -36,6 +39,8 @@ public record AiVoiceModelSelectUiState(
         messageTimingOptions = List.copyOf(Objects.requireNonNull(messageTimingOptions, "messageTimingOptions"));
         Objects.requireNonNull(defaultDuplexId, "defaultDuplexId");
         duplexOptions = List.copyOf(Objects.requireNonNull(duplexOptions, "duplexOptions"));
+        Objects.requireNonNull(processDisplayId, "processDisplayId");
+        processDisplayOptions = List.copyOf(Objects.requireNonNull(processDisplayOptions, "processDisplayOptions"));
     }
 
     /** 设备控制分区声明式切片：仅当已连接设备声明支持设备端 AI 开关时存在。 */
@@ -65,9 +70,17 @@ public record AiVoiceModelSelectUiState(
         }
     }
 
+    /** 工具调用过程展示档位分段项（默认 / 详细）。 */
+    public record ProcessDisplayOption(@NonNull String id, @StringRes int labelRes, boolean current) {
+        public ProcessDisplayOption {
+            Objects.requireNonNull(id, "id");
+        }
+    }
+
     @NonNull
     public static AiVoiceModelSelectUiState empty() {
         return new AiVoiceModelSelectUiState(
-                false, null, true, "", "", 0, List.of(), "", 0, List.of(), "", List.of());
+                false, null, true, "", "", 0, List.of(), "", 0, List.of(), "", List.of(),
+                "", 0, List.of());
     }
 }

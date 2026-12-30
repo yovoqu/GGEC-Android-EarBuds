@@ -8,6 +8,7 @@ import androidx.arch.core.executor.testing.InstantTaskExecutorRule;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.model.AiMessageTiming;
+import com.ggec.iot.domain.ai.model.AiProcessDisplayMode;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.usecase.LoadAiSettings;
@@ -151,5 +152,31 @@ public final class AiVoiceModelSelectViewModelTest {
         // 断开穿戴终端回到耳机默认，依然保持「实时对话」
         ports.setDeviceAiSwitchAvailable(false);
         assertEquals(AiMessageTiming.REALTIME_CONVERSATION.id(), viewModel.uiState().getValue().messageTimingId());
+    }
+
+    @Test
+    public void processDisplayModeDefaultsToDefaultAndPersistsDetailedSelection() {
+        MemorySettingsRepository repository = new MemorySettingsRepository(AiSettings.EMPTY, new MemorySecretStore());
+        FakeAgentPorts ports = new FakeAgentPorts();
+        AiVoiceModelSelectViewModel viewModel = new AiVoiceModelSelectViewModel(
+                new LoadAiSettings(repository),
+                new ObserveAiSettings(repository),
+                new SaveAiSettings(repository),
+                ports,
+                ports);
+        viewModel.start();
+
+        assertEquals(AiProcessDisplayMode.DEFAULT.id(), viewModel.uiState().getValue().processDisplayId());
+        assertEquals(2, viewModel.uiState().getValue().processDisplayOptions().size());
+        assertTrue(viewModel.uiState().getValue().processDisplayOptions().get(0).current());
+
+        viewModel.selectProcessDisplayMode(AiProcessDisplayMode.DETAILED.id());
+        assertEquals(AiProcessDisplayMode.DETAILED, repository.load().preferences().processDisplayMode());
+        assertEquals(AiProcessDisplayMode.DETAILED.id(), viewModel.uiState().getValue().processDisplayId());
+        assertTrue(viewModel.uiState().getValue().processDisplayOptions().get(1).current());
+
+        viewModel.selectProcessDisplayMode("invalid_mode");
+        assertEquals(AiProcessDisplayMode.DETAILED, repository.load().preferences().processDisplayMode());
+        assertEquals(Integer.valueOf(R.string.ai_settings_value_invalid), viewModel.toasts().getValue());
     }
 }

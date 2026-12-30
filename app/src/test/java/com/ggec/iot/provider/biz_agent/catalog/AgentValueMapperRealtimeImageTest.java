@@ -6,6 +6,9 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
+import com.ggec.iot.domain.ai.agent.AgentToolCategory;
+import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
+import com.ggec.iot.domain.ai.agent.AgentToolTraceView;
 import com.ggec.iot.domain.ai.agent.AgentTurnView;
 import com.ggec.iot.domain.ai.model.AiRole;
 import com.yovo.biz_agent.model.agent.AgentArchetype;
@@ -21,7 +24,10 @@ import com.yovo.biz_agent.model.session.ExecutionChannel;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
 import com.yovo.biz_agent.model.session.SessionActivitySnapshot;
 import com.yovo.biz_agent.model.session.SessionPhase;
+import com.yovo.biz_agent.model.session.ToolTraceStatus;
 import com.yovo.biz_agent.model.session.TransportState;
+import com.yovo.biz_agent.model.tool.ToolCategory;
+import com.yovo.biz_agent.model.tool.ToolOrigin;
 
 import org.junit.Test;
 
@@ -30,9 +36,23 @@ import java.util.List;
 public final class AgentValueMapperRealtimeImageTest {
 
     @Test
-    public void mapRealtimeDistinguishesUserImageToolImageAndFiltersJsonOnlyTool() {
+    public void mapRealtimeDistinguishesWorkflowStepAndMediaCaptureAndFiltersRawJsonOnlyTool() {
         byte[] userImg = new byte[]{1, 2, 3};
         byte[] toolImg = new byte[]{4, 5, 6};
+        ContentPart.ToolTrace batteryTrace = new ContentPart.ToolTrace(
+                "c_bat", "ep__pendant__pendant_get_device_info", "pendant_get_device_info",
+                ToolCategory.ENDPOINT_TELEMETRY, ToolOrigin.HOST_ENDPOINT,
+                ToolTraceStatus.COMPLETED,
+                new ContentPart.ToolTrace.Payload("{}", "{\"battery\":85}", "battery=85"),
+                null,
+                new ContentPart.ToolTrace.Metrics(100L, 120L, 0));
+        ContentPart.ToolTrace photoTrace = new ContentPart.ToolTrace(
+                "c_photo", "ep__pendant__pendant_take_photo", "pendant_take_photo",
+                ToolCategory.MEDIA_PERCEPTION, ToolOrigin.HOST_ENDPOINT,
+                ToolTraceStatus.COMPLETED,
+                new ContentPart.ToolTrace.Payload("{}", "{\"ok\":true}", "ok=true"),
+                null,
+                new ContentPart.ToolTrace.Metrics(102L, 48L, 0));
         List<AgentMessage> messages = List.of(
                 new AgentMessage(
                         "m_u1", AgentMessage.Role.USER,
@@ -40,14 +60,20 @@ public final class AgentValueMapperRealtimeImageTest {
                         AgentMessage.Status.COMPLETE, "yobot", null,
                         AgentUsage.EMPTY, null, AgentMessage.FinishReason.STOP, 100L, 100L),
                 new AgentMessage(
-                        "m_t_json", AgentMessage.Role.TOOL,
+                        "m_t_raw_json", AgentMessage.Role.TOOL,
                         List.of(new ContentPart.ToolOutput("c1", "get_battery", "{\"level\":90}", false)),
                         AgentMessage.Status.COMPLETE, "yobot", null,
                         AgentUsage.EMPTY, null, AgentMessage.FinishReason.STOP, 101L, 101L),
                 new AgentMessage(
+                        "m_t_trace", AgentMessage.Role.TOOL,
+                        List.of(batteryTrace, new ContentPart.ToolOutput("c_bat", "pendant_get_device_info", "{\"battery\":85}", false)),
+                        AgentMessage.Status.COMPLETE, "yobot", null,
+                        AgentUsage.EMPTY, null, AgentMessage.FinishReason.STOP, 101L, 102L),
+                new AgentMessage(
                         "m_t_photo", AgentMessage.Role.TOOL,
                         List.of(
-                                new ContentPart.ToolOutput("c2", "pendant_take_photo", "{\"ok\":true}", false),
+                                photoTrace,
+                                new ContentPart.ToolOutput("c_photo", "pendant_take_photo", "{\"ok\":true}", false),
                                 new ContentPart.Image(toolImg, "image/jpeg", 102L)),
                         AgentMessage.Status.COMPLETE, "yobot", null,
                         AgentUsage.EMPTY, null, AgentMessage.FinishReason.STOP, 102L, 102L),
@@ -61,7 +87,7 @@ public final class AgentValueMapperRealtimeImageTest {
         AgentSessionSnapshot snap = snapshot(messages, null, null);
         AgentRealtimeView view = AgentValueMapper.mapRealtime(snap);
 
-        assertEquals(3, view.turns().size());
+        assertEquals(4, view.turns().size());
 
         AgentTurnView userTurn = view.turns().get(0);
         assertEquals(AiRole.USER, userTurn.role());
@@ -69,38 +95,64 @@ public final class AgentValueMapperRealtimeImageTest {
         assertTrue(userTurn.hasImage());
         assertArrayEquals(userImg, userTurn.imageBytes());
 
-        AgentTurnView toolTurn = view.turns().get(1);
+        AgentTurnView traceTurn = view.turns().get(1);
+        assertEquals(AiRole.TOOL, traceTurn.role());
+        assertTrue(traceTurn.toolPresentation() instanceof AgentToolPresentation.WorkflowStep);
+        AgentToolPresentation.WorkflowStep step = (AgentToolPresentation.WorkflowStep) traceTurn.toolPresentation();
+        assertFalse(step.forceCompact());
+        assertEquals("pendant_get_device_info", step.trace().displayName());
+        assertEquals(AgentToolCategory.ENDPOINT_TELEMETRY, step.trace().category());
+        assertEquals(AgentToolTraceView.Origin.DEVICE, step.trace().origin());
+        assertEquals(AgentToolTraceView.Status.COMPLETED, step.trace().status());
+        assertEquals("battery=85", step.trace().payload().summary());
+
+        AgentTurnView toolTurn = view.turns().get(2);
         assertEquals(AiRole.TOOL, toolTurn.role());
         assertTrue(toolTurn.isTool());
         assertFalse(toolTurn.user());
+        assertTrue(toolTurn.toolPresentation() instanceof AgentToolPresentation.MediaCapture);
         assertTrue(toolTurn.hasImage());
         assertArrayEquals(toolImg, toolTurn.imageBytes());
 
-        AgentTurnView assistantTurn = view.turns().get(2);
+        AgentTurnView assistantTurn = view.turns().get(3);
         assertEquals(AiRole.ASSISTANT, assistantTurn.role());
         assertEquals("这是一个水杯", assistantTurn.text());
     }
 
     @Test
-    public void mapRealtimeMergesLiveUserTextIntoPendingImageOnlyUserTurn() {
-        byte[] userImg = new byte[]{10, 20, 30};
-        AgentMessage imageOnlyUser = new AgentMessage(
-                "m_u_img", AgentMessage.Role.USER,
-                List.of(new ContentPart.Image(userImg, "image/jpeg", 200L)),
+    public void mapRealtimeForcesCompactForActiveMediaCaptureAndFiltersMissingLegacyPhoto() {
+        ContentPart.ToolTrace activePhoto = new ContentPart.ToolTrace(
+                "c_photo_run", "ep__pendant__pendant_take_photo", "pendant_take_photo",
+                ToolCategory.MEDIA_PERCEPTION, ToolOrigin.HOST_ENDPOINT,
+                ToolTraceStatus.EXECUTING,
+                ContentPart.ToolTrace.Payload.inputOnly("{}"),
+                null,
+                ContentPart.ToolTrace.Metrics.started(200L));
+        ContentPart.ToolTrace legacyPhoto = new ContentPart.ToolTrace(
+                "c_photo_legacy", "ep__pendant__pendant_take_photo", "pendant_take_photo",
+                ToolCategory.MEDIA_PERCEPTION, ToolOrigin.HOST_ENDPOINT,
+                ToolTraceStatus.COMPLETED,
+                new ContentPart.ToolTrace.Payload("{}", "{\"ok\":true,\"imageBytes\":111791}", "imageBytes=111791"),
+                null,
+                new ContentPart.ToolTrace.Metrics(200L, 52L, 0));
+
+        AgentMessage runningMsg = new AgentMessage(
+                "m_t_photo_run", AgentMessage.Role.TOOL,
+                List.of(activePhoto),
+                AgentMessage.Status.STREAMING, "yobot", null,
+                AgentUsage.EMPTY, null, null, 200L, 200L);
+        AgentMessage legacyMsg = new AgentMessage(
+                "m_t_photo_no_blob", AgentMessage.Role.TOOL,
+                List.of(legacyPhoto, new ContentPart.ToolOutput("c_photo_legacy", "pendant_take_photo", "{\"ok\":true}", false)),
                 AgentMessage.Status.COMPLETE, "yobot", null,
-                AgentUsage.EMPTY, null, AgentMessage.FinishReason.STOP, 200L, 200L);
+                AgentUsage.EMPTY, null, AgentMessage.FinishReason.STOP, 200L, 252L);
 
-        AgentSessionSnapshot snap = snapshot(List.of(imageOnlyUser), "帮我看看这是", null);
-        AgentRealtimeView view = AgentValueMapper.mapRealtime(snap);
-
+        AgentRealtimeView view = AgentValueMapper.mapRealtime(snapshot(List.of(runningMsg, legacyMsg), null, null));
         assertEquals(1, view.turns().size());
-        AgentTurnView merged = view.turns().get(0);
-        assertEquals("m_u_img", merged.id());
-        assertEquals(AiRole.USER, merged.role());
-        assertEquals("帮我看看这是", merged.text());
-        assertFalse(merged.finalTranscript());
-        assertTrue(merged.hasImage());
-        assertArrayEquals(userImg, merged.imageBytes());
+        assertTrue(view.turns().get(0).toolPresentation() instanceof AgentToolPresentation.WorkflowStep);
+        AgentToolPresentation.WorkflowStep step = (AgentToolPresentation.WorkflowStep) view.turns().get(0).toolPresentation();
+        assertTrue(step.forceCompact());
+        assertFalse(view.turns().get(0).finalTranscript());
     }
 
     private static AgentSessionSnapshot snapshot(

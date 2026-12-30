@@ -12,6 +12,7 @@ import com.ggec.iot.domain.ai.model.AiModel;
 import com.ggec.iot.domain.ai.model.AiModelCategory;
 import com.ggec.iot.domain.ai.model.AiModelFeature;
 import com.ggec.iot.domain.ai.model.AiPlatformConfig;
+import com.ggec.iot.domain.ai.model.AiProcessDisplayMode;
 import com.ggec.iot.domain.ai.model.AiProtocol;
 import com.ggec.iot.domain.ai.model.AiSelection;
 import com.ggec.iot.domain.ai.model.AiSettings;
@@ -262,6 +263,7 @@ public final class AiSettingsJson {
         JsonValues.put(json, "showReasoning", preferences.showReasoning());
         JsonValues.put(json, "showUserBubbleWithReply", preferences.showUserBubbleWithReply());
         JsonValues.put(json, "lastSettingsMode", preferences.lastSettingsMode().name());
+        JsonValues.put(json, "processDisplayMode", preferences.processDisplayMode().id());
         return json;
     }
 
@@ -270,10 +272,17 @@ public final class AiSettingsJson {
                         JsonValues.requiredString(json, "lastSettingsMode"))
                 .orElseThrow(() -> new DocumentFormatException("preferences.lastSettingsMode",
                         "unknown settings mode in the settings document"));
+        Optional<String> rawProcessMode = JsonValues.optionalString(json, "processDisplayMode");
+        AiProcessDisplayMode processDisplayMode = rawProcessMode.isEmpty()
+                ? AiProcessDisplayMode.defaultMode()
+                : AiProcessDisplayMode.fromId(rawProcessMode.get())
+                .orElseThrow(() -> new DocumentFormatException("preferences.processDisplayMode",
+                        "unknown process display mode in the settings document: " + rawProcessMode.get()));
         return new AiChatPreferences(JsonValues.requiredString(json, "systemPrompt"),
                 JsonValues.requiredBoolean(json, "showReasoning"),
                 JsonValues.requiredBoolean(json, "showUserBubbleWithReply"),
-                mode);
+                mode,
+                processDisplayMode);
     }
 
     private static JSONObject encodePlatform(AiPlatformConfig platform) {

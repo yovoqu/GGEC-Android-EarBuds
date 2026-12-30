@@ -92,7 +92,9 @@ public final class AiChatUiMapper {
                 canRegenerate && notice == AiMessageUi.Notice.TRUNCATED,
                 !state.generating(),
                 message.imageBytes(),
-                message.imageMimeType());
+                message.imageMimeType(),
+                message.toolPresentation(),
+                state.preferences().processDisplayMode());
     }
 
     private static AiMessageUi.Notice notice(AiMessage message) {

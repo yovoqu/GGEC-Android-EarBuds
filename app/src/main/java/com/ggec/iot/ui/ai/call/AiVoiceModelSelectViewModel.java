@@ -14,6 +14,7 @@ import com.ggec.iot.domain.ai.agent.AgentRealtimePort;
 import com.ggec.iot.domain.ai.model.AiFailure;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
 import com.ggec.iot.domain.ai.model.AiMessageTiming;
+import com.ggec.iot.domain.ai.model.AiProcessDisplayMode;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiSettingsChanges;
 import com.ggec.iot.domain.ai.model.AiVoiceConfig;
@@ -234,6 +235,22 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
         }
     }
 
+    public void selectProcessDisplayMode(@NonNull String modeId) {
+        if (!settingsLoaded) {
+            return;
+        }
+        AiProcessDisplayMode mode = AiProcessDisplayMode.fromId(modeId).orElse(null);
+        if (mode == null) {
+            toasts.postValue(R.string.ai_settings_value_invalid);
+            return;
+        }
+        try {
+            saveSettings.execute(AiSettingsChanges.processDisplayMode(mode));
+        } catch (AiFailure failure) {
+            toasts.postValue(AiMessages.failure(failure.kind()));
+        }
+    }
+
     /** 在 GGEC Bot 卡片内切换当前活跃语音模型，直接写入单一设置数据源。 */
     public void selectVoiceModel(@NonNull String modelId) {
         if (!settingsLoaded) {
@@ -261,6 +278,7 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
         AiVoiceModel active = voice.model();
         VoiceDuplex defaultDuplex = voice.defaultDuplex();
         AiMessageTiming activeTiming = voice.messageTimingForWearable(wearableProfileConnected);
+        AiProcessDisplayMode processMode = settings.preferences().processDisplayMode();
         boolean showUserBubble = settings.preferences().showUserBubbleWithReply();
         List<AiVoiceModelSelectUiState.VoiceOption> voiceOptions =
                 new ArrayList<>(AiVoiceModel.values().length);
@@ -283,7 +301,10 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
                 timingDesc(activeTiming),
                 timingOptions(activeTiming),
                 defaultDuplex.id(),
-                duplexOptions(defaultDuplex));
+                duplexOptions(defaultDuplex),
+                processMode.id(),
+                processDisplayDesc(processMode),
+                processDisplayOptions(processMode));
         if (!Objects.equals(uiState.getValue(), next)) {
             if (sync) {
                 uiState.setValue(next);
@@ -342,6 +363,37 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
         return switch (mode) {
             case FULL_DUPLEX -> R.string.ai_settings_voice_duplex_full;
             case HALF_DUPLEX -> R.string.ai_settings_voice_duplex_half;
+        };
+    }
+
+    @NonNull
+    private static List<AiVoiceModelSelectUiState.ProcessDisplayOption> processDisplayOptions(
+            @NonNull AiProcessDisplayMode selected) {
+        AiProcessDisplayMode[] ordered = {
+                AiProcessDisplayMode.DEFAULT,
+                AiProcessDisplayMode.DETAILED
+        };
+        List<AiVoiceModelSelectUiState.ProcessDisplayOption> items = new ArrayList<>(ordered.length);
+        for (AiProcessDisplayMode mode : ordered) {
+            items.add(new AiVoiceModelSelectUiState.ProcessDisplayOption(
+                    mode.id(), processDisplayLabel(mode), mode == selected));
+        }
+        return items;
+    }
+
+    @StringRes
+    private static int processDisplayLabel(@NonNull AiProcessDisplayMode mode) {
+        return switch (mode) {
+            case DEFAULT -> R.string.ai_settings_voice_process_default;
+            case DETAILED -> R.string.ai_settings_voice_process_detailed;
+        };
+    }
+
+    @StringRes
+    private static int processDisplayDesc(@NonNull AiProcessDisplayMode mode) {
+        return switch (mode) {
+            case DEFAULT -> R.string.ai_settings_voice_process_default_desc;
+            case DETAILED -> R.string.ai_settings_voice_process_detailed_desc;
         };
     }
 

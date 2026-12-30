@@ -60,6 +60,8 @@ final class AiVoiceModelSelectScreen {
 
         void onSelectDefaultDuplex(@NonNull String duplexId);
 
+        void onSelectProcessDisplayMode(@NonNull String modeId);
+
         void onEnterAiChat();
     }
 
@@ -84,6 +86,8 @@ final class AiVoiceModelSelectScreen {
     private final FrameLayout timingSlot;
     private final TextView timingDescView;
     private final FrameLayout duplexSlot;
+    private final FrameLayout processDisplaySlot;
+    private final TextView processDisplayDescView;
     private final YoSwitch userBubbleSwitch;
 
     @Nullable
@@ -91,16 +95,21 @@ final class AiVoiceModelSelectScreen {
     @Nullable
     private YoSegmentButton duplexSegment;
     @Nullable
+    private YoSegmentButton processDisplaySegment;
+    @Nullable
     private List<AiVoiceModelSelectUiState.VoiceOption> currentVoiceOptions;
     @Nullable
     private List<AiVoiceModelSelectUiState.TimingOption> currentTimingOptions;
     @Nullable
     private List<AiVoiceModelSelectUiState.DuplexOption> currentDuplexOptions;
+    @Nullable
+    private List<AiVoiceModelSelectUiState.ProcessDisplayOption> currentProcessDisplayOptions;
     private String lastVoiceOptionsSignature = "";
     private int lastVoiceSelectedId = -1;
     private String lastVoiceValue = "";
     private int lastVoiceIconRes;
     private int renderedTimingDescRes;
+    private int renderedProcessDisplayDescRes;
     @Nullable
     private Boolean renderedDeviceControlVisible;
     @Nullable
@@ -110,6 +119,7 @@ final class AiVoiceModelSelectScreen {
     private boolean bindingSwitch;
     private boolean bindingTiming;
     private boolean bindingDuplex;
+    private boolean bindingProcessDisplay;
     private boolean updatingModelSelect;
 
     AiVoiceModelSelectScreen(@NonNull Context context,
@@ -338,6 +348,38 @@ final class AiVoiceModelSelectScreen {
         duplexBlock.addView(duplexSlot, slotLp);
         experienceCard.addView(duplexBlock, AppLayouts.matchWrap());
 
+        View processDivider = new View(context);
+        processDivider.setBackgroundColor(theme.divider);
+        LinearLayout.LayoutParams processDivLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, theme.dp(0.5f)));
+        processDivLp.leftMargin = theme.dp(16f);
+        processDivLp.rightMargin = theme.dp(16f);
+        experienceCard.addView(processDivider, processDivLp);
+
+        LinearLayout processDisplayBlock = new LinearLayout(context);
+        processDisplayBlock.setOrientation(LinearLayout.VERTICAL);
+        processDisplayBlock.setPadding(theme.dp(16f), theme.dp(16f), theme.dp(16f), theme.dp(16f));
+        processDisplayBlock.setClipChildren(false);
+        processDisplayBlock.setClipToPadding(false);
+
+        TextView processTitle = theme.text(AiTheme.TEXT_BODY, theme.text1, AiTheme.Weight.MEDIUM);
+        processTitle.setText(R.string.ai_settings_voice_process_display);
+        processDisplayBlock.addView(processTitle, AppLayouts.matchWrap());
+
+        processDisplayDescView = theme.text(AiTheme.TEXT_CAPTION, theme.text3);
+        processDisplayDescView.setText(R.string.ai_settings_voice_process_default_desc);
+        LinearLayout.LayoutParams processDescLp = AppLayouts.matchWrap();
+        processDescLp.topMargin = theme.dp(3f);
+        processDisplayBlock.addView(processDisplayDescView, processDescLp);
+
+        processDisplaySlot = new FrameLayout(context);
+        processDisplaySlot.setClipChildren(false);
+        processDisplaySlot.setClipToPadding(false);
+        LinearLayout.LayoutParams processSlotLp = AppLayouts.matchWrap();
+        processSlotLp.topMargin = theme.dp(12f);
+        processDisplayBlock.addView(processDisplaySlot, processSlotLp);
+        experienceCard.addView(processDisplayBlock, AppLayouts.matchWrap());
+
         View divider = new View(context);
         divider.setBackgroundColor(theme.divider);
         LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
@@ -441,6 +483,7 @@ final class AiVoiceModelSelectScreen {
         bindDeviceControl(state.deviceControl());
         bindTimingRow(state.messageTimingOptions(), state.messageTimingDescRes());
         bindDuplexRow(state.duplexOptions());
+        bindProcessDisplayRow(state.processDisplayOptions(), state.processDisplayDescRes());
 
         boolean showUserBubble = state.showUserBubbleWithReply();
         if (renderedShowUserBubble == null || renderedShowUserBubble != showUserBubble) {
@@ -609,6 +652,64 @@ final class AiVoiceModelSelectScreen {
     }
 
     private static int selectedIndex(@NonNull List<AiVoiceModelSelectUiState.DuplexOption> options) {
+        for (int i = 0; i < options.size(); i++) {
+            if (options.get(i).current()) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    private void bindProcessDisplayRow(
+            @NonNull List<AiVoiceModelSelectUiState.ProcessDisplayOption> options,
+            int descRes) {
+        currentProcessDisplayOptions = options;
+        if (descRes != 0 && descRes != renderedProcessDisplayDescRes) {
+            renderedProcessDisplayDescRes = descRes;
+            processDisplayDescView.setText(descRes);
+        }
+        if (options.isEmpty()) {
+            return;
+        }
+        int targetIndex = selectedProcessDisplayIndex(options);
+        if (processDisplaySegment == null) {
+            YoSegmentButton.Builder builder = YoSegmentButton.create(context)
+                    .setType(YoSegmentButton.SegmentType.SINGLE_CHOICE)
+                    .setSize(YoSegmentButton.Size.MEDIUM)
+                    .setLayoutMode(YoSegmentButton.LayoutMode.DISTRIBUTE);
+            for (int i = 0; i < options.size(); i++) {
+                builder.addSegment(i, context.getString(options.get(i).labelRes()));
+            }
+            processDisplaySegment = builder.setSelectedIndex(targetIndex)
+                    .setOnSelectionChangeListener(this::dispatchProcessDisplaySelection)
+                    .build();
+            components.own(processDisplaySegment::destroy);
+            processDisplaySlot.addView(processDisplaySegment.getView(), new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            return;
+        }
+        if (processDisplaySegment.getSelectedIndex() != targetIndex) {
+            bindingProcessDisplay = true;
+            try {
+                processDisplaySegment.setSelectedIndex(targetIndex);
+            } finally {
+                bindingProcessDisplay = false;
+            }
+        }
+    }
+
+    private void dispatchProcessDisplaySelection(int index) {
+        if (bindingProcessDisplay) {
+            return;
+        }
+        List<AiVoiceModelSelectUiState.ProcessDisplayOption> options = currentProcessDisplayOptions;
+        if (options != null && index >= 0 && index < options.size()) {
+            listener.onSelectProcessDisplayMode(options.get(index).id());
+        }
+    }
+
+    private static int selectedProcessDisplayIndex(
+            @NonNull List<AiVoiceModelSelectUiState.ProcessDisplayOption> options) {
         for (int i = 0; i < options.size(); i++) {
             if (options.get(i).current()) {
                 return i;

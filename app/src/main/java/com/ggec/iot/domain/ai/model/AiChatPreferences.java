@@ -12,7 +12,9 @@ public record AiChatPreferences(
         /** 悬浮球对话时是否同时上下显示用户消息气泡与助手回复气泡（默认开启）。 */
         boolean showUserBubbleWithReply,
         /** 设置页上次停在哪个分段。 */
-        AiInteractionMode lastSettingsMode) {
+        AiInteractionMode lastSettingsMode,
+        /** 工具调用中间过程展示档位（默认简洁 / 详细工作流）。 */
+        AiProcessDisplayMode processDisplayMode) {
 
     public static final String DEFAULT_SYSTEM_PROMPT =
             "你是 GGEC Bot，运行在用户随身嵌入式智能硬件生态上的个人陪伴式智能体（Personal Companion Agent）。"
@@ -22,26 +24,44 @@ public record AiChatPreferences(
     public static final int MAX_SYSTEM_PROMPT_LENGTH = 4000;
 
     public static final AiChatPreferences DEFAULT = new AiChatPreferences(
-            DEFAULT_SYSTEM_PROMPT, false, true, AiInteractionMode.defaultMode());
+            DEFAULT_SYSTEM_PROMPT, false, true, AiInteractionMode.defaultMode(), AiProcessDisplayMode.defaultMode());
+
+    public AiChatPreferences(
+            String systemPrompt,
+            boolean showReasoning,
+            boolean showUserBubbleWithReply,
+            AiInteractionMode lastSettingsMode) {
+        this(systemPrompt, showReasoning, showUserBubbleWithReply, lastSettingsMode, AiProcessDisplayMode.defaultMode());
+    }
 
     public AiChatPreferences {
         Objects.requireNonNull(systemPrompt, "systemPrompt");
         Objects.requireNonNull(lastSettingsMode, "lastSettingsMode");
+        processDisplayMode = processDisplayMode != null ? processDisplayMode : AiProcessDisplayMode.defaultMode();
     }
 
     public AiChatPreferences withSystemPrompt(String systemPrompt) {
-        return new AiChatPreferences(systemPrompt, showReasoning, showUserBubbleWithReply, lastSettingsMode);
+        return new AiChatPreferences(
+                systemPrompt, showReasoning, showUserBubbleWithReply, lastSettingsMode, processDisplayMode);
     }
 
     public AiChatPreferences withShowReasoning(boolean showReasoning) {
-        return new AiChatPreferences(systemPrompt, showReasoning, showUserBubbleWithReply, lastSettingsMode);
+        return new AiChatPreferences(
+                systemPrompt, showReasoning, showUserBubbleWithReply, lastSettingsMode, processDisplayMode);
     }
 
     public AiChatPreferences withShowUserBubbleWithReply(boolean showUserBubbleWithReply) {
-        return new AiChatPreferences(systemPrompt, showReasoning, showUserBubbleWithReply, lastSettingsMode);
+        return new AiChatPreferences(
+                systemPrompt, showReasoning, showUserBubbleWithReply, lastSettingsMode, processDisplayMode);
     }
 
     public AiChatPreferences withLastSettingsMode(AiInteractionMode lastSettingsMode) {
-        return new AiChatPreferences(systemPrompt, showReasoning, showUserBubbleWithReply, lastSettingsMode);
+        return new AiChatPreferences(
+                systemPrompt, showReasoning, showUserBubbleWithReply, lastSettingsMode, processDisplayMode);
+    }
+
+    public AiChatPreferences withProcessDisplayMode(AiProcessDisplayMode processDisplayMode) {
+        return new AiChatPreferences(
+                systemPrompt, showReasoning, showUserBubbleWithReply, lastSettingsMode, processDisplayMode);
     }
 }

@@ -502,11 +502,13 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
             switchingDuplexInProgress = false;
         }
         String gatewayLastSid = gateway.activeOrLastSessionId();
+        AgentRealtimeView live = latestSnapshot.activeRealtime();
+        boolean liveDiffers = live != null && live.running() && live.duplex() != duplex;
         String sid;
         boolean shouldDispatch;
         synchronized (stateLock) {
             sid = resolveActiveOrTrackedSessionIdLocked(gatewayLastSid);
-            shouldDispatch = sid != null && duplex != lastDispatchedDuplex;
+            shouldDispatch = sid != null && (duplex != lastDispatchedDuplex || liveDiffers);
             if (shouldDispatch) {
                 lastDispatchedDuplex = duplex;
             }
@@ -521,11 +523,13 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
         Objects.requireNonNull(timing, "timing");
         AgentRealtimeMode nextMode = timing.toRealtimeMode();
         String gatewayLastSid = gateway.activeOrLastSessionId();
+        AgentRealtimeView live = latestSnapshot.activeRealtime();
+        boolean liveDiffers = live != null && live.running() && live.mode() != nextMode;
         String sid;
         boolean shouldDispatch;
         synchronized (stateLock) {
             sid = resolveActiveOrTrackedSessionIdLocked(gatewayLastSid);
-            shouldDispatch = sid != null && nextMode != lastDispatchedMode;
+            shouldDispatch = sid != null && (nextMode != lastDispatchedMode || liveDiffers);
             if (shouldDispatch) {
                 lastDispatchedMode = nextMode;
             }
@@ -714,13 +718,16 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                 lastDispatchedVoiceModelKey = key;
                 modelSid = sid;
             }
-            if (duplexChanged && nextDuplex != lastDispatchedDuplex) {
+            AgentRealtimeView liveSnap = latestSnapshot.activeRealtime();
+            boolean liveDuplexDiffers = liveSnap != null && liveSnap.running() && liveSnap.duplex() != nextDuplex;
+            if ((duplexChanged || liveDuplexDiffers) && (nextDuplex != lastDispatchedDuplex || liveDuplexDiffers)) {
                 lastDispatchedDuplex = nextDuplex;
                 duplexSid = sid;
             }
             if (timingChanged) {
                 AgentRealtimeMode candidate = nextTiming.toRealtimeMode();
-                if (candidate != lastDispatchedMode) {
+                boolean liveModeDiffers = liveSnap != null && liveSnap.running() && liveSnap.mode() != candidate;
+                if (candidate != lastDispatchedMode || liveModeDiffers) {
                     lastDispatchedMode = candidate;
                     modeSid = sid;
                     nextMode = candidate;

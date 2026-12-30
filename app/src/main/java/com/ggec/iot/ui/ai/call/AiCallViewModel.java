@@ -186,6 +186,7 @@ public final class AiCallViewModel extends ViewModel {
                     .withAudioRoute(audioRoutePort.snapshot())
                     .withCaptionsVisible(current.captionsVisible())
                     .withPrivateStreamCapable(privateCapable)
+                    .withProcessDisplayMode(current.processDisplayMode())
                     .withInputSource(selectedInputSource)
                     .withActiveVoiceModel(current.activeVoiceModel())
                     .withConfiguredVoiceModels(current.configuredVoiceModels())
@@ -391,7 +392,8 @@ public final class AiCallViewModel extends ViewModel {
         AiCallUiState current = requireState(uiState.getValue());
         AiCallUiState next = current
                 .withActiveVoiceModel(settings.voice().model())
-                .withConfiguredVoiceModels(settings.voice().configuredProviders());
+                .withConfiguredVoiceModels(settings.voice().configuredProviders())
+                .withProcessDisplayMode(settings.preferences().processDisplayMode());
         VoiceDuplex configured = settings.voice().defaultDuplex();
         if (!isStarted() && !current.live() && current.duplex() != configured) {
             next = next.withDuplex(configured);
@@ -460,7 +462,8 @@ public final class AiCallViewModel extends ViewModel {
                 level,
                 AiSubtitleMapper.fromAgentTurns(rt.turns()),
                 resolvedModel,
-                previous.configuredVoiceModels());
+                previous.configuredVoiceModels(),
+                previous.processDisplayMode());
 
         if (!mapped.live()) {
             stopTimer();

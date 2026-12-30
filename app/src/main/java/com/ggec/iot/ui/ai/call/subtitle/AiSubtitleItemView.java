@@ -16,8 +16,11 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
+import com.ggec.iot.domain.ai.model.AiProcessDisplayMode;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.common.AiMessageImageLoader;
+import com.ggec.iot.ui.ai.common.AiToolStepCardView;
 import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
@@ -46,10 +49,12 @@ public final class AiSubtitleItemView extends LinearLayout {
     private static final int TOOL_ACCENT_COLOR = 0xFF2CE5A7;
 
     private final AiTheme theme;
+    private final LinearLayout roleHeader;
     private final View roleDot;
     private final TextView roleText;
     private final ImageView imageView;
     private final TextView contentText;
+    private final AiToolStepCardView toolCard;
     @Nullable
     private final Runnable onImageVisible;
     private boolean hasBound;
@@ -68,7 +73,7 @@ public final class AiSubtitleItemView extends LinearLayout {
         setOrientation(VERTICAL);
 
         // 1. 角色标识行：[微型彩色状态点] [角色标签 "你" / "设备拍照" / "GGEC Bot"]
-        LinearLayout roleHeader = new LinearLayout(context);
+        roleHeader = new LinearLayout(context);
         roleHeader.setOrientation(HORIZONTAL);
         roleHeader.setGravity(Gravity.CENTER_VERTICAL);
 
@@ -114,9 +119,24 @@ public final class AiSubtitleItemView extends LinearLayout {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         contentLp.topMargin = theme.dp(2.5f);
         addView(contentText, contentLp);
+
+        // 4. 结构化工具调用步骤卡片（仅 Speaker.TOOL 显示，支持默认简洁与详细两档展开）
+        toolCard = new AiToolStepCardView(context, theme);
+        toolCard.setVisibility(GONE);
+        addView(toolCard, new LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
     public void bind(@NonNull AiSubtitleItem item, boolean isLast) {
+        bind(item, isLast, AiProcessDisplayMode.DEFAULT, null, null);
+    }
+
+    public void bind(
+            @NonNull AiSubtitleItem item,
+            boolean isLast,
+            @NonNull AiProcessDisplayMode displayMode,
+            @Nullable Boolean manualExpandedOverride,
+            @Nullable Runnable onToggleExpand) {
         int nextBottomMargin = isLast ? 0 : theme.dp(12f);
         LayoutParams lp = (LayoutParams) getLayoutParams();
         if (lp == null) {
@@ -127,6 +147,19 @@ public final class AiSubtitleItemView extends LinearLayout {
             lp.bottomMargin = nextBottomMargin;
             setLayoutParams(lp);
         }
+
+        if (item.toolPresentation() instanceof AgentToolPresentation.WorkflowStep step) {
+            roleHeader.setVisibility(GONE);
+            AiMessageImageLoader.clear(imageView);
+            contentText.setVisibility(GONE);
+            toolCard.setVisibility(VISIBLE);
+            toolCard.bind(step, displayMode, manualExpandedOverride, onToggleExpand);
+            hasBound = true;
+            return;
+        }
+
+        toolCard.setVisibility(GONE);
+        roleHeader.setVisibility(VISIBLE);
 
         boolean animate = hasBound && isAttachedToWindow() && isLaidOut();
         hasBound = true;

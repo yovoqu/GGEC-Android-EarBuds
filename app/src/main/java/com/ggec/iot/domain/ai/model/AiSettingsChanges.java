@@ -96,4 +96,11 @@ public final class AiSettingsChanges {
         return settings -> settings.withPreferences(
                 settings.preferences().withShowUserBubbleWithReply(enabled));
     }
+
+    @NonNull
+    public static UnaryOperator<AiSettings> processDisplayMode(@NonNull AiProcessDisplayMode mode) {
+        Objects.requireNonNull(mode, "mode");
+        return settings -> settings.withPreferences(
+                settings.preferences().withProcessDisplayMode(mode));
+    }
 }

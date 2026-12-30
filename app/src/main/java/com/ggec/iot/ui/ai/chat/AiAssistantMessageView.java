@@ -13,12 +13,16 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
+import com.ggec.iot.domain.ai.model.AiProcessDisplayMode;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.common.AiMessageImageLoader;
+import com.ggec.iot.ui.ai.common.AiToolStepCardView;
 import com.ggec.iot.ui.ai.widget.AiTypingDotsView;
 import com.ggec.iot.ui.ai.widget.MarkdownView;
 import com.ggec.iot.ui.design.motion.AppMotion;
 
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -35,8 +39,10 @@ final class AiAssistantMessageView extends LinearLayout {
     private static final int TOOL_BADGE_BG = 0xFF2CE5A7;
 
     private final AiTheme theme;
+    private final LinearLayout header;
     private final ImageView badge;
     private final TextView name;
+    private final AiToolStepCardView toolCard;
     private final AiReasoningView reasoning;
     private final AiTypingDotsView typing;
     private final ImageView imageView;
@@ -45,6 +51,8 @@ final class AiAssistantMessageView extends LinearLayout {
     private final AiAssistantFooterView footer;
     @Nullable
     private final Runnable onImageHeightChanged;
+    @Nullable
+    private final Map<String, Boolean> toolExpandOverrides;
 
     private AiMessageUi message;
     private String shownText = "";
@@ -56,17 +64,32 @@ final class AiAssistantMessageView extends LinearLayout {
             @NonNull AiTheme theme,
             @NonNull AiMessageActions actions,
             @Nullable Runnable onImageHeightChanged) {
+        this(theme, actions, onImageHeightChanged, null);
+    }
+
+    AiAssistantMessageView(
+            @NonNull AiTheme theme,
+            @NonNull AiMessageActions actions,
+            @Nullable Runnable onImageHeightChanged,
+            @Nullable Map<String, Boolean> toolExpandOverrides) {
         super(theme.context);
         this.theme = theme;
         this.onImageHeightChanged = onImageHeightChanged;
+        this.toolExpandOverrides = toolExpandOverrides;
         setOrientation(VERTICAL);
         setLayoutParams(new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setPadding(theme.dp(AiTheme.PAGE_INSET), theme.dp(AiTheme.SPACE_M),
                 theme.dp(AiTheme.PAGE_INSET), theme.dp(AiTheme.SPACE_S));
 
-        // 头部：极光微徽标 + 模型名 / 工具调用名，清晰区分用户、工具与助手回合
-        LinearLayout header = new LinearLayout(theme.context);
+        // 0. 统一 Agent 工具调用步骤卡片（当 Role.TOOL 携带结构化 ToolTrace 时独占渲染）
+        toolCard = new AiToolStepCardView(theme.context, theme);
+        toolCard.setVisibility(GONE);
+        addView(toolCard, new LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 1. 头部：极光微徽标 + 模型名 / 工具调用名，清晰区分用户、工具与助手回合
+        header = new LinearLayout(theme.context);
         header.setOrientation(HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
@@ -187,15 +210,35 @@ final class AiAssistantMessageView extends LinearLayout {
         boolean animate = sameMessage && isAttachedToWindow() && isLaidOut();
 
         message = next;
+        if (next.toolPresentation() instanceof AgentToolPresentation.WorkflowStep step) {
+            header.setVisibility(GONE);
+            reasoning.setVisibility(GONE);
+            typing.setVisibility(GONE);
+            AiMessageImageLoader.clear(imageView);
+            markdown.setVisibility(GONE);
+            notice.setVisibility(GONE);
+            footer.setVisibility(GONE);
+            toolCard.setVisibility(VISIBLE);
+            bindToolCard(next, step);
+            return;
+        }
+
+        toolCard.setVisibility(GONE);
+        header.setVisibility(VISIBLE);
         boolean isTool = next.isTool();
+        boolean isMediaCaptureTool = next.toolPresentation() instanceof AgentToolPresentation.MediaCapture;
         if (renderedToolBadge == null || renderedToolBadge != isTool) {
             renderedToolBadge = isTool;
             badge.setBackground(isTool
                     ? theme.rounded(TOOL_BADGE_BG, 10f)
                     : theme.gradient(theme.aiGlowStart, theme.aiGlowMid, 10f));
         }
-        name.setText(next.modelLabel().isEmpty() ? theme.context.getString(R.string.ai_assistant_name)
-                : next.modelLabel());
+        if (isMediaCaptureTool) {
+            name.setText(R.string.ai_call_tag_tool);
+        } else {
+            name.setText(next.modelLabel().isEmpty() ? theme.context.getString(R.string.ai_assistant_name)
+                    : next.modelLabel());
+        }
         reasoning.bind(next);
         AppMotion.setVisibilityFade(typing, next.waitingForFirstToken(), animate);
 
@@ -207,13 +250,38 @@ final class AiAssistantMessageView extends LinearLayout {
             AiMessageImageLoader.clear(imageView);
         }
 
-        boolean hasText = !next.text().isEmpty();
+        boolean hasText = !isMediaCaptureTool && !next.text().isEmpty();
         markdown.setVisibility(hasText ? VISIBLE : GONE);
         if (hasText && !next.text().equals(shownText)) {
             markdown.setMarkdown(next.text());
         }
-        shownText = next.text();
+        shownText = hasText ? next.text() : "";
         notice.bind(next, animate);
         footer.bind(next, animate);
+    }
+
+    private void bindToolCard(@NonNull AiMessageUi next, @NonNull AgentToolPresentation.WorkflowStep step) {
+        AiProcessDisplayMode mode = next.processDisplayMode();
+        if (step.forceCompact()) {
+            toolCard.bind(step, mode, null, null);
+            return;
+        }
+        String key = step.expandKey(next.id());
+        Boolean override = toolExpandOverrides != null ? toolExpandOverrides.get(key) : null;
+        toolCard.bind(
+                step,
+                mode,
+                override,
+                () -> {
+                    if (toolExpandOverrides != null) {
+                        Boolean cur = toolExpandOverrides.get(key);
+                        boolean expanded = cur != null ? cur : mode == AiProcessDisplayMode.DETAILED;
+                        toolExpandOverrides.put(key, !expanded);
+                    }
+                    bindToolCard(next, step);
+                    if (onImageHeightChanged != null) {
+                        onImageHeightChanged.run();
+                    }
+                });
     }
 }

@@ -3,6 +3,8 @@ package com.ggec.iot.ui.ai.call.subtitle;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
+
 import java.util.Arrays;
 import java.util.Objects;
 
@@ -10,9 +12,8 @@ import java.util.Objects;
  * 单条字幕回合表现层数据模型 (Presentation Model)。
  *
  * <p>严格遵循 Clean Architecture / MVVM 分层规范：
- * 作为 UI 层的不可变值对象 (Immutable Value Object)，完全解耦领域实体与视图层绘制。
- * 支持纯文本、纯图片以及图文混合消息，并严格区分 {@link Speaker#USER}（用户即时消息）、
- * {@link Speaker#TOOL}（设备/工具拍照）与 {@link Speaker#AI}（助手回复）。
+ * 作为 UI 层的不可变值对象，工具回合统一承载封闭契约 {@link AgentToolPresentation}，
+ * UI 层只做穷举分发，杜绝重复条件猜测。</p>
  */
 public record AiSubtitleItem(
         @NonNull String id,
@@ -20,7 +21,8 @@ public record AiSubtitleItem(
         @NonNull String text,
         boolean isFinal,
         @Nullable byte[] imageBytes,
-        @Nullable String imageMimeType
+        @Nullable String imageMimeType,
+        @Nullable AgentToolPresentation toolPresentation
 ) {
     public enum Speaker {
         USER,
@@ -30,14 +32,35 @@ public record AiSubtitleItem(
 
     public AiSubtitleItem(@NonNull String id, @NonNull Speaker speaker,
                           @NonNull String text, boolean isFinal) {
-        this(id, speaker, text, isFinal, null, null);
+        this(id, speaker, text, isFinal, null, null, null);
+    }
+
+    public AiSubtitleItem(@NonNull String id, @NonNull Speaker speaker,
+                          @NonNull String text, boolean isFinal,
+                          @Nullable byte[] imageBytes, @Nullable String imageMimeType) {
+        this(id, speaker, text, isFinal, imageBytes, imageMimeType,
+                speaker == Speaker.TOOL ? AgentToolPresentation.from(null, imageBytes, imageMimeType) : null);
     }
 
     public AiSubtitleItem {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(speaker, "speaker");
         Objects.requireNonNull(text, "text");
-        imageBytes = imageBytes != null && imageBytes.length > 0 ? imageBytes.clone() : null;
+        if (speaker == Speaker.TOOL) {
+            if (toolPresentation == null && imageBytes != null && imageBytes.length > 0) {
+                toolPresentation = AgentToolPresentation.from(null, imageBytes, imageMimeType);
+            }
+            if (toolPresentation instanceof AgentToolPresentation.MediaCapture media) {
+                imageBytes = media.imageBytes();
+                imageMimeType = media.mimeType();
+            } else {
+                imageBytes = null;
+                imageMimeType = null;
+            }
+        } else {
+            toolPresentation = null;
+            imageBytes = imageBytes != null && imageBytes.length > 0 ? imageBytes.clone() : null;
+        }
     }
 
     public boolean isUser() {
@@ -50,6 +73,10 @@ public record AiSubtitleItem(
 
     public boolean hasImage() {
         return imageBytes != null && imageBytes.length > 0;
+    }
+
+    public boolean hasToolPresentation() {
+        return toolPresentation != null;
     }
 
     @Override
@@ -65,12 +92,13 @@ public record AiSubtitleItem(
                 && speaker == other.speaker
                 && text.equals(other.text)
                 && Arrays.equals(imageBytes, other.imageBytes)
-                && Objects.equals(imageMimeType, other.imageMimeType);
+                && Objects.equals(imageMimeType, other.imageMimeType)
+                && Objects.equals(toolPresentation, other.toolPresentation);
     }
 
     @Override
     public int hashCode() {
-        int result = Objects.hash(id, speaker, text, isFinal, imageMimeType);
+        int result = Objects.hash(id, speaker, text, isFinal, imageMimeType, toolPresentation);
         result = 31 * result + Arrays.hashCode(imageBytes);
         return result;
     }

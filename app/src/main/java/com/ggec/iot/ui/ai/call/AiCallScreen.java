@@ -329,7 +329,8 @@ public final class AiCallScreen {
             subtitleView.setVisibility(View.GONE);
         } else {
             setVisualizerVisible(true, animate);
-            subtitleView.renderItems(state.subtitleItems(), state.captionsVisible());
+            subtitleView.renderItems(
+                    state.subtitleItems(), state.captionsVisible(), state.processDisplayMode());
             if (!instantPressActive) {
                 renderIdleHintForState(state, animate);
             }

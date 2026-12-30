@@ -13,6 +13,7 @@ import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
 import com.ggec.iot.domain.ai.agent.AgentUiActivity;
 import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
+import com.ggec.iot.domain.ai.model.AiProcessDisplayMode;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.port.AiAudioRoute;
 import com.ggec.iot.domain.ai.port.AiAudioRouteSnapshot;
@@ -47,7 +48,34 @@ public record AiCallUiState(
         boolean privateStreamCapable,
         @NonNull AiAudioInputSource inputSource,
         @NonNull AiVoiceModel activeVoiceModel,
-        @NonNull Set<AiVoiceModel> configuredVoiceModels) {
+        @NonNull Set<AiVoiceModel> configuredVoiceModels,
+        @NonNull AiProcessDisplayMode processDisplayMode) {
+
+    public AiCallUiState(
+            @NonNull Phase phase,
+            @StringRes int title,
+            @Nullable @StringRes Integer reason,
+            @NonNull Action action,
+            boolean interruptible,
+            boolean micMuted,
+            boolean visualStreamActive,
+            boolean cloudConnected,
+            boolean explicitTurnActive,
+            @NonNull AiAudioRouteSnapshot audioRoute,
+            int durationSeconds,
+            boolean captionsVisible,
+            @NonNull VoiceDuplex duplex,
+            float meter,
+            @NonNull List<AiSubtitleItem> subtitleItems,
+            boolean privateStreamCapable,
+            @NonNull AiAudioInputSource inputSource,
+            @NonNull AiVoiceModel activeVoiceModel,
+            @NonNull Set<AiVoiceModel> configuredVoiceModels) {
+        this(phase, title, reason, action, interruptible, micMuted, visualStreamActive,
+                cloudConnected, explicitTurnActive, audioRoute, durationSeconds, captionsVisible,
+                duplex, meter, subtitleItems, privateStreamCapable, inputSource,
+                activeVoiceModel, configuredVoiceModels, AiProcessDisplayMode.defaultMode());
+    }
 
     public AiCallUiState(
             @NonNull Phase phase,
@@ -122,6 +150,7 @@ public record AiCallUiState(
         inputSource = Objects.requireNonNull(inputSource, "inputSource");
         activeVoiceModel = Objects.requireNonNull(activeVoiceModel, "activeVoiceModel");
         configuredVoiceModels = Set.copyOf(Objects.requireNonNull(configuredVoiceModels, "configuredVoiceModels"));
+        processDisplayMode = processDisplayMode != null ? processDisplayMode : AiProcessDisplayMode.defaultMode();
     }
 
     public enum Phase {
@@ -279,6 +308,25 @@ public record AiCallUiState(
             @NonNull List<AiSubtitleItem> subtitleItems,
             @NonNull AiVoiceModel activeVoiceModel,
             @NonNull Set<AiVoiceModel> configuredVoiceModels) {
+        return fromRealtime(
+                realtime, audioRoute, privateStreamCapable, inputSource, durationSeconds,
+                captionsVisible, meter, subtitleItems, activeVoiceModel, configuredVoiceModels,
+                AiProcessDisplayMode.defaultMode());
+    }
+
+    @NonNull
+    public static AiCallUiState fromRealtime(
+            @NonNull AgentRealtimeView realtime,
+            @NonNull AiAudioRouteSnapshot audioRoute,
+            boolean privateStreamCapable,
+            @NonNull AiAudioInputSource inputSource,
+            int durationSeconds,
+            boolean captionsVisible,
+            float meter,
+            @NonNull List<AiSubtitleItem> subtitleItems,
+            @NonNull AiVoiceModel activeVoiceModel,
+            @NonNull Set<AiVoiceModel> configuredVoiceModels,
+            @NonNull AiProcessDisplayMode processDisplayMode) {
         Objects.requireNonNull(realtime, "realtime");
         AgentUiActivity act = realtime.activity();
         boolean failed = act == AgentUiActivity.ERROR;
@@ -308,7 +356,8 @@ public record AiCallUiState(
                 privateStreamCapable,
                 effectiveInput,
                 activeVoiceModel,
-                configuredVoiceModels
+                configuredVoiceModels,
+                processDisplayMode
         );
     }
 
@@ -351,7 +400,8 @@ public record AiCallUiState(
     public AiCallUiState withPhase(@NonNull Phase nextPhase, @StringRes int nextTitle) {
         return new AiCallUiState(nextPhase, nextTitle, reason, action, interruptible, micMuted,
                 visualStreamActive, cloudConnected, explicitTurnActive, audioRoute, durationSeconds, captionsVisible, duplex, meter,
-                subtitleItems, privateStreamCapable, inputSource, activeVoiceModel, configuredVoiceModels);
+                subtitleItems, privateStreamCapable, inputSource, activeVoiceModel, configuredVoiceModels,
+                processDisplayMode);
     }
 
     /** 正常结束通话：进入静谧 ENDED 态，清除错误原因与恢复动作，保留时长与历史字幕供用户回看。 */
@@ -360,7 +410,8 @@ public record AiCallUiState(
         return new AiCallUiState(Phase.ENDED, R.string.ai_call_phase_ended, null, Action.NONE,
                 false, micMuted, false, false, false, Objects.requireNonNull(latestRoute, "latestRoute"),
                 durationSeconds, captionsVisible, duplex, 0f, subtitleItems,
-                privateStreamCapable, inputSource, activeVoiceModel, configuredVoiceModels);
+                privateStreamCapable, inputSource, activeVoiceModel, configuredVoiceModels,
+                processDisplayMode);
     }
 
     @NonNull
@@ -368,21 +419,24 @@ public record AiCallUiState(
         return new AiCallUiState(phase, title, reason, action, interruptible, micMuted,
                 visualStreamActive, cloudConnected, explicitTurnActive, Objects.requireNonNull(value, "audioRoute"),
                 durationSeconds, captionsVisible, duplex, meter, subtitleItems,
-                privateStreamCapable, inputSource, activeVoiceModel, configuredVoiceModels);
+                privateStreamCapable, inputSource, activeVoiceModel, configuredVoiceModels,
+                processDisplayMode);
     }
 
     @NonNull
     public AiCallUiState withDurationSeconds(int value) {
         return new AiCallUiState(phase, title, reason, action, interruptible, micMuted,
                 visualStreamActive, cloudConnected, explicitTurnActive, audioRoute, value, captionsVisible, duplex, meter, subtitleItems,
-                privateStreamCapable, inputSource, activeVoiceModel, configuredVoiceModels);
+                privateStreamCapable, inputSource, activeVoiceModel, configuredVoiceModels,
+                processDisplayMode);
     }
 
     @NonNull
     public AiCallUiState withCaptionsVisible(boolean value) {
         return new AiCallUiState(phase, title, reason, action, interruptible, micMuted,
                 visualStreamActive, cloudConnected, explicitTurnActive, audioRoute, durationSeconds, value, duplex, meter, subtitleItems,
-                privateStreamCapable, inputSource, activeVoiceModel, configuredVoiceModels);
+                privateStreamCapable, inputSource, activeVoiceModel, configuredVoiceModels,
+                processDisplayMode);
     }
 
     @NonNull
@@ -394,7 +448,8 @@ public record AiCallUiState(
                         : inputSource);
         return new AiCallUiState(phase, title, reason, action, interruptible, value,
                 visualStreamActive, cloudConnected, explicitTurnActive, audioRoute, durationSeconds, captionsVisible, duplex, meter,
-                subtitleItems, privateStreamCapable, nextInput, activeVoiceModel, configuredVoiceModels);
+                subtitleItems, privateStreamCapable, nextInput, activeVoiceModel, configuredVoiceModels,
+                processDisplayMode);
     }
 
     @NonNull
@@ -403,21 +458,24 @@ public record AiCallUiState(
         boolean muted = nextSource == AiAudioInputSource.MUTED;
         return new AiCallUiState(phase, title, reason, action, interruptible, muted,
                 visualStreamActive, cloudConnected, explicitTurnActive, audioRoute, durationSeconds, captionsVisible, duplex, muted ? 0f : meter,
-                subtitleItems, privateStreamCapable, nextSource, activeVoiceModel, configuredVoiceModels);
+                subtitleItems, privateStreamCapable, nextSource, activeVoiceModel, configuredVoiceModels,
+                processDisplayMode);
     }
 
     @NonNull
     public AiCallUiState withPrivateStreamCapable(boolean capable) {
         return new AiCallUiState(phase, title, reason, action, interruptible, micMuted,
                 visualStreamActive, cloudConnected, explicitTurnActive, audioRoute, durationSeconds, captionsVisible, duplex, meter,
-                subtitleItems, capable, inputSource, activeVoiceModel, configuredVoiceModels);
+                subtitleItems, capable, inputSource, activeVoiceModel, configuredVoiceModels,
+                processDisplayMode);
     }
 
     @NonNull
     public AiCallUiState withDuplex(@NonNull VoiceDuplex value) {
         return new AiCallUiState(phase, title, reason, action, interruptible, micMuted,
                 visualStreamActive, cloudConnected, explicitTurnActive, audioRoute, durationSeconds, captionsVisible, value, meter,
-                subtitleItems, privateStreamCapable, inputSource, activeVoiceModel, configuredVoiceModels);
+                subtitleItems, privateStreamCapable, inputSource, activeVoiceModel, configuredVoiceModels,
+                processDisplayMode);
     }
 
     @NonNull
@@ -425,14 +483,16 @@ public record AiCallUiState(
         float clamped = Math.max(0f, Math.min(1f, value));
         return new AiCallUiState(phase, title, reason, action, interruptible, micMuted,
                 visualStreamActive, cloudConnected, explicitTurnActive, audioRoute, durationSeconds, captionsVisible, duplex, clamped,
-                subtitleItems, privateStreamCapable, inputSource, activeVoiceModel, configuredVoiceModels);
+                subtitleItems, privateStreamCapable, inputSource, activeVoiceModel, configuredVoiceModels,
+                processDisplayMode);
     }
 
     @NonNull
     public AiCallUiState withSubtitleItems(@NonNull List<AiSubtitleItem> items) {
         return new AiCallUiState(phase, title, reason, action, interruptible, micMuted,
                 visualStreamActive, cloudConnected, explicitTurnActive, audioRoute, durationSeconds, captionsVisible, duplex, meter,
-                List.copyOf(items), privateStreamCapable, inputSource, activeVoiceModel, configuredVoiceModels);
+                List.copyOf(items), privateStreamCapable, inputSource, activeVoiceModel, configuredVoiceModels,
+                processDisplayMode);
     }
 
     @NonNull
@@ -440,14 +500,23 @@ public record AiCallUiState(
         return new AiCallUiState(phase, title, reason, action, interruptible, micMuted,
                 visualStreamActive, cloudConnected, explicitTurnActive, audioRoute, durationSeconds, captionsVisible, duplex, meter,
                 subtitleItems, privateStreamCapable, inputSource, Objects.requireNonNull(model, "model"),
-                configuredVoiceModels);
+                configuredVoiceModels, processDisplayMode);
     }
 
     @NonNull
     public AiCallUiState withConfiguredVoiceModels(@NonNull Set<AiVoiceModel> configured) {
         return new AiCallUiState(phase, title, reason, action, interruptible, micMuted,
                 visualStreamActive, cloudConnected, explicitTurnActive, audioRoute, durationSeconds, captionsVisible, duplex, meter,
-                subtitleItems, privateStreamCapable, inputSource, activeVoiceModel, Set.copyOf(configured));
+                subtitleItems, privateStreamCapable, inputSource, activeVoiceModel, Set.copyOf(configured),
+                processDisplayMode);
+    }
+
+    @NonNull
+    public AiCallUiState withProcessDisplayMode(@NonNull AiProcessDisplayMode mode) {
+        return new AiCallUiState(phase, title, reason, action, interruptible, micMuted,
+                visualStreamActive, cloudConnected, explicitTurnActive, audioRoute, durationSeconds, captionsVisible, duplex, meter,
+                subtitleItems, privateStreamCapable, inputSource, activeVoiceModel, configuredVoiceModels,
+                Objects.requireNonNull(mode, "mode"));
     }
 
     /**
