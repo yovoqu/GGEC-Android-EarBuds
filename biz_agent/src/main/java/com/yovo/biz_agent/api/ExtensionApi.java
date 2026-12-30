@@ -43,6 +43,15 @@ public interface ExtensionApi {
     default void unregisterToolsByOwner(@NonNull String ownerId) {
     }
 
+    /**
+     * 查询宿主扩展工具在运行时对外暴露的规范化名称（含命名空间前缀），
+     * 便于技能说明与资源上下文中的工具名与模型实际可调用工具表保持 100% 一致。
+     */
+    @NonNull
+    default String canonicalToolName(@NonNull String ownerId, @NonNull String originalToolName) {
+        return originalToolName;
+    }
+
     @NonNull
     AgentSubscription registerResource(@NonNull ResourceProvider resource);
 

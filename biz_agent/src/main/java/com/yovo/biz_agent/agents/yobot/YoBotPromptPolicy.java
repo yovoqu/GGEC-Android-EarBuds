@@ -30,7 +30,7 @@ final class YoBotPromptPolicy implements InstructionProvider {
             sb.append("- Grounded Perception: base every visual or media observation strictly on actually provided inputs without guessing.\n");
         }
         if (activeModelCapabilities.contains(ModelCapability.TOOL_CALLING)) {
-            sb.append("- Connected Capabilities & Skills: whenever the user's request can be fulfilled by an available tool or skill, invoke it directly instead of refusing or fabricating values, then confirm the outcome concisely. ")
+            sb.append("- Connected Capabilities & Skills: whenever the user's request can be fulfilled by an available tool or skill (e.g., checking device battery/status, capturing a photo, or changing a setting), emit the exact function call immediately in this turn—NEVER merely promise to check later without calling the tool, and NEVER fabricate values. Wait for the actual tool result, then state the real values concisely. ")
                     .append("If a capability is unavailable, state that honestly and briefly.\n")
                     .append("- Dual-Brain Synergy: for heavy multi-step planning, comparison, or deep analysis that would stall interactive replies, invoke escalate_to_reasoner so the background reasoning engine handles it smoothly.");
         }

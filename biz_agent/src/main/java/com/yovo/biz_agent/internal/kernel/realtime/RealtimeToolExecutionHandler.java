@@ -73,7 +73,9 @@ final class RealtimeToolExecutionHandler {
                     state.activePlugin.spec().toolPolicy(),
                     state.activePlugin.spec().privateTools(),
                     activeCaps);
-            ToolCallRequest request = new ToolCallRequest(callId, name, argumentsJson);
+            ToolSpec matchedSpec = matchVisibleTool(visibleTools, name);
+            String effectiveToolName = matchedSpec != null ? matchedSpec.name() : name;
+            ToolCallRequest request = new ToolCallRequest(callId, effectiveToolName, argumentsJson);
             String runId = "rt_run_" + state.sessionId + "_" + capturedEpoch;
             ToolPort.ExecutionContext execCtx = new ToolPort.ExecutionContext(
                     state.traceId != null ? state.traceId : "",
@@ -87,13 +89,6 @@ final class RealtimeToolExecutionHandler {
                     state.activePlugin.spec().guardrailIds(),
                     () -> !reconnectPolicy.isCurrent(gen) || capturedEpoch != state.currentTurnEpoch());
 
-            ToolSpec matchedSpec = null;
-            for (ToolSpec candidate : visibleTools) {
-                if (candidate.name().equals(name)) {
-                    matchedSpec = candidate;
-                    break;
-                }
-            }
             if (matchedSpec != null && matchedSpec.asyncBackground()) {
                 if (actions.dispatchAsyncBackgroundTool(matchedSpec, request, execCtx)) {
                     if (state.channel != null) {
@@ -108,20 +103,44 @@ final class RealtimeToolExecutionHandler {
                 }
             }
 
-            state.toolBridge.onToolStarted(callId, name, matchedSpec, actions.nowMs());
+            state.toolBridge.onToolStarted(callId, effectiveToolName, matchedSpec, actions.nowMs());
             state.responseLedger.adoptLiveStreamIfUnbound(capturedEpoch);
             // 工具与 HITL 审批期间同步挂起生成看门狗与单轮排空兜底定时器
             state.turnEngine.suspendWatchdogsForTools();
             drainController.suspendFallback();
             state.turnEngine.onGenerating(
                     "tool_call_started",
-                    "callId=" + callId + ",tool=" + name,
+                    "callId=" + callId + ",tool=" + effectiveToolName,
                     TurnActivityStage.EXECUTING_TOOL);
             actions.publishSnapshot();
 
             toolPort.executeSingle(request, execCtx, (ToolCallOutput toolOutput) ->
-                    actorExecutor.execute(() -> onToolCompleted(capturedEpoch, callId, name, toolOutput)));
+                    actorExecutor.execute(() -> onToolCompleted(capturedEpoch, callId, effectiveToolName, toolOutput)));
         });
+    }
+
+    @androidx.annotation.Nullable
+    private ToolSpec matchVisibleTool(@NonNull List<ToolSpec> visibleTools, @NonNull String requestedName) {
+        for (ToolSpec candidate : visibleTools) {
+            if (candidate.name().equals(requestedName)) {
+                return candidate;
+            }
+        }
+        ToolSpec uniqueAlias = null;
+        String suffix = "__" + requestedName;
+        for (ToolSpec candidate : visibleTools) {
+            ToolPort.ToolSourceMapping source = toolPort.resolveToolSource(candidate.name());
+            boolean matchesOriginal = source != null
+                    ? source.originalToolName().equals(requestedName)
+                    : candidate.name().endsWith(suffix);
+            if (matchesOriginal) {
+                if (uniqueAlias != null) {
+                    return null;
+                }
+                uniqueAlias = candidate;
+            }
+        }
+        return uniqueAlias;
     }
 
     private void onToolCompleted(
@@ -184,11 +203,24 @@ final class RealtimeToolExecutionHandler {
             actions.publishSnapshot();
             actions.onHandoffRequested(state.sessionId, handoff.targetCapabilityOrAgentId());
         } else if (outcome instanceof ToolOutcome.Respond respond) {
+            boolean recordedToolImage = false;
             for (ContentPart att : respond.attachments()) {
-                if (att instanceof ContentPart.Image img
-                        && state.activeEndpoint != null
-                        && state.activeEndpoint.descriptor().supports(ModelCapability.VISION_IMAGE)) {
-                    state.channel.sendImage(img.data(), img.mimeType());
+                if (att instanceof ContentPart.Image img && img.data().length > 0) {
+                    if (state.activeEndpoint != null
+                            && state.activeEndpoint.descriptor().supports(ModelCapability.VISION_IMAGE)) {
+                        state.channel.sendImage(img.data(), img.mimeType());
+                    }
+                    // 工具拍照结果以 Role.TOOL 落入会话消息，与用户主动即时消息图片严格区分
+                    if (state.activePlugin != null) {
+                        state.appendToolImageMessage(
+                                callId,
+                                name,
+                                respond.resultJson(),
+                                img,
+                                state.activePlugin.spec().descriptor().id(),
+                                actions.nowMs());
+                        recordedToolImage = true;
+                    }
                 }
             }
             state.channel.sendToolOutput(callId, respond.resultJson());
@@ -201,6 +233,8 @@ final class RealtimeToolExecutionHandler {
                 if (state.supportsManualTurnControl()) {
                     state.channel.createResponse(null);
                 }
+                actions.publishSnapshot();
+            } else if (recordedToolImage) {
                 actions.publishSnapshot();
             }
         } else if (outcome instanceof ToolOutcome.Failure failure) {

@@ -19,7 +19,9 @@ import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
+import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.AudioGateState;
+import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.ExecutionChannel;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
 import com.yovo.biz_agent.model.session.SessionActivitySnapshot;
@@ -33,6 +35,7 @@ import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
@@ -109,6 +112,9 @@ final class RealtimeSessionState {
     String liveAssistantText;
     @Nullable
     String lastTurnUserText;
+    @Nullable
+    String currentTurnUserMessageId;
+    long lastRecordedVisualTimestampMs = -1L;
     final StringBuilder userTextBuffer = new StringBuilder();
     final StringBuilder assistantTextBuffer = new StringBuilder();
     @Nullable
@@ -239,6 +245,162 @@ final class RealtimeSessionState {
         sessionMessagesVersion++;
     }
 
+    /**
+     * 为当前用户显式即时消息回合写入或原地合并图片附件：
+     * <ul>
+     *   <li>若本轮转写尚未到达，则立即追加一条带图的 {@link AgentMessage.Role#USER} 消息，使 UI 即时可见；</li>
+     *   <li>若本轮 {@link #upsertTurnUserTranscript} 已先落盘，则原地补入 {@link ContentPart.Image}，避免裂成两条消息。</li>
+     * </ul>
+     */
+    @NonNull
+    AgentMessage upsertTurnUserImage(
+            @NonNull byte[] imageBytes,
+            @NonNull String mimeType,
+            long capturedAtMs,
+            @NonNull String agentId,
+            @Nullable String modelLabel,
+            long nowMs) {
+        ContentPart.Image imagePart = new ContentPart.Image(imageBytes, mimeType, capturedAtMs);
+        if (currentTurnUserMessageId != null) {
+            for (int i = sessionMessages.size() - 1; i >= 0; i--) {
+                AgentMessage existing = sessionMessages.get(i);
+                if (existing.role() == AgentMessage.Role.USER
+                        && currentTurnUserMessageId.equals(existing.id())) {
+                    boolean alreadyHasImage = false;
+                    for (ContentPart part : existing.parts()) {
+                        if (part instanceof ContentPart.Image) {
+                            alreadyHasImage = true;
+                            break;
+                        }
+                    }
+                    if (alreadyHasImage) {
+                        return existing;
+                    }
+                    List<ContentPart> mergedParts = new ArrayList<>(existing.parts().size() + 1);
+                    mergedParts.add(imagePart);
+                    mergedParts.addAll(existing.parts());
+                    AgentMessage merged = new AgentMessage(
+                            existing.id(),
+                            existing.role(),
+                            mergedParts,
+                            existing.status(),
+                            existing.agentId(),
+                            existing.modelLabel(),
+                            existing.usage(),
+                            existing.error(),
+                            existing.finishReason(),
+                            existing.createdAtMs(),
+                            nowMs);
+                    sessionMessages.set(i, merged);
+                    sessionMessagesVersion++;
+                    if (capturedAtMs > 0L) {
+                        lastRecordedVisualTimestampMs = capturedAtMs;
+                    }
+                    return merged;
+                }
+            }
+        }
+        String id = "rtm_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        AgentMessage created = new AgentMessage(
+                id,
+                AgentMessage.Role.USER,
+                List.of(imagePart),
+                AgentMessage.Status.COMPLETE,
+                agentId,
+                modelLabel,
+                AgentUsage.EMPTY,
+                null,
+                AgentMessage.FinishReason.STOP,
+                nowMs,
+                nowMs);
+        appendSessionMessage(created);
+        currentTurnUserMessageId = id;
+        if (capturedAtMs > 0L) {
+            lastRecordedVisualTimestampMs = capturedAtMs;
+        }
+        return created;
+    }
+
+    /**
+     * 为当前用户回合写入或原地合并转写文本：若本轮即时消息已先写入纯图 {@code USER} 消息，
+     * 则在同一 {@code id} 上补齐转写文本，形成单条完整图文消息。
+     */
+    @NonNull
+    AgentMessage upsertTurnUserTranscript(
+            @NonNull String text,
+            @NonNull String agentId,
+            @Nullable String modelLabel,
+            long nowMs) {
+        ContentPart.AudioTranscript transcriptPart = new ContentPart.AudioTranscript(text, true);
+        if (currentTurnUserMessageId != null) {
+            for (int i = sessionMessages.size() - 1; i >= 0; i--) {
+                AgentMessage existing = sessionMessages.get(i);
+                if (existing.role() == AgentMessage.Role.USER
+                        && currentTurnUserMessageId.equals(existing.id())
+                        && existing.plainText().isBlank()) {
+                    List<ContentPart> mergedParts = new ArrayList<>(existing.parts().size() + 1);
+                    mergedParts.addAll(existing.parts());
+                    mergedParts.add(transcriptPart);
+                    AgentMessage merged = new AgentMessage(
+                            existing.id(),
+                            existing.role(),
+                            mergedParts,
+                            existing.status(),
+                            existing.agentId(),
+                            existing.modelLabel(),
+                            existing.usage(),
+                            existing.error(),
+                            existing.finishReason(),
+                            existing.createdAtMs(),
+                            nowMs);
+                    sessionMessages.set(i, merged);
+                    sessionMessagesVersion++;
+                    return merged;
+                }
+            }
+        }
+        String id = "rtm_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        AgentMessage created = new AgentMessage(
+                id,
+                AgentMessage.Role.USER,
+                List.of(transcriptPart),
+                AgentMessage.Status.COMPLETE,
+                agentId,
+                modelLabel,
+                AgentUsage.EMPTY,
+                null,
+                AgentMessage.FinishReason.STOP,
+                nowMs,
+                nowMs);
+        appendSessionMessage(created);
+        currentTurnUserMessageId = id;
+        return created;
+    }
+
+    /** 记录工具调用（如设备主动拍照）产生的图片附件，严格以 {@link AgentMessage.Role#TOOL} 与用户消息区分。 */
+    void appendToolImageMessage(
+            @NonNull String callId,
+            @NonNull String toolName,
+            @NonNull String resultJson,
+            @NonNull ContentPart.Image imagePart,
+            @NonNull String agentId,
+            long nowMs) {
+        String id = "rtt_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        AgentMessage toolMsg = new AgentMessage(
+                id,
+                AgentMessage.Role.TOOL,
+                List.of(new ContentPart.ToolOutput(callId, toolName, resultJson, false), imagePart),
+                AgentMessage.Status.COMPLETE,
+                agentId,
+                null,
+                AgentUsage.EMPTY,
+                null,
+                AgentMessage.FinishReason.STOP,
+                nowMs,
+                nowMs);
+        appendSessionMessage(toolMsg);
+    }
+
     @NonNull
     List<AgentMessage> snapshotSessionMessages() {
         if (cachedMessagesVersion != sessionMessagesVersion) {
@@ -286,6 +448,7 @@ final class RealtimeSessionState {
         liveUserText = null;
         liveAssistantText = null;
         lastTurnUserText = null;
+        currentTurnUserMessageId = null;
         userTextBuffer.setLength(0);
         assistantTextBuffer.setLength(0);
     }
@@ -352,6 +515,8 @@ final class RealtimeSessionState {
         liveUserText = null;
         liveAssistantText = null;
         lastTurnUserText = null;
+        currentTurnUserMessageId = null;
+        lastRecordedVisualTimestampMs = -1L;
         userTextBuffer.setLength(0);
         assistantTextBuffer.setLength(0);
         lastError = null;

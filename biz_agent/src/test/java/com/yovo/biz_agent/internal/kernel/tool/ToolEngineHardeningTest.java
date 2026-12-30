@@ -603,6 +603,75 @@ public final class ToolEngineHardeningTest {
         };
     }
 
+    @Test
+    public void unambiguousShortNameResolvesNamespacedHostToolWhileAmbiguousShortNameIsDenied() {
+        AtomicLong now = new AtomicLong(40_000L);
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        try (ToolEngineImpl engine = new ToolEngineImpl(
+                new DefaultToolRegistry(),
+                new ToolNamespaceResolver(),
+                new ToolCircuitBreaker(now::get),
+                new ToolRateLimiter(now::get),
+                new HitlPolicyEngine(now::get, timer),
+                new ToolBatchScheduler(Runnable::run, 4),
+                new GuardrailChain(),
+                new InMemoryArtifactSpillStore(),
+                new DefaultAgentEventBus(AgentLogger.SILENT),
+                now::get,
+                AgentLogger.SILENT,
+                Runnable::run,
+                timer,
+                new ToolEngineImpl.Config(8 * 1024, 0, 10L, false))) {
+
+            ToolSpec pendantInfoSpec = new ToolSpec(
+                    "pendant_get_device_info",
+                    "Read pendant battery",
+                    ToolSpec.EMPTY_OBJECT_SCHEMA,
+                    ToolCategory.ENDPOINT_TELEMETRY,
+                    ToolExecutionClass.INTERACTIVE_TURN,
+                    ToolAnnotations.READ_ONLY_LOCAL,
+                    ToolOrigin.HOST_ENDPOINT,
+                    ToolRiskTier.TIER_0_READ_ONLY,
+                    5_000L,
+                    Set.of());
+            engine.registerSourceTools(
+                    "endpoint.record.wearable",
+                    ToolOrigin.HOST_ENDPOINT,
+                    List.of(simpleExecutor(pendantInfoSpec, args -> ToolOutcome.Respond.json("{\"batteryPercent\":88}"))));
+
+            // 1) 唯一短名安全解析到 ep__endpoint_record_wearable__pendant_get_device_info
+            AtomicReference<ToolCallOutput> shortOut = new AtomicReference<>();
+            engine.executeSingle(
+                    new ToolCallRequest("call-short", "pendant_get_device_info", "{}"),
+                    execContext("s-alias", ToolPolicy.PERSONAL_AGENT_FULL, List.of(), List.of(), () -> false),
+                    shortOut::set);
+            assertEquals(ToolInvocationState.SUCCEEDED, shortOut.get().state());
+            assertEquals("ep__endpoint_record_wearable__pendant_get_device_info", shortOut.get().toolName());
+
+            // 2) 注册第二个拥有同名原始工具的端点后，短名出现歧义必须拒签，仅规范化全名可执行
+            engine.registerSourceTools(
+                    "endpoint.record.backup",
+                    ToolOrigin.HOST_ENDPOINT,
+                    List.of(simpleExecutor(pendantInfoSpec, args -> ToolOutcome.Respond.json("{\"batteryPercent\":55}"))));
+
+            AtomicReference<ToolCallOutput> ambiguousOut = new AtomicReference<>();
+            engine.executeSingle(
+                    new ToolCallRequest("call-amb", "pendant_get_device_info", "{}"),
+                    execContext("s-alias", ToolPolicy.PERSONAL_AGENT_FULL, List.of(), List.of(), () -> false),
+                    ambiguousOut::set);
+            assertEquals(ToolInvocationState.POLICY_DENIED, ambiguousOut.get().state());
+
+            AtomicReference<ToolCallOutput> canonicalOut = new AtomicReference<>();
+            engine.executeSingle(
+                    new ToolCallRequest("call-canon", "ep__endpoint_record_wearable__pendant_get_device_info", "{}"),
+                    execContext("s-alias", ToolPolicy.PERSONAL_AGENT_FULL, List.of(), List.of(), () -> false),
+                    canonicalOut::set);
+            assertEquals(ToolInvocationState.SUCCEEDED, canonicalOut.get().state());
+        } finally {
+            timer.shutdownNow();
+        }
+    }
+
     private static ToolPort.ExecutionContext execContext(
             @NonNull String sessionId,
             @NonNull ToolPolicy policy,

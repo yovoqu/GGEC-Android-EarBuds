@@ -1383,7 +1383,12 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                 return priv;
             }
         }
-        return toolRegistry.find(toolName);
+        ToolExecutor direct = toolRegistry.find(toolName);
+        if (direct != null) {
+            return direct;
+        }
+        ToolNamespaceResolver.ResolvedEntry alias = namespaceResolver.resolveUnambiguous(toolName);
+        return alias == null ? null : toolRegistry.find(alias.exposedName());
     }
 
     @Nullable
@@ -1404,6 +1409,12 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
             }
         }
         ToolExecutor publicExec = toolRegistry.find(toolName);
+        if (publicExec == null) {
+            ToolNamespaceResolver.ResolvedEntry alias = namespaceResolver.resolveUnambiguous(toolName);
+            if (alias != null) {
+                publicExec = toolRegistry.find(alias.exposedName());
+            }
+        }
         if (publicExec == null) {
             return null;
         }

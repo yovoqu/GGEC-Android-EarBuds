@@ -113,6 +113,29 @@ public final class ToolNamespaceResolver {
     }
 
     /**
+     * 按规范化工具名优先匹配；若未命中且仅存在唯一一个原始工具名（{@code originalToolName}）相等的注册条目，
+     * 则安全回落到该唯一规范化条目（多源重名冲突时返回 {@code null} 杜绝误路由）。
+     */
+    @Nullable
+    public synchronized ResolvedEntry resolveUnambiguous(@NonNull String requestedName) {
+        Objects.requireNonNull(requestedName, "requestedName");
+        ResolvedEntry exact = byExposedName.get(requestedName);
+        if (exact != null) {
+            return exact;
+        }
+        ResolvedEntry unique = null;
+        for (ResolvedEntry entry : byExposedName.values()) {
+            if (entry.originalToolName().equals(requestedName)) {
+                if (unique != null) {
+                    return null;
+                }
+                unique = entry;
+            }
+        }
+        return unique;
+    }
+
+    /**
      * 按来源与原始工具名正向查找当前对外暴露的规范化工具名。
      */
     @Nullable

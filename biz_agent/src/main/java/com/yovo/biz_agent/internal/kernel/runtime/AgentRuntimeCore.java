@@ -1190,6 +1190,16 @@ public final class AgentRuntimeCore {
 
             @NonNull
             @Override
+            public String canonicalToolName(@NonNull String ownerId, @NonNull String originalToolName) {
+                String exposed = toolEngine.namespaceResolver().findExposedName(ownerId, originalToolName);
+                if (exposed != null && !exposed.isBlank()) {
+                    return exposed;
+                }
+                return ToolNamespaceResolver.canonicalName(ToolOrigin.HOST_ENDPOINT, ownerId, originalToolName);
+            }
+
+            @NonNull
+            @Override
             public AgentSubscription registerResource(@NonNull ResourceProvider resource) {
                 return resourceRegistry.register(resource);
             }

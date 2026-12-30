@@ -72,6 +72,7 @@ import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
 import com.yovo.biz_agent.model.session.AgentTurnState;
 import com.yovo.biz_agent.model.session.AgentUsage;
+import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.ExecutionChannel;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
 import com.yovo.biz_agent.model.session.SessionPhase;
@@ -89,7 +90,9 @@ import com.yovo.biz_agent.model.tool.ToolBatchDispatchResult;
 import com.yovo.biz_agent.model.tool.ToolCallOutput;
 import com.yovo.biz_agent.model.tool.ToolCallRequest;
 import com.yovo.biz_agent.model.tool.ToolHealthSnapshot;
+import com.yovo.biz_agent.model.tool.ToolInvocationState;
 import com.yovo.biz_agent.model.tool.ToolOrigin;
+import com.yovo.biz_agent.model.tool.ToolOutcome;
 import com.yovo.biz_agent.model.tool.ToolPolicy;
 import com.yovo.biz_agent.model.tool.ToolRiskTier;
 import com.yovo.biz_agent.model.tool.ToolSpec;
@@ -381,6 +384,89 @@ public final class RealtimeWave2ArchitectureTest {
         assertTrue(h.contextPort.clearedSessions.contains(sid));
         assertTrue(h.skillPort.clearedSessions.contains(sid));
         assertEquals(1, h.publishedFaultEvents.size());
+    }
+
+    @Test
+    public void explicitInstantMessageImageRecordedAsUserAndMergedWithTranscript_ambientStreamExcluded() {
+        Harness h = new Harness(true, false, false,
+                RealtimeBehaviorHook.TurnDetectionPreference.AMBIENT_SILENT_OBSERVE, null);
+        h.open(RealtimeSessionMode.INTERACTIVE_CALL);
+
+        // 1. 挂载媒体源并模拟后台连续环境视觉帧（onPerceivedMediaFrame）：仅发云端，绝不写入 sessionMessages
+        MediaInputSource fakeCam = new MediaInputSource() {
+            @NonNull
+            @Override
+            public MediaSourceDescriptor descriptor() {
+                return new MediaSourceDescriptor("pendant:image", MediaModality.IMAGE, true, false);
+            }
+
+            @NonNull
+            @Override
+            public AgentSubscription open(
+                    @NonNull Consumer<MediaFrame> onFrame,
+                    @NonNull Consumer<AgentError> onError) {
+                return () -> {
+                };
+            }
+        };
+        h.runner.handleSignal(new SessionSignal.AttachMediaSource(fakeCam));
+        byte[] ambientJpeg = new byte[]{1, 2, 3, 4};
+        h.mediaPerception.emit(new PerceivedMediaFrame(
+                "pendant:image", MediaModality.IMAGE, "image/jpeg",
+                ambientJpeg, clockMs.get() - 500L, null, Map.of()));
+        assertEquals(1, h.channel.imagesSent.get());
+        assertTrue(h.latestSnapshot().messages().isEmpty());
+
+        // 2. 用户显式即时消息：按住发声 + 附带新鲜视觉帧，应立即记录为 Role.USER 并发送
+        byte[] instantJpeg = new byte[]{9, 8, 7, 6, 5};
+        h.mediaPerception.latestImage = new PerceivedMediaFrame(
+                "pendant:image", MediaModality.IMAGE, "image/jpeg",
+                instantJpeg, clockMs.get() - 200L, null, Map.of());
+
+        h.runner.handleSignal(new SessionSignal.ActivityStart("pendant", "tok-img-1", true));
+        h.listener.onInputCommitted("item_u_1");
+        h.runner.handleSignal(new SessionSignal.ActivityEnd("pendant", "tok-img-1", null, false));
+
+        List<AgentMessage> afterCommit = h.latestSnapshot().messages();
+        assertEquals(1, afterCommit.size());
+        assertEquals(AgentMessage.Role.USER, afterCommit.get(0).role());
+        String userMsgId = afterCommit.get(0).id();
+        assertTrue(afterCommit.get(0).parts().stream().anyMatch(p -> p instanceof ContentPart.Image));
+
+        // 3. 随后转写文本到达：原地合并到同一条 USER 图文消息，不裂成两条气泡
+        h.listener.onUserTranscriptDone("帮我看看前面这是什么", "item_u_1");
+        List<AgentMessage> afterTranscript = h.latestSnapshot().messages();
+        assertEquals(1, afterTranscript.size());
+        assertEquals(userMsgId, afterTranscript.get(0).id());
+        assertEquals(AgentMessage.Role.USER, afterTranscript.get(0).role());
+        assertEquals("帮我看看前面这是什么", afterTranscript.get(0).plainText());
+        assertTrue(afterTranscript.get(0).parts().stream().anyMatch(p -> p instanceof ContentPart.Image));
+
+        // 4. 同一时间戳旧帧在下一轮即时消息不得重复贴图
+        h.runner.handleSignal(new SessionSignal.ActivityStart("pendant", "tok-img-2", true));
+        h.listener.onInputCommitted("item_u_2");
+        h.runner.handleSignal(new SessionSignal.ActivityEnd("pendant", "tok-img-2", null, false));
+        assertEquals(1, h.latestSnapshot().messages().size());
+        h.runner.close();
+    }
+
+    @Test
+    public void toolPhotoResultRecordedAsToolRoleDistinctFromUserInstantMessage() {
+        Harness h = new Harness(true, false, false,
+                RealtimeBehaviorHook.TurnDetectionPreference.SERVER_VAD_BARGE_IN, null);
+        byte[] toolJpeg = new byte[]{42, 43, 44, 45};
+        h.toolPort.nextOutcome = new ToolOutcome.Respond(
+                "{\"ok\":true}",
+                List.of(new ContentPart.Image(toolJpeg, "image/jpeg", 1_000L)));
+        h.open(RealtimeSessionMode.INTERACTIVE_CALL);
+
+        h.listener.onToolCall("call_photo_1", "pendant_take_photo", "{}");
+
+        List<AgentMessage> messages = h.latestSnapshot().messages();
+        assertEquals(1, messages.size());
+        assertEquals(AgentMessage.Role.TOOL, messages.get(0).role());
+        assertTrue(messages.get(0).parts().stream().anyMatch(p -> p instanceof ContentPart.Image));
+        h.runner.close();
     }
 
     private static byte[] audiblePcm16(int bytes) {
@@ -795,6 +881,8 @@ public final class RealtimeWave2ArchitectureTest {
 
     private static final class FakeMediaPerception implements MediaPerceptionPort {
         private Consumer<PerceivedMediaFrame> sink;
+        @Nullable
+        PerceivedMediaFrame latestImage;
 
         void emit(PerceivedMediaFrame frame) {
             if (sink != null) {
@@ -834,7 +922,7 @@ public final class RealtimeWave2ArchitectureTest {
         @Nullable
         @Override
         public PerceivedMediaFrame latest(@NonNull MediaModality modality) {
-            return null;
+            return modality == MediaModality.IMAGE ? latestImage : null;
         }
 
         @NonNull
@@ -857,6 +945,8 @@ public final class RealtimeWave2ArchitectureTest {
 
     private static final class FakeToolPort implements ToolPort {
         final List<String> clearedPolicySessions = new ArrayList<>();
+        @Nullable
+        ToolOutcome nextOutcome;
 
         @NonNull
         @Override
@@ -894,6 +984,17 @@ public final class RealtimeWave2ArchitectureTest {
 
         @Override
         public void executeSingle(@NonNull ToolCallRequest req, @NonNull ExecutionContext ctx, @NonNull Consumer<ToolCallOutput> cb) {
+            if (nextOutcome != null) {
+                cb.accept(new ToolCallOutput(
+                        req.callId(),
+                        req.toolName(),
+                        ToolInvocationState.SUCCEEDED,
+                        nextOutcome,
+                        "{\"ok\":true}",
+                        null,
+                        10L,
+                        0));
+            }
         }
 
         @Override

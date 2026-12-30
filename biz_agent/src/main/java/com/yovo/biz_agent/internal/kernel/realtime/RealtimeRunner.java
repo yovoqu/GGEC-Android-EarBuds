@@ -531,13 +531,19 @@ public final class RealtimeRunner {
         } else if (signal instanceof SessionSignal.SetPaused setPaused) {
             handleSetPaused(setPaused.paused());
         } else if (signal instanceof SessionSignal.SwitchMode sw) {
+            var targetDuplex = sw.duplexOverride() != null ? sw.duplexOverride() : state.duplex;
+            if (state.mode == sw.mode()
+                    && state.duplex == targetDuplex
+                    && !state.closeAfterSingleTurnOverride) {
+                logger.d(TAG, "SwitchMode no-op (already mode=" + state.mode
+                        + " duplex=" + state.duplex + ")");
+                return;
+            }
             state.ambientController.resetForNewTurn();
             state.responseLedger.clearLiveAmbientSuppression();
             purgePendingAmbientServerItems(null);
             state.mode = sw.mode();
-            if (sw.duplexOverride() != null) {
-                state.duplex = sw.duplexOverride();
-            }
+            state.duplex = targetDuplex;
             state.closeAfterSingleTurnOverride = false;
             if (!state.isAutoCloseSingleTurn()) {
                 state.transportFsm.cancelDrainClose("switch_mode");
@@ -603,7 +609,7 @@ public final class RealtimeRunner {
                     state, assembled.flatSystemPrompt(), state.activePlugin,
                     state.activeEndpoint.descriptor().capabilities());
             logger.i(TAG, "Dynamic tool registry changed -> syncing live session instructions & tools count="
-                    + nextTools.size());
+                    + nextTools.size() + " names=" + summarizeToolNames(nextTools));
             state.channel.updateSession(null, effectivePrompt, nextTools);
         } else if (state.channel.supportsLiveContextInjection()
                 && state.activeEndpoint.descriptor().supports(ModelCapability.CLIENT_DELEGATION)) {
@@ -716,6 +722,8 @@ public final class RealtimeRunner {
                 "model=" + endpoint.descriptor().ref().key() + ",mode=" + state.mode);
 
         List<ToolSpec> toolSpecs = contextBuilder.collectToolSpecs(state, state.activePlugin, endpoint);
+        logger.i(TAG, "connectTransport exposing tools count=" + toolSpecs.size()
+                + " names=" + summarizeToolNames(toolSpecs));
         AssembledPrompt assembled = contextBuilder.assemblePrompt(state, spec, endpoint, toolSpecs);
         String effectivePrompt = contextBuilder.appendModeDirective(
                 state, assembled.flatSystemPrompt(), state.activePlugin, endpoint.descriptor().capabilities());
@@ -741,6 +749,21 @@ public final class RealtimeRunner {
                 modelRouter, toolPort, guardrailChain, policyPort, delegationPort, logger, actorExecutor,
                 buildRouterActions(gen));
         state.channel = modelGateway.openRealtime(endpoint, openReq, router);
+    }
+
+    @NonNull
+    private static String summarizeToolNames(@NonNull List<ToolSpec> tools) {
+        if (tools.isEmpty()) {
+            return "[]";
+        }
+        StringBuilder sb = new StringBuilder(tools.size() * 32).append('[');
+        for (int i = 0; i < tools.size(); i++) {
+            if (i > 0) {
+                sb.append(", ");
+            }
+            sb.append(tools.get(i).name());
+        }
+        return sb.append(']').toString();
     }
 
     @NonNull
@@ -1733,8 +1756,21 @@ public final class RealtimeRunner {
                 MediaTransferState.Phase.UPLOADING, visual.modality(), visual.sourceId(), visual.payload().length, now));
         publishSnapshot();
         state.channel.sendImage(visual.payload(), visual.mimeType());
+        long attachedAt = clock.nowMs();
         state.turnEngine.updateMediaTransfer(new MediaTransferState(
-                MediaTransferState.Phase.ATTACHED, visual.modality(), visual.sourceId(), visual.payload().length, clock.nowMs()));
+                MediaTransferState.Phase.ATTACHED, visual.modality(), visual.sourceId(), visual.payload().length, attachedAt));
+        // 仅在用户显式即时消息回合附带新鲜画面时写入 USER 消息（与后台连续视觉流彻底区分，并按时间戳去重）
+        boolean isNewFrame = ts <= 0L || ts != state.lastRecordedVisualTimestampMs;
+        if (isNewFrame && state.activePlugin != null && state.sessionId != null) {
+            state.upsertTurnUserImage(
+                    visual.payload(),
+                    visual.mimeType(),
+                    ts > 0L ? ts : attachedAt,
+                    state.activePlugin.spec().descriptor().id(),
+                    state.activeEndpoint != null ? state.activeEndpoint.descriptor().displayName() : null,
+                    attachedAt);
+            publishSnapshot();
+        }
     }
 
     private void handleEmptyOrTooShortCommit(long actualBytes, long minBytes) {
@@ -1856,18 +1892,25 @@ public final class RealtimeRunner {
             return;
         }
         long now = clock.nowMs();
-        AgentMessage msg = new AgentMessage(
-                "rtm_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
-                role,
-                List.of(new ContentPart.AudioTranscript(text, true)),
-                AgentMessage.Status.COMPLETE,
-                state.activePlugin.spec().descriptor().id(),
-                state.activeEndpoint != null ? state.activeEndpoint.descriptor().displayName() : null,
-                AgentUsage.EMPTY, null, AgentMessage.FinishReason.STOP, now, now);
-        state.appendSessionMessage(msg);
+        String agentId = state.activePlugin.spec().descriptor().id();
+        String modelLabel = state.activeEndpoint != null ? state.activeEndpoint.descriptor().displayName() : null;
+        AgentMessage msg;
+        if (role == AgentMessage.Role.USER) {
+            msg = state.upsertTurnUserTranscript(text, agentId, modelLabel, now);
+        } else {
+            msg = new AgentMessage(
+                    "rtm_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
+                    role,
+                    List.of(new ContentPart.AudioTranscript(text, true)),
+                    AgentMessage.Status.COMPLETE,
+                    agentId,
+                    modelLabel,
+                    AgentUsage.EMPTY, null, AgentMessage.FinishReason.STOP, now, now);
+            state.appendSessionMessage(msg);
+        }
         if (state.activePlugin.spec().memoryPolicy().recordEpisodes() && memoryService.isEnabled()) {
             memoryService.recordEpisode(new MemoryEpisode(
-                    "ep_" + msg.id(), state.sessionId, state.activePlugin.spec().descriptor().id(),
+                    "ep_" + msg.id(), state.sessionId, agentId,
                     Modality.AUDIO, role.name().toLowerCase(), text, 0.6, false, now));
         }
     }
