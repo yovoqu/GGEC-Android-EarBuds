@@ -17,6 +17,7 @@ import com.yovo.biz_agent.api.SessionSignal;
 import com.yovo.biz_agent.internal.kernel.perception.MediaPerceptionPort;
 import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
 import com.yovo.biz_agent.internal.kernel.telemetry.AgentTracer;
+import com.yovo.biz_agent.internal.kernel.tool.ToolExecutionEvent;
 import com.yovo.biz_agent.internal.kernel.wakeup.ProactivityEngine;
 import com.yovo.biz_agent.internal.port.AgentEventBus;
 import com.yovo.biz_agent.internal.port.AgentFaultEvent;
@@ -76,6 +77,7 @@ import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.ExecutionChannel;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
 import com.yovo.biz_agent.model.session.SessionPhase;
+import com.yovo.biz_agent.model.session.ToolTraceStatus;
 import com.yovo.biz_agent.model.session.TransportState;
 import com.yovo.biz_agent.model.session.TurnActivityStage;
 import com.yovo.biz_agent.model.skill.ActivatedSkillPayload;
@@ -86,9 +88,12 @@ import com.yovo.biz_agent.model.telemetry.TopicId;
 import com.yovo.biz_agent.model.tool.ApprovalResolution;
 import com.yovo.biz_agent.model.tool.PendingApproval;
 import com.yovo.biz_agent.model.tool.ResourceDescriptor;
+import com.yovo.biz_agent.model.tool.ToolAnnotations;
 import com.yovo.biz_agent.model.tool.ToolBatchDispatchResult;
 import com.yovo.biz_agent.model.tool.ToolCallOutput;
 import com.yovo.biz_agent.model.tool.ToolCallRequest;
+import com.yovo.biz_agent.model.tool.ToolCategory;
+import com.yovo.biz_agent.model.tool.ToolExecutionClass;
 import com.yovo.biz_agent.model.tool.ToolHealthSnapshot;
 import com.yovo.biz_agent.model.tool.ToolInvocationState;
 import com.yovo.biz_agent.model.tool.ToolOrigin;
@@ -387,17 +392,17 @@ public final class RealtimeWave2ArchitectureTest {
     }
 
     @Test
-    public void explicitInstantMessageImageRecordedAsUserAndMergedWithTranscript_ambientStreamExcluded() {
+    public void implicitVisualContextNeverCreatesUserImageMessage() {
         Harness h = new Harness(true, false, false,
                 RealtimeBehaviorHook.TurnDetectionPreference.AMBIENT_SILENT_OBSERVE, null);
         h.open(RealtimeSessionMode.INTERACTIVE_CALL);
 
-        // 1. 挂载媒体源并模拟后台连续环境视觉帧（onPerceivedMediaFrame）：仅发云端，绝不写入 sessionMessages
+        // 1. 后台持续环境视觉帧（AMBIENT_STREAM）：仅静默送云端，绝不写入会话消息
         MediaInputSource fakeCam = new MediaInputSource() {
             @NonNull
             @Override
             public MediaSourceDescriptor descriptor() {
-                return new MediaSourceDescriptor("pendant:image", MediaModality.IMAGE, true, false);
+                return new MediaSourceDescriptor("cam:image", MediaModality.IMAGE, true, false);
             }
 
             @NonNull
@@ -412,60 +417,108 @@ public final class RealtimeWave2ArchitectureTest {
         h.runner.handleSignal(new SessionSignal.AttachMediaSource(fakeCam));
         byte[] ambientJpeg = new byte[]{1, 2, 3, 4};
         h.mediaPerception.emit(new PerceivedMediaFrame(
-                "pendant:image", MediaModality.IMAGE, "image/jpeg",
+                "cam:image", MediaModality.IMAGE, "image/jpeg",
                 ambientJpeg, clockMs.get() - 500L, null, Map.of()));
         assertEquals(1, h.channel.imagesSent.get());
         assertTrue(h.latestSnapshot().messages().isEmpty());
 
-        // 2. 用户显式即时消息：按住发声 + 附带新鲜视觉帧，应立即记录为 Role.USER 并发送
+        // 2. 普通即时语音消息附带新鲜画面（TURN_VISUAL_CONTEXT）：静默送云端辅助推理，绝不生成 USER 图片消息
         byte[] instantJpeg = new byte[]{9, 8, 7, 6, 5};
         h.mediaPerception.latestImage = new PerceivedMediaFrame(
-                "pendant:image", MediaModality.IMAGE, "image/jpeg",
+                "cam:image", MediaModality.IMAGE, "image/jpeg",
                 instantJpeg, clockMs.get() - 200L, null, Map.of());
 
-        h.runner.handleSignal(new SessionSignal.ActivityStart("pendant", "tok-img-1", true));
+        h.runner.handleSignal(new SessionSignal.ActivityStart("wearable", "tok-img-1", true));
         h.listener.onInputCommitted("item_u_1");
-        h.runner.handleSignal(new SessionSignal.ActivityEnd("pendant", "tok-img-1", null, false));
+        h.runner.handleSignal(new SessionSignal.ActivityEnd("wearable", "tok-img-1", null, false));
+        assertEquals(2, h.channel.imagesSent.get());
+        assertTrue("隐式即时对话绝不得伪造用户图片消息", h.latestSnapshot().messages().isEmpty());
 
-        List<AgentMessage> afterCommit = h.latestSnapshot().messages();
-        assertEquals(1, afterCommit.size());
-        assertEquals(AgentMessage.Role.USER, afterCommit.get(0).role());
-        String userMsgId = afterCommit.get(0).id();
-        assertTrue(afterCommit.get(0).parts().stream().anyMatch(p -> p instanceof ContentPart.Image));
-
-        // 3. 随后转写文本到达：原地合并到同一条 USER 图文消息，不裂成两条气泡
-        h.listener.onUserTranscriptDone("帮我看看前面这是什么", "item_u_1");
+        h.listener.onUserTranscriptDone("今天天气怎么样", "item_u_1");
         List<AgentMessage> afterTranscript = h.latestSnapshot().messages();
         assertEquals(1, afterTranscript.size());
-        assertEquals(userMsgId, afterTranscript.get(0).id());
         assertEquals(AgentMessage.Role.USER, afterTranscript.get(0).role());
-        assertEquals("帮我看看前面这是什么", afterTranscript.get(0).plainText());
-        assertTrue(afterTranscript.get(0).parts().stream().anyMatch(p -> p instanceof ContentPart.Image));
-
-        // 4. 同一时间戳旧帧在下一轮即时消息不得重复贴图
-        h.runner.handleSignal(new SessionSignal.ActivityStart("pendant", "tok-img-2", true));
-        h.listener.onInputCommitted("item_u_2");
-        h.runner.handleSignal(new SessionSignal.ActivityEnd("pendant", "tok-img-2", null, false));
-        assertEquals(1, h.latestSnapshot().messages().size());
+        assertEquals("今天天气怎么样", afterTranscript.get(0).plainText());
+        assertFalse(afterTranscript.get(0).parts().stream().anyMatch(p -> p instanceof ContentPart.Image));
         h.runner.close();
     }
 
     @Test
-    public void toolPhotoResultRecordedAsToolRoleDistinctFromUserInstantMessage() {
+    public void toolTraceEvolvesInPlaceAcrossBusEventsAndCompletesWithAttachments() {
         Harness h = new Harness(true, false, false,
                 RealtimeBehaviorHook.TurnDetectionPreference.SERVER_VAD_BARGE_IN, null);
+        ToolSpec photoSpec = new ToolSpec(
+                "ep__cam__take_photo",
+                "Take a photo",
+                ToolSpec.EMPTY_OBJECT_SCHEMA,
+                ToolCategory.MEDIA_PERCEPTION,
+                ToolExecutionClass.INTERACTIVE_TURN,
+                ToolAnnotations.READ_ONLY_LOCAL,
+                ToolOrigin.HOST_ENDPOINT,
+                ToolRiskTier.TIER_0_READ_ONLY,
+                10_000L,
+                Set.of());
+        h.toolPort.visibleSpecs = List.of(photoSpec);
+        h.toolPort.deferExecution = true;
+        String sid = h.open(RealtimeSessionMode.INTERACTIVE_CALL);
+
+        // 1. 工具调用开始 -> 原地创建 PREPARING 轨迹
+        h.listener.onToolCall("call_trace_1", "take_photo", "{\"flash\":false}");
+        List<AgentMessage> runningMsgs = h.latestSnapshot().messages();
+        assertEquals(1, runningMsgs.size());
+        String msgId = runningMsgs.get(0).id();
+        assertEquals(AgentMessage.Role.TOOL, runningMsgs.get(0).role());
+        ContentPart.ToolTrace runningTrace = (ContentPart.ToolTrace) runningMsgs.get(0).parts().get(0);
+        assertEquals("call_trace_1", runningTrace.callId());
+        assertEquals("take_photo", runningTrace.displayName());
+        assertEquals(ToolCategory.MEDIA_PERCEPTION, runningTrace.category());
+        assertEquals(ToolTraceStatus.PREPARING, runningTrace.status());
+
+        // 2. 总线推送 AWAITING_HUMAN 与 RETRY_BACKOFF -> 原地收敛到对外 8 态并复用同一消息 ID
+        h.bus.publish(new EventEnvelope<>(
+                "ev1", "tr1", TopicId.TOOL, sid, "agent.rt", clockMs.get(),
+                new ToolExecutionEvent("call_trace_1", "ep__cam__take_photo",
+                        ToolInvocationState.AWAITING_HUMAN, "ticket-42", null, null, 20L, 0)));
+        ContentPart.ToolTrace approvalTrace = (ContentPart.ToolTrace) h.latestSnapshot().messages().get(0).parts().get(0);
+        assertEquals(msgId, h.latestSnapshot().messages().get(0).id());
+        assertEquals(ToolTraceStatus.AWAITING_APPROVAL, approvalTrace.status());
+
+        h.bus.publish(new EventEnvelope<>(
+                "ev2", "tr1", TopicId.TOOL, sid, "agent.rt", clockMs.get(),
+                new ToolExecutionEvent("call_trace_1", "ep__cam__take_photo",
+                        ToolInvocationState.RETRY_BACKOFF, null, null, null, 55L, 1)));
+        ContentPart.ToolTrace retryTrace = (ContentPart.ToolTrace) h.latestSnapshot().messages().get(0).parts().get(0);
+        assertEquals(ToolTraceStatus.RETRYING, retryTrace.status());
+        assertEquals(1, retryTrace.metrics().retryCount());
+
+        // 3. 工具完成并返回照片 -> 仍为同一消息 ID，终态 COMPLETED + 照片附件
         byte[] toolJpeg = new byte[]{42, 43, 44, 45};
-        h.toolPort.nextOutcome = new ToolOutcome.Respond(
-                "{\"ok\":true}",
-                List.of(new ContentPart.Image(toolJpeg, "image/jpeg", 1_000L)));
-        h.open(RealtimeSessionMode.INTERACTIVE_CALL);
+        h.toolPort.completeDeferred(new ToolCallOutput(
+                "call_trace_1",
+                "ep__cam__take_photo",
+                ToolInvocationState.SUCCEEDED,
+                new ToolOutcome.Respond(
+                        "{\"ok\":true,\"resolution\":\"640x480\"}",
+                        List.of(new ContentPart.Image(toolJpeg, "image/jpeg", 1_000L))),
+                "{\"ok\":true,\"resolution\":\"640x480\"}",
+                null,
+                180L,
+                1));
 
-        h.listener.onToolCall("call_photo_1", "pendant_take_photo", "{}");
+        List<AgentMessage> finalMsgs = h.latestSnapshot().messages();
+        assertEquals(1, finalMsgs.size());
+        assertEquals(msgId, finalMsgs.get(0).id());
+        ContentPart.ToolTrace doneTrace = (ContentPart.ToolTrace) finalMsgs.get(0).parts().get(0);
+        assertEquals(ToolTraceStatus.COMPLETED, doneTrace.status());
+        assertEquals(180L, doneTrace.metrics().durationMs());
+        assertEquals("resolution=640x480", doneTrace.payload().summary());
+        assertTrue(finalMsgs.get(0).parts().stream().anyMatch(p -> p instanceof ContentPart.Image));
 
-        List<AgentMessage> messages = h.latestSnapshot().messages();
-        assertEquals(1, messages.size());
-        assertEquals(AgentMessage.Role.TOOL, messages.get(0).role());
-        assertTrue(messages.get(0).parts().stream().anyMatch(p -> p instanceof ContentPart.Image));
+        // 4. Silence 工具必须自动移除可见占位轨迹
+        h.toolPort.deferExecution = false;
+        h.toolPort.nextOutcome = new ToolOutcome.Silence("{\"silent\":true}");
+        h.listener.onToolCall("call_silent_1", "stay_silent", "{}");
+        assertEquals(1, h.latestSnapshot().messages().size());
         h.runner.close();
     }
 
@@ -488,6 +541,8 @@ public final class RealtimeWave2ArchitectureTest {
         final FakeSkillPort skillPort = new FakeSkillPort();
         final ProactivityEngine proactivityEngine = new ProactivityEngine(clockMs::get);
         final List<AgentFaultEvent> publishedFaultEvents = new CopyOnWriteArrayList<>();
+        final List<Consumer<EventEnvelope<?>>> toolBusSubscribers = new CopyOnWriteArrayList<>();
+        final AgentEventBus bus;
         final AtomicInteger sessionFailedCount = new AtomicInteger(0);
         final AtomicReference<AgentSessionSnapshot> latestSnapshotRef = new AtomicReference<>();
         final RealtimeRunner runner;
@@ -596,17 +651,26 @@ public final class RealtimeWave2ArchitectureTest {
                     return channel;
                 }
             };
-            AgentEventBus bus = new AgentEventBus() {
+            this.bus = new AgentEventBus() {
                 @Override
                 public <T> void publish(@NonNull EventEnvelope<T> envelope) {
                     if (envelope.payload() instanceof AgentFaultEvent fault) {
                         publishedFaultEvents.add(fault);
+                    }
+                    if (envelope.topic() == TopicId.TOOL) {
+                        for (Consumer<EventEnvelope<?>> sub : toolBusSubscribers) {
+                            sub.accept(envelope);
+                        }
                     }
                 }
 
                 @NonNull
                 @Override
                 public AgentSubscription subscribe(@NonNull TopicId topic, @NonNull Consumer<EventEnvelope<?>> l) {
+                    if (topic == TopicId.TOOL) {
+                        toolBusSubscribers.add(l);
+                        return () -> toolBusSubscribers.remove(l);
+                    }
                     return () -> {
                     };
                 }
@@ -945,8 +1009,20 @@ public final class RealtimeWave2ArchitectureTest {
 
     private static final class FakeToolPort implements ToolPort {
         final List<String> clearedPolicySessions = new ArrayList<>();
+        List<ToolSpec> visibleSpecs = List.of();
         @Nullable
         ToolOutcome nextOutcome;
+        boolean deferExecution;
+        @Nullable
+        Consumer<ToolCallOutput> deferredCallback;
+
+        void completeDeferred(@NonNull ToolCallOutput output) {
+            Consumer<ToolCallOutput> cb = deferredCallback;
+            deferredCallback = null;
+            if (cb != null) {
+                cb.accept(output);
+            }
+        }
 
         @NonNull
         @Override
@@ -975,7 +1051,7 @@ public final class RealtimeWave2ArchitectureTest {
         @NonNull
         @Override
         public List<ToolSpec> listVisibleTools(@NonNull ToolPolicy policy, @NonNull List<ToolExecutor> priv, @Nullable Set<ModelCapability> caps) {
-            return List.of();
+            return visibleSpecs;
         }
 
         @Override
@@ -984,6 +1060,10 @@ public final class RealtimeWave2ArchitectureTest {
 
         @Override
         public void executeSingle(@NonNull ToolCallRequest req, @NonNull ExecutionContext ctx, @NonNull Consumer<ToolCallOutput> cb) {
+            if (deferExecution) {
+                deferredCallback = cb;
+                return;
+            }
             if (nextOutcome != null) {
                 cb.accept(new ToolCallOutput(
                         req.callId(),

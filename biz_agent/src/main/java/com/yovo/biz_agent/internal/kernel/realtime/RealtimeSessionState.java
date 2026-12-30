@@ -6,6 +6,7 @@ import androidx.annotation.Nullable;
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.api.AudioOutputSink;
 import com.yovo.biz_agent.api.SessionSignal;
+import com.yovo.biz_agent.internal.kernel.tool.ToolExecutionEvent;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
 import com.yovo.biz_agent.internal.port.ToolPort;
@@ -25,7 +26,9 @@ import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.ExecutionChannel;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
 import com.yovo.biz_agent.model.session.SessionActivitySnapshot;
+import com.yovo.biz_agent.model.session.ToolTraceStatus;
 import com.yovo.biz_agent.model.tool.PendingApproval;
+import com.yovo.biz_agent.model.tool.ToolInvocationState;
 import com.yovo.biz_agent.spi.AgentPlugin;
 import com.yovo.biz_agent.spi.RealtimeBehaviorHook;
 
@@ -114,7 +117,6 @@ final class RealtimeSessionState {
     String lastTurnUserText;
     @Nullable
     String currentTurnUserMessageId;
-    long lastRecordedVisualTimestampMs = -1L;
     final StringBuilder userTextBuffer = new StringBuilder();
     final StringBuilder assistantTextBuffer = new StringBuilder();
     @Nullable
@@ -245,86 +247,7 @@ final class RealtimeSessionState {
         sessionMessagesVersion++;
     }
 
-    /**
-     * 为当前用户显式即时消息回合写入或原地合并图片附件：
-     * <ul>
-     *   <li>若本轮转写尚未到达，则立即追加一条带图的 {@link AgentMessage.Role#USER} 消息，使 UI 即时可见；</li>
-     *   <li>若本轮 {@link #upsertTurnUserTranscript} 已先落盘，则原地补入 {@link ContentPart.Image}，避免裂成两条消息。</li>
-     * </ul>
-     */
-    @NonNull
-    AgentMessage upsertTurnUserImage(
-            @NonNull byte[] imageBytes,
-            @NonNull String mimeType,
-            long capturedAtMs,
-            @NonNull String agentId,
-            @Nullable String modelLabel,
-            long nowMs) {
-        ContentPart.Image imagePart = new ContentPart.Image(imageBytes, mimeType, capturedAtMs);
-        if (currentTurnUserMessageId != null) {
-            for (int i = sessionMessages.size() - 1; i >= 0; i--) {
-                AgentMessage existing = sessionMessages.get(i);
-                if (existing.role() == AgentMessage.Role.USER
-                        && currentTurnUserMessageId.equals(existing.id())) {
-                    boolean alreadyHasImage = false;
-                    for (ContentPart part : existing.parts()) {
-                        if (part instanceof ContentPart.Image) {
-                            alreadyHasImage = true;
-                            break;
-                        }
-                    }
-                    if (alreadyHasImage) {
-                        return existing;
-                    }
-                    List<ContentPart> mergedParts = new ArrayList<>(existing.parts().size() + 1);
-                    mergedParts.add(imagePart);
-                    mergedParts.addAll(existing.parts());
-                    AgentMessage merged = new AgentMessage(
-                            existing.id(),
-                            existing.role(),
-                            mergedParts,
-                            existing.status(),
-                            existing.agentId(),
-                            existing.modelLabel(),
-                            existing.usage(),
-                            existing.error(),
-                            existing.finishReason(),
-                            existing.createdAtMs(),
-                            nowMs);
-                    sessionMessages.set(i, merged);
-                    sessionMessagesVersion++;
-                    if (capturedAtMs > 0L) {
-                        lastRecordedVisualTimestampMs = capturedAtMs;
-                    }
-                    return merged;
-                }
-            }
-        }
-        String id = "rtm_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
-        AgentMessage created = new AgentMessage(
-                id,
-                AgentMessage.Role.USER,
-                List.of(imagePart),
-                AgentMessage.Status.COMPLETE,
-                agentId,
-                modelLabel,
-                AgentUsage.EMPTY,
-                null,
-                AgentMessage.FinishReason.STOP,
-                nowMs,
-                nowMs);
-        appendSessionMessage(created);
-        currentTurnUserMessageId = id;
-        if (capturedAtMs > 0L) {
-            lastRecordedVisualTimestampMs = capturedAtMs;
-        }
-        return created;
-    }
-
-    /**
-     * 为当前用户回合写入或原地合并转写文本：若本轮即时消息已先写入纯图 {@code USER} 消息，
-     * 则在同一 {@code id} 上补齐转写文本，形成单条完整图文消息。
-     */
+    /** 为当前用户语音回合写入最终转写文本消息。 */
     @NonNull
     AgentMessage upsertTurnUserTranscript(
             @NonNull String text,
@@ -332,33 +255,6 @@ final class RealtimeSessionState {
             @Nullable String modelLabel,
             long nowMs) {
         ContentPart.AudioTranscript transcriptPart = new ContentPart.AudioTranscript(text, true);
-        if (currentTurnUserMessageId != null) {
-            for (int i = sessionMessages.size() - 1; i >= 0; i--) {
-                AgentMessage existing = sessionMessages.get(i);
-                if (existing.role() == AgentMessage.Role.USER
-                        && currentTurnUserMessageId.equals(existing.id())
-                        && existing.plainText().isBlank()) {
-                    List<ContentPart> mergedParts = new ArrayList<>(existing.parts().size() + 1);
-                    mergedParts.addAll(existing.parts());
-                    mergedParts.add(transcriptPart);
-                    AgentMessage merged = new AgentMessage(
-                            existing.id(),
-                            existing.role(),
-                            mergedParts,
-                            existing.status(),
-                            existing.agentId(),
-                            existing.modelLabel(),
-                            existing.usage(),
-                            existing.error(),
-                            existing.finishReason(),
-                            existing.createdAtMs(),
-                            nowMs);
-                    sessionMessages.set(i, merged);
-                    sessionMessagesVersion++;
-                    return merged;
-                }
-            }
-        }
         String id = "rtm_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
         AgentMessage created = new AgentMessage(
                 id,
@@ -377,28 +273,201 @@ final class RealtimeSessionState {
         return created;
     }
 
-    /** 记录工具调用（如设备主动拍照）产生的图片附件，严格以 {@link AgentMessage.Role#TOOL} 与用户消息区分。 */
-    void appendToolImageMessage(
-            @NonNull String callId,
-            @NonNull String toolName,
-            @NonNull String resultJson,
-            @NonNull ContentPart.Image imagePart,
+    /**
+     * 按 {@code callId} 原地创建或演化单条 {@link AgentMessage.Role#TOOL} 过程轨迹消息：
+     * <ul>
+     *   <li>保留同一 {@code id} 与 {@code createdAtMs}，避免“开始一条、完成又一条”的碎片；</li>
+     *   <li>同步挂载 {@link ContentPart.ToolTrace}、可选 {@link ContentPart.ToolOutput} 与图片附件。</li>
+     * </ul>
+     */
+    void upsertToolTraceMessage(
+            @NonNull ContentPart.ToolTrace trace,
+            @Nullable ContentPart.ToolOutput output,
+            @NonNull List<ContentPart.Image> attachments,
             @NonNull String agentId,
             long nowMs) {
+        List<ContentPart> parts = new ArrayList<>(2 + attachments.size());
+        parts.add(trace);
+        if (output != null) {
+            parts.add(output);
+        }
+        parts.addAll(attachments);
+        AgentMessage.Status msgStatus = trace.status().isActive()
+                ? AgentMessage.Status.STREAMING
+                : AgentMessage.Status.COMPLETE;
+        for (int i = sessionMessages.size() - 1; i >= 0; i--) {
+            AgentMessage existing = sessionMessages.get(i);
+            if (existing.role() != AgentMessage.Role.TOOL) {
+                continue;
+            }
+            ContentPart.ToolTrace existingTrace = findToolTrace(existing);
+            if (existingTrace != null && trace.callId().equals(existingTrace.callId())) {
+                AgentMessage updated = new AgentMessage(
+                        existing.id(),
+                        AgentMessage.Role.TOOL,
+                        parts,
+                        msgStatus,
+                        existing.agentId() != null ? existing.agentId() : agentId,
+                        existing.modelLabel(),
+                        existing.usage(),
+                        existing.error(),
+                        msgStatus == AgentMessage.Status.COMPLETE ? AgentMessage.FinishReason.STOP : null,
+                        existing.createdAtMs(),
+                        nowMs);
+                sessionMessages.set(i, updated);
+                sessionMessagesVersion++;
+                return;
+            }
+        }
         String id = "rtt_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
-        AgentMessage toolMsg = new AgentMessage(
+        AgentMessage created = new AgentMessage(
                 id,
                 AgentMessage.Role.TOOL,
-                List.of(new ContentPart.ToolOutput(callId, toolName, resultJson, false), imagePart),
-                AgentMessage.Status.COMPLETE,
+                parts,
+                msgStatus,
                 agentId,
                 null,
                 AgentUsage.EMPTY,
                 null,
-                AgentMessage.FinishReason.STOP,
+                msgStatus == AgentMessage.Status.COMPLETE ? AgentMessage.FinishReason.STOP : null,
                 nowMs,
                 nowMs);
-        appendSessionMessage(toolMsg);
+        appendSessionMessage(created);
+    }
+
+    /**
+     * 消费来自 {@code AgentEventBus(TopicId.TOOL)} 的 16 态引擎细粒度事件，原地刷新对应 {@code callId} 的运行中轨迹。
+     *
+     * @return 若匹配并发生可见字段变更则返回 {@code true}
+     */
+    boolean updateToolTraceFromBusEvent(@NonNull ToolExecutionEvent event, long nowMs) {
+        for (int i = sessionMessages.size() - 1; i >= 0; i--) {
+            AgentMessage existing = sessionMessages.get(i);
+            if (existing.role() != AgentMessage.Role.TOOL) {
+                continue;
+            }
+            ContentPart.ToolTrace current = findToolTrace(existing);
+            if (current == null || !event.callId().equals(current.callId())) {
+                continue;
+            }
+            if (current.status().isTerminal()) {
+                return false;
+            }
+            ToolTraceStatus nextStatus = switch (event.state()) {
+                case RECEIVED, VALIDATING, CIRCUIT_CHECK, HITL_EVAL -> ToolTraceStatus.PREPARING;
+                case AWAITING_HUMAN -> ToolTraceStatus.AWAITING_APPROVAL;
+                case EXECUTING, POST_PROCESSING -> ToolTraceStatus.EXECUTING;
+                case RETRY_BACKOFF -> ToolTraceStatus.RETRYING;
+                case CANCELLED -> ToolTraceStatus.CANCELLED;
+                default -> current.status();
+            };
+            long elapsed = event.durationMs() > 0L
+                    ? event.durationMs()
+                    : Math.max(0L, nowMs - current.metrics().startedAtMs());
+            ContentPart.ToolTrace nextTrace = current.withStatus(
+                    nextStatus,
+                    elapsed,
+                    event.retryCount());
+            if (nextTrace.status() == current.status()
+                    && nextTrace.metrics().retryCount() == current.metrics().retryCount()) {
+                return false;
+            }
+            List<ContentPart> nextParts = new ArrayList<>(existing.parts().size());
+            nextParts.add(nextTrace);
+            for (ContentPart part : existing.parts()) {
+                if (!(part instanceof ContentPart.ToolTrace)) {
+                    nextParts.add(part);
+                }
+            }
+            AgentMessage.Status msgStatus = nextTrace.status().isActive()
+                    ? AgentMessage.Status.STREAMING
+                    : AgentMessage.Status.COMPLETE;
+            AgentMessage updated = new AgentMessage(
+                    existing.id(),
+                    existing.role(),
+                    nextParts,
+                    msgStatus,
+                    existing.agentId(),
+                    existing.modelLabel(),
+                    existing.usage(),
+                    existing.error(),
+                    msgStatus == AgentMessage.Status.COMPLETE ? AgentMessage.FinishReason.STOP : null,
+                    existing.createdAtMs(),
+                    nowMs);
+            sessionMessages.set(i, updated);
+            sessionMessagesVersion++;
+            return true;
+        }
+        return false;
+    }
+
+    /** 移除静默仲裁工具的临时轨迹，确保不污染可见对话时间线。 */
+    void removeToolTraceMessage(@NonNull String callId) {
+        for (int i = sessionMessages.size() - 1; i >= 0; i--) {
+            AgentMessage existing = sessionMessages.get(i);
+            if (existing.role() != AgentMessage.Role.TOOL) {
+                continue;
+            }
+            ContentPart.ToolTrace trace = findToolTrace(existing);
+            if (trace != null && callId.equals(trace.callId())) {
+                sessionMessages.remove(i);
+                sessionMessagesVersion++;
+                return;
+            }
+        }
+    }
+
+    /** 在用户打断或通道关闭时将所有仍在运行的工具轨迹收敛为 {@link ToolTraceStatus#CANCELLED}，杜绝 UI 永久转圈。 */
+    void cancelActiveToolTraces(long nowMs) {
+        boolean changed = false;
+        for (int i = sessionMessages.size() - 1; i >= 0; i--) {
+            AgentMessage existing = sessionMessages.get(i);
+            if (existing.role() != AgentMessage.Role.TOOL) {
+                continue;
+            }
+            ContentPart.ToolTrace current = findToolTrace(existing);
+            if (current == null || current.status().isTerminal()) {
+                continue;
+            }
+            long elapsed = Math.max(0L, nowMs - current.metrics().startedAtMs());
+            ContentPart.ToolTrace cancelled = current.withStatus(
+                    ToolTraceStatus.CANCELLED,
+                    elapsed,
+                    current.metrics().retryCount());
+            List<ContentPart> nextParts = new ArrayList<>(existing.parts().size());
+            nextParts.add(cancelled);
+            for (ContentPart part : existing.parts()) {
+                if (!(part instanceof ContentPart.ToolTrace)) {
+                    nextParts.add(part);
+                }
+            }
+            sessionMessages.set(i, new AgentMessage(
+                    existing.id(),
+                    existing.role(),
+                    nextParts,
+                    AgentMessage.Status.COMPLETE,
+                    existing.agentId(),
+                    existing.modelLabel(),
+                    existing.usage(),
+                    existing.error(),
+                    AgentMessage.FinishReason.CANCELLED,
+                    existing.createdAtMs(),
+                    nowMs));
+            changed = true;
+        }
+        if (changed) {
+            sessionMessagesVersion++;
+        }
+    }
+
+    @Nullable
+    private static ContentPart.ToolTrace findToolTrace(@NonNull AgentMessage message) {
+        for (ContentPart part : message.parts()) {
+            if (part instanceof ContentPart.ToolTrace trace) {
+                return trace;
+            }
+        }
+        return null;
     }
 
     @NonNull
@@ -516,7 +585,6 @@ final class RealtimeSessionState {
         liveAssistantText = null;
         lastTurnUserText = null;
         currentTurnUserMessageId = null;
-        lastRecordedVisualTimestampMs = -1L;
         userTextBuffer.setLength(0);
         assistantTextBuffer.setLength(0);
         lastError = null;

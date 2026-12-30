@@ -17,12 +17,15 @@ public final class AtomicFileCodec {
     }
 
     public static void writeUtf8Atomic(@NonNull File target, @NonNull String content) throws IOException {
+        writeBytesAtomic(target, content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public static void writeBytesAtomic(@NonNull File target, @NonNull byte[] bytes) throws IOException {
         File parent = target.getParentFile();
         if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.exists()) {
             throw new IOException("Cannot create parent dir: " + parent.getAbsolutePath());
         }
         File tmp = new File(parent, target.getName() + ".tmp." + System.nanoTime());
-        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
         boolean moved = false;
         try {
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
@@ -45,6 +48,14 @@ public final class AtomicFileCodec {
                 }
             }
         }
+    }
+
+    @Nullable
+    public static byte[] readBytesOrNull(@NonNull File target) throws IOException {
+        if (!target.exists() || !target.isFile()) {
+            return null;
+        }
+        return Files.readAllBytes(target.toPath());
     }
 
     public static void appendLineFsync(@NonNull File target, @NonNull String line) throws IOException {

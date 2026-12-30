@@ -17,6 +17,7 @@ import com.yovo.biz_agent.internal.port.PolicyPort;
 import com.yovo.biz_agent.internal.port.SessionStore;
 import com.yovo.biz_agent.internal.port.SubAgentPort;
 import com.yovo.biz_agent.internal.port.ToolPort;
+import com.yovo.biz_agent.internal.port.ToolTraceSummarizer;
 import com.yovo.biz_agent.model.agent.HostPersonaOverride;
 import com.yovo.biz_agent.model.context.AssembledPrompt;
 import com.yovo.biz_agent.model.model.ModelCapability;
@@ -38,12 +39,15 @@ import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.ExecutionChannel;
+import com.yovo.biz_agent.model.session.ToolTraceStatus;
 import com.yovo.biz_agent.model.tool.ApprovalResolution;
 import com.yovo.biz_agent.model.tool.PendingApproval;
 import com.yovo.biz_agent.model.tool.ToolBatchDispatchResult;
 import com.yovo.biz_agent.model.tool.ToolCallOutput;
 import com.yovo.biz_agent.model.tool.ToolCallRequest;
+import com.yovo.biz_agent.model.tool.ToolCategory;
 import com.yovo.biz_agent.model.tool.ToolInvocationState;
+import com.yovo.biz_agent.model.tool.ToolOrigin;
 import com.yovo.biz_agent.model.tool.ToolOutcome;
 import com.yovo.biz_agent.model.tool.ToolSpec;
 import com.yovo.biz_agent.spi.AgentPlugin;
@@ -1008,9 +1012,11 @@ public final class ReasoningLoop {
             // 原子提交本轮 assistant(tool_calls) 与全部配对 tool_result（tool_result 保持归属 batchAgentId）
             long commitNow = clock.nowMs();
             committedMessages.add(assistantToolCallMsg);
+            List<ToolSpec> batchVisibleTools = toolPort.listVisibleTools(
+                    activeSpec.toolPolicy(), activeSpec.privateTools(), selectedEndpoint.descriptor().capabilities());
             for (ToolCallRequest req : toolCalls) {
                 ToolCallOutput out = finalizedOutputs.get(req.callId());
-                committedMessages.add(buildToolResultMessage(batchAgentId, req, out, commitNow));
+                committedMessages.add(buildToolResultMessage(batchAgentId, req, out, batchVisibleTools, commitNow));
             }
             sessionRecord = saveSession(sessionRecord, activeAgentId, committedMessages, sessionMetadata, commitNow);
 
@@ -1395,7 +1401,7 @@ public final class ReasoningLoop {
             if (out == null) {
                 out = syntheticCancelledOutput(req, cancelReason);
             }
-            committedMessages.add(buildToolResultMessage(activeAgentId, req, out, now));
+            committedMessages.add(buildToolResultMessage(activeAgentId, req, out, List.of(), now));
         }
         return saveSession(currentRecord, activeAgentId, committedMessages, sessionMetadata, now);
     }
@@ -1863,13 +1869,65 @@ public final class ReasoningLoop {
     }
 
     @NonNull
-    private static AgentMessage buildToolResultMessage(
+    private AgentMessage buildToolResultMessage(
             @NonNull String agentId,
             @NonNull ToolCallRequest request,
             @NonNull ToolCallOutput output,
+            @NonNull List<ToolSpec> visibleTools,
             long nowMs) {
         boolean isError = !output.state().isSuccess() || output.outcome() instanceof ToolOutcome.Failure;
+        ToolSpec matchedSpec = null;
+        for (ToolSpec spec : visibleTools) {
+            if (spec.name().equals(output.toolName()) || spec.name().equals(request.toolName())) {
+                matchedSpec = spec;
+                break;
+            }
+        }
+        ToolPort.ToolSourceMapping sourceMapping = toolPort.resolveToolSource(output.toolName());
+        String displayName = ToolTraceSummarizer.resolveDisplayName(output.toolName(), sourceMapping, matchedSpec);
+        ToolCategory category = matchedSpec != null ? matchedSpec.category() : ToolCategory.EXTERNAL_SERVICE;
+        ToolOrigin origin = sourceMapping != null
+                ? sourceMapping.origin()
+                : (matchedSpec != null ? matchedSpec.origin() : ToolOrigin.HOST_ENDPOINT);
+        ToolTraceStatus traceStatus;
+        String errorCode = null;
+        String errorMessage = null;
+        if (output.state() == ToolInvocationState.CANCELLED) {
+            traceStatus = ToolTraceStatus.CANCELLED;
+            if (output.outcome() instanceof ToolOutcome.Failure f) {
+                errorCode = f.errorCode();
+                errorMessage = f.message();
+            }
+        } else if (output.outcome() instanceof ToolOutcome.Failure f) {
+            traceStatus = ToolTraceStatus.FAILED;
+            errorCode = f.errorCode();
+            errorMessage = f.message();
+        } else if (isError) {
+            traceStatus = ToolTraceStatus.FAILED;
+            errorCode = output.state().name();
+            errorMessage = ToolTraceSummarizer.summarizeResult(output.outputJson(), true);
+        } else {
+            traceStatus = ToolTraceStatus.COMPLETED;
+        }
+        String summary = errorMessage != null && !errorMessage.isBlank()
+                ? errorMessage
+                : ToolTraceSummarizer.summarizeResult(output.outputJson(), isError);
+        long startedAtMs = Math.max(0L, nowMs - output.durationMs());
+        ContentPart.ToolTrace trace = new ContentPart.ToolTrace(
+                request.callId(),
+                output.toolName(),
+                displayName,
+                category,
+                origin,
+                traceStatus,
+                new ContentPart.ToolTrace.Payload(request.rawArgumentsJson(), output.outputJson(), summary),
+                (errorCode != null || errorMessage != null)
+                        ? new ContentPart.ToolTrace.FailureDetail(errorCode, errorMessage)
+                        : null,
+                new ContentPart.ToolTrace.Metrics(startedAtMs, output.durationMs(), output.retryCount()));
+
         List<ContentPart> parts = new ArrayList<>();
+        parts.add(trace);
         parts.add(new ContentPart.ToolOutput(request.callId(), output.toolName(), output.outputJson(), isError));
         if (output.outcome() instanceof ToolOutcome.Respond respond) {
             for (ContentPart attachment : respond.attachments()) {

@@ -12,6 +12,9 @@ import com.yovo.biz_agent.internal.port.AgentSessionRecord;
 import com.yovo.biz_agent.model.session.AgentSessionSummary;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.ContentPart;
+import com.yovo.biz_agent.model.session.ToolTraceStatus;
+import com.yovo.biz_agent.model.tool.ToolCategory;
+import com.yovo.biz_agent.model.tool.ToolOrigin;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -36,6 +39,7 @@ public final class FileSessionStore implements SessionStore {
     private static final int SCHEMA_VERSION = 1;
 
     private final File sessionsDir;
+    private final File mediaDir;
     private final File indexFile;
     private final AgentClock clock;
     private final AgentLogger logger;
@@ -47,6 +51,7 @@ public final class FileSessionStore implements SessionStore {
             @NonNull AgentClock clock,
             @NonNull AgentLogger logger) {
         this.sessionsDir = new File(Objects.requireNonNull(rootDir, "rootDir"), "sessions");
+        this.mediaDir = new File(sessionsDir, "media");
         this.indexFile = new File(sessionsDir, "index.json");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.logger = Objects.requireNonNull(logger, "logger");
@@ -153,6 +158,7 @@ public final class FileSessionStore implements SessionStore {
             if (file.exists()) {
                 file.delete();
             }
+            deleteSessionMediaBlobs(sessionId);
             sessionVersions.remove(sessionId);
             Map<String, AgentSessionSummary> index = loadIndexMap();
             if (index.remove(sessionId) != null) {
@@ -161,9 +167,29 @@ public final class FileSessionStore implements SessionStore {
         }
     }
 
+    private void deleteSessionMediaBlobs(@NonNull String sessionId) {
+        if (!mediaDir.exists() || !mediaDir.isDirectory()) {
+            return;
+        }
+        String prefix = sanitizeFileSegment(sessionId) + "_";
+        File[] files = mediaDir.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (File f : files) {
+            if (f.isFile() && f.getName().startsWith(prefix)) {
+                f.delete();
+            }
+        }
+    }
+
+    @NonNull
+    private static String sanitizeFileSegment(@NonNull String raw) {
+        return raw.replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
     private File sessionFile(@NonNull String sessionId) {
-        String safe = sessionId.replaceAll("[^A-Za-z0-9._-]", "_");
-        return new File(sessionsDir, safe + ".json");
+        return new File(sessionsDir, sanitizeFileSegment(sessionId) + ".json");
     }
 
     private Map<String, AgentSessionSummary> loadIndexMap() {
@@ -225,7 +251,7 @@ public final class FileSessionStore implements SessionStore {
         }
     }
 
-    private static JSONObject encodeSession(@NonNull AgentSessionRecord record, long revision) throws JSONException {
+    private JSONObject encodeSession(@NonNull AgentSessionRecord record, long revision) throws JSONException {
         JSONObject root = new JSONObject();
         root.put("v", SCHEMA_VERSION);
         root.put("rev", revision);
@@ -242,13 +268,13 @@ public final class FileSessionStore implements SessionStore {
         root.put("metadata", meta);
         JSONArray messages = new JSONArray();
         for (AgentMessage m : record.messages()) {
-            messages.put(encodeMessage(m));
+            messages.put(encodeMessage(record.sessionId(), m));
         }
         root.put("messages", messages);
         return root;
     }
 
-    private static JSONObject encodeMessage(@NonNull AgentMessage m) throws JSONException {
+    private JSONObject encodeMessage(@NonNull String sessionId, @NonNull AgentMessage m) throws JSONException {
         JSONObject o = new JSONObject();
         o.put("id", m.id());
         o.put("role", m.role().name());
@@ -277,7 +303,9 @@ public final class FileSessionStore implements SessionStore {
             o.put("error", e);
         }
         JSONArray parts = new JSONArray();
-        for (ContentPart p : m.parts()) {
+        List<ContentPart> rawParts = m.parts();
+        for (int partIdx = 0; partIdx < rawParts.size(); partIdx++) {
+            ContentPart p = rawParts.get(partIdx);
             JSONObject po = new JSONObject();
             if (p instanceof ContentPart.Text t) {
                 po.put("type", "text");
@@ -309,6 +337,32 @@ public final class FileSessionStore implements SessionStore {
                 po.put("toolName", to.toolName());
                 po.put("result", to.resultJson());
                 po.put("error", to.error());
+            } else if (p instanceof ContentPart.ToolTrace tt) {
+                po.put("type", "tool_trace");
+                po.put("callId", tt.callId());
+                po.put("toolName", tt.toolName());
+                po.put("displayName", tt.displayName());
+                po.put("category", tt.category().name());
+                po.put("origin", tt.origin().name());
+                po.put("status", tt.status().name());
+                po.put("args", tt.payload().argumentsJson());
+                if (tt.payload().resultJson() != null) {
+                    po.put("result", tt.payload().resultJson());
+                }
+                if (tt.payload().summary() != null) {
+                    po.put("summary", tt.payload().summary());
+                }
+                if (tt.failure() != null) {
+                    if (tt.failure().code() != null) {
+                        po.put("errorCode", tt.failure().code());
+                    }
+                    if (tt.failure().message() != null) {
+                        po.put("errorMessage", tt.failure().message());
+                    }
+                }
+                po.put("startedAtMs", tt.metrics().startedAtMs());
+                po.put("durationMs", tt.metrics().durationMs());
+                po.put("retryCount", tt.metrics().retryCount());
             } else if (p instanceof ContentPart.DataRef dr) {
                 po.put("type", "data_ref");
                 po.put("uri", dr.uri());
@@ -319,6 +373,12 @@ public final class FileSessionStore implements SessionStore {
                 po.put("mimeType", img.mimeType());
                 po.put("capturedAtMs", img.capturedAtMs());
                 po.put("sizeBytes", img.data().length);
+                if (img.data().length > 0) {
+                    String blobName = persistMediaBlob(sessionId, m.id(), partIdx, img.data());
+                    if (blobName != null) {
+                        po.put("blobFile", blobName);
+                    }
+                }
             }
             parts.put(po);
         }
@@ -326,7 +386,44 @@ public final class FileSessionStore implements SessionStore {
         return o;
     }
 
-    private static AgentSessionRecord decodeSession(@NonNull JSONObject root) throws JSONException {
+    @Nullable
+    private String persistMediaBlob(
+            @NonNull String sessionId,
+            @NonNull String messageId,
+            int partIndex,
+            @NonNull byte[] data) {
+        String name = sanitizeFileSegment(sessionId) + "_"
+                + sanitizeFileSegment(messageId) + "_" + partIndex + ".img";
+        File target = new File(mediaDir, name);
+        try {
+            if (!target.exists() || target.length() != data.length) {
+                AtomicFileCodec.writeBytesAtomic(target, data);
+            }
+            return name;
+        } catch (IOException ex) {
+            logger.w(TAG, "Failed to persist media blob " + name + ": " + ex.getMessage());
+            return null;
+        }
+    }
+
+    @Nullable
+    private byte[] readMediaBlob(@Nullable String blobFile) {
+        if (blobFile == null || blobFile.isBlank()) {
+            return null;
+        }
+        String safeName = new File(blobFile).getName();
+        if (safeName.isEmpty() || !safeName.equals(blobFile)) {
+            return null;
+        }
+        try {
+            return AtomicFileCodec.readBytesOrNull(new File(mediaDir, safeName));
+        } catch (IOException ex) {
+            logger.w(TAG, "Failed to read media blob " + safeName + ": " + ex.getMessage());
+            return null;
+        }
+    }
+
+    private AgentSessionRecord decodeSession(@NonNull JSONObject root) throws JSONException {
         if (root.optInt("v", -1) != SCHEMA_VERSION) {
             throw new IllegalArgumentException("Unsupported session schema version");
         }
@@ -357,7 +454,7 @@ public final class FileSessionStore implements SessionStore {
                 root.optBoolean("pinned", false));
     }
 
-    private static AgentMessage decodeMessage(@NonNull JSONObject o) throws JSONException {
+    private AgentMessage decodeMessage(@NonNull JSONObject o) throws JSONException {
         AgentUsage usage = AgentUsage.EMPTY;
         JSONObject u = o.optJSONObject("usage");
         if (u != null) {
@@ -399,17 +496,24 @@ public final class FileSessionStore implements SessionStore {
                     case "tool_output" -> parts.add(new ContentPart.ToolOutput(
                             po.getString("callId"), po.getString("toolName"),
                             po.optString("result", "{}"), po.optBoolean("error", false)));
+                    case "tool_trace" -> parts.add(decodeToolTrace(po));
                     case "data_ref" -> parts.add(new ContentPart.DataRef(
                             po.getString("uri"), po.optString("mimeType", "application/octet-stream"),
                             po.isNull("label") ? null : po.optString("label", null)));
                     case "image_meta" -> {
                         String mime = po.optString("mimeType", "image/jpeg");
                         long ts = po.optLong("capturedAtMs", 0L);
-                        int sizeBytes = po.optInt("sizeBytes", 0);
-                        String label = sizeBytes > 0
-                                ? "image (" + sizeBytes + " bytes, capturedAtMs=" + ts + ")"
-                                : "image (capturedAtMs=" + ts + ")";
-                        parts.add(new ContentPart.DataRef("inline://image/" + ts, mime, label));
+                        String blobFile = po.isNull("blobFile") ? null : po.optString("blobFile", null);
+                        byte[] blobBytes = readMediaBlob(blobFile);
+                        if (blobBytes != null && blobBytes.length > 0) {
+                            parts.add(new ContentPart.Image(blobBytes, mime, ts));
+                        } else {
+                            int sizeBytes = po.optInt("sizeBytes", 0);
+                            String label = sizeBytes > 0
+                                    ? "image (" + sizeBytes + " bytes, capturedAtMs=" + ts + ")"
+                                    : "image (capturedAtMs=" + ts + ")";
+                            parts.add(new ContentPart.DataRef("inline://image/" + ts, mime, label));
+                        }
                     }
                     default -> {
                     }
@@ -428,5 +532,55 @@ public final class FileSessionStore implements SessionStore {
                 finish,
                 o.optLong("createdAtMs", 0L),
                 o.optLong("updatedAtMs", 0L));
+    }
+
+    @NonNull
+    private static ContentPart.ToolTrace decodeToolTrace(@NonNull JSONObject po) throws JSONException {
+        String callId = po.getString("callId");
+        String toolName = po.getString("toolName");
+        String displayName = po.optString("displayName", toolName);
+        ToolCategory category = parseEnumOrDefault(
+                ToolCategory.class, po.optString("category", ""), ToolCategory.EXTERNAL_SERVICE);
+        ToolOrigin origin = parseEnumOrDefault(
+                ToolOrigin.class, po.optString("origin", ""), ToolOrigin.HOST_ENDPOINT);
+        String rawStatus = po.optString("status", "");
+        ToolTraceStatus status = "RUNNING".equals(rawStatus)
+                ? ToolTraceStatus.EXECUTING
+                : parseEnumOrDefault(ToolTraceStatus.class, rawStatus, ToolTraceStatus.COMPLETED);
+        String errCode = po.isNull("errorCode") ? null : po.optString("errorCode", null);
+        String errMsg = po.isNull("errorMessage") ? null : po.optString("errorMessage", null);
+        return new ContentPart.ToolTrace(
+                callId,
+                toolName,
+                displayName,
+                category,
+                origin,
+                status,
+                new ContentPart.ToolTrace.Payload(
+                        po.optString("args", "{}"),
+                        po.isNull("result") ? null : po.optString("result", null),
+                        po.isNull("summary") ? null : po.optString("summary", null)),
+                (errCode != null || errMsg != null)
+                        ? new ContentPart.ToolTrace.FailureDetail(errCode, errMsg)
+                        : null,
+                new ContentPart.ToolTrace.Metrics(
+                        po.optLong("startedAtMs", 0L),
+                        po.optLong("durationMs", 0L),
+                        po.optInt("retryCount", 0)));
+    }
+
+    @NonNull
+    private static <E extends Enum<E>> E parseEnumOrDefault(
+            @NonNull Class<E> enumType,
+            @Nullable String raw,
+            @NonNull E fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        try {
+            return Enum.valueOf(enumType, raw.trim());
+        } catch (IllegalArgumentException ignored) {
+            return fallback;
+        }
     }
 }

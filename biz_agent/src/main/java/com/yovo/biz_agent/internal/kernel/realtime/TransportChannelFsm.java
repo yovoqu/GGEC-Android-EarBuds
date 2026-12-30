@@ -39,6 +39,10 @@ final class TransportChannelFsm {
         return transportOpened && state == TransportState.CONNECTED;
     }
 
+    boolean isConnecting() {
+        return !transportOpened && (state == TransportState.CONNECTING || state == TransportState.RECONNECTING);
+    }
+
     boolean isSuspendedOffline() {
         return suspendedOffline && state == TransportState.RECONNECTING;
     }

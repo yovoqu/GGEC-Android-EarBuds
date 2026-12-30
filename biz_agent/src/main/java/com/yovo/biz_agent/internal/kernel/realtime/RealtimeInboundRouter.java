@@ -280,7 +280,8 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 String instr = state.pendingCommitInstructions;
                 state.pendingCommitInstructions = null;
                 actions.commitQueuedTurn(instr);
-            } else if (state.logicalSession.isRunning() && !state.pendingSendContents.isEmpty()) {
+            } else if (state.logicalSession.isRunning()
+                    && !state.pendingSendContents.isEmpty()) {
                 actions.flushPendingSendContents();
             }
             actions.publishSnapshot();

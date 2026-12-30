@@ -302,6 +302,23 @@ public interface ModelGatewayPort {
                 @Nullable String instructions,
                 @Nullable List<ToolSpec> tools);
 
+        /**
+         * 尝试在当前实时连接上原地应用会话配置变更。
+         *
+         * @return {@code true} 表示已在当前连接应用；{@code false} 表示底层协议在当前连接状态下
+         * 不支持本次动态变更，上层应执行带历史回注的无损重连。
+         */
+        default boolean tryUpdateSession(
+                @Nullable RealtimeBehaviorHook.TurnDetectionPreference turnDetection,
+                @Nullable String instructions,
+                @Nullable List<ToolSpec> tools) {
+            if (!supportsDynamicSessionUpdate()) {
+                return false;
+            }
+            updateSession(turnDetection, instructions, tools);
+            return true;
+        }
+
         void muteInput(boolean muted);
 
         void close();

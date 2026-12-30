@@ -1103,13 +1103,27 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                     @Nullable RealtimeBehaviorHook.TurnDetectionPreference turnDetection,
                     @Nullable String instructions,
                     @Nullable List<ToolSpec> tools) {
+                tryUpdateSession(turnDetection, instructions, tools);
+            }
+
+            @Override
+            public boolean tryUpdateSession(
+                    @Nullable RealtimeBehaviorHook.TurnDetectionPreference turnDetection,
+                    @Nullable String instructions,
+                    @Nullable List<ToolSpec> tools) {
                 if (!dialect.supportsDynamicSessionUpdate()) {
-                    return;
+                    return false;
                 }
                 YoRealtimeTurnDetection tdNext = turnDetection != null
                         ? mapTurnDetection(dialect, effectiveModel, turnDetection) : null;
                 List<YoRealtimeTool> sdkTools = tools != null ? toSdkTools(tools) : null;
-                conn.send(new YoRealtimeInput.UpdateSession(tdNext, null, instructions, sdkTools));
+                YoRealtimeInput.UpdateSession patch = new YoRealtimeInput.UpdateSession(
+                        tdNext, null, instructions, sdkTools);
+                if (!conn.supportsLiveUpdate(patch)) {
+                    return false;
+                }
+                conn.send(patch);
+                return true;
             }
 
             @Override
