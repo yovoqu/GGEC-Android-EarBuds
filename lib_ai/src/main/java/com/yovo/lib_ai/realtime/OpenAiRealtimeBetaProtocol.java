@@ -21,7 +21,7 @@ final class OpenAiRealtimeBetaProtocol extends BaseRealtimeProtocol {
     private static final String HEADER_OPENAI_BETA = "OpenAI-Beta";
     private static final String OPENAI_BETA_VALUE = "realtime=v1";
 
-    private OpenAiRealtimeBetaProtocol() {
+    OpenAiRealtimeBetaProtocol() {
     }
 
     @NonNull

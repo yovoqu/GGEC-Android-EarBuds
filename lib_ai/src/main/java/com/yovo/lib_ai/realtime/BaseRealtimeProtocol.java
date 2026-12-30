@@ -9,9 +9,13 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * {@code /v1/realtime}（及通义 {@code /api-ws/v1/realtime}）共用轮次协议族基类。
@@ -47,12 +51,26 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
     static final String TYPE_OUTPUT_TRANSLATION_DELTA = "response.output_translation.delta";
     static final String TYPE_INPUT_TRANSCRIPT_DELTA = "conversation.item.input_audio_transcription.delta";
     static final String TYPE_INPUT_TRANSCRIPT = "conversation.item.input_audio_transcription.completed";
+    static final String TYPE_OUTPUT_ITEM_ADDED = "response.output_item.added";
+    static final String TYPE_OUTPUT_ITEM_DONE = "response.output_item.done";
     static final String TYPE_FUNCTION_CALL_DONE = "response.function_call_arguments.done";
     static final String TYPE_RESPONSE_DONE = "response.done";
     static final String TYPE_ERROR = "error";
 
     private static final String AUDIO_FRAME_PREFIX = "{\"type\":\"" + TYPE_INPUT_APPEND + "\",\"audio\":\"";
     private static final String AUDIO_FRAME_SUFFIX = "\"}";
+
+    private final Object toolCallLock = new Object();
+    private final Map<String, String> pendingFunctionNames = new HashMap<>();
+    private final Set<String> emittedCallIds = new HashSet<>();
+
+    @Override
+    public void reset() {
+        synchronized (toolCallLock) {
+            pendingFunctionNames.clear();
+            emittedCallIds.clear();
+        }
+    }
 
     @NonNull
     @Override
@@ -100,8 +118,11 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
             case TYPE_SPEECH_STOPPED -> new InboundAction.Emit(new YoRealtimeOutput.SpeechStopped());
             case TYPE_INPUT_COMMITTED -> new InboundAction.Emit(
                     new YoRealtimeOutput.InputCommitted(RealtimeWireCodec.itemIdOf(frame)));
-            case TYPE_RESPONSE_CREATED -> new InboundAction.Emit(
-                    new YoRealtimeOutput.ResponseCreated(RealtimeWireCodec.responseIdOf(frame)));
+            case TYPE_RESPONSE_CREATED -> {
+                reset();
+                yield new InboundAction.Emit(
+                        new YoRealtimeOutput.ResponseCreated(RealtimeWireCodec.responseIdOf(frame)));
+            }
             case TYPE_AUDIO_DELTA, TYPE_OUTPUT_AUDIO_DELTA ->
                     new InboundAction.Emit(new YoRealtimeOutput.AssistantAudio(
                             RealtimeWireCodec.decodeAudioDelta(frame, text, type),
@@ -147,8 +168,19 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
                 yield new InboundAction.Emit(new YoRealtimeOutput.TranslationDelta(
                         delta, target.isEmpty() ? null : target));
             }
-            case TYPE_FUNCTION_CALL_DONE -> new InboundAction.Emit(toolCallOf(frame));
-            case TYPE_RESPONSE_DONE -> new InboundAction.Emit(responseDoneOf(frame));
+            case TYPE_OUTPUT_ITEM_ADDED -> {
+                rememberFunctionCallItem(frame.optJSONObject("item"));
+                yield InboundAction.Ignore.INSTANCE;
+            }
+            case TYPE_FUNCTION_CALL_DONE -> {
+                YoRealtimeOutput.ToolCall call = resolveToolCallFromArgumentsDone(frame);
+                yield call == null ? InboundAction.Ignore.INSTANCE : new InboundAction.Emit(call);
+            }
+            case TYPE_OUTPUT_ITEM_DONE -> {
+                YoRealtimeOutput.ToolCall call = resolveToolCallFromOutputItem(frame.optJSONObject("item"));
+                yield call == null ? InboundAction.Ignore.INSTANCE : new InboundAction.Emit(call);
+            }
+            case TYPE_RESPONSE_DONE -> decodeResponseDone(frame);
             case TYPE_ERROR -> {
                 YoRealtimeOutput.Failed failed = RealtimeWireCodec.errorOf(frame, true);
                 yield failed == null
@@ -409,12 +441,12 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
         return array;
     }
 
-    protected static void putTools(@NonNull JSONObject session, @NonNull YoRealtimeConfig config)
+    protected void putTools(@NonNull JSONObject session, @NonNull YoRealtimeConfig config)
             throws JSONException {
         putToolList(session, config.tools());
     }
 
-    protected static void putToolList(
+    protected void putToolList(
             @NonNull JSONObject session, @NonNull List<YoRealtimeTool> toolList)
             throws JSONException {
         if (toolList.isEmpty()) {
@@ -424,28 +456,121 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
     }
 
     /** 运行期 session.update 增量补丁用：允许下发空数组 {@code "tools": []} 以注销先前绑定的工具。 */
-    protected static void putToolListPatch(
+    protected void putToolListPatch(
             @NonNull JSONObject session, @NonNull List<YoRealtimeTool> toolList)
             throws JSONException {
         JSONArray tools = new JSONArray();
         for (YoRealtimeTool tool : toolList) {
-            JSONObject encoded = new JSONObject().put("type", "function").put("name", tool.name());
-            RealtimeWireCodec.putIfPresent(encoded, "description", tool.description());
-            encoded.put("parameters", tool.parameters());
-            tools.put(encoded);
+            tools.put(encodeToolObject(tool));
         }
         session.put("tools", tools);
     }
 
+    /**
+     * 编码单条函数工具声明。OpenAI Realtime（Beta / GA）使用扁平结构
+     * {@code {"type":"function","name":...,"description":...,"parameters":...}}；
+     * 子类（如通义 Omni-Realtime）可覆写为嵌套 {@code {"type":"function","function":{...}}} 结构。
+     */
     @NonNull
-    private static YoRealtimeOutput.ToolCall toolCallOf(@NonNull JSONObject frame) {
-        String callId = frame.optString("call_id", "");
-        if (callId.isEmpty()) {
-            callId = frame.optString("item_id", "");
+    protected JSONObject encodeToolObject(@NonNull YoRealtimeTool tool) throws JSONException {
+        JSONObject encoded = new JSONObject().put("type", "function").put("name", tool.name());
+        RealtimeWireCodec.putIfPresent(encoded, "description", tool.description());
+        encoded.put("parameters", tool.parameters());
+        return encoded;
+    }
+
+    private void rememberFunctionCallItem(@Nullable JSONObject item) {
+        if (item == null || !"function_call".equals(item.optString("type", ""))) {
+            return;
         }
-        String name = frame.optString("name", "");
+        String name = item.optString("name", "").trim();
+        if (name.isEmpty()) {
+            return;
+        }
+        String callId = item.optString("call_id", "").trim();
+        String itemId = item.optString("id", "").trim();
+        synchronized (toolCallLock) {
+            if (!callId.isEmpty()) {
+                pendingFunctionNames.put(callId, name);
+            }
+            if (!itemId.isEmpty()) {
+                pendingFunctionNames.put(itemId, name);
+            }
+        }
+    }
+
+    @Nullable
+    private YoRealtimeOutput.ToolCall resolveToolCallFromArgumentsDone(@NonNull JSONObject frame) {
+        String callId = frame.optString("call_id", "").trim();
+        String itemId = frame.optString("item_id", "").trim();
+        String effectiveId = !callId.isEmpty() ? callId : itemId;
+        String name = frame.optString("name", "").trim();
         String arguments = frame.optString("arguments", "");
-        return new YoRealtimeOutput.ToolCall(callId, name, arguments);
+        synchronized (toolCallLock) {
+            if (name.isEmpty() && !callId.isEmpty()) {
+                name = pendingFunctionNames.getOrDefault(callId, "");
+            }
+            if (name.isEmpty() && !itemId.isEmpty()) {
+                name = pendingFunctionNames.getOrDefault(itemId, "");
+            }
+            if (!effectiveId.isEmpty() && !emittedCallIds.add(effectiveId)) {
+                return null;
+            }
+        }
+        return new YoRealtimeOutput.ToolCall(effectiveId, name, arguments);
+    }
+
+    @Nullable
+    private YoRealtimeOutput.ToolCall resolveToolCallFromOutputItem(@Nullable JSONObject item) {
+        if (item == null || !"function_call".equals(item.optString("type", ""))) {
+            return null;
+        }
+        String callId = item.optString("call_id", "").trim();
+        String itemId = item.optString("id", "").trim();
+        String effectiveId = !callId.isEmpty() ? callId : itemId;
+        String name = item.optString("name", "").trim();
+        String arguments = item.optString("arguments", "");
+        synchronized (toolCallLock) {
+            if (name.isEmpty() && !callId.isEmpty()) {
+                name = pendingFunctionNames.getOrDefault(callId, "");
+            }
+            if (name.isEmpty() && !itemId.isEmpty()) {
+                name = pendingFunctionNames.getOrDefault(itemId, "");
+            }
+            if (effectiveId.isEmpty() || name.isEmpty()) {
+                return null;
+            }
+            if (!emittedCallIds.add(effectiveId)) {
+                return null;
+            }
+        }
+        return new YoRealtimeOutput.ToolCall(effectiveId, name, arguments);
+    }
+
+    @NonNull
+    private InboundAction decodeResponseDone(@NonNull JSONObject frame) {
+        JSONObject response = frame.optJSONObject("response");
+        JSONArray outputItems = response == null ? null : response.optJSONArray("output");
+        List<InboundAction.Emit> events = null;
+        if (outputItems != null && outputItems.length() > 0) {
+            for (int i = 0; i < outputItems.length(); i++) {
+                YoRealtimeOutput.ToolCall fallbackCall =
+                        resolveToolCallFromOutputItem(outputItems.optJSONObject(i));
+                if (fallbackCall != null) {
+                    if (events == null) {
+                        events = new ArrayList<>();
+                    }
+                    events.add(new InboundAction.Emit(fallbackCall));
+                }
+            }
+        }
+        YoRealtimeOutput.ResponseDone done = responseDoneOf(frame);
+        reset();
+        if (events != null && !events.isEmpty()) {
+            events.add(new InboundAction.Emit(done));
+            return new InboundAction.EmitAll(events);
+        }
+        return new InboundAction.Emit(done);
     }
 
     @NonNull

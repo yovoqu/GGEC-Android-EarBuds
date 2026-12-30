@@ -24,9 +24,9 @@ sealed interface RealtimeWireProtocol
     static RealtimeWireProtocol forDialect(@NonNull YoRealtimeDialect dialect) {
         Objects.requireNonNull(dialect, "dialect");
         return switch (dialect) {
-            case OPENAI_BETA -> OpenAiRealtimeBetaProtocol.INSTANCE;
-            case OPENAI_GA -> OpenAiRealtimeGaProtocol.INSTANCE;
-            case QWEN -> QwenRealtimeProtocol.INSTANCE;
+            case OPENAI_BETA -> new OpenAiRealtimeBetaProtocol();
+            case OPENAI_GA -> new OpenAiRealtimeGaProtocol();
+            case QWEN -> new QwenRealtimeProtocol();
             case OPENAI_LIVE -> OpenAiLiveProtocol.INSTANCE;
             case GEMINI_LIVE -> new GeminiLiveProtocol();
         };

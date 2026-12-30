@@ -16,7 +16,7 @@ final class OpenAiRealtimeGaProtocol extends BaseRealtimeProtocol {
 
     static final OpenAiRealtimeGaProtocol INSTANCE = new OpenAiRealtimeGaProtocol();
 
-    private OpenAiRealtimeGaProtocol() {
+    OpenAiRealtimeGaProtocol() {
     }
 
     @NonNull

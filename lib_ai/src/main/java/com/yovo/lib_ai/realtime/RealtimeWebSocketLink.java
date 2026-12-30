@@ -71,8 +71,11 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
     private final AtomicLong lastAudioDropWarnNanos = new AtomicLong();
     private final AtomicInteger droppedAudioFramesSinceWarn = new AtomicInteger();
     private final AtomicBoolean audioPendingSinceCommit = new AtomicBoolean();
+    private final Object turnDetectionLock = new Object();
     @Nullable
     private volatile YoRealtimeTurnDetection activeTurnDetection;
+    @Nullable
+    private YoRealtimeTurnDetection pendingTurnDetectionUpdate;
     @Nullable
     private volatile ScheduledFuture<?> qwenHandshakeFallback;
 
@@ -264,31 +267,42 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         YoRealtimeInput effectiveInput = input;
         if (input instanceof YoRealtimeInput.UpdateSession update && update.turnDetection() != null) {
             YoRealtimeTurnDetection nextTd = update.turnDetection();
-            boolean tdChanged = !Objects.equals(activeTurnDetection, nextTd);
-            if (!tdChanged) {
-                effectiveInput = new YoRealtimeInput.UpdateSession(
-                        null, update.voice(), update.instructions(), update.tools());
-            } else if (cfg != null && cfg.dialect() == YoRealtimeDialect.QWEN && audioPendingSinceCommit.get()) {
-                if (activeTurnDetection instanceof YoRealtimeTurnDetection.Disabled) {
-                    // 手动模式下切回 VAD 前先清空残留未提交音频，避免 Qwen 报 Cannot change turn_detection while input audio is pending
-                    try {
-                        JSONObject clearFrame = protocol != null ? protocol.encodeInput(new YoRealtimeInput.Clear()) : null;
-                        if (clearFrame != null) {
-                            sendFrame(clearFrame);
-                        }
-                    } catch (JSONException ex) {
-                        YoAiDiagnostics.w(TAG, "encode Qwen clear frame failed: " + ex.getMessage());
-                    }
-                    audioPendingSinceCommit.set(false);
-                    activeTurnDetection = nextTd;
-                } else {
-                    // VAD 模式下通义服务端忽略 clear，若已有未提交音频则本次仅同步指令/工具，跳过 turn_detection 变更防 BAD_REQUEST
-                    YoAiDiagnostics.d(TAG, "omit Qwen turn_detection change while input audio is pending");
+            boolean shouldClearQwenBeforeSwitch = false;
+            synchronized (turnDetectionLock) {
+                boolean tdChanged = !Objects.equals(activeTurnDetection, nextTd);
+                if (!tdChanged) {
+                    pendingTurnDetectionUpdate = null;
                     effectiveInput = new YoRealtimeInput.UpdateSession(
                             null, update.voice(), update.instructions(), update.tools());
+                } else if (cfg != null && cfg.dialect() == YoRealtimeDialect.QWEN && audioPendingSinceCommit.get()) {
+                    if (activeTurnDetection instanceof YoRealtimeTurnDetection.Disabled) {
+                        shouldClearQwenBeforeSwitch = true;
+                        audioPendingSinceCommit.set(false);
+                        activeTurnDetection = nextTd;
+                        pendingTurnDetectionUpdate = null;
+                    } else {
+                        // VAD 模式下通义服务端忽略 clear，暂存待切换的 turn_detection，待本轮音频提交/结束后自动补发
+                        pendingTurnDetectionUpdate = nextTd;
+                        YoAiDiagnostics.i(TAG, "defer Qwen turn_detection change ("
+                                + nextTd.getClass().getSimpleName() + ") while input audio is pending");
+                        effectiveInput = new YoRealtimeInput.UpdateSession(
+                                null, update.voice(), update.instructions(), update.tools());
+                    }
+                } else {
+                    activeTurnDetection = nextTd;
+                    pendingTurnDetectionUpdate = null;
                 }
-            } else {
-                activeTurnDetection = nextTd;
+            }
+            if (shouldClearQwenBeforeSwitch) {
+                // 手动模式下切回 VAD 前先清空残留未提交音频，避免 Qwen 报 Cannot change turn_detection while input audio is pending
+                try {
+                    JSONObject clearFrame = protocol != null ? protocol.encodeInput(new YoRealtimeInput.Clear()) : null;
+                    if (clearFrame != null) {
+                        sendFrame(clearFrame);
+                    }
+                } catch (JSONException ex) {
+                    YoAiDiagnostics.w(TAG, "encode Qwen clear frame failed: " + ex.getMessage());
+                }
             }
         }
         if (effectiveInput instanceof YoRealtimeInput.Clear || effectiveInput instanceof YoRealtimeInput.Commit) {
@@ -340,11 +354,16 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             List<JSONObject> frames = wire.encodeInputs(effectiveInput, cfg);
             for (JSONObject frame : frames) {
                 String payload = frame.toString();
-                if (payload.length() >= 4096) {
-                    YoAiDiagnostics.d(TAG, "TX control type=" + frame.optString("type", "frame")
+                String frameType = frame.optString("type", "frame");
+                if (BaseRealtimeProtocol.TYPE_SESSION_UPDATE.equals(frameType)) {
+                    YoAiDiagnostics.i(TAG, "TX control type=" + frameType
+                            + " " + summarizeSessionUpdate(frame)
+                            + " bytes=" + payload.length());
+                } else if (payload.length() >= 4096) {
+                    YoAiDiagnostics.d(TAG, "TX control type=" + frameType
                             + " bytes=" + payload.length());
                 } else {
-                    YoAiDiagnostics.d(TAG, "TX control type=" + frame.optString("type", "frame"));
+                    YoAiDiagnostics.d(TAG, "TX control type=" + frameType);
                 }
                 sendTextPayload(payload);
             }
@@ -476,6 +495,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             terminate(false, YoAiErrorKind.PROTOCOL, messageOf(exception));
             return;
         }
+        logInboundProtocolSummaryIfRelevant(text);
         dispatchAction(action, snapshot);
     }
 
@@ -506,7 +526,13 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             }
             case RealtimeWireProtocol.InboundAction.Handshake handshake -> {
                 for (JSONObject reply : handshake.replyFrames()) {
-                    YoAiDiagnostics.i(TAG, "TX handshake type=" + reply.optString("type", "unknown"));
+                    String replyType = reply.optString("type", "unknown");
+                    if (BaseRealtimeProtocol.TYPE_SESSION_UPDATE.equals(replyType)) {
+                        YoAiDiagnostics.i(TAG, "TX handshake type=" + replyType
+                                + " " + summarizeSessionUpdate(reply));
+                    } else {
+                        YoAiDiagnostics.i(TAG, "TX handshake type=" + replyType);
+                    }
                     if (!sendFrame(reply)) {
                         terminate(false, YoAiErrorKind.NETWORK, "握手响应帧发送失败");
                         return;
@@ -566,9 +592,16 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             }
         }
         YoRealtimeInput.CreateResponse flushCreateResponse = null;
+        boolean flushPendingTurnDetection = false;
+        if (emit.output() instanceof YoRealtimeOutput.ToolCall toolCall) {
+            YoAiDiagnostics.i(TAG, "RX ToolCall callId=" + toolCall.callId()
+                    + " name=" + toolCall.name()
+                    + " argsLen=" + toolCall.arguments().length());
+        }
         if (emit.output() instanceof YoRealtimeOutput.InputCommitted
                 || emit.output() instanceof YoRealtimeOutput.SpeechStopped) {
             audioPendingSinceCommit.set(false);
+            flushPendingTurnDetection = true;
         }
         if (emit.output() instanceof YoRealtimeOutput.SpeechStarted) {
             synchronized (responseLock) {
@@ -577,6 +610,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             }
         } else if (emit.output() instanceof YoRealtimeOutput.ResponseCreated created) {
             audioPendingSinceCommit.set(false);
+            flushPendingTurnDetection = true;
             synchronized (responseLock) {
                 responseInProgress = true;
                 pendingCreateResponse = null;
@@ -599,10 +633,93 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
                 toolOutputSentSinceResponse = false;
             }
             resetTextDedup();
+            if (!audioPendingSinceCommit.get()) {
+                flushPendingTurnDetection = true;
+            }
         }
         post(emit.output());
+        if (flushPendingTurnDetection && !closed.get()) {
+            flushDeferredTurnDetection();
+        }
         if (flushCreateResponse != null && !closed.get()) {
             send(flushCreateResponse);
+        }
+    }
+
+    private void flushDeferredTurnDetection() {
+        YoRealtimeTurnDetection deferred;
+        synchronized (turnDetectionLock) {
+            if (pendingTurnDetectionUpdate == null || audioPendingSinceCommit.get()) {
+                return;
+            }
+            deferred = pendingTurnDetectionUpdate;
+            pendingTurnDetectionUpdate = null;
+            if (Objects.equals(activeTurnDetection, deferred)) {
+                return;
+            }
+        }
+        YoAiDiagnostics.i(TAG, "flushing deferred Qwen turn_detection change ("
+                + deferred.getClass().getSimpleName() + ")");
+        send(new YoRealtimeInput.UpdateSession(deferred, null, null, null));
+    }
+
+    @NonNull
+    private static String summarizeSessionUpdate(@NonNull JSONObject frame) {
+        JSONObject session = frame.optJSONObject("session");
+        if (session == null) {
+            return "tools=none";
+        }
+        String toolsSummary;
+        if (!session.has("tools")) {
+            toolsSummary = "tools=omitted";
+        } else {
+            org.json.JSONArray arr = session.optJSONArray("tools");
+            toolsSummary = "tools=" + (arr == null ? 0 : arr.length());
+        }
+        String tdSummary = "td=omitted";
+        if (session.has("turn_detection")) {
+            if (session.isNull("turn_detection")) {
+                tdSummary = "td=null";
+            } else {
+                JSONObject td = session.optJSONObject("turn_detection");
+                tdSummary = "td=" + (td == null ? "custom" : td.optString("type", "custom"));
+            }
+        } else {
+            JSONObject audio = session.optJSONObject("audio");
+            JSONObject input = audio == null ? null : audio.optJSONObject("input");
+            if (input != null && input.has("turn_detection")) {
+                if (input.isNull("turn_detection")) {
+                    tdSummary = "td=null";
+                } else {
+                    JSONObject td = input.optJSONObject("turn_detection");
+                    tdSummary = "td=" + (td == null ? "custom" : td.optString("type", "custom"));
+                }
+            }
+        }
+        return toolsSummary + " " + tdSummary;
+    }
+
+    private static void logInboundProtocolSummaryIfRelevant(@NonNull String raw) {
+        if (!raw.contains("\"session.updated\"")
+                && !raw.contains("\"function_call\"")) {
+            return;
+        }
+        try {
+            JSONObject obj = new JSONObject(raw);
+            String type = obj.optString("type", "");
+            if (BaseRealtimeProtocol.TYPE_SESSION_UPDATED.equals(type)) {
+                YoAiDiagnostics.i(TAG, "RX session.updated " + summarizeSessionUpdate(obj));
+            } else if (BaseRealtimeProtocol.TYPE_OUTPUT_ITEM_ADDED.equals(type)
+                    || BaseRealtimeProtocol.TYPE_OUTPUT_ITEM_DONE.equals(type)) {
+                JSONObject item = obj.optJSONObject("item");
+                if (item != null && "function_call".equals(item.optString("type", ""))) {
+                    YoAiDiagnostics.i(TAG, "RX " + type + " function_call id="
+                            + item.optString("call_id", item.optString("id", ""))
+                            + " name=" + item.optString("name", ""));
+                }
+            }
+        } catch (JSONException ignored) {
+            // 仅诊断日志，不影响主流程
         }
     }
 

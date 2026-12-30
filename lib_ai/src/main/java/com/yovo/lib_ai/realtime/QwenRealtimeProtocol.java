@@ -15,7 +15,7 @@ final class QwenRealtimeProtocol extends BaseRealtimeProtocol {
 
     static final QwenRealtimeProtocol INSTANCE = new QwenRealtimeProtocol();
 
-    private QwenRealtimeProtocol() {
+    QwenRealtimeProtocol() {
     }
 
     @NonNull
@@ -73,6 +73,18 @@ final class QwenRealtimeProtocol extends BaseRealtimeProtocol {
             putToolListPatch(session, update.tools());
         }
         return session.length() > 0 ? session : null;
+    }
+
+    @NonNull
+    @Override
+    protected JSONObject encodeToolObject(@NonNull YoRealtimeTool tool) throws JSONException {
+        // 百炼 Qwen-Omni-Realtime 官方 schema：tools[].type="function" 且详情嵌套在 function 对象内
+        JSONObject fn = new JSONObject().put("name", tool.name());
+        RealtimeWireCodec.putIfPresent(fn, "description", tool.description());
+        fn.put("parameters", tool.parameters());
+        return new JSONObject()
+                .put("type", "function")
+                .put("function", fn);
     }
 
     @NonNull

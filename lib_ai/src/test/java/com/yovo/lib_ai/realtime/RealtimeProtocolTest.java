@@ -659,6 +659,86 @@ public final class RealtimeProtocolTest {
         assertEquals(YoRealtimeNoiseReduction.NEAR_FIELD, ga.noiseReduction());
     }
 
+    @Test
+    public void qwenEncodesNestedFunctionToolSchemaWhileOpenAiUsesFlatSchema() throws Exception {
+        YoRealtimeTool batteryTool = YoRealtimeTool.function(
+                "ep__pendant__pendant_get_device_info",
+                "Get AI Pendant battery level and status",
+                new JSONObject("{\"type\":\"object\",\"properties\":{}}"));
+
+        JSONObject qwenSession = QwenRealtimeProtocol.INSTANCE.encodeSessionUpdate(base()
+                .dialect(YoRealtimeDialect.QWEN)
+                .tools(java.util.List.of(batteryTool))
+                .build()).getJSONObject("session");
+        JSONObject qwenTool = qwenSession.getJSONArray("tools").getJSONObject(0);
+        assertEquals("function", qwenTool.getString("type"));
+        assertTrue("Qwen tool must nest function object", qwenTool.has("function"));
+        assertFalse("Qwen tool must not flatten name at top level", qwenTool.has("name"));
+        assertEquals("ep__pendant__pendant_get_device_info",
+                qwenTool.getJSONObject("function").getString("name"));
+        assertEquals("Get AI Pendant battery level and status",
+                qwenTool.getJSONObject("function").getString("description"));
+
+        JSONObject qwenPatch = QwenRealtimeProtocol.INSTANCE.encodeInput(
+                new YoRealtimeInput.UpdateSession(null, null, null, java.util.List.of(batteryTool)));
+        assertNotNull(qwenPatch);
+        JSONObject patchedTool = qwenPatch.getJSONObject("session").getJSONArray("tools").getJSONObject(0);
+        assertEquals("ep__pendant__pendant_get_device_info",
+                patchedTool.getJSONObject("function").getString("name"));
+
+        JSONObject gaSession = OpenAiRealtimeGaProtocol.INSTANCE.encodeSessionUpdate(base()
+                .dialect(YoRealtimeDialect.OPENAI_GA)
+                .tools(java.util.List.of(batteryTool))
+                .build()).getJSONObject("session");
+        JSONObject gaTool = gaSession.getJSONArray("tools").getJSONObject(0);
+        assertEquals("function", gaTool.getString("type"));
+        assertEquals("ep__pendant__pendant_get_device_info", gaTool.getString("name"));
+        assertFalse("OpenAI Realtime GA uses flat tool schema", gaTool.has("function"));
+    }
+
+    @Test
+    public void decodesToolCallsAcrossOutputItemAddedDoneAndResponseDoneFallback() throws Exception {
+        YoRealtimeConfig qwenCfg = base().dialect(YoRealtimeDialect.QWEN).build();
+        RealtimeWireProtocol wire = RealtimeWireProtocol.forDialect(YoRealtimeDialect.QWEN);
+
+        // Path 1: output_item.added provides name, function_call_arguments.done omits name, output_item.done is deduped
+        assertInstanceOf(RealtimeWireProtocol.InboundAction.Emit.class,
+                wire.onTextFrame("{\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}", qwenCfg));
+        assertInstanceOf(RealtimeWireProtocol.InboundAction.Ignore.class,
+                wire.onTextFrame("{\"type\":\"response.output_item.added\",\"item\":{\"id\":\"item_1\","
+                        + "\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"pendant_get_device_info\"}}", qwenCfg));
+        RealtimeWireProtocol.InboundAction.Emit argsDone = assertInstanceOf(
+                RealtimeWireProtocol.InboundAction.Emit.class,
+                wire.onTextFrame("{\"type\":\"response.function_call_arguments.done\",\"call_id\":\"call_1\","
+                        + "\"item_id\":\"item_1\",\"arguments\":\"{}\"}", qwenCfg));
+        YoRealtimeOutput.ToolCall firstCall = assertInstanceOf(YoRealtimeOutput.ToolCall.class, argsDone.output());
+        assertEquals("call_1", firstCall.callId());
+        assertEquals("pendant_get_device_info", firstCall.name());
+        assertEquals("{}", firstCall.arguments());
+
+        assertInstanceOf(RealtimeWireProtocol.InboundAction.Ignore.class,
+                wire.onTextFrame("{\"type\":\"response.output_item.done\",\"item\":{\"id\":\"item_1\","
+                        + "\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"pendant_get_device_info\","
+                        + "\"arguments\":\"{}\"}}", qwenCfg));
+        assertInstanceOf(RealtimeWireProtocol.InboundAction.Emit.class,
+                wire.onTextFrame("{\"type\":\"response.done\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\","
+                        + "\"output\":[{\"id\":\"item_1\",\"type\":\"function_call\",\"call_id\":\"call_1\","
+                        + "\"name\":\"pendant_get_device_info\",\"arguments\":\"{}\"}]}}", qwenCfg));
+
+        // Path 2: response.done output[] fallback emits ToolCall BEFORE ResponseDone
+        RealtimeWireProtocol.InboundAction.EmitAll fallback = assertInstanceOf(
+                RealtimeWireProtocol.InboundAction.EmitAll.class,
+                wire.onTextFrame("{\"type\":\"response.done\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\","
+                        + "\"output\":[{\"id\":\"item_2\",\"type\":\"function_call\",\"call_id\":\"call_2\","
+                        + "\"name\":\"pendant_take_photo\",\"arguments\":\"{}\"}]}}", qwenCfg));
+        assertEquals(2, fallback.events().size());
+        YoRealtimeOutput.ToolCall fallbackCall = assertInstanceOf(
+                YoRealtimeOutput.ToolCall.class, fallback.events().get(0).output());
+        assertEquals("call_2", fallbackCall.callId());
+        assertEquals("pendant_take_photo", fallbackCall.name());
+        assertInstanceOf(YoRealtimeOutput.ResponseDone.class, fallback.events().get(1).output());
+    }
+
     private static String urlOf(YoRealtimeConfig config) {
         return RealtimeWireProtocol.forDialect(config.dialect()).webSocketUrl(config);
     }
