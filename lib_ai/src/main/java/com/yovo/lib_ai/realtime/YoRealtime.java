@@ -35,6 +35,15 @@ public final class YoRealtime {
         /** 发送音频或对话控制指令。 */
         void send(@NonNull YoRealtimeInput input);
 
+        /**
+         * 当前实时连接是否支持在不断连的前提下原地应用此次 {@link YoRealtimeInput.UpdateSession} 变更。
+         * <p>若底层厂商协议因连接已写入音频等状态限制拒绝本次动态变更，返回 {@code false}，
+         * 由调用方决定是否执行带历史回注的无损重连。</p>
+         */
+        default boolean supportsLiveUpdate(@NonNull YoRealtimeInput.UpdateSession update) {
+            return true;
+        }
+
         @Override
         void close();
     }

@@ -71,6 +71,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
     private final AtomicLong lastAudioDropWarnNanos = new AtomicLong();
     private final AtomicInteger droppedAudioFramesSinceWarn = new AtomicInteger();
     private final AtomicBoolean audioPendingSinceCommit = new AtomicBoolean();
+    private final AtomicBoolean everAppendedAudio = new AtomicBoolean();
     private final Object turnDetectionLock = new Object();
     @Nullable
     private volatile YoRealtimeTurnDetection activeTurnDetection;
@@ -374,6 +375,25 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
     }
 
     @Override
+    public boolean supportsLiveUpdate(@NonNull YoRealtimeInput.UpdateSession update) {
+        Objects.requireNonNull(update, "update");
+        YoRealtimeConfig cfg = config;
+        if (cfg == null || !cfg.dialect().supportsDynamicSessionUpdate()) {
+            return false;
+        }
+        if (cfg.dialect() == YoRealtimeDialect.QWEN
+                && update.turnDetection() != null
+                && everAppendedAudio.get()) {
+            synchronized (turnDetectionLock) {
+                if (!Objects.equals(activeTurnDetection, update.turnDetection())) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    @Override
     public void close() {
         YoAiDiagnostics.d(TAG, "close requested");
         terminate(true, null, null);
@@ -441,6 +461,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         }
         String fastFrame = wire.encodeAudioFrame(pcm16, snapshot);
         if (fastFrame != null) {
+            everAppendedAudio.set(true);
             audioPendingSinceCommit.set(true);
             if (!current.sendText(fastFrame) && !closed.get()) {
                 terminate(false, YoAiErrorKind.NETWORK, "上行音频发送失败");
@@ -450,6 +471,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         try {
             List<JSONObject> frames = wire.encodeInputs(new YoRealtimeInput.Audio(pcm16), snapshot);
             if (!frames.isEmpty()) {
+                everAppendedAudio.set(true);
                 audioPendingSinceCommit.set(true);
                 for (JSONObject frame : frames) {
                     if (!current.sendText(frame.toString()) && !closed.get()) {
