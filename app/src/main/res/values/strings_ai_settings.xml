@@ -161,8 +161,8 @@
     <string name="ai_settings_voice_process_display">工具调用过程</string>
     <string name="ai_settings_voice_process_default">默认</string>
     <string name="ai_settings_voice_process_detailed">详细</string>
-    <string name="ai_settings_voice_process_default_desc">仅展示简洁执行步骤，轻触可展开详情</string>
-    <string name="ai_settings_voice_process_detailed_desc">完整展开工具来源、阶段、入参与返回结果</string>
+    <string name="ai_settings_voice_process_default_desc">多轮工具调用统一合并为简洁状态提示</string>
+    <string name="ai_settings_voice_process_detailed_desc">逐轮展示每一轮具体调用的工具动作与状态</string>
     <string name="ai_settings_voice_bubble_show_user">气泡显示用户消息</string>
     <string name="ai_settings_voice_bubble_show_user_desc">回复时同步显示你的提问</string>
     <string name="ai_model_category_text">文本</string>

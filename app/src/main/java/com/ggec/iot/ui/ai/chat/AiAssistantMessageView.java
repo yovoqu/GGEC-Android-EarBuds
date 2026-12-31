@@ -14,7 +14,6 @@ import androidx.annotation.Nullable;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
-import com.ggec.iot.domain.ai.model.AiProcessDisplayMode;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.common.AiMessageImageLoader;
 import com.ggec.iot.ui.ai.common.AiToolStepCardView;
@@ -22,7 +21,6 @@ import com.ggec.iot.ui.ai.widget.AiTypingDotsView;
 import com.ggec.iot.ui.ai.widget.MarkdownView;
 import com.ggec.iot.ui.design.motion.AppMotion;
 
-import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -51,8 +49,6 @@ final class AiAssistantMessageView extends LinearLayout {
     private final AiAssistantFooterView footer;
     @Nullable
     private final Runnable onImageHeightChanged;
-    @Nullable
-    private final Map<String, Boolean> toolExpandOverrides;
 
     private AiMessageUi message;
     private String shownText = "";
@@ -64,18 +60,9 @@ final class AiAssistantMessageView extends LinearLayout {
             @NonNull AiTheme theme,
             @NonNull AiMessageActions actions,
             @Nullable Runnable onImageHeightChanged) {
-        this(theme, actions, onImageHeightChanged, null);
-    }
-
-    AiAssistantMessageView(
-            @NonNull AiTheme theme,
-            @NonNull AiMessageActions actions,
-            @Nullable Runnable onImageHeightChanged,
-            @Nullable Map<String, Boolean> toolExpandOverrides) {
         super(theme.context);
         this.theme = theme;
         this.onImageHeightChanged = onImageHeightChanged;
-        this.toolExpandOverrides = toolExpandOverrides;
         setOrientation(VERTICAL);
         setLayoutParams(new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -210,16 +197,15 @@ final class AiAssistantMessageView extends LinearLayout {
         boolean animate = sameMessage && isAttachedToWindow() && isLaidOut();
 
         message = next;
-        if (next.toolPresentation() instanceof AgentToolPresentation.WorkflowStep step) {
-            header.setVisibility(GONE);
-            reasoning.setVisibility(GONE);
-            typing.setVisibility(GONE);
-            AiMessageImageLoader.clear(imageView);
-            markdown.setVisibility(GONE);
-            notice.setVisibility(GONE);
-            footer.setVisibility(GONE);
-            toolCard.setVisibility(VISIBLE);
-            bindToolCard(next, step);
+        AgentToolPresentation presentation = next.toolPresentation();
+        if (presentation instanceof AgentToolPresentation.WorkflowSummary summary) {
+            hideMessageContentForToolCard();
+            toolCard.bindSummary(summary);
+            return;
+        }
+        if (presentation instanceof AgentToolPresentation.WorkflowStep step) {
+            hideMessageContentForToolCard();
+            toolCard.bindStep(step);
             return;
         }
 
@@ -260,28 +246,14 @@ final class AiAssistantMessageView extends LinearLayout {
         footer.bind(next, animate);
     }
 
-    private void bindToolCard(@NonNull AiMessageUi next, @NonNull AgentToolPresentation.WorkflowStep step) {
-        AiProcessDisplayMode mode = next.processDisplayMode();
-        if (step.forceCompact()) {
-            toolCard.bind(step, mode, null, null);
-            return;
-        }
-        String key = step.expandKey(next.id());
-        Boolean override = toolExpandOverrides != null ? toolExpandOverrides.get(key) : null;
-        toolCard.bind(
-                step,
-                mode,
-                override,
-                () -> {
-                    if (toolExpandOverrides != null) {
-                        Boolean cur = toolExpandOverrides.get(key);
-                        boolean expanded = cur != null ? cur : mode == AiProcessDisplayMode.DETAILED;
-                        toolExpandOverrides.put(key, !expanded);
-                    }
-                    bindToolCard(next, step);
-                    if (onImageHeightChanged != null) {
-                        onImageHeightChanged.run();
-                    }
-                });
+    private void hideMessageContentForToolCard() {
+        header.setVisibility(GONE);
+        reasoning.setVisibility(GONE);
+        typing.setVisibility(GONE);
+        AiMessageImageLoader.clear(imageView);
+        markdown.setVisibility(GONE);
+        notice.setVisibility(GONE);
+        footer.setVisibility(GONE);
+        toolCard.setVisibility(VISIBLE);
     }
 }

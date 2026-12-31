@@ -2,12 +2,15 @@ package com.ggec.iot.ui.ai.call.subtitle;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import com.ggec.iot.domain.ai.agent.AgentToolAction;
 import com.ggec.iot.domain.ai.agent.AgentToolCategory;
 import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
 import com.ggec.iot.domain.ai.agent.AgentToolTraceView;
 import com.ggec.iot.domain.ai.agent.AgentTurnView;
+import com.ggec.iot.domain.ai.model.AiProcessDisplayMode;
 import com.ggec.iot.domain.ai.model.AiRole;
 
 import org.junit.Test;
@@ -65,20 +68,92 @@ public final class AiSubtitleMapperTest {
     }
 
     @Test
-    public void preservesWorkflowStepToolTurnWithoutTextOrImage() {
-        AgentToolTraceView trace = new AgentToolTraceView(
+    public void defaultModeCollapsesMultiRoundToolCallsIntoSingleWorkflowSummaryWhilePreservingPhotos() {
+        AgentToolTraceView step1 = new AgentToolTraceView(
                 "c_1", "ep__pendant__pendant_get_device_info", "pendant_get_device_info",
                 AgentToolCategory.ENDPOINT_TELEMETRY, AgentToolTraceView.Origin.DEVICE,
-                AgentToolTraceView.Status.EXECUTING,
-                new AgentToolTraceView.Payload("{}", null, null),
+                AgentToolTraceView.Status.COMPLETED,
+                new AgentToolTraceView.Payload("{}", "{\"battery\":85}", "battery=85"),
                 null,
-                new AgentToolTraceView.Metrics(100L, 0L, 0));
-        AgentToolPresentation presentation = new AgentToolPresentation.WorkflowStep(trace);
-        AgentTurnView turn = new AgentTurnView("t_1", AiRole.TOOL, false, "", false, null, null, presentation);
-        List<AiSubtitleItem> items = AiSubtitleMapper.fromAgentTurns(List.of(turn));
-        assertEquals(1, items.size());
-        assertEquals(AiSubtitleItem.Speaker.TOOL, items.get(0).speaker());
-        assertTrue(items.get(0).toolPresentation() instanceof AgentToolPresentation.WorkflowStep);
-        assertEquals(presentation, items.get(0).toolPresentation());
+                new AgentToolTraceView.Metrics(100L, 120L, 0));
+        AgentToolTraceView step2 = new AgentToolTraceView(
+                "c_2", "recall_memory", "recall_memory",
+                AgentToolCategory.COGNITION_MEMORY, AgentToolTraceView.Origin.BUILTIN,
+                AgentToolTraceView.Status.EXECUTING,
+                new AgentToolTraceView.Payload("{\"query\":\"电量\"}", null, null),
+                null,
+                new AgentToolTraceView.Metrics(220L, 0L, 0));
+
+        List<AgentTurnView> turns = List.of(
+                new AgentTurnView("u_1", AiRole.USER, true, "查下吊坠状态和记忆", true, null, null, null),
+                new AgentTurnView("t_1", AiRole.TOOL, false, "", true, null, null,
+                        new AgentToolPresentation.WorkflowStep(step1)),
+                new AgentTurnView("t_2", AiRole.TOOL, false, "", false, null, null,
+                        new AgentToolPresentation.WorkflowStep(step2)),
+                new AgentTurnView("t_photo", AiRole.TOOL, false, "", true,
+                        new byte[]{1, 2, 3}, "image/jpeg",
+                        new AgentToolPresentation.MediaCapture(new byte[]{1, 2, 3}, "image/jpeg"))
+        );
+
+        List<AiSubtitleItem> defaultItems = AiSubtitleMapper.fromAgentTurns(turns, AiProcessDisplayMode.DEFAULT);
+        assertEquals(3, defaultItems.size());
+        assertEquals(AiSubtitleItem.Speaker.USER, defaultItems.get(0).speaker());
+        assertEquals("tool_summary:t_1", defaultItems.get(1).id());
+        assertFalse(defaultItems.get(1).isFinal());
+        assertTrue(defaultItems.get(1).toolPresentation() instanceof AgentToolPresentation.WorkflowSummary);
+        AgentToolPresentation.WorkflowSummary summary =
+                (AgentToolPresentation.WorkflowSummary) defaultItems.get(1).toolPresentation();
+        assertEquals(AgentToolTraceView.Status.EXECUTING, summary.status());
+        assertEquals(2, summary.stepCount());
+        assertEquals(1, summary.completedCount());
+        assertTrue(summary.isActive());
+
+        assertTrue(defaultItems.get(2).toolPresentation() instanceof AgentToolPresentation.MediaCapture);
+    }
+
+    @Test
+    public void detailedModePreservesEveryConcreteToolRound() {
+        AgentToolTraceView step1 = new AgentToolTraceView(
+                "c_1", "ep__pendant__pendant_get_device_info", "pendant_get_device_info",
+                AgentToolCategory.ENDPOINT_TELEMETRY, AgentToolTraceView.Origin.DEVICE,
+                AgentToolTraceView.Status.COMPLETED,
+                new AgentToolTraceView.Payload("{}", "{\"battery\":85}", null),
+                null,
+                new AgentToolTraceView.Metrics(100L, 120L, 0));
+        AgentToolTraceView step2 = new AgentToolTraceView(
+                "c_2", "recall_memory", "recall_memory",
+                AgentToolCategory.COGNITION_MEMORY, AgentToolTraceView.Origin.BUILTIN,
+                AgentToolTraceView.Status.FAILED,
+                new AgentToolTraceView.Payload("{}", null, null),
+                new AgentToolTraceView.Failure(AgentToolTraceView.FailureKind.TIMEOUT, "TIMEOUT"),
+                new AgentToolTraceView.Metrics(220L, 5000L, 0));
+
+        List<AgentTurnView> turns = List.of(
+                new AgentTurnView("t_1", AiRole.TOOL, false, "", true, null, null,
+                        new AgentToolPresentation.WorkflowStep(step1)),
+                new AgentTurnView("t_2", AiRole.TOOL, false, "", true, null, null,
+                        new AgentToolPresentation.WorkflowStep(step2))
+        );
+
+        List<AiSubtitleItem> detailedItems = AiSubtitleMapper.fromAgentTurns(turns, AiProcessDisplayMode.DETAILED);
+        assertEquals(2, detailedItems.size());
+        AgentToolPresentation.WorkflowStep first =
+                (AgentToolPresentation.WorkflowStep) detailedItems.get(0).toolPresentation();
+        AgentToolPresentation.WorkflowStep second =
+                (AgentToolPresentation.WorkflowStep) detailedItems.get(1).toolPresentation();
+        assertNotNull(first);
+        assertNotNull(second);
+        assertEquals(AgentToolAction.PENDANT_DEVICE_INFO, first.trace().action());
+        assertEquals(AgentToolAction.MEMORY_RECALL, second.trace().action());
+        assertEquals(AgentToolTraceView.FailureKind.TIMEOUT, second.trace().failure().kind());
+
+        List<AiSubtitleItem> defaultItems = AiSubtitleMapper.fromAgentTurns(turns, AiProcessDisplayMode.DEFAULT);
+        assertEquals(1, defaultItems.size());
+        AgentToolPresentation.WorkflowSummary summary =
+                (AgentToolPresentation.WorkflowSummary) defaultItems.get(0).toolPresentation();
+        assertEquals(AgentToolTraceView.Status.FAILED, summary.status());
+        assertEquals(2, summary.stepCount());
+        assertEquals(1, summary.failedCount());
+        assertEquals(AgentToolTraceView.FailureKind.TIMEOUT, summary.primaryFailure().kind());
     }
 }

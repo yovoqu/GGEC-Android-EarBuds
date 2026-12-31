@@ -6,10 +6,10 @@ import androidx.annotation.Nullable;
 import java.util.Optional;
 
 /**
- * Agent 中间工具调用工作流的展示档位：
+ * Agent 中间工具调用过程的展示档位（原始 JSON 参数与结果默认封装，不向用户裸露）：
  * <ul>
- *   <li>{@link #DEFAULT}：默认简洁模式，仅展示单行语义步骤胶囊（可点击单条按需展开）；</li>
- *   <li>{@link #DETAILED}：详细工作流模式，默认展开工具来源、阶段、入参、结果与耗时。</li>
+ *   <li>{@link #DEFAULT}：默认简略模式，单轮或多轮连续工具调用统一合并为单一简洁状态提示（如“工具调用中…”）；</li>
+ *   <li>{@link #DETAILED}：详细模式，逐轮展示每一轮具体调用了什么工具动作及其执行状态。</li>
  * </ul>
  */
 public enum AiProcessDisplayMode {

@@ -18,8 +18,6 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.core.graphics.ColorUtils;
 
-import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
-import com.ggec.iot.domain.ai.model.AiProcessDisplayMode;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.call.subtitle.AiSubtitleItem;
 import com.ggec.iot.ui.ai.call.subtitle.AiSubtitleItemView;
@@ -29,9 +27,7 @@ import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * 通话实时流式字幕卡片复合容器 (AiCallSubtitleView)。
@@ -56,11 +52,9 @@ public final class AiCallSubtitleView extends FrameLayout {
     private final TextView scrollPill;
     private final AiSubtitleScrollEngine scrollEngine;
     private final List<AiSubtitleItemView> itemViews = new ArrayList<>();
-    private final Map<String, Boolean> toolExpandOverrides = new HashMap<>();
 
     private List<AiSubtitleItem> lastRenderedItems = List.of();
     private boolean lastCaptionsEnabled = false;
-    private AiProcessDisplayMode lastDisplayMode = AiProcessDisplayMode.DEFAULT;
 
     public AiCallSubtitleView(@NonNull Context context, @NonNull AiTheme theme) {
         super(context);
@@ -242,24 +236,13 @@ public final class AiCallSubtitleView extends FrameLayout {
     }
 
     /**
-     * 渲染结构化字幕项序列（默认简洁档）。
+     * 渲染结构化字幕项序列（所有默认/详细工具呈现策略均已由映射层收敛完毕）。
      */
     public void renderItems(@NonNull List<AiSubtitleItem> items, boolean visible) {
-        renderItems(items, visible, AiProcessDisplayMode.DEFAULT);
-    }
-
-    /**
-     * 按指定过程展示档位渲染结构化字幕项序列（支持单条工具步骤按需展开/折叠）。
-     */
-    public void renderItems(
-            @NonNull List<AiSubtitleItem> items,
-            boolean visible,
-            @NonNull AiProcessDisplayMode displayMode) {
         if (!visible || items.isEmpty()) {
             setVisibility(GONE);
             lastRenderedItems = List.of();
             lastCaptionsEnabled = visible;
-            lastDisplayMode = displayMode;
             scrollEngine.onContentUpdated(false);
             return;
         }
@@ -267,21 +250,14 @@ public final class AiCallSubtitleView extends FrameLayout {
         boolean wasVisible = getVisibility() == VISIBLE;
         setVisibility(VISIBLE);
 
-        if (displayMode != lastDisplayMode) {
-            toolExpandOverrides.clear();
-        }
-
-        // 幂等防御：若文本数据、过程档位与显示状态均未变化，直接返回，杜绝闪烁与误触滚动
-        if (visible == lastCaptionsEnabled
-                && displayMode == lastDisplayMode
-                && items.equals(lastRenderedItems)) {
+        // 幂等防御：若文本数据与显示状态均未变化，直接返回，杜绝闪烁与误触滚动
+        if (visible == lastCaptionsEnabled && items.equals(lastRenderedItems)) {
             return;
         }
         int prevCount = lastRenderedItems.size();
         String prevLastId = prevCount > 0 ? lastRenderedItems.get(prevCount - 1).id() : "";
         lastRenderedItems = List.copyOf(items);
         lastCaptionsEnabled = visible;
-        lastDisplayMode = displayMode;
 
         int count = items.size();
         AiSubtitleItem newest = items.get(count - 1);
@@ -309,33 +285,10 @@ public final class AiCallSubtitleView extends FrameLayout {
                 itemViews.add(itemView);
                 textContainer.addView(itemView);
             }
-            bindItemView(itemView, item, i == count - 1, displayMode);
+            itemView.bind(item, i == count - 1);
         }
 
         scrollEngine.onContentUpdated(true, appendedNewUserTurn);
-    }
-
-    private void bindItemView(
-            @NonNull AiSubtitleItemView itemView,
-            @NonNull AiSubtitleItem item,
-            boolean isLast,
-            @NonNull AiProcessDisplayMode displayMode) {
-        if (item.toolPresentation() instanceof AgentToolPresentation.WorkflowStep step
-                && !step.forceCompact()) {
-            String key = step.expandKey(item.id());
-            Boolean override = toolExpandOverrides.get(key);
-            itemView.bind(item, isLast, displayMode, override, () -> {
-                Boolean currentOverride = toolExpandOverrides.get(key);
-                boolean currentlyExpanded = currentOverride != null
-                        ? currentOverride
-                        : displayMode == AiProcessDisplayMode.DETAILED;
-                toolExpandOverrides.put(key, !currentlyExpanded);
-                bindItemView(itemView, item, isLast, displayMode);
-                scrollEngine.onLayoutHeightChanged();
-            });
-            return;
-        }
-        itemView.bind(item, isLast, displayMode, null, null);
     }
 
     private int computeMaxScrollY() {

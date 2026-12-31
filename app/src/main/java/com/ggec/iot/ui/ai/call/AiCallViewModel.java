@@ -11,6 +11,7 @@ import com.ggec.iot.domain.ai.agent.AgentRealtimeSnapshot;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
 import com.ggec.iot.domain.ai.agent.AgentUiActivity;
 import com.ggec.iot.domain.ai.model.AiAudioInputSource;
+import com.ggec.iot.domain.ai.model.AiProcessDisplayMode;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.port.AiAudioRoute;
@@ -390,10 +391,18 @@ public final class AiCallViewModel extends ViewModel {
 
     private void applySettings(@NonNull AiSettings settings) {
         AiCallUiState current = requireState(uiState.getValue());
+        AiProcessDisplayMode nextProcessMode = settings.preferences().processDisplayMode();
         AiCallUiState next = current
                 .withActiveVoiceModel(settings.voice().model())
                 .withConfiguredVoiceModels(settings.voice().configuredProviders())
-                .withProcessDisplayMode(settings.preferences().processDisplayMode());
+                .withProcessDisplayMode(nextProcessMode);
+        if (nextProcessMode != current.processDisplayMode()) {
+            AgentRealtimeView rt = realtimePort.realtimeSnapshot().activeRealtime();
+            if (rt != null) {
+                next = next.withSubtitleItems(
+                        AiSubtitleMapper.fromAgentTurns(rt.turns(), nextProcessMode));
+            }
+        }
         VoiceDuplex configured = settings.voice().defaultDuplex();
         if (!isStarted() && !current.live() && current.duplex() != configured) {
             next = next.withDuplex(configured);
@@ -460,7 +469,7 @@ public final class AiCallViewModel extends ViewModel {
                 duration,
                 previous.captionsVisible(),
                 level,
-                AiSubtitleMapper.fromAgentTurns(rt.turns()),
+                AiSubtitleMapper.fromAgentTurns(rt.turns(), previous.processDisplayMode()),
                 resolvedModel,
                 previous.configuredVoiceModels(),
                 previous.processDisplayMode());

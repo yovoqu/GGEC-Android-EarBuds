@@ -17,7 +17,6 @@ import androidx.annotation.Nullable;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
-import com.ggec.iot.domain.ai.model.AiProcessDisplayMode;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.common.AiMessageImageLoader;
 import com.ggec.iot.ui.ai.common.AiToolStepCardView;
@@ -128,15 +127,6 @@ public final class AiSubtitleItemView extends LinearLayout {
     }
 
     public void bind(@NonNull AiSubtitleItem item, boolean isLast) {
-        bind(item, isLast, AiProcessDisplayMode.DEFAULT, null, null);
-    }
-
-    public void bind(
-            @NonNull AiSubtitleItem item,
-            boolean isLast,
-            @NonNull AiProcessDisplayMode displayMode,
-            @Nullable Boolean manualExpandedOverride,
-            @Nullable Runnable onToggleExpand) {
         int nextBottomMargin = isLast ? 0 : theme.dp(12f);
         LayoutParams lp = (LayoutParams) getLayoutParams();
         if (lp == null) {
@@ -148,12 +138,22 @@ public final class AiSubtitleItemView extends LinearLayout {
             setLayoutParams(lp);
         }
 
-        if (item.toolPresentation() instanceof AgentToolPresentation.WorkflowStep step) {
+        AgentToolPresentation presentation = item.toolPresentation();
+        if (presentation instanceof AgentToolPresentation.WorkflowSummary summary) {
             roleHeader.setVisibility(GONE);
             AiMessageImageLoader.clear(imageView);
             contentText.setVisibility(GONE);
             toolCard.setVisibility(VISIBLE);
-            toolCard.bind(step, displayMode, manualExpandedOverride, onToggleExpand);
+            toolCard.bindSummary(summary);
+            hasBound = true;
+            return;
+        }
+        if (presentation instanceof AgentToolPresentation.WorkflowStep step) {
+            roleHeader.setVisibility(GONE);
+            AiMessageImageLoader.clear(imageView);
+            contentText.setVisibility(GONE);
+            toolCard.setVisibility(VISIBLE);
+            toolCard.bindStep(step);
             hasBound = true;
             return;
         }

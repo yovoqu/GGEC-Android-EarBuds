@@ -3,7 +3,6 @@ package com.ggec.iot.ui.ai.common;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.content.Context;
-import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -19,26 +18,25 @@ import androidx.annotation.Nullable;
 import androidx.core.graphics.ColorUtils;
 
 import com.ggec.iot.R;
-import com.ggec.iot.domain.ai.agent.AgentToolCategory;
+import com.ggec.iot.domain.ai.agent.AgentToolAction;
 import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
 import com.ggec.iot.domain.ai.agent.AgentToolTraceView;
-import com.ggec.iot.domain.ai.model.AiProcessDisplayMode;
 import com.ggec.iot.ui.ai.AiTheme;
 
 import java.util.Locale;
 
 /**
- * 统一 Agent 工具调用过程步骤卡片组件（供实时语音字幕与文本对话流复用）：
+ * 统一 Agent 工具调用过程胶囊组件（供实时语音字幕与文本对话流复用，严禁向用户裸露原始 JSON）：
  * <ul>
- *   <li><b>默认档（{@link AiProcessDisplayMode#DEFAULT}）</b>：单行半透明玻璃步骤胶囊（状态徽标 + 语义动作名 + 精简摘要/耗时 + 展开箭头），支持轻触单条按需展开；</li>
- *   <li><b>详细档（{@link AiProcessDisplayMode#DETAILED}）</b>：默认展开完整工作流卡片（来源徽标、工具短名、引擎阶段、重试次数、格式化入参、格式化结果或错误，带安全字符截断）；</li>
- *   <li><b>职责边界</b>：仅承接结构化工具执行步骤展示；拍照类工具成功回传照片时由消息视图直接以简洁图片消息呈现，避免参数/结果 JSON 干扰视觉阅读。</li>
+ *   <li><b>默认档（{@link AgentToolPresentation.WorkflowSummary}）</b>：单轮或多轮连续工具调用收敛为单一简洁状态提示
+ *       （执行中显示“工具调用中…”，结束后显示“工具调用完成 / 未完成”及简洁步数或本地化原因）；</li>
+ *   <li><b>详细档（{@link AgentToolPresentation.WorkflowStep}）</b>：逐轮呈现具体调用了什么工具动作与执行状态
+ *       （语义动作名 + 来源/状态/耗时或本地化失败原因，底层 JSON 参数与返回值默认封装不展示）。</li>
  * </ul>
  */
 public final class AiToolStepCardView extends LinearLayout {
 
     private static final float CARD_RADIUS_DP = 14f;
-    private static final int MAX_DETAIL_CHARS = 480;
 
     private static final int COLOR_RUNNING = 0xFF38B6FF;
     private static final int COLOR_COMPLETED = 0xFF2CE5A7;
@@ -51,25 +49,15 @@ public final class AiToolStepCardView extends LinearLayout {
     private final ImageView statusIcon;
     private final TextView titleView;
     private final TextView metaView;
-    private final ImageView chevronView;
-    private final LinearLayout detailsContainer;
-    private final TextView originChipView;
-    private final TextView toolShortNameView;
-    private final TextView stageChipView;
-    private final TextView argsLabelView;
-    private final TextView argsCodeView;
-    private final TextView resultLabelView;
-    private final TextView resultCodeView;
 
     @Nullable
     private ObjectAnimator pulseAnimator;
-    @Nullable
-    private Runnable onToggleExpand;
 
     public AiToolStepCardView(@NonNull Context context, @NonNull AiTheme theme) {
         super(context);
         this.theme = theme;
-        setOrientation(VERTICAL);
+        setOrientation(HORIZONTAL);
+        setGravity(Gravity.CENTER_VERTICAL);
 
         int bgColor = theme.isDark()
                 ? ColorUtils.setAlphaComponent(theme.cardElevated, 0xB8)
@@ -80,18 +68,6 @@ public final class AiToolStepCardView extends LinearLayout {
         int padV = theme.dp(9f);
         setPadding(padH, padV, padH, padV);
 
-        // 1. 紧凑单行步骤头（默认档核心形态，点击切换单条展开）
-        LinearLayout headerRow = new LinearLayout(context);
-        headerRow.setOrientation(HORIZONTAL);
-        headerRow.setGravity(Gravity.CENTER_VERTICAL);
-        headerRow.setClickable(true);
-        headerRow.setFocusable(true);
-        headerRow.setOnClickListener(v -> {
-            if (onToggleExpand != null) {
-                onToggleExpand.run();
-            }
-        });
-
         statusBadge = new FrameLayout(context);
         int badgeSize = theme.dp(20f);
         statusIcon = theme.icon(R.drawable.ic_ai_bolt, COLOR_RUNNING);
@@ -99,17 +75,16 @@ public final class AiToolStepCardView extends LinearLayout {
         statusBadge.addView(statusIcon, new FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER));
         LayoutParams badgeLp = new LayoutParams(badgeSize, badgeSize);
         badgeLp.setMarginEnd(theme.dp(8f));
-        headerRow.addView(statusBadge, badgeLp);
+        addView(statusBadge, badgeLp);
 
-        LinearLayout headerTextCol = new LinearLayout(context);
-        headerTextCol.setOrientation(VERTICAL);
-        LayoutParams headerTextLp = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        headerTextLp.setMarginEnd(theme.dp(6f));
+        LinearLayout textCol = new LinearLayout(context);
+        textCol.setOrientation(VERTICAL);
+        LayoutParams textColLp = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
 
         titleView = theme.text(12.5f, theme.text1, AiTheme.Weight.MEDIUM);
         titleView.setSingleLine(true);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
-        headerTextCol.addView(titleView, new LayoutParams(
+        textCol.addView(titleView, new LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         metaView = theme.text(11f, theme.text3);
@@ -118,103 +93,31 @@ public final class AiToolStepCardView extends LinearLayout {
         LayoutParams metaLp = new LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         metaLp.topMargin = theme.dp(1.5f);
-        headerTextCol.addView(metaView, metaLp);
+        textCol.addView(metaView, metaLp);
 
-        headerRow.addView(headerTextCol, headerTextLp);
-
-        chevronView = theme.icon(R.drawable.ic_ai_chevron_down, theme.text3);
-        headerRow.addView(chevronView, new LayoutParams(theme.dp(15f), theme.dp(15f)));
-
-        addView(headerRow, new LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        // 2. 详细工作流展开区（来源徽标、工具短名、阶段标签、格式化入参、格式化结果/错误）
-        detailsContainer = new LinearLayout(context);
-        detailsContainer.setOrientation(VERTICAL);
-        detailsContainer.setVisibility(GONE);
-        LayoutParams detailsLp = new LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        detailsLp.topMargin = theme.dp(8f);
-
-        View divider = new View(context);
-        divider.setBackgroundColor(theme.divider);
-        LayoutParams divLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, theme.dp(0.5f)));
-        divLp.bottomMargin = theme.dp(7f);
-        detailsContainer.addView(divider, divLp);
-
-        LinearLayout chipRow = new LinearLayout(context);
-        chipRow.setOrientation(HORIZONTAL);
-        chipRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        originChipView = theme.text(10f, theme.brand, AiTheme.Weight.MEDIUM);
-        originChipView.setSingleLine(true);
-        originChipView.setPadding(theme.dp(6f), theme.dp(2f), theme.dp(6f), theme.dp(2f));
-        originChipView.setBackground(theme.rounded(
-                ColorUtils.setAlphaComponent(theme.brand, theme.isDark() ? 0x2E : 0x1A), 6f));
-        LayoutParams originLp = new LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        originLp.setMarginEnd(theme.dp(6f));
-        chipRow.addView(originChipView, originLp);
-
-        toolShortNameView = theme.text(11f, theme.text2);
-        toolShortNameView.setTypeface(Typeface.MONOSPACE);
-        toolShortNameView.setSingleLine(true);
-        toolShortNameView.setEllipsize(TextUtils.TruncateAt.END);
-        LayoutParams toolNameLp = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        toolNameLp.setMarginEnd(theme.dp(6f));
-        chipRow.addView(toolShortNameView, toolNameLp);
-
-        stageChipView = theme.text(10f, theme.text3, AiTheme.Weight.MEDIUM);
-        stageChipView.setSingleLine(true);
-        chipRow.addView(stageChipView, new LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        detailsContainer.addView(chipRow, new LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        argsLabelView = theme.text(10.5f, theme.text3, AiTheme.Weight.MEDIUM);
-        argsLabelView.setText(R.string.ai_tool_label_args);
-        LayoutParams argsLabelLp = new LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        argsLabelLp.topMargin = theme.dp(7f);
-        detailsContainer.addView(argsLabelView, argsLabelLp);
-
-        argsCodeView = createCodeBlockTextView(context);
-        LayoutParams argsCodeLp = new LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        argsCodeLp.topMargin = theme.dp(3f);
-        detailsContainer.addView(argsCodeView, argsCodeLp);
-
-        resultLabelView = theme.text(10.5f, theme.text3, AiTheme.Weight.MEDIUM);
-        LayoutParams resultLabelLp = new LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        resultLabelLp.topMargin = theme.dp(7f);
-        detailsContainer.addView(resultLabelView, resultLabelLp);
-
-        resultCodeView = createCodeBlockTextView(context);
-        LayoutParams resultCodeLp = new LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        resultCodeLp.topMargin = theme.dp(3f);
-        detailsContainer.addView(resultCodeView, resultCodeLp);
-
-        addView(detailsContainer, detailsLp);
+        addView(textCol, textColLp);
     }
 
-    public void bind(
-            @NonNull AgentToolPresentation.WorkflowStep step,
-            @NonNull AiProcessDisplayMode displayMode,
-            @Nullable Boolean manualExpandedOverride,
-            @Nullable Runnable onToggleExpand) {
-        AgentToolTraceView trace = step.trace();
-        boolean expandable = !step.forceCompact() && onToggleExpand != null;
-        this.onToggleExpand = expandable ? onToggleExpand : null;
-
+    /** 绑定「默认」档位下的多轮工具汇总态。 */
+    public void bindSummary(@NonNull AgentToolPresentation.WorkflowSummary summary) {
         setVisibility(VISIBLE);
+        applyStatusVisual(summary.status());
+        if (summary.isActive()) {
+            startPulse();
+        } else {
+            stopPulse();
+        }
 
-        boolean expanded = !step.forceCompact() && (manualExpandedOverride != null
-                ? manualExpandedOverride
-                : displayMode == AiProcessDisplayMode.DETAILED);
+        Context ctx = getContext();
+        titleView.setText(resolveSummaryTitle(ctx, summary.status()));
+        String meta = buildSummaryMeta(ctx, summary);
+        bindMeta(meta);
+    }
 
+    /** 绑定「详细」档位下的单轮具象工具步骤（清晰展示具体调用了什么工具，严禁透出原始 JSON）。 */
+    public void bindStep(@NonNull AgentToolPresentation.WorkflowStep step) {
+        AgentToolTraceView trace = step.trace();
+        setVisibility(VISIBLE);
         applyStatusVisual(trace.status());
         if (trace.isActive()) {
             startPulse();
@@ -222,16 +125,9 @@ public final class AiToolStepCardView extends LinearLayout {
             stopPulse();
         }
 
-        titleView.setText(resolveSemanticTitle(getContext(), trace));
-        metaView.setText(buildCompactMeta(getContext(), trace));
-
-        chevronView.setVisibility(expandable ? VISIBLE : GONE);
-        chevronView.setRotation(expanded ? 180f : 0f);
-
-        detailsContainer.setVisibility(expanded ? VISIBLE : GONE);
-        if (expanded) {
-            bindDetails(trace);
-        }
+        Context ctx = getContext();
+        titleView.setText(resolveActionTitle(ctx, trace));
+        bindMeta(buildStepMeta(ctx, trace));
     }
 
     @Override
@@ -240,55 +136,13 @@ public final class AiToolStepCardView extends LinearLayout {
         super.onDetachedFromWindow();
     }
 
-    private void bindDetails(@NonNull AgentToolTraceView trace) {
-        Context ctx = getContext();
-        originChipView.setText(originLabelRes(trace.origin()));
-        toolShortNameView.setText(trace.displayName());
-        stageChipView.setText(buildDetailStageText(ctx, trace));
-
-        if (trace.hasArguments()) {
-            argsCodeView.setText(formatPayload(ctx, trace.payload().argumentsJson()));
+    private void bindMeta(@Nullable String meta) {
+        if (meta == null || meta.isBlank()) {
+            metaView.setVisibility(GONE);
+            metaView.setText("");
         } else {
-            argsCodeView.setText(R.string.ai_tool_label_empty_args);
-        }
-
-        AgentToolTraceView.Failure failure = trace.failure();
-        boolean hasError = trace.status() == AgentToolTraceView.Status.FAILED
-                || (failure != null && failure.hasContent());
-        String resultJson = trace.payload().resultJson();
-        String summary = trace.payload().summary();
-        if (hasError) {
-            resultLabelView.setVisibility(VISIBLE);
-            resultCodeView.setVisibility(VISIBLE);
-            resultLabelView.setText(R.string.ai_tool_label_error);
-            resultLabelView.setTextColor(COLOR_FAILED);
-            StringBuilder errSb = new StringBuilder();
-            if (failure != null && failure.code() != null && !failure.code().isBlank()) {
-                errSb.append('[').append(failure.code()).append("] ");
-            }
-            if (failure != null && failure.message() != null && !failure.message().isBlank()) {
-                errSb.append(failure.message());
-            } else if (resultJson != null && !resultJson.isBlank()) {
-                errSb.append(formatPayload(ctx, resultJson));
-            } else {
-                errSb.append(ctx.getString(R.string.ai_tool_status_failed));
-            }
-            resultCodeView.setText(errSb.toString());
-        } else if (resultJson != null && !resultJson.isBlank()) {
-            resultLabelView.setVisibility(VISIBLE);
-            resultCodeView.setVisibility(VISIBLE);
-            resultLabelView.setText(R.string.ai_tool_label_result);
-            resultLabelView.setTextColor(theme.text3);
-            resultCodeView.setText(formatPayload(ctx, resultJson));
-        } else if (summary != null && !summary.isBlank()) {
-            resultLabelView.setVisibility(VISIBLE);
-            resultCodeView.setVisibility(VISIBLE);
-            resultLabelView.setText(R.string.ai_tool_label_result);
-            resultLabelView.setTextColor(theme.text3);
-            resultCodeView.setText(summary);
-        } else {
-            resultLabelView.setVisibility(GONE);
-            resultCodeView.setVisibility(GONE);
+            metaView.setVisibility(VISIBLE);
+            metaView.setText(meta);
         }
     }
 
@@ -334,21 +188,75 @@ public final class AiToolStepCardView extends LinearLayout {
     }
 
     @NonNull
-    private TextView createCodeBlockTextView(@NonNull Context context) {
-        TextView tv = theme.text(11f, theme.text2);
-        tv.setTypeface(Typeface.MONOSPACE);
-        tv.setLineSpacing(theme.dp(1.5f), 1.15f);
-        int codeBg = theme.isDark()
-                ? ColorUtils.setAlphaComponent(AiTheme.MEDIA_BLACK, 0x4C)
-                : ColorUtils.setAlphaComponent(theme.text1, 0x0A);
-        tv.setBackground(theme.rounded(codeBg, 8f));
-        tv.setPadding(theme.dp(8f), theme.dp(6f), theme.dp(8f), theme.dp(6f));
-        return tv;
+    private static String resolveSummaryTitle(
+            @NonNull Context ctx,
+            @NonNull AgentToolTraceView.Status status) {
+        return switch (status) {
+            case PREPARING, EXECUTING, RETRYING -> ctx.getString(R.string.ai_tool_summary_running);
+            case AWAITING_APPROVAL -> ctx.getString(R.string.ai_tool_summary_awaiting_approval);
+            case DISPATCHED_BACKGROUND -> ctx.getString(R.string.ai_tool_summary_background);
+            case COMPLETED -> ctx.getString(R.string.ai_tool_summary_completed);
+            case FAILED -> ctx.getString(R.string.ai_tool_summary_failed);
+            case CANCELLED -> ctx.getString(R.string.ai_tool_summary_cancelled);
+        };
+    }
+
+    @Nullable
+    private static String buildSummaryMeta(
+            @NonNull Context ctx,
+            @NonNull AgentToolPresentation.WorkflowSummary summary) {
+        if (summary.isActive()
+                || summary.status() == AgentToolTraceView.Status.CANCELLED
+                || summary.status() == AgentToolTraceView.Status.DISPATCHED_BACKGROUND) {
+            return null;
+        }
+        if (summary.status() == AgentToolTraceView.Status.FAILED) {
+            return resolveFailureReason(ctx, summary.primaryFailure());
+        }
+        if (summary.stepCount() > 1) {
+            if (summary.totalDurationMs() > 0L) {
+                return ctx.getString(
+                        R.string.ai_tool_summary_steps_duration,
+                        summary.stepCount(),
+                        formatDuration(summary.totalDurationMs()));
+            }
+            return ctx.getString(R.string.ai_tool_summary_steps_count, summary.stepCount());
+        }
+        if (summary.totalDurationMs() > 0L) {
+            return ctx.getString(R.string.ai_tool_status_completed)
+                    + " · " + formatDuration(summary.totalDurationMs());
+        }
+        return null;
     }
 
     @NonNull
-    private static String resolveSemanticTitle(@NonNull Context ctx, @NonNull AgentToolTraceView trace) {
-        int baseRes = switch (trace.category()) {
+    private static String resolveActionTitle(@NonNull Context ctx, @NonNull AgentToolTraceView trace) {
+        AgentToolAction action = trace.action();
+        int specificRes = switch (action) {
+            case TAKE_PHOTO -> R.string.ai_tool_action_photo;
+            case PENDANT_DEVICE_INFO -> R.string.ai_tool_action_pendant_info;
+            case PENDANT_HALL_DETECTION -> R.string.ai_tool_action_pendant_hall;
+            case PENDANT_TOUCH_DETECTION -> R.string.ai_tool_action_pendant_touch;
+            case HEADSET_BATTERY -> R.string.ai_tool_action_headset_battery;
+            case HEADSET_READ_SWITCHES -> R.string.ai_tool_action_headset_read;
+            case HEADSET_WRITE_SWITCH -> R.string.ai_tool_action_headset_write;
+            case HEADSET_DEVICE_INFO -> R.string.ai_tool_action_headset_info;
+            case MEMORY_RECALL -> R.string.ai_tool_action_memory_recall;
+            case MEMORY_SAVE -> R.string.ai_tool_action_memory_save;
+            case MEMORY_FORGET -> R.string.ai_tool_action_memory_forget;
+            case MEMORY_UPDATE_CORE -> R.string.ai_tool_action_memory_core;
+            case SKILL_ACTIVATE -> R.string.ai_tool_action_skill_activate;
+            case SKILL_READ_RESOURCE -> R.string.ai_tool_action_skill_resource;
+            case SKILL_DEACTIVATE -> R.string.ai_tool_action_skill_deactivate;
+            case READ_ARTIFACT -> R.string.ai_tool_action_read_artifact;
+            case ESCALATE_REASONER -> R.string.ai_tool_action_escalate_reasoner;
+            case STAY_SILENT -> R.string.ai_tool_action_stay_silent;
+            case CUSTOM -> 0;
+        };
+        if (specificRes != 0) {
+            return ctx.getString(specificRes);
+        }
+        int fallbackRes = switch (trace.category()) {
             case MEDIA_PERCEPTION -> R.string.ai_tool_action_photo;
             case ENDPOINT_TELEMETRY -> R.string.ai_tool_action_device_read;
             case ENDPOINT_CONTROL -> R.string.ai_tool_action_device_write;
@@ -357,37 +265,48 @@ public final class AiToolStepCardView extends LinearLayout {
             case AGENT_ORCHESTRATION -> R.string.ai_tool_action_orchestration;
             case EXTERNAL_SERVICE -> R.string.ai_tool_action_external;
         };
-        String base = ctx.getString(baseRes);
-        if (trace.category() == AgentToolCategory.EXTERNAL_SERVICE && !trace.displayName().isBlank()) {
-            return base + " · " + trace.displayName();
+        String base = ctx.getString(fallbackRes);
+        String name = trace.displayName().trim();
+        if (!name.isEmpty()) {
+            return base + " · " + name;
         }
         return base;
     }
 
     @NonNull
-    private static String buildCompactMeta(@NonNull Context ctx, @NonNull AgentToolTraceView trace) {
-        if (trace.isActive()) {
-            return statusLabel(ctx, trace.status(), trace.metrics().retryCount());
+    private static String buildStepMeta(@NonNull Context ctx, @NonNull AgentToolTraceView trace) {
+        String origin = ctx.getString(originLabelRes(trace.origin()));
+        if (trace.status() == AgentToolTraceView.Status.FAILED) {
+            return origin + " · " + resolveFailureReason(ctx, trace.failure());
         }
         String statusText = statusLabel(ctx, trace.status(), trace.metrics().retryCount());
-        StringBuilder sb = new StringBuilder(statusText);
-        if (trace.metrics().durationMs() > 0L) {
-            sb.append(" · ").append(formatDuration(trace.metrics().durationMs()));
+        if (!trace.isActive()
+                && trace.status() == AgentToolTraceView.Status.COMPLETED
+                && trace.metrics().durationMs() > 0L) {
+            return origin + " · " + statusText + " · " + formatDuration(trace.metrics().durationMs());
         }
-        String summary = trace.payload().summary();
-        if (summary != null && !summary.isBlank()) {
-            sb.append(" · ").append(summary);
-        }
-        return sb.toString();
+        return origin + " · " + statusText;
     }
 
     @NonNull
-    private static String buildDetailStageText(@NonNull Context ctx, @NonNull AgentToolTraceView trace) {
-        String stage = statusLabel(ctx, trace.status(), trace.metrics().retryCount());
-        if (trace.metrics().durationMs() > 0L) {
-            return stage + " · " + formatDuration(trace.metrics().durationMs());
-        }
-        return stage;
+    private static String resolveFailureReason(
+            @NonNull Context ctx,
+            @Nullable AgentToolTraceView.Failure failure) {
+        AgentToolTraceView.FailureKind kind = failure != null
+                ? failure.kind()
+                : AgentToolTraceView.FailureKind.EXECUTION_FAILED;
+        return switch (kind) {
+            case CAMERA_COVERED -> ctx.getString(R.string.ai_tool_fail_camera_covered);
+            case DEVICE_DISCONNECTED -> ctx.getString(R.string.ai_tool_fail_device_disconnected);
+            case DEVICE_BUSY_RECORDING -> ctx.getString(R.string.ai_tool_fail_device_busy_recording);
+            case DEVICE_BUSY_AUDIO -> ctx.getString(R.string.ai_tool_fail_device_busy_audio);
+            case TIMEOUT -> ctx.getString(R.string.ai_tool_fail_timeout);
+            case PERMISSION_DENIED -> ctx.getString(R.string.ai_tool_fail_permission_denied);
+            case RATE_LIMITED -> ctx.getString(R.string.ai_tool_fail_rate_limited);
+            case CANCELLED -> ctx.getString(R.string.ai_tool_status_cancelled);
+            case UNSUPPORTED -> ctx.getString(R.string.ai_tool_fail_unsupported);
+            case EXECUTION_FAILED -> ctx.getString(R.string.ai_tool_fail_generic);
+        };
     }
 
     @NonNull
@@ -422,97 +341,5 @@ public final class AiToolStepCardView extends LinearLayout {
             return durationMs + "ms";
         }
         return String.format(Locale.US, "%.1fs", durationMs / 1000.0);
-    }
-
-    /** 零外部依赖的安全 JSON 美化与截断器（遵循 UI 层禁 import org.json 架构门禁）。 */
-    @NonNull
-    private static String formatPayload(@NonNull Context ctx, @NonNull String raw) {
-        String trimmed = raw.trim();
-        if (trimmed.isEmpty()) {
-            return ctx.getString(R.string.ai_tool_label_empty_args);
-        }
-        String formatted = (trimmed.startsWith("{") || trimmed.startsWith("["))
-                ? prettyPrintJsonLightweight(trimmed)
-                : trimmed;
-        if (formatted.length() <= MAX_DETAIL_CHARS) {
-            return formatted;
-        }
-        return formatted.substring(0, MAX_DETAIL_CHARS).trim()
-                + ctx.getString(R.string.ai_tool_truncated_hint, trimmed.length());
-    }
-
-    @NonNull
-    private static String prettyPrintJsonLightweight(@NonNull String raw) {
-        StringBuilder out = new StringBuilder(Math.min(raw.length() + 64, MAX_DETAIL_CHARS + 128));
-        int indent = 0;
-        boolean inString = false;
-        boolean escaped = false;
-        int limit = Math.min(raw.length(), MAX_DETAIL_CHARS * 2);
-        for (int i = 0; i < limit; i++) {
-            char c = raw.charAt(i);
-            if (escaped) {
-                out.append(c);
-                escaped = false;
-                continue;
-            }
-            if (inString) {
-                if (c == '\\') {
-                    escaped = true;
-                } else if (c == '"') {
-                    inString = false;
-                }
-                out.append(c);
-                continue;
-            }
-            switch (c) {
-                case '"' -> {
-                    inString = true;
-                    out.append(c);
-                }
-                case '{', '[' -> {
-                    out.append(c);
-                    int next = nextNonWhitespace(raw, i + 1, limit);
-                    if (next >= 0 && (raw.charAt(next) == '}' || raw.charAt(next) == ']')) {
-                        out.append(raw.charAt(next));
-                        i = next;
-                    } else {
-                        indent++;
-                        appendIndent(out, indent);
-                    }
-                }
-                case '}', ']' -> {
-                    indent = Math.max(0, indent - 1);
-                    appendIndent(out, indent);
-                    out.append(c);
-                }
-                case ',' -> {
-                    out.append(c);
-                    appendIndent(out, indent);
-                }
-                case ':' -> out.append(": ");
-                case ' ', '\t', '\r', '\n' -> {
-                }
-                default -> out.append(c);
-            }
-        }
-        return out.toString();
-    }
-
-    private static int nextNonWhitespace(@NonNull String s, int from, int limit) {
-        for (int i = from; i < limit; i++) {
-            char c = s.charAt(i);
-            if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private static void appendIndent(@NonNull StringBuilder sb, int level) {
-        sb.append('\n');
-        int spaces = Math.min(level, 6) * 2;
-        for (int i = 0; i < spaces; i++) {
-            sb.append(' ');
-        }
     }
 }

@@ -6,6 +6,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
+import com.ggec.iot.domain.ai.agent.AgentToolAction;
 import com.ggec.iot.domain.ai.agent.AgentToolCategory;
 import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
 import com.ggec.iot.domain.ai.agent.AgentToolTraceView;
@@ -99,8 +100,8 @@ public final class AgentValueMapperRealtimeImageTest {
         assertEquals(AiRole.TOOL, traceTurn.role());
         assertTrue(traceTurn.toolPresentation() instanceof AgentToolPresentation.WorkflowStep);
         AgentToolPresentation.WorkflowStep step = (AgentToolPresentation.WorkflowStep) traceTurn.toolPresentation();
-        assertFalse(step.forceCompact());
         assertEquals("pendant_get_device_info", step.trace().displayName());
+        assertEquals(AgentToolAction.PENDANT_DEVICE_INFO, step.trace().action());
         assertEquals(AgentToolCategory.ENDPOINT_TELEMETRY, step.trace().category());
         assertEquals(AgentToolTraceView.Origin.DEVICE, step.trace().origin());
         assertEquals(AgentToolTraceView.Status.COMPLETED, step.trace().status());
@@ -151,8 +152,33 @@ public final class AgentValueMapperRealtimeImageTest {
         assertEquals(1, view.turns().size());
         assertTrue(view.turns().get(0).toolPresentation() instanceof AgentToolPresentation.WorkflowStep);
         AgentToolPresentation.WorkflowStep step = (AgentToolPresentation.WorkflowStep) view.turns().get(0).toolPresentation();
-        assertTrue(step.forceCompact());
+        assertEquals(AgentToolAction.TAKE_PHOTO, step.trace().action());
+        assertEquals(AgentToolTraceView.Status.EXECUTING, step.trace().status());
         assertFalse(view.turns().get(0).finalTranscript());
+    }
+
+    @Test
+    public void mapRealtimeConvergesToolFailureToTypedFailureKindAndCompactPresentation() {
+        ContentPart.ToolTrace failedPhoto = new ContentPart.ToolTrace(
+                "c_photo_fail", "ep__pendant__pendant_take_photo", "pendant_take_photo",
+                ToolCategory.MEDIA_PERCEPTION, ToolOrigin.HOST_ENDPOINT,
+                ToolTraceStatus.FAILED,
+                new ContentPart.ToolTrace.Payload("{}", "{\"ok\":false,\"error\":\"CAMERA_COVERED\"}", "Camera cover is closed"),
+                new ContentPart.ToolTrace.FailureDetail("CAMERA_COVERED", "Camera cover is closed"),
+                new ContentPart.ToolTrace.Metrics(300L, 23L, 0));
+        AgentMessage failedMsg = new AgentMessage(
+                "m_t_fail", AgentMessage.Role.TOOL,
+                List.of(failedPhoto),
+                AgentMessage.Status.COMPLETE, "yobot", null,
+                AgentUsage.EMPTY, null, AgentMessage.FinishReason.STOP, 300L, 323L);
+
+        AgentRealtimeView view = AgentValueMapper.mapRealtime(snapshot(List.of(failedMsg), null, null));
+        assertEquals(1, view.turns().size());
+        assertTrue(view.turns().get(0).toolPresentation() instanceof AgentToolPresentation.WorkflowStep);
+        AgentToolPresentation.WorkflowStep step = (AgentToolPresentation.WorkflowStep) view.turns().get(0).toolPresentation();
+        assertEquals(AgentToolAction.TAKE_PHOTO, step.trace().action());
+        assertEquals(AgentToolTraceView.Status.FAILED, step.trace().status());
+        assertEquals(AgentToolTraceView.FailureKind.CAMERA_COVERED, step.trace().failure().kind());
     }
 
     private static AgentSessionSnapshot snapshot(

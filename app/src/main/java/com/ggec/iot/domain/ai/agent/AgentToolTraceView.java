@@ -67,11 +67,25 @@ public record AgentToolTraceView(
         }
     }
 
+    /** 收敛后的面向用户的失败语义枚举，严禁向界面裸露原始英文错误码或异常堆栈。 */
+    public enum FailureKind {
+        CAMERA_COVERED,
+        DEVICE_DISCONNECTED,
+        DEVICE_BUSY_RECORDING,
+        DEVICE_BUSY_AUDIO,
+        TIMEOUT,
+        PERMISSION_DENIED,
+        RATE_LIMITED,
+        CANCELLED,
+        UNSUPPORTED,
+        EXECUTION_FAILED
+    }
+
     public record Failure(
-            @Nullable String code,
-            @Nullable String message) {
-        public boolean hasContent() {
-            return (code != null && !code.isBlank()) || (message != null && !message.isBlank());
+            @NonNull FailureKind kind,
+            @Nullable String code) {
+        public Failure {
+            Objects.requireNonNull(kind, "kind");
         }
     }
 
@@ -106,5 +120,10 @@ public record AgentToolTraceView(
 
     public boolean hasArguments() {
         return payload.hasArguments();
+    }
+
+    @NonNull
+    public AgentToolAction action() {
+        return AgentToolAction.fromToolName(displayName.isBlank() ? toolName : displayName);
     }
 }

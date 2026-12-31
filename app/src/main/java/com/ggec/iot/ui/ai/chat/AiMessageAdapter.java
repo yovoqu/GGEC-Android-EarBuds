@@ -8,12 +8,7 @@ import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.ListAdapter;
 import androidx.recyclerview.widget.RecyclerView;
 
-import com.ggec.iot.domain.ai.model.AiProcessDisplayMode;
 import com.ggec.iot.ui.ai.AiTheme;
-
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
 
 /**
  * 消息列表。条目靠 id 判断是不是同一条，靠记录的值相等判断画面有没有变，
@@ -28,9 +23,6 @@ final class AiMessageAdapter extends ListAdapter<AiMessageUi, RecyclerView.ViewH
     private final AiMessageActions actions;
     @Nullable
     private final Runnable onItemHeightChanged;
-    private final Map<String, Boolean> toolExpandOverrides = new HashMap<>();
-    @Nullable
-    private AiProcessDisplayMode lastProcessDisplayMode;
 
     AiMessageAdapter(
             @NonNull AiTheme theme,
@@ -58,18 +50,6 @@ final class AiMessageAdapter extends ListAdapter<AiMessageUi, RecyclerView.ViewH
         return getItem(position).fromUser() ? TYPE_USER : TYPE_ASSISTANT;
     }
 
-    @Override
-    public void submitList(@Nullable List<AiMessageUi> list, @Nullable Runnable commitCallback) {
-        if (list != null && !list.isEmpty()) {
-            AiProcessDisplayMode nextMode = list.get(list.size() - 1).processDisplayMode();
-            if (lastProcessDisplayMode != null && lastProcessDisplayMode != nextMode) {
-                toolExpandOverrides.clear();
-            }
-            lastProcessDisplayMode = nextMode;
-        }
-        super.submitList(list, commitCallback);
-    }
-
     @NonNull
     @Override
     public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
@@ -77,7 +57,7 @@ final class AiMessageAdapter extends ListAdapter<AiMessageUi, RecyclerView.ViewH
             return new UserHolder(new AiUserMessageView(theme, actions, onItemHeightChanged));
         }
         return new AssistantHolder(
-                new AiAssistantMessageView(theme, actions, onItemHeightChanged, toolExpandOverrides));
+                new AiAssistantMessageView(theme, actions, onItemHeightChanged));
     }
 
     @Override

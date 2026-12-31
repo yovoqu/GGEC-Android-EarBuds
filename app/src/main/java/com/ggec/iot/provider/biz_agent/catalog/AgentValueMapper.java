@@ -433,9 +433,11 @@ public final class AgentValueMapper {
 
     @NonNull
     public static AgentToolTraceView mapToolTrace(@NonNull ContentPart.ToolTrace trace) {
-        AgentToolTraceView.Failure failure = trace.failure() != null
-                ? new AgentToolTraceView.Failure(trace.failure().code(), trace.failure().message())
-                : null;
+        AgentToolTraceView.Failure failure = null;
+        if (trace.status() == ToolTraceStatus.FAILED || trace.failure() != null) {
+            String rawCode = trace.failure() != null ? trace.failure().code() : null;
+            failure = new AgentToolTraceView.Failure(mapToolFailureKind(rawCode, trace.status()), rawCode);
+        }
         return new AgentToolTraceView(
                 trace.callId(),
                 trace.toolName(),
@@ -452,6 +454,36 @@ public final class AgentValueMapper {
                         trace.metrics().startedAtMs(),
                         trace.metrics().durationMs(),
                         trace.metrics().retryCount()));
+    }
+
+    @NonNull
+    private static AgentToolTraceView.FailureKind mapToolFailureKind(
+            @Nullable String rawCode,
+            @NonNull ToolTraceStatus status) {
+        if (status == ToolTraceStatus.CANCELLED) {
+            return AgentToolTraceView.FailureKind.CANCELLED;
+        }
+        if (rawCode == null || rawCode.isBlank()) {
+            return AgentToolTraceView.FailureKind.EXECUTION_FAILED;
+        }
+        String normalized = rawCode.trim().toUpperCase(java.util.Locale.ROOT);
+        return switch (normalized) {
+            case "CAMERA_COVERED" -> AgentToolTraceView.FailureKind.CAMERA_COVERED;
+            case "NOT_CONNECTED", "DEVICE_NOT_CONNECTED", "NETWORK_OFFLINE" ->
+                    AgentToolTraceView.FailureKind.DEVICE_DISCONNECTED;
+            case "BUSY_MEETING_RECORD" -> AgentToolTraceView.FailureKind.DEVICE_BUSY_RECORDING;
+            case "BUSY_AUDIO_SESSION" -> AgentToolTraceView.FailureKind.DEVICE_BUSY_AUDIO;
+            case "TIMEOUT", "TOOL_TIMEOUT" -> AgentToolTraceView.FailureKind.TIMEOUT;
+            case "TOOL_POLICY_DENIED", "READ_ONLY_SANDBOX_DENIED", "GLOBAL_DISABLED",
+                    "HUMAN_REJECTED", "OUTPUT_GUARDRAIL_BLOCKED" ->
+                    AgentToolTraceView.FailureKind.PERMISSION_DENIED;
+            case "TOOL_RATE_LIMITED", "TOOL_BULKHEAD_REJECTED", "TOOL_CIRCUIT_OPEN" ->
+                    AgentToolTraceView.FailureKind.RATE_LIMITED;
+            case "TOOL_CANCELLED" -> AgentToolTraceView.FailureKind.CANCELLED;
+            case "UNSUPPORTED_OPERATION", "REASONER_UNAVAILABLE" ->
+                    AgentToolTraceView.FailureKind.UNSUPPORTED;
+            default -> AgentToolTraceView.FailureKind.EXECUTION_FAILED;
+        };
     }
 
     @NonNull
