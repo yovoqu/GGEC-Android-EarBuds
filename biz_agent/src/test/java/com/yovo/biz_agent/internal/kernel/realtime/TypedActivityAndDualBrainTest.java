@@ -97,7 +97,7 @@ public final class TypedActivityAndDualBrainTest {
         ToolSpec photoSpec = new ToolSpec(
                 "take_photo",
                 "Capture image",
-                "{}",
+                ToolSpec.EMPTY_OBJECT_SCHEMA,
                 ToolCategory.MEDIA_PERCEPTION,
                 ToolExecutionClass.INTERACTIVE_TURN,
                 ToolAnnotations.READ_ONLY_LOCAL,

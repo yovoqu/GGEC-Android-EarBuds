@@ -85,6 +85,8 @@ import com.yovo.lib_ai.retrieval.YoRerankRequest;
 import com.yovo.lib_ai.retrieval.YoRerankResult;
 import com.yovo.lib_ai.retrieval.YoTokenCountRequest;
 import com.yovo.lib_ai.retrieval.YoTokenCountResult;
+import com.yovo.lib_ai.schema.YoJsonSchema;
+import com.yovo.lib_ai.schema.YoSchemaDialect;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -2425,7 +2427,10 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             if (!tool.description().isBlank()) {
                 obj.put("description", tool.description());
             }
-            obj.put("input_schema", parseJsonObjectOrEmpty(tool.parametersJsonSchema()));
+            obj.put("input_schema", YoJsonSchema.compileToolParameters(
+                    parseJsonObjectOrEmpty(tool.parametersJsonSchema()),
+                    YoSchemaDialect.ANTHROPIC_TOOL,
+                    false));
             return obj;
         } catch (JSONException impossible) {
             throw new IllegalStateException(impossible);
@@ -2475,7 +2480,10 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             if (!tool.description().isBlank()) {
                 decl.put("description", tool.description());
             }
-            JSONObject params = parseJsonObjectOrEmpty(tool.parametersJsonSchema());
+            JSONObject params = YoJsonSchema.compileToolParameters(
+                    parseJsonObjectOrEmpty(tool.parametersJsonSchema()),
+                    YoSchemaDialect.GEMINI_SCHEMA,
+                    false);
             if (params.length() > 0) {
                 decl.put("parameters", params);
             }
@@ -2494,7 +2502,10 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             if (!tool.description().isBlank()) {
                 obj.put("description", tool.description());
             }
-            obj.put("parameters", parseJsonObjectOrEmpty(tool.parametersJsonSchema()));
+            obj.put("parameters", YoJsonSchema.compileToolParameters(
+                    parseJsonObjectOrEmpty(tool.parametersJsonSchema()),
+                    YoSchemaDialect.OPENAI_FUNCTION,
+                    false));
             return obj;
         } catch (JSONException impossible) {
             throw new IllegalStateException(impossible);

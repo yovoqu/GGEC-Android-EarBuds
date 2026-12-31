@@ -97,10 +97,9 @@ public final class MemoryTools {
     private static final String FORGET_INPUT_SCHEMA = "{"
             + "\"type\":\"object\","
             + "\"properties\":{"
-            + "\"fact_id\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Exact memory fact ID to delete\"},"
-            + "\"topic\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Topic or entity keyword to cascade-forget matching memories\"}"
+            + "\"fact_id\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Exact memory fact ID to delete. Provide either fact_id or topic (at least one is required; fact_id takes precedence when both are given).\"},"
+            + "\"topic\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Topic or entity keyword to cascade-forget matching memories. Provide either fact_id or topic (at least one is required).\"}"
             + "},"
-            + "\"anyOf\":[{\"required\":[\"fact_id\"]},{\"required\":[\"topic\"]}],"
             + "\"additionalProperties\":false"
             + "}";
 
@@ -367,7 +366,7 @@ public final class MemoryTools {
     private static ToolExecutor forgetTool(MemoryService memoryService) {
         ToolSpec spec = new ToolSpec(
                 TOOL_FORGET,
-                "Forget a specific memory fact by ID or cascade-forget all memories matching a topic or entity.",
+                "Forget a specific memory fact by ID or cascade-forget all memories matching a topic or entity. Must provide at least one of fact_id or topic.",
                 FORGET_INPUT_SCHEMA,
                 ToolCategory.COGNITION_MEMORY,
                 ToolExecutionClass.INTERACTIVE_TURN,

@@ -74,6 +74,9 @@ public record ToolSpec(
         if (name.isBlank()) {
             throw new IllegalArgumentException("tool name must not be blank");
         }
+        if (origin != ToolOrigin.EXTERNAL_MCP) {
+            ToolInputSchemaContract.requireCanonical(name, parametersJsonSchema);
+        }
         timeoutMs = timeoutMs <= 0L ? 15_000L : timeoutMs;
         requiredModelCapabilities = Set.copyOf(
                 Objects.requireNonNull(requiredModelCapabilities, "requiredModelCapabilities"));
