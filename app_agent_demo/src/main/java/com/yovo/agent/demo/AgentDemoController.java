@@ -21,10 +21,10 @@ import com.yovo.biz_agent.model.memory.MemoryHit;
 import com.yovo.biz_agent.model.memory.MemoryQuery;
 import com.yovo.biz_agent.model.memory.MemoryScope;
 import com.yovo.biz_agent.model.model.ModelRef;
-import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentRuntimeSnapshot;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
+import com.yovo.biz_agent.model.session.AgentTurnPolicy;
 import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
 import com.yovo.biz_agent.model.session.SessionPhase;
@@ -250,14 +250,14 @@ public final class AgentDemoController {
 
     @NonNull
     public String openRealtime(boolean enableLiveMic) {
-        return openRealtime(configStore.load().preset(), RealtimeSessionMode.INTERACTIVE_CALL, AgentDuplex.FULL_DUPLEX, enableLiveMic);
+        return openRealtime(configStore.load().preset(), RealtimeSessionMode.INTERACTIVE_CALL, AgentTurnPolicy.BARGE_IN, enableLiveMic);
     }
 
     @NonNull
     public String openRealtime(
             @NonNull DemoConfigStore.ProviderPreset preset,
             @NonNull RealtimeSessionMode mode,
-            @NonNull AgentDuplex duplex,
+            @NonNull AgentTurnPolicy turnPolicy,
             boolean enableLiveMic) {
         closeRealtime();
         configStore.setPreset(preset);
@@ -273,7 +273,7 @@ public final class AgentDemoController {
                 List.of(visionInput),
                 audioOutput,
                 AudioOutputProfile.VOICE_COMMUNICATION,
-                duplex,
+                turnPolicy,
                 modelRef,
                 mode,
                 null,
@@ -284,7 +284,7 @@ public final class AgentDemoController {
                 + " preset=" + preset.name()
                 + " model=" + modelRef.key()
                 + " mode=" + mode
-                + " duplex=" + duplex);
+                + " turnPolicy=" + turnPolicy);
         return sessionId;
     }
 
@@ -557,7 +557,7 @@ public final class AgentDemoController {
 
         try {
             // Step A: Open Realtime / Live session and await CONNECTED handshake
-            String sid = openRealtime(preset, RealtimeSessionMode.INTERACTIVE_CALL, AgentDuplex.FULL_DUPLEX, false);
+            String sid = openRealtime(preset, RealtimeSessionMode.INTERACTIVE_CALL, AgentTurnPolicy.BARGE_IN, false);
             AgentSessionSnapshot connected = awaitCondition(15_000L, () -> {
                 AgentSessionSnapshot s = latestSnapshot.get().activeRealtimeSession();
                 return s != null && sid.equals(s.sessionId())

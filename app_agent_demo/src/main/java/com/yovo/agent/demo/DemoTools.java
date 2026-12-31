@@ -67,6 +67,12 @@ public final class DemoTools {
 
     @NonNull
     private ToolExecutor createTelemetryTool() {
+        String outputSchema = "{\"type\":\"object\",\"properties\":{"
+                + "\"battery_percent\":{\"type\":\"integer\"},"
+                + "\"temperature_c\":{\"type\":\"number\"},"
+                + "\"lamp_state\":{\"type\":\"string\"},"
+                + "\"call_count\":{\"type\":\"integer\"}"
+                + "},\"required\":[\"battery_percent\",\"temperature_c\",\"lamp_state\",\"call_count\"]}";
         ToolSpec spec = new ToolSpec(
                 "demo_device_telemetry",
                 "Read simulated wearable telemetry including battery percentage, temperature, and lamp state.",
@@ -77,7 +83,10 @@ public final class DemoTools {
                 ToolOrigin.HOST_ENDPOINT,
                 ToolRiskTier.TIER_0_READ_ONLY,
                 5_000L,
-                Set.of());
+                Set.of(),
+                "读取模拟设备状态",
+                outputSchema,
+                true);
         return new ToolExecutor() {
             @NonNull
             @Override
@@ -108,9 +117,13 @@ public final class DemoTools {
     @NonNull
     private ToolExecutor createLampTool() {
         String schema = "{\"type\":\"object\",\"properties\":{"
-                + "\"color\":{\"type\":\"string\",\"description\":\"Lamp color name\"},"
-                + "\"brightness\":{\"type\":\"integer\",\"description\":\"Brightness 0-100\"}"
-                + "},\"required\":[\"color\"]}";
+                + "\"color\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Lamp color name\"},"
+                + "\"brightness\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":100,\"description\":\"Brightness 0-100\"}"
+                + "},\"required\":[\"color\"],\"additionalProperties\":false}";
+        String outputSchema = "{\"type\":\"object\",\"properties\":{"
+                + "\"ok\":{\"type\":\"boolean\"},"
+                + "\"lamp_state\":{\"type\":\"string\"}"
+                + "},\"required\":[\"ok\",\"lamp_state\"]}";
         ToolSpec spec = new ToolSpec(
                 "demo_set_lamp_state",
                 "Change the simulated desk lamp color and brightness.",
@@ -121,7 +134,10 @@ public final class DemoTools {
                 ToolOrigin.HOST_ENDPOINT,
                 ToolRiskTier.TIER_1_STATE_MUTATING,
                 5_000L,
-                Set.of());
+                Set.of(),
+                "调节模拟台灯",
+                outputSchema,
+                false);
         return new ToolExecutor() {
             @NonNull
             @Override
@@ -160,9 +176,15 @@ public final class DemoTools {
     @NonNull
     private ToolExecutor createHitlAlertTool() {
         String schema = "{\"type\":\"object\",\"properties\":{"
-                + "\"recipient\":{\"type\":\"string\",\"description\":\"Target contact or channel\"},"
-                + "\"message\":{\"type\":\"string\",\"description\":\"Alert message text\"}"
-                + "},\"required\":[\"recipient\",\"message\"]}";
+                + "\"recipient\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Target contact or channel\"},"
+                + "\"message\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Alert message text\"}"
+                + "},\"required\":[\"recipient\",\"message\"],\"additionalProperties\":false}";
+        String outputSchema = "{\"type\":\"object\",\"properties\":{"
+                + "\"sent\":{\"type\":\"boolean\"},"
+                + "\"approval_verified\":{\"type\":\"boolean\"},"
+                + "\"count\":{\"type\":\"integer\"},"
+                + "\"args\":{\"type\":\"string\"}"
+                + "},\"required\":[\"sent\",\"approval_verified\",\"count\"]}";
         ToolSpec spec = new ToolSpec(
                 "demo_send_external_alert",
                 "Send an external notification alert to a contact. Requires explicit human-in-the-loop approval.",
@@ -173,7 +195,10 @@ public final class DemoTools {
                 ToolOrigin.HOST_ENDPOINT,
                 ToolRiskTier.TIER_2_CONSEQUENTIAL_HITL,
                 15_000L,
-                Set.of());
+                Set.of(),
+                "发送外部告警通知",
+                outputSchema,
+                false);
         return new ToolExecutor() {
             @NonNull
             @Override
@@ -204,8 +229,12 @@ public final class DemoTools {
     @NonNull
     private ToolExecutor createAsyncReportTool() {
         String schema = "{\"type\":\"object\",\"properties\":{"
-                + "\"topic\":{\"type\":\"string\",\"description\":\"Topic to analyze\"}"
-                + "},\"required\":[\"topic\"]}";
+                + "\"topic\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Topic to analyze\"}"
+                + "},\"required\":[\"topic\"],\"additionalProperties\":false}";
+        String outputSchema = "{\"type\":\"object\",\"properties\":{"
+                + "\"ok\":{\"type\":\"boolean\"},"
+                + "\"summary\":{\"type\":\"string\"}"
+                + "},\"required\":[\"ok\",\"summary\"]}";
         ToolSpec spec = new ToolSpec(
                 "demo_analyze_long_report",
                 "Run an asynchronous background analysis task on a topic and return a concise summary.",
@@ -216,7 +245,10 @@ public final class DemoTools {
                 ToolOrigin.HOST_ENDPOINT,
                 ToolRiskTier.TIER_0_READ_ONLY,
                 10_000L,
-                Set.of());
+                Set.of(),
+                "后台深度报告分析",
+                outputSchema,
+                true);
         return new ToolExecutor() {
             @NonNull
             @Override

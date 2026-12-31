@@ -1,5 +1,6 @@
 package com.yovo.agent.demo;
 
+import com.yovo.biz_agent.spi.ToolExecutor;
 import com.yovo.lib_ai.models.YoModelInference;
 import com.yovo.lib_ai.models.spec.YoModelCategory;
 import com.yovo.lib_ai.realtime.YoRealtimeCapabilities;
@@ -10,6 +11,7 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -45,5 +47,16 @@ public final class DemoArchitectureContractTest {
         assertEquals(YoRealtimeDialect.QWEN, qwenRt.dialect());
         assertEquals(YoRealtimeSessionKind.TURN_BASED_REALTIME, qwenRt.sessionKind());
         assertTrue(qwenRt.visionInput());
+    }
+
+    @Test
+    public void demoToolsDeclareDisplayNamesOutputSchemasAndStrictInputBounds() {
+        DemoTools tools = new DemoTools();
+        for (ToolExecutor exec : tools.createAll()) {
+            assertNotNull("DemoTool must declare displayName: " + exec.spec().name(), exec.spec().displayName());
+            assertNotNull("DemoTool must declare outputSchemaJson: " + exec.spec().name(), exec.spec().outputSchemaJson());
+            assertTrue("DemoTool schema must set additionalProperties:false: " + exec.spec().name(),
+                    exec.spec().parametersJsonSchema().contains("\"additionalProperties\":false"));
+        }
     }
 }
