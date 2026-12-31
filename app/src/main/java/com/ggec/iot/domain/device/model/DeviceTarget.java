@@ -12,9 +12,7 @@ public record DeviceTarget(DeviceId id, DeviceIdentity identity) {
 
     public static DeviceTarget of(ScanResult scan) {
         Objects.requireNonNull(scan, "scan");
-        return new DeviceTarget(
-                new DeviceId(scan.modelId(), scan.address()),
-                new DeviceIdentity(scan.name(), scan.address(), scan.name()));
+        return scan.toDeviceTarget();
     }
 
     public static DeviceTarget of(DeviceRecord record) {
@@ -29,6 +27,6 @@ public record DeviceTarget(DeviceId id, DeviceIdentity identity) {
     public String name() {
         if (!identity.bleName().isEmpty()) return identity.bleName();
         if (!identity.classicName().isEmpty()) return identity.classicName();
-        return id.modelId();
+        return "";
     }
 }

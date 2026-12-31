@@ -87,7 +87,7 @@ public record DeviceInfoSnapshot(
     }
 
     /**
-     * 设备展示名唯一优先级：用户别名 > 经典蓝牙名 > BLE 广播名 > 产品展示名 > 机型 ID。
+     * 设备展示名唯一优先级：用户别名 > 经典蓝牙名 > BLE 广播名；均未获取时返回空串，由 UI 统一展示 {@code --}。
      */
     public String displayName() {
         if (!record.alias().isEmpty()) {
@@ -96,12 +96,6 @@ public record DeviceInfoSnapshot(
         if (!record.identity().classicName().isEmpty()) {
             return record.identity().classicName();
         }
-        if (!record.identity().bleName().isEmpty()) {
-            return record.identity().bleName();
-        }
-        if (profile != null && !profile.displayName().isEmpty()) {
-            return profile.displayName();
-        }
-        return id.modelId();
+        return record.identity().bleName();
     }
 }

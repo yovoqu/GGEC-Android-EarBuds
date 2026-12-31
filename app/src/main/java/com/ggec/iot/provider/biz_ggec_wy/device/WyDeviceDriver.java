@@ -131,7 +131,7 @@ public final class WyDeviceDriver implements DeviceDriverPort {
                 bleAddr,
                 target.identity().bleName(),
                 classicAddr,
-                target.identity().classicName());
+                "");
         synchronized (lock) {
             targetModelId = target.id().modelId();
             targetRadios = radios;
@@ -263,15 +263,15 @@ public final class WyDeviceDriver implements DeviceDriverPort {
     private static ScanResult toScanResult(@NonNull WyScan.Found device) {
         WyDevice.Radios radios = device.radios();
         String bleAddress = !radios.bleAddress().isEmpty() ? radios.bleAddress() : radios.classicAddress();
-        // WY01 直接展示 BT（经典蓝牙）名称，不用 BLE Name 做兜底。
+        // WY01 直接展示扫描到的 BLE 名称，不再使用经典蓝牙名称。
         return new ScanResult(
                 device.modelId(),
-                "",
+                radios.bleName(),
                 bleAddress,
                 device.rssi(),
                 "",
                 radios.classicAddress(),
-                radios.classicName());
+                "");
     }
 
     private void publish() {
@@ -304,9 +304,9 @@ public final class WyDeviceDriver implements DeviceDriverPort {
                     targetModelId.isEmpty() ? null : targetModelId,
                     DeviceFacts.unknown(),
                     bleAddress,
-                    "",
+                    radios.bleName(),
                     radios.classicAddress(),
-                    radios.classicName(),
+                    "",
                     DeviceState.empty(),
                     Optional.empty(),
                     List.of());
@@ -336,9 +336,9 @@ public final class WyDeviceDriver implements DeviceDriverPort {
                 targetModelId.isEmpty() ? null : targetModelId,
                 facts,
                 bleAddress,
-                "",
+                radios.bleName(),
                 radios.classicAddress(),
-                radios.classicName(),
+                "",
                 new DeviceState(mapped),
                 Optional.empty(),
                 List.of());

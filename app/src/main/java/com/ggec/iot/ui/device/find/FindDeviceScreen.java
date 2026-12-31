@@ -28,6 +28,7 @@ import com.ggec.iot.ui.design.motion.HeightRevealAnimator;
 import com.ggec.iot.ui.design.motion.RadarPulseView;
 import com.ggec.iot.ui.design.motion.ScrollEdgeController;
 import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
+import com.ggec.iot.ui.device.DeviceFormats;
 import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.component.DeviceCardView;
@@ -182,9 +183,7 @@ public final class FindDeviceScreen {
         boolean rightRinging = phase.isRinging(FindDevicePhase.RingSide.RIGHT);
         boolean anyRinging = phase.isRinging();
 
-        nameView.setText(state.name().isEmpty()
-                ? activity.getString(R.string.find_device_name_unknown)
-                : state.name());
+        nameView.setText(DeviceFormats.textOrUnknown(state.name()));
         subtitleView.setText(interactive
                 ? R.string.find_device_subtitle
                 : R.string.find_device_disconnected);

@@ -30,9 +30,9 @@ public record ScanItem(
         this(modelId, name, address, rssi, false, "");
     }
 
-    /** 设备展示名称 */
+    /** 设备展示名称（未扫描到名称时为空串，由 UI 统一显示 {@code --}） */
     public String displayName() {
-        return !name.isEmpty() ? name : modelId;
+        return name;
     }
 
     /** 设备 MAC 地址展示 */

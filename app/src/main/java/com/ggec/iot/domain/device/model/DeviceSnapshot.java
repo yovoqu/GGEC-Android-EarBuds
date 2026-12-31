@@ -67,6 +67,6 @@ public record DeviceSnapshot(
     public String displayName() {
         if (!bleName.isEmpty()) return bleName;
         if (!classicName.isEmpty()) return classicName;
-        return modelId != null ? modelId : "";
+        return "";
     }
 }

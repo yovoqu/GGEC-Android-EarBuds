@@ -51,7 +51,7 @@ public record ScanResult(
         if (!classicName.isEmpty()) {
             return classicName;
         }
-        return !name.isEmpty() ? name : modelId;
+        return name;
     }
 
     public String displayAddress() {

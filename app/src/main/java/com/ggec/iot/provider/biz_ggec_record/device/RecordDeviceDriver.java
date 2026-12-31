@@ -127,9 +127,7 @@ public final class RecordDeviceDriver implements DeviceDriverPort {
         Objects.requireNonNull(target, "target");
         Objects.requireNonNull(onSettled, "onSettled");
         String address = target.id().address();
-        String name = !target.identity().bleName().isEmpty()
-                ? target.identity().bleName()
-                : target.id().modelId();
+        String name = target.identity().bleName();
         synchronized (lock) {
             targetModelId = target.id().modelId();
             targetAddress = address;
@@ -335,15 +333,14 @@ public final class RecordDeviceDriver implements DeviceDriverPort {
                 info.temperature(),
                 attributes,
                 versions);
-        String btName = !info.btName().isEmpty() ? info.btName() : targetName;
         return new DeviceSnapshot(
                 conn,
                 targetModelId.isEmpty() ? null : targetModelId,
                 facts,
                 targetAddress,
-                btName,
+                targetName,
                 info.btAddr(),
-                btName,
+                info.btName(),
                 new DeviceState(values),
                 Optional.empty(),
                 List.of());

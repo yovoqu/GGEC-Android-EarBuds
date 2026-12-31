@@ -24,6 +24,7 @@ import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.ggec.iot.ui.design.motion.SurfaceEdgeAnimator;
 import com.ggec.iot.ui.design.motion.SurfaceEdgeSpec;
+import com.ggec.iot.ui.device.DeviceFormats;
 import com.ggec.iot.ui.device.DeviceTheme;
 import com.ggec.iot.ui.device.component.DeviceInsets;
 import com.ggec.iot.ui.device.component.DeviceLayouts;
@@ -542,7 +543,7 @@ public final class DeviceHomeDualConnectionView {
                 card.setOnClickListener(null);
             }
 
-            String displayName = device.name().isEmpty() ? device.address() : device.name();
+            String displayName = DeviceFormats.textOrUnknown(device.name());
             if (!displayName.contentEquals(nameView.getText())) {
                 nameView.setText(displayName);
             }

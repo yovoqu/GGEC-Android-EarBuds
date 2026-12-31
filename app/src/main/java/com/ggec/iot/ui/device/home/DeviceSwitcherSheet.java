@@ -183,7 +183,7 @@ final class DeviceSwitcherSheet {
         LinearLayout info = new LinearLayout(activity);
         info.setOrientation(LinearLayout.VERTICAL);
         TextView name = theme.text(DeviceTheme.TEXT_TITLE, theme.text1, DeviceTheme.Weight.MEDIUM);
-        name.setText(choice.name());
+        name.setText(DeviceFormats.textOrUnknown(choice.name()));
         name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.END);
         info.addView(name, DeviceLayouts.matchWrap());

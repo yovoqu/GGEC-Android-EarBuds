@@ -27,9 +27,9 @@ public final class ScanResultTest {
     }
 
     @Test
-    public void emptyNameFallsBackToModelIdInDisplayName() {
+    public void emptyNameRemainsEmptyInDisplayNameWithoutModelIdFallback() {
         ScanResult missingName = new ScanResult("HS01", "", "AA:BB:CC:00:00:01", -50);
-        assertEquals("HS01", missingName.displayName());
+        assertEquals("", missingName.displayName());
         assertEquals("AA:BB:CC:00:00:01", missingName.displayAddress());
     }
 

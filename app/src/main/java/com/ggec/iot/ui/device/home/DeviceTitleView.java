@@ -14,6 +14,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import com.ggec.iot.R;
 import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
+import com.ggec.iot.ui.device.DeviceFormats;
 import com.ggec.iot.ui.device.DeviceTheme;
 
 /**
@@ -83,8 +84,9 @@ public final class DeviceTitleView {
     public void render(@NonNull DeviceHomeUiState state) {
         int maxWidth = availableTextWidth();
         titleView.setMaxWidth(maxWidth);
-        boolean hasFocus = !state.phase().isEmpty() && !state.title().isEmpty();
-        String nextTitle = hasFocus ? state.title() : activity.getString(R.string.tab_device);
+        String nextTitle = state.phase().isEmpty()
+                ? activity.getString(R.string.tab_device)
+                : DeviceFormats.textOrUnknown(state.title());
         boolean nextMenuAvailable = !state.devices().isEmpty();
         boolean animate = pill.isAttachedToWindow() && pill.isLaidOut();
 
