@@ -93,6 +93,11 @@ public final class AiAvatarOrbView extends View {
     private int targetPrimary = 0xFF2B6BFF;
     private int targetSecondary = 0xFF00D4FF;
 
+    private float targetGazeX;
+    private float targetGazeY;
+    private float smoothGazeX;
+    private float smoothGazeY;
+
     public AiAvatarOrbView(@NonNull Context context) {
         super(context);
         this.density = context.getResources().getDisplayMetrics().density;
@@ -121,12 +126,30 @@ public final class AiAvatarOrbView extends View {
         this.targetAudioLevel = Math.max(0f, Math.min(1f, audioLevel));
         applyTargetPalette(nextState);
         if (nextState == OrbVisualState.HIDDEN
-                || (isStaticState(nextState) && colorsConverged())) {
+                || (isStaticState(nextState) && colorsConverged() && gazeConverged())) {
             if (isStaticState(nextState)) {
                 smoothAudioLevel = 0f;
             }
             stopTicker();
         } else if (isAttachedToWindow()) {
+            startTicker();
+        }
+        invalidate();
+    }
+
+    /**
+     * 设置双眸微扫视偏移（归一化 [-1, 1]），用于悬浮球拖拽与贴边飞行时的灵动视线跟随；
+     * 未调用时默认保持 (0, 0)，不影响通话页与空态渲染。
+     */
+    public void setGazeOffset(float normalizedX, float normalizedY) {
+        float nx = Float.isNaN(normalizedX) ? 0f : Math.max(-1f, Math.min(1f, normalizedX));
+        float ny = Float.isNaN(normalizedY) ? 0f : Math.max(-1f, Math.min(1f, normalizedY));
+        if (Math.abs(targetGazeX - nx) < 0.004f && Math.abs(targetGazeY - ny) < 0.004f) {
+            return;
+        }
+        targetGazeX = nx;
+        targetGazeY = ny;
+        if (state != OrbVisualState.HIDDEN && isAttachedToWindow() && !gazeConverged()) {
             startTicker();
         }
         invalidate();
@@ -144,7 +167,8 @@ public final class AiAvatarOrbView extends View {
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        if (state != OrbVisualState.HIDDEN && !(isStaticState(state) && colorsConverged())) {
+        if (state != OrbVisualState.HIDDEN
+                && !(isStaticState(state) && colorsConverged() && gazeConverged())) {
             startTicker();
         }
     }
@@ -178,9 +202,12 @@ public final class AiAvatarOrbView extends View {
         currentPrimary = lerpArgbConverging(currentPrimary, targetPrimary, colorLerp);
         currentSecondary = lerpArgbConverging(currentSecondary, targetSecondary, colorLerp);
         smoothAudioLevel += (targetAudioLevel - smoothAudioLevel) * Math.min(1f, dt * 12f);
+        float gazeLerp = Math.min(1f, dt * 14f);
+        smoothGazeX = lerpFloatConverging(smoothGazeX, targetGazeX, gazeLerp);
+        smoothGazeY = lerpFloatConverging(smoothGazeY, targetGazeY, gazeLerp);
         invalidate();
 
-        if (isStaticState(state) && colorsConverged()) {
+        if (isStaticState(state) && colorsConverged() && gazeConverged()) {
             smoothAudioLevel = 0f;
             stopTicker();
         }
@@ -194,6 +221,19 @@ public final class AiAvatarOrbView extends View {
 
     private boolean colorsConverged() {
         return currentPrimary == targetPrimary && currentSecondary == targetSecondary;
+    }
+
+    private boolean gazeConverged() {
+        return Math.abs(smoothGazeX - targetGazeX) < 0.005f
+                && Math.abs(smoothGazeY - targetGazeY) < 0.005f;
+    }
+
+    private static float lerpFloatConverging(float from, float to, float fraction) {
+        float diff = to - from;
+        if (Math.abs(diff) < 0.005f || fraction >= 1f) {
+            return to;
+        }
+        return from + diff * fraction;
     }
 
     private static int lerpArgbConverging(int from, int to, float fraction) {
@@ -577,7 +617,9 @@ public final class AiAvatarOrbView extends View {
 
     private void drawEyes(Canvas canvas, float cx, float cy, float coreR, float unit) {
         float eyeOffsetX = coreR * 0.30f;
-        float eyeY = cy + coreR * 0.04f;
+        float gazeCx = cx + smoothGazeX * 2.4f * unit;
+        float eyeY = cy + coreR * 0.04f + smoothGazeY * 2.0f * unit;
+        cx = gazeCx;
         float blinkCycle = phase % 3.6f;
         float blinkScale = (blinkCycle > 3.42f)
                 ? Math.max(0.15f, Math.abs((blinkCycle - 3.51f) / 0.09f)) : 1f;
