@@ -52,6 +52,12 @@ public final class DeviceSkillMarkdownRenderer {
             for (DeviceSkillOperation op : descriptor.operations()) {
                 sb.append("- `").append(op.name()).append("` [").append(op.kind().name()).append("]: ")
                         .append(op.description()).append('\n');
+                if (!op.compactUsageHint().isBlank()) {
+                    sb.append("  - Usage hint: ").append(op.compactUsageHint()).append('\n');
+                }
+                if (!op.outputSchemaJson().isBlank()) {
+                    sb.append("  - Output schema: `").append(op.outputSchemaJson()).append("`\n");
+                }
             }
             sb.append('\n');
         }
@@ -86,6 +92,11 @@ public final class DeviceSkillMarkdownRenderer {
                 sb.append(op.name()).append('(').append(op.kind().name()).append(')');
             }
             sb.append('.');
+            for (DeviceSkillOperation op : descriptor.operations()) {
+                if (!op.compactUsageHint().isBlank()) {
+                    sb.append("\n  * ").append(op.name()).append(": ").append(op.compactUsageHint());
+                }
+            }
         }
         return sb.toString();
     }

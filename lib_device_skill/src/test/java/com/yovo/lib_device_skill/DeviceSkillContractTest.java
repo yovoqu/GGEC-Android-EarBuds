@@ -14,6 +14,8 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public final class DeviceSkillContractTest {
@@ -28,7 +30,13 @@ public final class DeviceSkillContractTest {
                 "Summary",
                 List.of("h1", "h2"),
                 List.of("g1"),
-                List.of(DeviceSkillOperation.get("op_get", "Get", "desc", DeviceSkillOperation.EMPTY_OBJECT_SCHEMA)));
+                List.of(DeviceSkillOperation.get(
+                        "op_get",
+                        "Get",
+                        "desc",
+                        DeviceSkillOperation.EMPTY_OBJECT_SCHEMA,
+                        "{\"type\":\"object\"}",
+                        "hint-1")));
 
         DeviceSkillDescriptor identical = baseDescriptor(
                 "skill-a",
@@ -38,7 +46,13 @@ public final class DeviceSkillContractTest {
                 "Summary",
                 List.of("h1", "h2"),
                 List.of("g1"),
-                List.of(DeviceSkillOperation.get("op_get", "Get", "desc", DeviceSkillOperation.EMPTY_OBJECT_SCHEMA)));
+                List.of(DeviceSkillOperation.get(
+                        "op_get",
+                        "Get",
+                        "desc",
+                        DeviceSkillOperation.EMPTY_OBJECT_SCHEMA,
+                        "{\"type\":\"object\"}",
+                        "hint-1")));
 
         String hash = base.contentHash();
         assertEquals(64, hash.length());
@@ -60,7 +74,6 @@ public final class DeviceSkillContractTest {
         assertNotEquals(hash, baseDescriptor(
                 "skill-a", "earbuds", "Demo", "M1", "Summary changed",
                 List.of("h1", "h2"), List.of("g1"), base.operations()).contentHash());
-        // Prefix-length framing prevents boundary collision between ["ab","c"] and ["a","bc"]
         assertNotEquals(
                 baseDescriptor("skill-a", "earbuds", "Demo", "M1", "Summary",
                         List.of("ab", "c"), List.of("g1"), base.operations()).contentHash(),
@@ -72,21 +85,77 @@ public final class DeviceSkillContractTest {
 
         DeviceSkillOperation alteredTimeout = new DeviceSkillOperation(
                 "op_get", "Get", "desc", DeviceSkillOperation.EMPTY_OBJECT_SCHEMA,
-                DeviceSkillKind.GET, DeviceSkillRisk.READ_ONLY, true, false, 9_000L);
+                "{\"type\":\"object\"}", "hint-1",
+                DeviceSkillKind.GET, DeviceSkillRisk.READ_ONLY, true, false, true, 9_000L);
         assertNotEquals(hash, baseDescriptor(
                 "skill-a", "earbuds", "Demo", "M1", "Summary",
                 List.of("h1", "h2"), List.of("g1"), List.of(alteredTimeout)).contentHash());
 
         DeviceSkillOperation alteredRisk = new DeviceSkillOperation(
                 "op_get", "Get", "desc", DeviceSkillOperation.EMPTY_OBJECT_SCHEMA,
-                DeviceSkillKind.GET, DeviceSkillRisk.HIGH_RISK, true, false, 6_000L);
+                "{\"type\":\"object\"}", "hint-1",
+                DeviceSkillKind.GET, DeviceSkillRisk.HIGH_RISK, true, false, true, 6_000L);
         assertNotEquals(hash, baseDescriptor(
                 "skill-a", "earbuds", "Demo", "M1", "Summary",
                 List.of("h1", "h2"), List.of("g1"), List.of(alteredRisk)).contentHash());
+
+        DeviceSkillOperation alteredOutputSchema = new DeviceSkillOperation(
+                "op_get", "Get", "desc", DeviceSkillOperation.EMPTY_OBJECT_SCHEMA,
+                "{\"type\":\"object\",\"additionalProperties\":false}", "hint-1",
+                DeviceSkillKind.GET, DeviceSkillRisk.READ_ONLY, true, false, true, 6_000L);
+        assertNotEquals(hash, baseDescriptor(
+                "skill-a", "earbuds", "Demo", "M1", "Summary",
+                List.of("h1", "h2"), List.of("g1"), List.of(alteredOutputSchema)).contentHash());
+
+        DeviceSkillOperation alteredHint = new DeviceSkillOperation(
+                "op_get", "Get", "desc", DeviceSkillOperation.EMPTY_OBJECT_SCHEMA,
+                "{\"type\":\"object\"}", "hint-2",
+                DeviceSkillKind.GET, DeviceSkillRisk.READ_ONLY, true, false, true, 6_000L);
+        assertNotEquals(hash, baseDescriptor(
+                "skill-a", "earbuds", "Demo", "M1", "Summary",
+                List.of("h1", "h2"), List.of("g1"), List.of(alteredHint)).contentHash());
+
+        DeviceSkillOperation alteredRetryable = new DeviceSkillOperation(
+                "op_get", "Get", "desc", DeviceSkillOperation.EMPTY_OBJECT_SCHEMA,
+                "{\"type\":\"object\"}", "hint-1",
+                DeviceSkillKind.GET, DeviceSkillRisk.READ_ONLY, true, false, false, 6_000L);
+        assertNotEquals(hash, baseDescriptor(
+                "skill-a", "earbuds", "Demo", "M1", "Summary",
+                List.of("h1", "h2"), List.of("g1"), List.of(alteredRetryable)).contentHash());
     }
 
     @Test
-    public void actionFactoryBuildsExpectedDefaultsAndOverrides() {
+    public void operationFactoriesSetExpectedDefaultsAndPolicies() {
+        DeviceSkillOperation readOnly = DeviceSkillOperation.readOnly(
+                "op_read", "Read", "Read state",
+                DeviceSkillOperation.EMPTY_OBJECT_SCHEMA,
+                "{\"type\":\"object\"}",
+                "read hint");
+        assertEquals(DeviceSkillKind.GET, readOnly.kind());
+        assertEquals(DeviceSkillRisk.READ_ONLY, readOnly.risk());
+        assertTrue(readOnly.retryableOnTransient());
+        assertEquals("read hint", readOnly.compactUsageHint());
+
+        DeviceSkillOperation mutating = DeviceSkillOperation.stateMutating(
+                "op_set", "Set", "Set state",
+                DeviceSkillOperation.EMPTY_OBJECT_SCHEMA,
+                "{\"type\":\"object\"}",
+                "set hint");
+        assertEquals(DeviceSkillKind.SET, mutating.kind());
+        assertEquals(DeviceSkillRisk.STATE_MUTATING, mutating.risk());
+        assertFalse(mutating.retryableOnTransient());
+
+        DeviceSkillOperation capture = DeviceSkillOperation.mediaCapture(
+                "op_cam", "Cam", "Take photo",
+                DeviceSkillOperation.EMPTY_OBJECT_SCHEMA,
+                "{\"type\":\"object\"}",
+                "no gallery save",
+                true,
+                12_000L);
+        assertEquals(DeviceSkillKind.MEDIA_CAPTURE, capture.kind());
+        assertTrue(capture.requiresVision());
+        assertFalse(capture.retryableOnTransient());
+
         DeviceSkillOperation defaultAction = DeviceSkillOperation.action(
                 "device_reboot",
                 "Reboot",
@@ -96,6 +165,7 @@ public final class DeviceSkillContractTest {
         assertEquals(DeviceSkillRisk.STATE_MUTATING, defaultAction.risk());
         assertFalse(defaultAction.idempotent());
         assertFalse(defaultAction.requiresVision());
+        assertFalse(defaultAction.retryableOnTransient());
         assertEquals(10_000L, defaultAction.timeoutMs());
 
         DeviceSkillOperation highRiskAction = DeviceSkillOperation.action(
@@ -111,6 +181,81 @@ public final class DeviceSkillContractTest {
         assertTrue(highRiskAction.idempotent());
         assertFalse(highRiskAction.requiresVision());
         assertEquals(15_000L, highRiskAction.timeoutMs());
+    }
+
+    @Test
+    public void structuredErrorNormalizationAndFactoriesWork() {
+        DeviceSkillError normalized = new DeviceSkillError("  ", null, false, null, null);
+        assertEquals("FAILED", normalized.code());
+        assertEquals(DeviceSkillErrorCategory.INTERNAL, normalized.category());
+        assertEquals("", normalized.message());
+        assertEquals("", normalized.recoveryGuidance());
+
+        DeviceSkillError covered = DeviceSkillError.precondition("CAMERA_COVERED", "cover closed", "ask user to slide open");
+        assertEquals(DeviceSkillErrorCategory.PRECONDITION, covered.category());
+        assertFalse(covered.retryable());
+
+        DeviceSkillError busy = DeviceSkillError.deviceBusy("BUSY_MEETING_RECORD", "recording", "inform user");
+        assertEquals(DeviceSkillErrorCategory.DEVICE_BUSY, busy.category());
+        assertFalse(busy.retryable());
+
+        DeviceSkillError disc = DeviceSkillError.disconnected("offline", "reconnect");
+        assertEquals("DEVICE_NOT_CONNECTED", disc.code());
+        assertEquals(DeviceSkillErrorCategory.DISCONNECTED, disc.category());
+        assertFalse(disc.retryable());
+
+        DeviceSkillError validation = DeviceSkillError.validation("bad json");
+        assertEquals("INVALID_ARGUMENTS", validation.code());
+        assertEquals(DeviceSkillErrorCategory.VALIDATION, validation.category());
+
+        DeviceSkillError transientErr = DeviceSkillError.transientError("TIMEOUT", "timed out", "try again");
+        assertEquals(DeviceSkillErrorCategory.TRANSIENT, transientErr.category());
+        assertTrue(transientErr.retryable());
+
+        DeviceSkillError unsupported = DeviceSkillError.unsupported("not supported");
+        assertEquals("UNSUPPORTED_OPERATION", unsupported.code());
+        assertEquals(DeviceSkillErrorCategory.UNSUPPORTED, unsupported.category());
+    }
+
+    @Test
+    public void mediaAttachmentClonesBytesAndResultExposesUnifiedFields() {
+        byte[] raw = new byte[]{1, 2, 3, 4};
+        DeviceSkillMediaAttachment a = new DeviceSkillMediaAttachment("image/jpeg", raw, 999L, false, "live");
+        DeviceSkillMediaAttachment b = new DeviceSkillMediaAttachment("image/jpeg", new byte[]{1, 2, 3, 4}, 999L, false, "live");
+        raw[0] = 99;
+
+        assertEquals(4, a.byteLength());
+        assertArrayEquals(new byte[]{1, 2, 3, 4}, a.bytes());
+        assertEquals(a, b);
+        assertEquals(a.hashCode(), b.hashCode());
+        assertFalse(a.persisted());
+
+        DeviceSkillResult res = DeviceSkillResult.okWithAttachments(
+                "{\"capturedAtMs\":999}",
+                List.of(a),
+                "inspect directly",
+                "captured snapshot");
+        assertTrue(res.ok());
+        assertTrue(res.hasMedia());
+        assertEquals(1, res.mediaAttachments().size());
+        assertEquals("image/jpeg", res.mediaMimeType());
+        assertEquals(4, res.mediaByteLength());
+        assertArrayEquals(new byte[]{1, 2, 3, 4}, res.mediaBytes());
+        assertEquals("inspect directly", res.modelGuidance());
+        assertEquals("captured snapshot", res.displaySummary());
+        assertNull(res.error());
+        assertNull(res.errorCode());
+        assertNull(res.errorMessage());
+
+        DeviceSkillResult err = DeviceSkillResult.error(
+                DeviceSkillError.precondition("CAMERA_COVERED", "closed", "open cover"));
+        assertFalse(err.ok());
+        assertEquals("", err.outputJson());
+        assertNotNull(err.error());
+        assertEquals("CAMERA_COVERED", err.errorCode());
+        assertEquals("closed", err.errorMessage());
+        assertNull(err.mediaBytes());
+        assertNull(err.mediaMimeType());
     }
 
     @Test
@@ -158,8 +303,9 @@ public final class DeviceSkillContractTest {
             assertEquals(1, calls.get());
             assertFalse(received.get().ok());
             assertEquals(DeviceSkillExecutionGuard.ERROR_TIMEOUT, received.get().errorCode());
+            assertEquals(DeviceSkillErrorCategory.TRANSIENT, received.get().error().category());
+            assertFalse(received.get().error().retryable());
 
-            // Late callback after timeout must be dropped
             leakedCb.get().accept(DeviceSkillResult.ok("{\"late\":true}"));
             assertEquals(1, calls.get());
             assertEquals(DeviceSkillExecutionGuard.ERROR_TIMEOUT, received.get().errorCode());

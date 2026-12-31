@@ -52,10 +52,13 @@ public record DeviceSkillDescriptor(
             hashString(digest, op.title());
             hashString(digest, op.description());
             hashString(digest, op.inputSchemaJson());
+            hashString(digest, op.outputSchemaJson());
+            hashString(digest, op.compactUsageHint());
             hashString(digest, op.kind().name());
             hashString(digest, op.risk().name());
             hashBoolean(digest, op.idempotent());
             hashBoolean(digest, op.requiresVision());
+            hashBoolean(digest, op.retryableOnTransient());
             hashLong(digest, op.timeoutMs());
         }
         return toLowerHex(digest.digest());

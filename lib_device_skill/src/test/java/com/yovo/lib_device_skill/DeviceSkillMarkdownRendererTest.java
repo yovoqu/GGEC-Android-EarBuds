@@ -9,7 +9,7 @@ import static org.junit.Assert.assertTrue;
 public final class DeviceSkillMarkdownRendererTest {
 
     @Test
-    public void rendersValidSkillMarkdownAndCompactSummary() {
+    public void rendersValidSkillMarkdownAndCompactSummaryWithHintsAndSchemas() {
         DeviceSkillDescriptor descriptor = new DeviceSkillDescriptor(
                 "device-test-pendant",
                 "wearable_pendant",
@@ -21,9 +21,11 @@ public final class DeviceSkillMarkdownRendererTest {
                 List.of(
                         DeviceSkillOperation.mediaCapture(
                                 "pendant_take_photo",
-                                "拍照",
-                                "拍摄一张实时照片",
+                                "拍摄照片",
+                                "拍摄一张本轮临时实时照片",
                                 DeviceSkillOperation.EMPTY_OBJECT_SCHEMA,
+                                "{\"type\":\"object\",\"properties\":{\"savedToGallery\":{\"type\":\"boolean\",\"const\":false}}}",
+                                "仅采集本轮临时画面供视觉识别，不保存到相册；遇到 CAMERA_COVERED 严禁重试。",
                                 true,
                                 12_000L)));
 
@@ -33,9 +35,13 @@ public final class DeviceSkillMarkdownRendererTest {
         assertTrue(md.contains("required_tools:\n  - pendant_take_photo"));
         assertTrue(md.contains("## Operations"));
         assertTrue(md.contains("`pendant_take_photo` [MEDIA_CAPTURE]"));
+        assertTrue(md.contains("Usage hint: 仅采集本轮临时画面供视觉识别"));
+        assertTrue(md.contains("Output schema: `{\"type\":\"object\""));
 
         String summary = descriptor.toCompactPromptSummary();
         assertTrue(summary.contains("AI 吊坠"));
         assertTrue(summary.contains("pendant_take_photo(MEDIA_CAPTURE)"));
+        assertTrue(summary.contains("* pendant_take_photo: 仅采集本轮临时画面供视觉识别"));
+        assertTrue(summary.contains("CAMERA_COVERED"));
     }
 }

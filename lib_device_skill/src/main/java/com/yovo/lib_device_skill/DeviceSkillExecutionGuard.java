@@ -90,14 +90,17 @@ public final class DeviceSkillExecutionGuard {
             }
             DeviceSkillResult normalized = result != null
                     ? result
-                    : DeviceSkillResult.error(ERROR_EMPTY_RESULT, "Device skill returned null result.");
+                    : DeviceSkillResult.error(DeviceSkillError.internal(
+                            ERROR_EMPTY_RESULT, "Device skill returned null result."));
             callback.accept(normalized);
         };
 
         ScheduledFuture<?> scheduled = scheduler.schedule(
-                () -> once.accept(DeviceSkillResult.error(
+                () -> once.accept(DeviceSkillResult.error(DeviceSkillError.transientError(
                         ERROR_TIMEOUT,
-                        "Operation '" + resolvedOp + "' timed out after " + effectiveTimeoutMs + " ms.")),
+                        false,
+                        "Operation '" + resolvedOp + "' timed out after " + effectiveTimeoutMs + " ms.",
+                        "Inform the user that the device operation timed out and ask them to check the device before trying again."))),
                 effectiveTimeoutMs,
                 TimeUnit.MILLISECONDS);
         futureRef.set(scheduled);
@@ -107,13 +110,19 @@ public final class DeviceSkillExecutionGuard {
         } catch (RuntimeException ex) {
             if (!completed.get()) {
                 String message = ex.getMessage();
-                once.accept(DeviceSkillResult.error(
+                once.accept(DeviceSkillResult.error(DeviceSkillError.internal(
                         ERROR_EXECUTION,
-                        (message == null || message.isBlank()) ? ex.getClass().getSimpleName() : message));
+                        (message == null || message.isBlank()) ? ex.getClass().getSimpleName() : message)));
             } else {
                 throw ex;
             }
         }
+    }
+
+    /** 复用当前守护调度器调度一次性延迟任务，避免各设备技能模块自建独立定时器线程。 */
+    public ScheduledFuture<?> schedule(Runnable command, long delayMs) {
+        Objects.requireNonNull(command, "command");
+        return scheduler.schedule(command, Math.max(0L, delayMs), TimeUnit.MILLISECONDS);
     }
 
     private static ScheduledExecutorService createSharedScheduler() {
