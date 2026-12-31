@@ -701,6 +701,231 @@ public final class RealtimeWebSocketLinkTest {
         }
     }
 
+    @Test
+    public void speechStartedDoesNotDropPendingToolFollowupCreateResponse() throws Exception {
+        BlockingQueue<JSONObject> serverReceived = new LinkedBlockingQueue<>();
+        BlockingQueue<YoRealtimeOutput> outputs = new LinkedBlockingQueue<>();
+        WebSocket[] serverSocket = new WebSocket[1];
+
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().withWebSocketUpgrade(new WebSocketListener() {
+                @Override
+                public void onOpen(@NonNull WebSocket webSocket, @NonNull Response response) {
+                    serverSocket[0] = webSocket;
+                    webSocket.send("{\"type\":\"session.created\",\"session\":{\"id\":\"s_tool_ss\"}}");
+                }
+
+                @Override
+                public void onMessage(@NonNull WebSocket webSocket, @NonNull String text) {
+                    try {
+                        JSONObject json = new JSONObject(text);
+                        serverReceived.add(json);
+                        if ("session.update".equals(json.optString("type"))) {
+                            webSocket.send("{\"type\":\"session.updated\"}");
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                @Override
+                public void onClosing(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
+                    webSocket.close(code, reason);
+                }
+            }));
+            server.start();
+
+            YoRealtimeConfig config = YoRealtimeConfig.builder()
+                    .baseUrl(server.url("/").toString())
+                    .apiKey("sk-qwen")
+                    .model("qwen3.8-omni-flash-realtime")
+                    .dialect(YoRealtimeDialect.QWEN)
+                    .build();
+
+            try (YoRealtime.Connection conn = YoRealtime.open(config, outputs::add)) {
+                assertInstanceOf(YoRealtimeOutput.Opened.class, outputs.poll(3, TimeUnit.SECONDS));
+                assertEquals("session.update", serverReceived.poll(3, TimeUnit.SECONDS).getString("type"));
+
+                serverSocket[0].send("{\"type\":\"response.created\",\"response\":{\"id\":\"resp_tool\"}}");
+                assertInstanceOf(YoRealtimeOutput.ResponseCreated.class, outputs.poll(3, TimeUnit.SECONDS));
+
+                conn.send(new YoRealtimeInput.ToolOutput("call_1", "{\"ok\":false,\"error\":{\"code\":\"CAMERA_COVERED\"}}"));
+                assertEquals("conversation.item.create", serverReceived.poll(3, TimeUnit.SECONDS).getString("type"));
+                conn.send(new YoRealtimeInput.CreateResponse());
+                assertEquals(null, serverReceived.poll(150, TimeUnit.MILLISECONDS));
+
+                // Transient ambient SpeechStarted arrives before response.done -> must NOT wipe deferred tool followup
+                serverSocket[0].send("{\"type\":\"input_audio_buffer.speech_started\"}");
+                assertInstanceOf(YoRealtimeOutput.SpeechStarted.class, outputs.poll(3, TimeUnit.SECONDS));
+
+                serverSocket[0].send("{\"type\":\"response.done\",\"response\":{\"id\":\"resp_tool\",\"status\":\"completed\"}}");
+                assertInstanceOf(YoRealtimeOutput.ResponseDone.class, outputs.poll(3, TimeUnit.SECONDS));
+
+                JSONObject create = serverReceived.poll(3, TimeUnit.SECONDS);
+                assertNotNull("Deferred tool-followup response.create must survive transient SpeechStarted", create);
+                assertEquals("response.create", create.getString("type"));
+            }
+        }
+    }
+
+    @Test
+    public void qwenManualCommitToolImageCommitsBeforeToolOutputAndUnblocksTurnDetectionUpdate() throws Exception {
+        BlockingQueue<JSONObject> serverReceived = new LinkedBlockingQueue<>();
+        BlockingQueue<YoRealtimeOutput> outputs = new LinkedBlockingQueue<>();
+
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().withWebSocketUpgrade(new WebSocketListener() {
+                @Override
+                public void onOpen(@NonNull WebSocket webSocket, @NonNull Response response) {
+                    webSocket.send("{\"type\":\"session.created\",\"session\":{\"id\":\"s_qwen_manual_img\"}}");
+                }
+
+                @Override
+                public void onMessage(@NonNull WebSocket webSocket, @NonNull String text) {
+                    try {
+                        JSONObject json = new JSONObject(text);
+                        serverReceived.add(json);
+                        if ("session.update".equals(json.optString("type"))) {
+                            webSocket.send("{\"type\":\"session.updated\"}");
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                @Override
+                public void onClosing(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
+                    webSocket.close(code, reason);
+                }
+            }));
+            server.start();
+
+            YoRealtimeConfig config = YoRealtimeConfig.builder()
+                    .baseUrl(server.url("/").toString())
+                    .apiKey("sk-qwen")
+                    .model("qwen3.8-omni-flash-realtime")
+                    .dialect(YoRealtimeDialect.QWEN)
+                    .turnDetection(new YoRealtimeTurnDetection.Disabled())
+                    .build();
+
+            try (YoRealtime.Connection conn = YoRealtime.open(config, outputs::add)) {
+                assertInstanceOf(YoRealtimeOutput.Opened.class, outputs.poll(3, TimeUnit.SECONDS));
+                assertEquals("session.update", serverReceived.poll(3, TimeUnit.SECONDS).getString("type"));
+
+                // Manual commit mode: tool image followed by ToolOutput must emit primer -> image -> commit -> tool_output
+                conn.send(new YoRealtimeInput.Image(new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xD9}, "image/jpeg"));
+                conn.send(new YoRealtimeInput.ToolOutput("call_img_1", "{\"ok\":true}"));
+
+                JSONObject primer = serverReceived.poll(3, TimeUnit.SECONDS);
+                JSONObject image = serverReceived.poll(3, TimeUnit.SECONDS);
+                JSONObject commit = serverReceived.poll(3, TimeUnit.SECONDS);
+                JSONObject toolOut = serverReceived.poll(3, TimeUnit.SECONDS);
+                assertNotNull(primer);
+                assertNotNull(image);
+                assertNotNull(commit);
+                assertNotNull(toolOut);
+                assertEquals("input_audio_buffer.append", primer.getString("type"));
+                assertEquals("input_image_buffer.append", image.getString("type"));
+                assertEquals("input_audio_buffer.commit", commit.getString("type"));
+                assertEquals("conversation.item.create", toolOut.getString("type"));
+
+                // Because audioPendingSinceCommit was reset by commit, a later turn_detection update needs no clear
+                conn.send(new YoRealtimeInput.UpdateSession(
+                        YoRealtimeTurnDetection.Qwen.serverVad(), null, null, null));
+                JSONObject nextUpdate = serverReceived.poll(3, TimeUnit.SECONDS);
+                assertNotNull(nextUpdate);
+                assertEquals("session.update", nextUpdate.getString("type"));
+                assertTrue(nextUpdate.getJSONObject("session").has("turn_detection"));
+            }
+        }
+    }
+
+    @Test
+    public void geminiLiveResetsToolOutputFlagOnSubsequentUserInputAfterStaySilent() throws Exception {
+        BlockingQueue<JSONObject> serverReceived = new LinkedBlockingQueue<>();
+        BlockingQueue<YoRealtimeOutput> outputs = new LinkedBlockingQueue<>();
+        WebSocket[] serverSocket = new WebSocket[1];
+
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().withWebSocketUpgrade(new WebSocketListener() {
+                @Override
+                public void onOpen(@NonNull WebSocket webSocket, @NonNull Response response) {
+                    serverSocket[0] = webSocket;
+                }
+
+                @Override
+                public void onMessage(@NonNull WebSocket webSocket, @NonNull String text) {
+                    try {
+                        JSONObject json = new JSONObject(text);
+                        serverReceived.add(json);
+                        if (json.has("setup")) {
+                            webSocket.send("{\"setupComplete\":{}}");
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                @Override
+                public void onClosing(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
+                    webSocket.close(code, reason);
+                }
+            }));
+            server.start();
+
+            YoRealtimeConfig config = YoRealtimeConfig.builder()
+                    .baseUrl(server.url("/").toString())
+                    .apiKey("AIzaTestKey")
+                    .model("gemini-2.5-flash-native-audio-preview")
+                    .dialect(YoRealtimeDialect.GEMINI_LIVE)
+                    .turnDetection(new YoRealtimeTurnDetection.Disabled())
+                    .build();
+
+            try (YoRealtime.Connection conn = YoRealtime.open(config, outputs::add)) {
+                JSONObject setup = serverReceived.poll(3, TimeUnit.SECONDS);
+                assertNotNull(setup);
+                assertTrue(setup.has("setup"));
+                assertInstanceOf(YoRealtimeOutput.Opened.class, outputs.poll(3, TimeUnit.SECONDS));
+
+                // StaySilent scenario: ToolOutput sent while no responseInProgress (no CreateResponse sent)
+                conn.send(new YoRealtimeInput.ToolOutput("call_silent", "{\"silent\":true}"));
+                JSONObject toolResp = serverReceived.poll(3, TimeUnit.SECONDS);
+                assertNotNull(toolResp);
+                assertTrue(toolResp.has("toolResponse"));
+
+                // Subsequent user audio + Commit resets toolOutputSentSinceResponse so CreateResponse is NOT dropped
+                conn.send(new YoRealtimeInput.Audio(new byte[]{1, 2, 3, 4}));
+                conn.send(new YoRealtimeInput.Commit());
+                conn.send(new YoRealtimeInput.CreateResponse());
+
+                boolean sawTurnCompleteClientContent = false;
+                for (int i = 0; i < 5; i++) {
+                    JSONObject frame = serverReceived.poll(500, TimeUnit.MILLISECONDS);
+                    if (frame == null) {
+                        break;
+                    }
+                    if (frame.has("clientContent")
+                            && frame.getJSONObject("clientContent").optBoolean("turnComplete", false)) {
+                        sawTurnCompleteClientContent = true;
+                        break;
+                    }
+                }
+                assertTrue("GEMINI_LIVE must not drop user CreateResponse after StaySilent + Commit",
+                        sawTurnCompleteClientContent);
+
+                // Also verify TextMessage resets toolOutputSentSinceResponse
+                conn.send(new YoRealtimeInput.ToolOutput("call_silent_2", "{\"silent\":true}"));
+                assertNotNull(serverReceived.poll(3, TimeUnit.SECONDS));
+                conn.send(new YoRealtimeInput.TextMessage("user", "Are you there?"));
+                JSONObject textFrame = serverReceived.poll(3, TimeUnit.SECONDS);
+                assertNotNull(textFrame);
+                assertTrue(textFrame.has("clientContent"));
+                conn.send(new YoRealtimeInput.CreateResponse());
+                JSONObject followCreate = serverReceived.poll(3, TimeUnit.SECONDS);
+                assertNotNull("GEMINI_LIVE must not drop CreateResponse after TextMessage", followCreate);
+                assertTrue(followCreate.has("clientContent"));
+                assertNotNull(serverSocket[0]);
+            }
+        }
+    }
+
     private static <T> T assertInstanceOf(Class<T> type, Object value) {
         assertTrue("expected " + type.getSimpleName() + " but got "
                 + (value == null ? "null" : value.getClass().getSimpleName()),

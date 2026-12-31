@@ -71,6 +71,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
     private final AtomicLong lastAudioDropWarnNanos = new AtomicLong();
     private final AtomicInteger droppedAudioFramesSinceWarn = new AtomicInteger();
     private final AtomicBoolean audioPendingSinceCommit = new AtomicBoolean();
+    private final AtomicBoolean qwenManualImagePendingCommit = new AtomicBoolean();
     private final AtomicBoolean everAppendedAudio = new AtomicBoolean();
     private final Object turnDetectionLock = new Object();
     @Nullable
@@ -233,6 +234,11 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
             return;
         }
         if (input instanceof YoRealtimeInput.Audio audio) {
+            synchronized (responseLock) {
+                if (!responseInProgress) {
+                    toolOutputSentSinceResponse = false;
+                }
+            }
             appendAudio(audio.pcm16());
             return;
         }
@@ -263,6 +269,9 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
                     int bytes100ms = Math.max(320, (rate * 2) / 10);
                     sendAudio(new byte[bytes100ms]);
                 }
+                if (activeTurnDetection instanceof YoRealtimeTurnDetection.Disabled) {
+                    qwenManualImagePendingCommit.set(true);
+                }
             }
         }
         YoRealtimeInput effectiveInput = input;
@@ -279,6 +288,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
                     if (activeTurnDetection instanceof YoRealtimeTurnDetection.Disabled) {
                         shouldClearQwenBeforeSwitch = true;
                         audioPendingSinceCommit.set(false);
+                        qwenManualImagePendingCommit.set(false);
                         activeTurnDetection = nextTd;
                         pendingTurnDetectionUpdate = null;
                     } else {
@@ -308,6 +318,7 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         }
         if (effectiveInput instanceof YoRealtimeInput.Clear || effectiveInput instanceof YoRealtimeInput.Commit) {
             audioPendingSinceCommit.set(false);
+            qwenManualImagePendingCommit.set(false);
         }
         if (effectiveInput instanceof YoRealtimeInput.Cancel || effectiveInput instanceof YoRealtimeInput.Clear) {
             synchronized (responseLock) {
@@ -315,7 +326,32 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
                 toolOutputSentSinceResponse = false;
             }
         }
+        if (effectiveInput instanceof YoRealtimeInput.TextMessage
+                || effectiveInput instanceof YoRealtimeInput.Commit) {
+            synchronized (responseLock) {
+                toolOutputSentSinceResponse = false;
+            }
+        }
         if (effectiveInput instanceof YoRealtimeInput.ToolOutput) {
+            if (cfg != null
+                    && cfg.dialect() == YoRealtimeDialect.QWEN
+                    && activeTurnDetection instanceof YoRealtimeTurnDetection.Disabled
+                    && qwenManualImagePendingCommit.compareAndSet(true, false)) {
+                audioPendingSinceCommit.set(false);
+                RealtimeWireProtocol commitWire = protocol;
+                if (commitWire != null) {
+                    try {
+                        JSONObject commitFrame = commitWire.encodeInput(new YoRealtimeInput.Commit());
+                        if (commitFrame != null) {
+                            YoAiDiagnostics.d(TAG, "TX control type=" + commitFrame.optString("type", "frame")
+                                    + " (materialize Qwen manual-commit image before ToolOutput)");
+                            sendFrame(commitFrame);
+                        }
+                    } catch (JSONException ex) {
+                        YoAiDiagnostics.w(TAG, "encode Qwen manual image commit frame failed: " + ex.getMessage());
+                    }
+                }
+            }
             synchronized (responseLock) {
                 toolOutputSentSinceResponse = true;
             }
@@ -623,15 +659,19 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         if (emit.output() instanceof YoRealtimeOutput.InputCommitted
                 || emit.output() instanceof YoRealtimeOutput.SpeechStopped) {
             audioPendingSinceCommit.set(false);
+            qwenManualImagePendingCommit.set(false);
             flushPendingTurnDetection = true;
         }
         if (emit.output() instanceof YoRealtimeOutput.SpeechStarted) {
             synchronized (responseLock) {
-                pendingCreateResponse = null;
-                toolOutputSentSinceResponse = false;
+                // 工具结果已提交且正等待 Response #1 结束补发续播时，不得因短暂环境声丢弃 pendingCreateResponse
+                if (!toolOutputSentSinceResponse) {
+                    pendingCreateResponse = null;
+                }
             }
         } else if (emit.output() instanceof YoRealtimeOutput.ResponseCreated created) {
             audioPendingSinceCommit.set(false);
+            qwenManualImagePendingCommit.set(false);
             flushPendingTurnDetection = true;
             synchronized (responseLock) {
                 responseInProgress = true;
@@ -925,6 +965,8 @@ final class RealtimeWebSocketLink implements YoRealtime.Connection {
         }
         cancelQwenHandshakeFallback();
         resetTextDedup();
+        audioPendingSinceCommit.set(false);
+        qwenManualImagePendingCommit.set(false);
         RealtimeWireProtocol wire = protocol;
         if (wire != null) {
             wire.reset();
