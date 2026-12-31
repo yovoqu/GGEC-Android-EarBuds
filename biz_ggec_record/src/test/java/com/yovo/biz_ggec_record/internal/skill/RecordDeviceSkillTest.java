@@ -11,8 +11,12 @@ import com.yovo.biz_ggec_record.model.RecordAiSessionState;
 import com.yovo.biz_ggec_record.model.RecordAudioCodec;
 import com.yovo.biz_ggec_record.model.RecordAvStatus;
 import com.yovo.biz_ggec_record.model.RecordDeviceInfo;
+import com.yovo.biz_ggec_record.model.RecordPhotoFailure;
 import com.yovo.biz_ggec_record.model.RecordVideoCodec;
+import com.yovo.lib_device_skill.DeviceSkillDescriptor;
+import com.yovo.lib_device_skill.DeviceSkillErrorCategory;
 import com.yovo.lib_device_skill.DeviceSkillExecutionGuard;
+import com.yovo.lib_device_skill.DeviceSkillOperation;
 import com.yovo.lib_device_skill.DeviceSkillResult;
 
 import org.json.JSONObject;
@@ -27,12 +31,46 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 public final class RecordDeviceSkillTest {
 
     @Test
-    public void pendantTakePhotoGetInfoAndSetHallDetection() throws Exception {
+    public void describeExposesStrictSchemasCompactHintsAndTouchHighlight() throws Exception {
+        YoRecordClient fakeClient = new FakeRecordClient(new AtomicBoolean(false), new AtomicBoolean(true), new byte[]{1}, false);
+        RecordDeviceSkill skill = new RecordDeviceSkill(fakeClient);
+        DeviceSkillDescriptor desc = skill.describe();
+
+        assertTrue(desc.capabilityHighlights().stream().anyMatch(h -> h.contains(RecordDeviceSkill.OP_SET_TOUCH_DETECTION)));
+        assertEquals(4, desc.operations().size());
+
+        for (DeviceSkillOperation op : desc.operations()) {
+            assertFalse("outputSchemaJson must be declared for " + op.name(), op.outputSchemaJson().isBlank());
+            assertFalse("compactUsageHint must be declared for " + op.name(), op.compactUsageHint().isBlank());
+            JSONObject inputSchema = new JSONObject(op.inputSchemaJson());
+            assertFalse(inputSchema.getBoolean("additionalProperties"));
+            JSONObject outputSchema = new JSONObject(op.outputSchemaJson());
+            assertFalse(outputSchema.getBoolean("additionalProperties"));
+            if (RecordDeviceSkill.OP_TAKE_PHOTO.equals(op.name())) {
+                assertEquals("拍摄照片", op.title());
+                assertFalse(op.retryableOnTransient());
+            } else if (RecordDeviceSkill.OP_GET_DEVICE_INFO.equals(op.name())) {
+                assertEquals("查询吊坠状态", op.title());
+            } else if (RecordDeviceSkill.OP_SET_HALL_DETECTION.equals(op.name())) {
+                assertEquals("设置滑盖检测", op.title());
+            } else if (RecordDeviceSkill.OP_SET_TOUCH_DETECTION.equals(op.name())) {
+                assertEquals("设置触摸检测", op.title());
+            }
+        }
+
+        String compact = desc.toCompactPromptSummary();
+        assertTrue(compact.contains("CAMERA_COVERED"));
+        assertTrue(compact.contains("不保存到手机相册或设备存储"));
+    }
+
+    @Test
+    public void pendantTakePhotoGetInfoAndSetHallTouchDetection() throws Exception {
         AtomicBoolean hallEnabled = new AtomicBoolean(false);
         AtomicBoolean touchEnabled = new AtomicBoolean(true);
         byte[] fakeJpeg = new byte[]{(byte) 0xFF, (byte) 0xD8, 1, 2, (byte) 0xFF, (byte) 0xD9};
@@ -43,18 +81,32 @@ public final class RecordDeviceSkillTest {
         skill.execute(RecordDeviceSkill.OP_TAKE_PHOTO, "{}", photo::set);
         assertTrue(photo.get().ok());
         assertTrue(photo.get().hasMedia());
+        assertEquals(1, photo.get().mediaAttachments().size());
+        assertFalse(photo.get().mediaAttachments().get(0).persisted());
+        assertEquals("image/jpeg", photo.get().mediaMimeType());
         assertEquals(fakeJpeg.length, photo.get().mediaByteLength());
         assertArrayEquals(fakeJpeg, photo.get().mediaBytes());
+        assertTrue(photo.get().modelGuidance().contains("Do NOT say the photo was saved"));
+        assertFalse(photo.get().displaySummary().isBlank());
+
+        JSONObject photoObj = new JSONObject(photo.get().outputJson());
+        assertEquals(123456L, photoObj.getLong("capturedAtMs"));
+        assertEquals(fakeJpeg.length, photoObj.getInt("imageBytes"));
+        assertFalse(photoObj.getBoolean("savedToGallery"));
+        assertFalse(photoObj.getBoolean("savedToDeviceStorage"));
+        assertEquals("ephemeral_turn_only", photoObj.getString("retention"));
 
         AtomicReference<DeviceSkillResult> setHall = new AtomicReference<>();
         skill.execute(RecordDeviceSkill.OP_SET_HALL_DETECTION, "{\"enabled\":true}", setHall::set);
         assertTrue(setHall.get().ok());
         assertTrue(hallEnabled.get());
+        assertFalse(setHall.get().displaySummary().isBlank());
 
         AtomicReference<DeviceSkillResult> setTouch = new AtomicReference<>();
         skill.execute(RecordDeviceSkill.OP_SET_TOUCH_DETECTION, "{\"enabled\":false}", setTouch::set);
         assertTrue(setTouch.get().ok());
         assertFalse(touchEnabled.get());
+        assertFalse(setTouch.get().displaySummary().isBlank());
 
         AtomicReference<DeviceSkillResult> info = new AtomicReference<>();
         skill.execute(RecordDeviceSkill.OP_GET_DEVICE_INFO, "{}", info::set);
@@ -66,6 +118,52 @@ public final class RecordDeviceSkillTest {
         assertTrue(obj.getBoolean("hallDetectionEnabled"));
         assertFalse(obj.getBoolean("touchDetectionEnabled"));
         assertTrue(obj.getBoolean("avVideoActive"));
+    }
+
+    @Test
+    public void mapsEveryPhotoFailureToStructuredNonRetryableError() {
+        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+        try {
+            assertPhotoFailureMapping(scheduler, RecordPhotoFailure.NOT_CONNECTED,
+                    "DEVICE_NOT_CONNECTED", DeviceSkillErrorCategory.DISCONNECTED);
+            assertPhotoFailureMapping(scheduler, RecordPhotoFailure.CAMERA_COVERED,
+                    "CAMERA_COVERED", DeviceSkillErrorCategory.PRECONDITION);
+            assertPhotoFailureMapping(scheduler, RecordPhotoFailure.BUSY_MEETING_RECORD,
+                    "BUSY_MEETING_RECORD", DeviceSkillErrorCategory.DEVICE_BUSY);
+            assertPhotoFailureMapping(scheduler, RecordPhotoFailure.BUSY_AUDIO_SESSION,
+                    "BUSY_AUDIO_SESSION", DeviceSkillErrorCategory.DEVICE_BUSY);
+            assertPhotoFailureMapping(scheduler, RecordPhotoFailure.TIMEOUT,
+                    "TIMEOUT", DeviceSkillErrorCategory.TRANSIENT);
+            assertPhotoFailureMapping(scheduler, RecordPhotoFailure.FAILED,
+                    "FAILED", DeviceSkillErrorCategory.INTERNAL);
+        } finally {
+            scheduler.shutdownNow();
+        }
+    }
+
+    private static void assertPhotoFailureMapping(
+            ScheduledExecutorService scheduler,
+            RecordPhotoFailure failure,
+            String expectedCode,
+            DeviceSkillErrorCategory expectedCategory) {
+        YoRecordClient failingClient = new FakeRecordClient(new AtomicBoolean(), new byte[0], false) {
+            @Override
+            public void captureLatestPhoto(@NonNull RecordPhotoCallback callback) {
+                callback.onFailure(failure, "detail-" + failure.name());
+            }
+        };
+        RecordDeviceSkill skill = new RecordDeviceSkill(
+                failingClient,
+                RecordDeviceSkill.DEFAULT_MAX_PHOTO_BYTES,
+                new DeviceSkillExecutionGuard(scheduler));
+        AtomicReference<DeviceSkillResult> res = new AtomicReference<>();
+        skill.execute(RecordDeviceSkill.OP_TAKE_PHOTO, "{}", res::set);
+        assertFalse(res.get().ok());
+        assertNotNull(res.get().error());
+        assertEquals(expectedCode, res.get().errorCode());
+        assertEquals(expectedCategory, res.get().error().category());
+        assertFalse(res.get().error().retryable());
+        assertFalse(res.get().error().recoveryGuidance().isBlank());
     }
 
     @Test
@@ -115,6 +213,8 @@ public final class RecordDeviceSkillTest {
             limitedSkill.execute(RecordDeviceSkill.OP_TAKE_PHOTO, "{}", result::set);
             assertFalse(result.get().ok());
             assertEquals("PHOTO_TOO_LARGE", result.get().errorCode());
+            assertEquals(DeviceSkillErrorCategory.INTERNAL, result.get().error().category());
+            assertFalse(result.get().error().retryable());
 
             YoRecordClient emptyClient = new FakeRecordClient(new AtomicBoolean(), new byte[0], false);
             RecordDeviceSkill emptySkill = new RecordDeviceSkill(
@@ -123,13 +223,15 @@ public final class RecordDeviceSkillTest {
             emptySkill.execute(RecordDeviceSkill.OP_TAKE_PHOTO, "{}", emptyResult::set);
             assertFalse(emptyResult.get().ok());
             assertEquals("INVALID_PHOTO", emptyResult.get().errorCode());
+            assertEquals(DeviceSkillErrorCategory.INTERNAL, emptyResult.get().error().category());
+            assertFalse(emptyResult.get().error().retryable());
         } finally {
             scheduler.shutdownNow();
         }
     }
 
     @Test
-    public void returnsInvalidArgumentsOnMalformedJsonAndSuppressesDuplicateCallback() {
+    public void returnsInvalidArgumentsOnMalformedJsonExtraKeysAndSuppressesDuplicateCallback() {
         byte[] fakeJpeg = new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xD9};
         YoRecordClient duplicateClient = new FakeRecordClient(new AtomicBoolean(), fakeJpeg, true);
         ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
@@ -143,6 +245,12 @@ public final class RecordDeviceSkillTest {
             skill.execute(RecordDeviceSkill.OP_SET_HALL_DETECTION, "{not-json", badSet::set);
             assertFalse(badSet.get().ok());
             assertEquals("INVALID_ARGUMENTS", badSet.get().errorCode());
+            assertEquals(DeviceSkillErrorCategory.VALIDATION, badSet.get().error().category());
+
+            AtomicReference<DeviceSkillResult> extraSetKey = new AtomicReference<>();
+            skill.execute(RecordDeviceSkill.OP_SET_TOUCH_DETECTION, "{\"enabled\":true,\"extra\":1}", extraSetKey::set);
+            assertFalse(extraSetKey.get().ok());
+            assertEquals("INVALID_ARGUMENTS", extraSetKey.get().errorCode());
 
             AtomicReference<DeviceSkillResult> badInfo = new AtomicReference<>();
             skill.execute(RecordDeviceSkill.OP_GET_DEVICE_INFO, "{bad", badInfo::set);
