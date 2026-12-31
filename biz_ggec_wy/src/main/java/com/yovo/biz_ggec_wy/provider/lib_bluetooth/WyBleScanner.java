@@ -16,7 +16,7 @@ import com.yovo.lib_bluetooth.model.ble.BleScanObserver;
 import com.yovo.lib_bluetooth.model.ble.BleScanResult;
 
 import java.util.Objects;
-import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * BLE 扫描协议适配：纯粹订阅 {@link YoBleClient} 并按上层注入的广播载荷规则做帧过滤，
@@ -42,9 +42,9 @@ public final class WyBleScanner implements WyBleScanPort {
     }
 
     @Override
-    public void start(@NonNull Function<byte[], String> advertisingNameExtractor,
+    public void start(@NonNull Predicate<byte[]> advertisingMatcher,
                       @NonNull Listener listener) {
-        Objects.requireNonNull(advertisingNameExtractor, "advertisingNameExtractor");
+        Objects.requireNonNull(advertisingMatcher, "advertisingMatcher");
         Objects.requireNonNull(listener, "listener");
         stop();
         long current;
@@ -57,12 +57,15 @@ public final class WyBleScanner implements WyBleScanPort {
                 if (!isCurrent(current)) {
                     return;
                 }
-                String name = advertisingNameExtractor.apply(result.scanRecord().rawBytesView());
-                if (name == null) {
+                if (!advertisingMatcher.test(result.scanRecord().rawBytesView())) {
                     return;
                 }
+                String bleName = result.scanRecord().deviceName();
+                if (bleName == null || bleName.isBlank()) {
+                    bleName = result.identity().advertisingName();
+                }
                 listener.onDeviceFound(
-                        name.trim(),
+                        bleName != null ? bleName.trim() : "",
                         result.identity().deviceId().value(),
                         result.rssi(),
                         result.observedAtMillis());
@@ -90,7 +93,7 @@ public final class WyBleScanner implements WyBleScanPort {
             subscription = sub;
         }
         sub.setFrameFilter(result ->
-                advertisingNameExtractor.apply(result.scanRecord().rawBytesView()) != null);
+                advertisingMatcher.test(result.scanRecord().rawBytesView()));
     }
 
     @Override

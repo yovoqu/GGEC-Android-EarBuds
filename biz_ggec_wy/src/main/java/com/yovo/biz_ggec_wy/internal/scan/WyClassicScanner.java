@@ -15,20 +15,16 @@ import com.yovo.biz_ggec_wy.provider.lib_common.log.WyLog;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * WY 设备扫描器：
  * <ul>
  *   <li>发现通道：通过 BLE 广播包 Manufacturer Specific Data ({@code AD Type 0xFF}) 中的
- *       {@code GGEC_CES} / {@code GGEC CES} 标识发现设备（型号归属 {@code WY01}），
+ *       {@code GGEC_CES} / {@code GGEC CES} 标识识别 {@code WY01} 设备，
  *       过滤规则单一定义在本类并下发给 {@link WyBleScanPort}。</li>
- *   <li>经典名解析：严禁与 BLE 扫描并行拉起经典 Inquiry（避免单射频硬件争用与仲裁冲突），
- *       而是通过已配对缓存与 {@link WyClassicRadioPort#resolveClassicName} 轻量只读解析
- *       系统协议栈中的经典蓝牙（BT）名称；对外直接展示 BT 名称，不用 BLE 标识做兜底，
- *       尚未解析时保持 {@code classicName=""}，并在建连就绪后由会话收敛。</li>
+ *   <li>设备名称：直接使用 BLE 扫描到的设备名称（{@code bleName}），不再读取或展示经典蓝牙名称；
+ *       未扫描到 BLE 名称时保持空串 {@code ""}，严禁兜底。</li>
  * </ul>
  */
 public final class WyClassicScanner {
@@ -43,12 +39,10 @@ public final class WyClassicScanner {
         void post(@NonNull Runnable r);
     }
 
-    private final WyClassicRadioPort radio;
     private final WyBleScanPort bleScan;
     private final MainDispatcher mainDispatcher;
     private final WyScanSession scanSession = new WyScanSession();
     private final WyNearbyRegistry registry = new WyNearbyRegistry();
-    private final Map<String, String> classicNamesByAddress = new ConcurrentHashMap<>();
 
     @Nullable
     private volatile WyScan.Listener currentListener;
@@ -63,7 +57,7 @@ public final class WyClassicScanner {
     public WyClassicScanner(@NonNull WyClassicRadioPort radio,
                             @NonNull WyBleScanPort bleScan,
                             @NonNull MainDispatcher mainDispatcher) {
-        this.radio = Objects.requireNonNull(radio, "radio");
+        Objects.requireNonNull(radio, "radio");
         this.bleScan = Objects.requireNonNull(bleScan, "bleScan");
         this.mainDispatcher = Objects.requireNonNull(mainDispatcher, "mainDispatcher");
     }
@@ -85,26 +79,19 @@ public final class WyClassicScanner {
         stop();
         this.currentListener = listener;
         registry.clear();
-        classicNamesByAddress.clear();
         long generation = scanSession.begin();
         WyLog.i(TAG, "启动 WY BLE 扫描 (AD 0xFF: " + BLE_NAME_PREFIX + ")，generation=" + generation);
 
-        cacheBondedClassicNames();
-
-        bleScan.start(WyClassicScanner::extractBleNameFromRaw, new WyBleScanPort.Listener() {
+        bleScan.start(WyClassicScanner::matchesAdvertisingData, new WyBleScanPort.Listener() {
             @Override
-            public void onDeviceFound(@NonNull String name, @NonNull String address,
+            public void onDeviceFound(@NonNull String bleName, @NonNull String address,
                                       int rssi, long timestampMillis) {
                 if (!scanSession.isCurrent(generation)) {
                     return;
                 }
-                if (!matchesBleName(name)) {
-                    return;
-                }
                 lastFrameAtMillis = timestampMillis;
-                String classicName = resolveClassicName(address);
-                // 0xFF 仅用于厂商识别过滤，不作为展示名写入 bleName；WY01 直接展示 BT 名称。
-                registry.update(MODEL_WY01, address, "", classicName, rssi, timestampMillis);
+                // ADV 0xFF 仅用于区分 WY01 设备；展示名直接使用扫描到的 BLE 名称，不再使用经典蓝牙名。
+                registry.update(MODEL_WY01, address, bleName.trim(), "", rssi, timestampMillis);
                 dispatchUpdated(generation);
             }
 
@@ -144,50 +131,6 @@ public final class WyClassicScanner {
         bleScan.stop();
     }
 
-    private void cacheBondedClassicNames() {
-        List<WyClassicRadioPort.BondedDevice> bondedList = radio.getBondedDevices();
-        if (bondedList == null || bondedList.isEmpty()) {
-            return;
-        }
-        for (WyClassicRadioPort.BondedDevice dev : bondedList) {
-            cacheClassicName(dev.address(), dev.name());
-        }
-    }
-
-    @Nullable
-    private String cacheClassicName(@Nullable String address, @Nullable String name) {
-        if (address == null || name == null) {
-            return null;
-        }
-        String key = normalizeAddress(address);
-        String trimmed = name.trim();
-        if (key.isEmpty() || trimmed.isEmpty()) {
-            return null;
-        }
-        classicNamesByAddress.put(key, trimmed);
-        return trimmed;
-    }
-
-    @NonNull
-    private String resolveClassicName(@NonNull String address) {
-        String key = normalizeAddress(address);
-        String cached = classicNamesByAddress.get(key);
-        if (cached != null && !cached.isEmpty()) {
-            return cached;
-        }
-        String resolved = radio.resolveClassicName(key).trim();
-        if (!resolved.isEmpty()) {
-            classicNamesByAddress.put(key, resolved);
-            return resolved;
-        }
-        return "";
-    }
-
-    @NonNull
-    private static String normalizeAddress(@NonNull String address) {
-        return address.trim().toUpperCase(Locale.US);
-    }
-
     private void dispatchUpdated(long generation) {
         List<WyScan.Found> foundList = view().devices();
         mainDispatcher.post(() -> {
@@ -198,8 +141,12 @@ public final class WyClassicScanner {
         });
     }
 
+    static boolean matchesAdvertisingData(@Nullable byte[] rawBytes) {
+        return extractAdvMarkerFromRaw(rawBytes) != null;
+    }
+
     @Nullable
-    static String extractBleNameFromRaw(@Nullable byte[] rawBytes) {
+    static String extractAdvMarkerFromRaw(@Nullable byte[] rawBytes) {
         if (rawBytes == null || rawBytes.length == 0) {
             return null;
         }
@@ -216,7 +163,7 @@ public final class WyClassicScanner {
             }
             if (fieldType == AD_TYPE_MANUFACTURER_SPECIFIC_DATA && dataLength > 0) {
                 String candidate = new String(rawBytes, pos, dataLength, StandardCharsets.UTF_8).trim();
-                if (matchesBleName(candidate)) {
+                if (matchesAdvMarker(candidate)) {
                     return candidate;
                 }
             }
@@ -225,11 +172,11 @@ public final class WyClassicScanner {
         return null;
     }
 
-    static boolean matchesBleName(@Nullable String name) {
-        if (name == null) {
+    static boolean matchesAdvMarker(@Nullable String marker) {
+        if (marker == null) {
             return false;
         }
-        String upper = name.trim().toUpperCase(Locale.US);
+        String upper = marker.trim().toUpperCase(Locale.US);
         return upper.startsWith(BLE_NAME_PREFIX) || upper.startsWith(LEGACY_BLE_NAME_PREFIX);
     }
 

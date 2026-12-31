@@ -34,8 +34,7 @@ public final class WyDevice {
     /**
      * 双模蓝牙身份。
      * <p>{@code bleAddress}/{@code bleName} 来自 BLE 广播发现；
-     * {@code classicAddress}/{@code classicName} 是经典蓝牙 BD_ADDR 与经典蓝牙名称。
-     * 经典名称尚未解析时 {@code classicName} 为空串，绝不把 BLE 广播名冒充经典名写入。</p>
+     * {@code classicAddress} 是经典蓝牙 BD_ADDR。WY01 直接使用扫描到的 BLE 名称，不再使用经典蓝牙名称。</p>
      */
     public record Radios(String bleAddress, String bleName,
                          String classicAddress, String classicName) {
@@ -50,9 +49,9 @@ public final class WyDevice {
             return new Radios("", "", "", "");
         }
 
-        /** 对外展示名：直接使用经典蓝牙（BT）名称，不用 BLE 名称做兜底。 */
+        /** 对外展示名：直接使用扫描到的 BLE 名称，未扫描到时为空串。 */
         public String displayName() {
-            return classicName;
+            return bleName;
         }
     }
 

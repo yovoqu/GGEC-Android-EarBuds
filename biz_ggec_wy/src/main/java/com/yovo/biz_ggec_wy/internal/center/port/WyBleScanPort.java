@@ -4,7 +4,7 @@ import androidx.annotation.NonNull;
 
 import com.yovo.biz_ggec_wy.api.WyControl;
 
-import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * BLE scan abstraction port for discovering WY devices via BLE advertising.
@@ -12,7 +12,7 @@ import java.util.function.Function;
 public interface WyBleScanPort {
 
     interface Listener {
-        void onDeviceFound(@NonNull String name, @NonNull String address, int rssi, long timestampMillis);
+        void onDeviceFound(@NonNull String bleName, @NonNull String address, int rssi, long timestampMillis);
 
         void onScanStopped();
 
@@ -20,10 +20,10 @@ public interface WyBleScanPort {
     }
 
     /**
-     * 启动扫描。{@code advertisingNameExtractor} 从原始广播载荷（AD TLV bytes）提取
-     * 可识别的设备名称；返回 {@code null} 表示该帧不匹配。
+     * 启动扫描。{@code advertisingMatcher} 根据原始广播载荷（AD TLV bytes）判断该帧是否属于 WY 设备；
+     * 命中后回调 {@link Listener#onDeviceFound}，传入扫描到的 BLE 设备名（未广播时为空串）。
      */
-    void start(@NonNull Function<byte[], String> advertisingNameExtractor,
+    void start(@NonNull Predicate<byte[]> advertisingMatcher,
                @NonNull Listener listener);
 
     void stop();
