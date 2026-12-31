@@ -6,6 +6,7 @@ import com.yovo.biz_ggec_hs.api.HsControl;
 import com.yovo.biz_ggec_hs.api.HsDevice;
 import com.yovo.biz_ggec_hs.internal.center.catalog.HsCatalogImpl;
 import com.yovo.lib_device_skill.DeviceSkillDescriptor;
+import com.yovo.lib_device_skill.DeviceSkillErrorCategory;
 import com.yovo.lib_device_skill.DeviceSkillExecutionGuard;
 import com.yovo.lib_device_skill.DeviceSkillOperation;
 import com.yovo.lib_device_skill.DeviceSkillResult;
@@ -25,12 +26,13 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 public final class HsDeviceSkillTest {
 
     @Test
-    public void hs02GetBatteryAndSetGetSwitchesUseCachedSnapshot() throws Exception {
+    public void hs02GetBatteryAndSetGetSwitchesUseCachedSnapshotAndStrictSchemas() throws Exception {
         Map<HsDevice.Capability, HsControl.Value> values = new EnumMap<>(HsDevice.Capability.class);
         values.put(HsDevice.Capability.GAME_MODE, new HsControl.Value.Toggle(false));
         values.put(HsDevice.Capability.WEAR_DETECT, new HsControl.Value.Toggle(true));
@@ -92,10 +94,26 @@ public final class HsDeviceSkillTest {
         DeviceSkillDescriptor desc = skill.describe();
         assertEquals("HS02", desc.modelId());
         assertTrue(desc.toSkillMarkdown().contains("dual_connection"));
+        assertEquals(4, desc.operations().size());
+        for (DeviceSkillOperation op : desc.operations()) {
+            assertFalse(op.outputSchemaJson().isBlank());
+            assertFalse(op.compactUsageHint().isBlank());
+            assertFalse(new JSONObject(op.inputSchemaJson()).getBoolean("additionalProperties"));
+            new JSONObject(op.outputSchemaJson());
+            switch (op.name()) {
+                case HsDeviceSkill.OP_GET_BATTERY -> assertEquals("查询耳机电量", op.title());
+                case HsDeviceSkill.OP_GET_SWITCHES -> assertEquals("查询耳机设置", op.title());
+                case HsDeviceSkill.OP_SET_SWITCH -> assertEquals("调节耳机设置", op.title());
+                case HsDeviceSkill.OP_GET_DEVICE_INFO -> assertEquals("查询耳机信息", op.title());
+                default -> throw new AssertionError("Unexpected op: " + op.name());
+            }
+        }
 
         AtomicReference<DeviceSkillResult> batteryRes = new AtomicReference<>();
         skill.execute(HsDeviceSkill.OP_GET_BATTERY, "{}", batteryRes::set);
         assertTrue(batteryRes.get().ok());
+        assertFalse(batteryRes.get().displaySummary().isBlank());
+        assertFalse(batteryRes.get().modelGuidance().isBlank());
         JSONObject batJson = new JSONObject(batteryRes.get().outputJson()).getJSONObject("battery");
         assertEquals(85, batJson.getInt("leftPercent"));
         assertEquals(90, batJson.getInt("rightPercent"));
@@ -114,6 +132,7 @@ public final class HsDeviceSkillTest {
         AtomicReference<DeviceSkillResult> setRes = new AtomicReference<>();
         skill.execute(HsDeviceSkill.OP_SET_SWITCH, "{\"setting\":\"game_mode\",\"enabled\":true}", setRes::set);
         assertTrue(setRes.get().ok());
+        assertFalse(setRes.get().displaySummary().isBlank());
         assertTrue(((HsControl.Value.Toggle) values.get(HsDevice.Capability.GAME_MODE)).enabled());
 
         AtomicReference<DeviceSkillResult> getRes = new AtomicReference<>();
@@ -125,6 +144,8 @@ public final class HsDeviceSkillTest {
         skill.execute(HsDeviceSkill.OP_SET_SWITCH, "{\"setting\":\"unknown_switch\",\"enabled\":true}", badRes::set);
         assertFalse(badRes.get().ok());
         assertEquals("UNSUPPORTED_SETTING", badRes.get().errorCode());
+        assertNotNull(badRes.get().error());
+        assertEquals(DeviceSkillErrorCategory.UNSUPPORTED, badRes.get().error().category());
     }
 
     @Test
@@ -144,6 +165,7 @@ public final class HsDeviceSkillTest {
         unknownModelSkill.execute(HsDeviceSkill.OP_SET_SWITCH, "{\"setting\":\"game_mode\",\"enabled\":true}", setRes::set);
         assertFalse(setRes.get().ok());
         assertEquals("UNSUPPORTED_OPERATION", setRes.get().errorCode());
+        assertEquals(DeviceSkillErrorCategory.UNSUPPORTED, setRes.get().error().category());
 
         HsDeviceSkill emptySwitchSkill = new HsDeviceSkill(minimalBackend(
                 "HS_LITE",
@@ -156,7 +178,7 @@ public final class HsDeviceSkillTest {
     }
 
     @Test
-    public void returnsInvalidArgumentsOnMalformedJsonAndSuppressesDuplicateWriteCallbacks() {
+    public void returnsInvalidArgumentsOnMalformedJsonExtraKeysAndSuppressesDuplicateWriteCallbacks() {
         ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
         try {
             HsDeviceSkill skill = new HsDeviceSkill(
@@ -171,6 +193,17 @@ public final class HsDeviceSkillTest {
             skill.execute(HsDeviceSkill.OP_GET_SWITCHES, "{malformed", badGet::set);
             assertFalse(badGet.get().ok());
             assertEquals("INVALID_ARGUMENTS", badGet.get().errorCode());
+            assertEquals(DeviceSkillErrorCategory.VALIDATION, badGet.get().error().category());
+
+            AtomicReference<DeviceSkillResult> extraGetKey = new AtomicReference<>();
+            skill.execute(HsDeviceSkill.OP_GET_SWITCHES, "{\"setting\":\"game_mode\",\"extra\":1}", extraGetKey::set);
+            assertFalse(extraGetKey.get().ok());
+            assertEquals("INVALID_ARGUMENTS", extraGetKey.get().errorCode());
+
+            AtomicReference<DeviceSkillResult> extraSetKey = new AtomicReference<>();
+            skill.execute(HsDeviceSkill.OP_SET_SWITCH, "{\"setting\":\"game_mode\",\"enabled\":true,\"extra\":1}", extraSetKey::set);
+            assertFalse(extraSetKey.get().ok());
+            assertEquals("INVALID_ARGUMENTS", extraSetKey.get().errorCode());
 
             AtomicReference<DeviceSkillResult> badSettingType = new AtomicReference<>();
             skill.execute(HsDeviceSkill.OP_GET_SWITCHES, "{\"setting\":123}", badSettingType::set);
