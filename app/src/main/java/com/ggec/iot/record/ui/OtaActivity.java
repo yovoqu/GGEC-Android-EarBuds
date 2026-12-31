@@ -24,6 +24,7 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.permission.AppPermissionHost;
 import com.ggec.iot.domain.record.model.RecordConnectionState;
 import com.ggec.iot.domain.record.model.RecordWifiStatus;
 import com.ggec.iot.domain.record.port.RecordControlPort;
@@ -60,6 +61,7 @@ public final class OtaActivity extends AppCompatActivity {
     private static final int TYPE_APP = 1;
 
     private RecordControlPort control;
+    private AppPermissionHost permissionHost;
 
     private TextView linkStatusView;
     private TextView connectedWifiView;
@@ -119,6 +121,7 @@ public final class OtaActivity extends AppCompatActivity {
             return;
         }
         control = container.device().recordControlPort();
+        permissionHost = container.openPermissionHost(this);
 
         View root = findViewById(android.R.id.content);
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
@@ -181,7 +184,7 @@ public final class OtaActivity extends AppCompatActivity {
                 updateWifiMismatch();
             }
         });
-        ssidScanner = new WifiSsidScanner(this, ssidListener);
+        ssidScanner = new WifiSsidScanner(this, permissionHost, ssidListener);
 
         typeSystemBtn.setOnClickListener(v -> setType(TYPE_SYSTEM));
         typeAppBtn.setOnClickListener(v -> setType(TYPE_APP));
@@ -411,8 +414,8 @@ public final class OtaActivity extends AppCompatActivity {
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
                                            @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (ssidScanner != null) {
-            ssidScanner.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (permissionHost != null) {
+            permissionHost.onRequestPermissionsResult(requestCode, permissions, grantResults);
         }
     }
 

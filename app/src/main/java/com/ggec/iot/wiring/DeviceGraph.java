@@ -1,6 +1,5 @@
 package com.ggec.iot.wiring;
 
-import android.app.Activity;
 import android.content.Context;
 import android.os.SystemClock;
 
@@ -18,8 +17,7 @@ import com.ggec.iot.domain.device.center.strategy.DeviceSyncStrategyRegistry;
 import com.ggec.iot.domain.device.model.DeviceCapabilityGroup;
 import com.ggec.iot.domain.device.port.AgentEndpointPort;
 import com.ggec.iot.domain.device.port.DeviceRosterRepository;
-import com.ggec.iot.domain.device.port.ScanPermissionPort;
-import com.ggec.iot.domain.device.port.ScanPermissionRequest;
+import com.ggec.iot.domain.permission.AppPermissionChecker;
 import com.ggec.iot.domain.device.usecase.CloseDevice;
 import com.ggec.iot.domain.device.usecase.ForgetDevice;
 import com.ggec.iot.domain.device.usecase.ListDeviceEntries;
@@ -38,8 +36,6 @@ import com.ggec.iot.platform.device.AndroidPcmPlayback;
 import com.ggec.iot.provider.biz_ggec_hs.device.HsDeviceProviders;
 import com.ggec.iot.provider.biz_ggec_record.device.RecordDeviceProviders;
 import com.ggec.iot.provider.biz_ggec_wy.device.WyDeviceProviders;
-import com.ggec.iot.provider.lib_common.permission.BluetoothScanPermission;
-import com.ggec.iot.provider.lib_common.permission.BluetoothScanPermissionRequest;
 import com.ggec.iot.ui.device.find.FindDeviceViewModel;
 import com.ggec.iot.ui.device.home.DeviceHomeUiMapper;
 import com.ggec.iot.ui.device.home.DeviceHomeViewModel;
@@ -83,7 +79,7 @@ public final class DeviceGraph {
     private final RunDeviceAction runAction;
     private final ScanDevices scanDevices;
     private final ListDeviceEntries listEntries;
-    private final ScanPermissionPort scanPermission;
+    private final AppPermissionChecker permissionChecker;
 
     private final DeviceHomeUiMapper homeMapper;
     private final DeviceSettingsUiMapper settingsMapper =
@@ -91,7 +87,8 @@ public final class DeviceGraph {
 
     public DeviceGraph(@NonNull Context appContext,
                        @NonNull Executor storeExecutor,
-                       @NonNull LongSupplier clock) {
+                       @NonNull LongSupplier clock,
+                       @NonNull AppPermissionChecker permissionChecker) {
         Context app = appContext.getApplicationContext();
         this.appContext = app;
         this.wyProviders = WyDeviceProviders.open(app);
@@ -125,7 +122,7 @@ public final class DeviceGraph {
         this.runAction = new RunDeviceAction(center);
         this.scanDevices = new ScanDevices(scanner);
         this.listEntries = new ListDeviceEntries(driverRegistry);
-        this.scanPermission = new BluetoothScanPermission(app);
+        this.permissionChecker = Objects.requireNonNull(permissionChecker, "permissionChecker");
         this.homeMapper = new DeviceHomeUiMapper(driverRegistry);
     }
 
@@ -151,7 +148,7 @@ public final class DeviceGraph {
     @NonNull
     public ViewModelProvider.Factory scanFactory() {
         return new Factory<>(ScanViewModel.class,
-                () -> new ScanViewModel(scanDevices, openDevice, driverRegistry, scanPermission));
+                () -> new ScanViewModel(scanDevices, openDevice, driverRegistry, permissionChecker));
     }
 
     @NonNull
@@ -209,11 +206,6 @@ public final class DeviceGraph {
     public ViewModelProvider.Factory findFactory() {
         return new Factory<>(FindDeviceViewModel.class,
                 () -> new FindDeviceViewModel(observeActive, runAction));
-    }
-
-    @NonNull
-    public ScanPermissionRequest scanPermissionRequest(@NonNull Activity host) {
-        return new BluetoothScanPermissionRequest(host);
     }
 
     public void release() {

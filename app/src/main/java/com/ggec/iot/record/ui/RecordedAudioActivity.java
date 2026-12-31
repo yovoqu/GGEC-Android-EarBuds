@@ -3,15 +3,10 @@ package com.ggec.iot.record.ui;
 import android.animation.ObjectAnimator;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
-import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -26,8 +21,6 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -36,6 +29,8 @@ import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.permission.AppPermissionCapability;
+import com.ggec.iot.domain.permission.AppPermissionHost;
 import com.ggec.iot.domain.record.model.DeviceRecordStatus;
 import com.ggec.iot.domain.record.model.PendantMediaItem;
 import com.ggec.iot.domain.record.model.RecordConnectionState;
@@ -68,6 +63,7 @@ import java.util.List;
 public final class RecordedAudioActivity extends AppCompatActivity {
 
     private RecordControlPort control;
+    private AppPermissionHost permissionHost;
 
     private EditText passwordInput;
     private EditText ssidInput;
@@ -120,8 +116,6 @@ public final class RecordedAudioActivity extends AppCompatActivity {
     @NonNull
     private final List<RecordedAudioFile> files = new ArrayList<>();
 
-    private static final int REQ_WRITE_STORAGE = 4401;
-
     @NonNull
     public static Intent intent(@NonNull Context context) {
         return new Intent(context, RecordedAudioActivity.class);
@@ -139,6 +133,7 @@ public final class RecordedAudioActivity extends AppCompatActivity {
             return;
         }
         control = container.device().recordControlPort();
+        permissionHost = container.openPermissionHost(this);
         control.setObserver(sessionObserver);
         wifiPasswordStore = new RecordWifiPasswordStore(getApplicationContext());
 
@@ -212,7 +207,7 @@ public final class RecordedAudioActivity extends AppCompatActivity {
                 updateWifiMismatch(ssidScanner == null ? null : ssidScanner.connectedSsid());
             }
         });
-        ssidScanner = new WifiSsidScanner(this, ssidListener);
+        ssidScanner = new WifiSsidScanner(this, permissionHost, ssidListener);
 
         View scanBtn = findViewById(R.id.recorded_audio_scan);
         AppMotion.attachPressFeedback(scanBtn, AppTokens.PRESS_SCALE_PILL);
@@ -391,17 +386,8 @@ public final class RecordedAudioActivity extends AppCompatActivity {
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
                                            @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (ssidScanner != null) {
-            ssidScanner.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        }
-        if (requestCode == REQ_WRITE_STORAGE) {
-            boolean granted = grantResults.length > 0
-                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-            if (granted) {
-                reload();
-            } else {
-                YoToast.show(this, getString(R.string.record_audio_storage_permission));
-            }
+        if (permissionHost != null) {
+            permissionHost.onRequestPermissionsResult(requestCode, permissions, grantResults);
         }
     }
 
@@ -428,9 +414,10 @@ public final class RecordedAudioActivity extends AppCompatActivity {
             updateReadyHint();
             return;
         }
-        if (!ensureStorageAccess()) {
-            return;
-        }
+        ensureStorageAccess(this::beginImportWithStorage);
+    }
+
+    private void beginImportWithStorage() {
         String ssid = resolveSsid();
         if (TextUtils.isEmpty(ssid)) {
             YoToast.show(this, getString(R.string.record_wifi_provision_ssid_required));
@@ -821,31 +808,24 @@ public final class RecordedAudioActivity extends AppCompatActivity {
         YoToast.show(this, getString(R.string.record_audio_clear_done, deleted));
     }
 
-    /** 写 /sdcard/GGECRecord/audio 需要「所有文件访问」（R+）或 WRITE_EXTERNAL_STORAGE（<R）。 */
-    private boolean ensureStorageAccess() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (Environment.isExternalStorageManager()) {
-                return true;
-            }
-            YoToast.show(this, getString(R.string.record_audio_storage_permission));
-            Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
-            intent.setData(Uri.parse("package:" + getPackageName()));
-            try {
-                startActivity(intent);
-            } catch (Exception e) {
-                startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
-            }
-            return false;
+    /** 写 /sdcard/GGECRecord/audio 通过统一权限宿主申请 FILE_STORAGE（API 30+ 所有文件访问 / API 29 存储写）。 */
+    private void ensureStorageAccess(@NonNull Runnable onGranted) {
+        if (permissionHost.isGranted(AppPermissionCapability.FILE_STORAGE)) {
+            onGranted.run();
+            return;
         }
-        if (ContextCompat.checkSelfPermission(this,
-                android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                == PackageManager.PERMISSION_GRANTED) {
-            return true;
-        }
-        ActivityCompat.requestPermissions(this,
-                new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE},
-                REQ_WRITE_STORAGE);
-        return false;
+        YoToast.show(this, getString(R.string.record_audio_storage_permission));
+        permissionHost.request(AppPermissionCapability.FILE_STORAGE, outcome -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            if (outcome.granted()) {
+                reload();
+                onGranted.run();
+            } else {
+                YoToast.show(this, getString(R.string.record_audio_storage_permission));
+            }
+        });
     }
 
     private void renderList() {

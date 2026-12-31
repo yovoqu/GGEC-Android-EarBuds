@@ -21,8 +21,8 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 import com.ggec.iot.R;
-import com.ggec.iot.domain.device.port.ScanPermissionRequest;
-import com.ggec.iot.domain.device.port.ScanPermissionResult;
+import com.ggec.iot.domain.permission.AppPermissionCapability;
+import com.ggec.iot.domain.permission.AppPermissionHost;
 import com.ggec.iot.domain.record.model.RecordConnectionState;
 import com.ggec.iot.domain.record.model.RecordLinkStats;
 import com.ggec.iot.domain.record.model.RecordNearbyDevice;
@@ -57,7 +57,7 @@ public final class RecordMainActivity extends AppCompatActivity {
 
     private RecordControlPort control;
     private RecordScanPort scan;
-    private ScanPermissionRequest permissionRequest;
+    private AppPermissionHost permissionHost;
     private TextView statusView;
     private TextView statsView;
     private TextView videoPlaceholder;
@@ -108,7 +108,7 @@ public final class RecordMainActivity extends AppCompatActivity {
         }
         control = container.device().recordControlPort();
         scan = container.device().recordScanPort();
-        permissionRequest = container.device().scanPermissionRequest(this);
+        permissionHost = container.openPermissionHost(this);
 
         View root = findViewById(android.R.id.content);
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
@@ -341,18 +341,7 @@ public final class RecordMainActivity extends AppCompatActivity {
                                            @NonNull String[] permissions,
                                            @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        ScanPermissionResult result = permissionRequest.onResult(requestCode, permissions, grantResults);
-        if (!result.handled()) {
-            return;
-        }
-        if (result.granted() && pendingScan) {
-            pendingScan = false;
-            doStartScan();
-        } else if (pendingScan) {
-            pendingScan = false;
-            statusView.setText(getString(R.string.record_status_failed,
-                    getString(R.string.device_scan_error_permission)));
-        }
+        permissionHost.onRequestPermissionsResult(requestCode, permissions, grantResults);
     }
 
     private void selectCodec(@NonNull RecordVideoCodec codec) {
@@ -382,13 +371,19 @@ public final class RecordMainActivity extends AppCompatActivity {
     }
 
     private void startScanFlow() {
-        if (permissionRequest.ensureGranted()) {
-            doStartScan();
-            return;
-        }
         pendingScan = true;
-        statusView.setText(getString(R.string.record_status_failed,
-                getString(R.string.device_scan_error_permission)));
+        permissionHost.request(AppPermissionCapability.BLE_DEVICE_SCAN, outcome -> {
+            if (!pendingScan) {
+                return;
+            }
+            pendingScan = false;
+            if (outcome.granted()) {
+                doStartScan();
+            } else {
+                statusView.setText(getString(R.string.record_status_failed,
+                        getString(R.string.device_scan_error_permission)));
+            }
+        });
     }
 
     private void doStartScan() {

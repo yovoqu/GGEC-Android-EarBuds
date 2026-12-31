@@ -3,17 +3,12 @@ package com.ggec.iot.record.ui;
 import android.animation.ObjectAnimator;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.provider.Settings;
 import android.text.InputType;
 import android.view.View;
 import android.widget.EditText;
@@ -25,8 +20,6 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -35,6 +28,8 @@ import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.permission.AppPermissionCapability;
+import com.ggec.iot.domain.permission.AppPermissionHost;
 import com.ggec.iot.domain.record.model.PendantMediaItem;
 import com.ggec.iot.domain.record.model.RecordAvParams;
 import com.ggec.iot.domain.record.model.RecordAvStatus;
@@ -62,9 +57,9 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
 
     private static final int DEFAULT_AUDIO_RATE = 32;
     private static final double DEFAULT_VIDEO_FPS = 0.5;
-    private static final int REQ_WRITE_STORAGE = 4101;
 
     private RecordControlPort control;
+    private AppPermissionHost permissionHost;
     private TextView statusView;
     private TextView pcmDirView;
     private RecyclerView mediaGridView;
@@ -117,6 +112,7 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
             return;
         }
         control = container.device().recordControlPort();
+        permissionHost = container.openPermissionHost(this);
         control.setDebugFileCaptureEnabled(true);
         pcmPlayback = new AndroidPcmPlayback(this);
 
@@ -233,7 +229,7 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
             maybeConnectFromIntent();
         }
         updateStreamToggle();
-        ensureStorageAccess();
+        ensureStorageAccess(this::refreshMediaGrid);
         refreshMediaGrid();
     }
 
@@ -274,13 +270,8 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
                                            @NonNull String[] permissions,
                                            @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode != REQ_WRITE_STORAGE) {
-            return;
-        }
-        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            refreshMediaGrid();
-        } else {
-            YoToast.show(this, getString(R.string.record_av_debug_storage_permission));
+        if (permissionHost != null) {
+            permissionHost.onRequestPermissionsResult(requestCode, permissions, grantResults);
         }
     }
 
@@ -306,30 +297,22 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
         return false;
     }
 
-    private boolean ensureStorageAccess() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (Environment.isExternalStorageManager()) {
-                return true;
-            }
-            YoToast.show(this, getString(R.string.record_av_debug_storage_permission));
-            Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
-            intent.setData(Uri.parse("package:" + getPackageName()));
-            try {
-                startActivity(intent);
-            } catch (Exception e) {
-                Intent fallback = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
-                startActivity(fallback);
-            }
-            return false;
+    private void ensureStorageAccess(@NonNull Runnable onGranted) {
+        if (permissionHost.isGranted(AppPermissionCapability.FILE_STORAGE)) {
+            onGranted.run();
+            return;
         }
-        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                == PackageManager.PERMISSION_GRANTED) {
-            return true;
-        }
-        ActivityCompat.requestPermissions(this,
-                new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE},
-                REQ_WRITE_STORAGE);
-        return false;
+        YoToast.show(this, getString(R.string.record_av_debug_storage_permission));
+        permissionHost.request(AppPermissionCapability.FILE_STORAGE, outcome -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            if (outcome.granted()) {
+                onGranted.run();
+            } else {
+                YoToast.show(this, getString(R.string.record_av_debug_storage_permission));
+            }
+        });
     }
 
     private void refreshMediaGrid() {
@@ -420,12 +403,11 @@ public final class AvProtocolDebugActivity extends AppCompatActivity {
         if (avStatusState == 1 || avStatusState == 3) {
             return;
         }
-        if (!ensureStorageAccess()) {
-            return;
-        }
-        control.startAvStream();
-        avStatusState = 1;
-        updateStreamToggle();
+        ensureStorageAccess(() -> {
+            control.startAvStream();
+            avStatusState = 1;
+            updateStreamToggle();
+        });
     }
 
     private void updateStreamToggle() {

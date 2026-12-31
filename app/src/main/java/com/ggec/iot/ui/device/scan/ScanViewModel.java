@@ -13,9 +13,10 @@ import com.ggec.iot.domain.device.model.DeviceProfileView;
 import com.ggec.iot.domain.device.model.DeviceTarget;
 import com.ggec.iot.domain.device.model.ScanResult;
 import com.ggec.iot.domain.device.port.DeviceCapabilityCatalog;
-import com.ggec.iot.domain.device.port.ScanPermissionPort;
 import com.ggec.iot.domain.device.usecase.OpenDevice;
 import com.ggec.iot.domain.device.usecase.ScanDevices;
+import com.ggec.iot.domain.permission.AppPermissionCapability;
+import com.ggec.iot.domain.permission.AppPermissionChecker;
 import com.yovo.lib_common.event.OneShotLiveData;
 
 import java.util.ArrayList;
@@ -40,7 +41,7 @@ public final class ScanViewModel extends ViewModel {
 
     private final ScanDevices scanDevices;
     private final OpenDevice openDevice;
-    private final ScanPermissionPort scanPermission;
+    private final AppPermissionChecker permissionChecker;
     private final List<ScanFilterOption> filterOptions;
 
     private final Object lock = new Object();
@@ -57,10 +58,10 @@ public final class ScanViewModel extends ViewModel {
     public ScanViewModel(@NonNull ScanDevices scanDevices,
                          @NonNull OpenDevice openDevice,
                          @NonNull DeviceCapabilityCatalog catalog,
-                         @NonNull ScanPermissionPort scanPermission) {
+                         @NonNull AppPermissionChecker permissionChecker) {
         this.scanDevices = scanDevices;
         this.openDevice = openDevice;
-        this.scanPermission = scanPermission;
+        this.permissionChecker = permissionChecker;
         this.filterOptions = buildFilterOptions(catalog);
         this.selectedFilterModelId = defaultModelId(this.filterOptions);
         this.scanDevices.filterModels(selectedFilterSet());
@@ -99,7 +100,7 @@ public final class ScanViewModel extends ViewModel {
             stopScan();
             return;
         }
-        if (!scanPermission.isGranted()) {
+        if (!permissionChecker.isGranted(AppPermissionCapability.BLE_DEVICE_SCAN)) {
             events.postValue(ScanEvent.PERMISSION_REQUIRED);
             return;
         }
@@ -113,7 +114,7 @@ public final class ScanViewModel extends ViewModel {
                 return;
             }
         }
-        if (!scanPermission.isGranted()) {
+        if (!permissionChecker.isGranted(AppPermissionCapability.BLE_DEVICE_SCAN)) {
             events.postValue(ScanEvent.PERMISSION_REQUIRED);
             return;
         }
@@ -227,7 +228,7 @@ public final class ScanViewModel extends ViewModel {
         }
         if (settlement instanceof ConnectSettlement.Failed failed) {
             publishOutcome(new ScanConnectOutcome.Failed(failed.failure()));
-            if (scanPermission.isGranted()) {
+            if (permissionChecker.isGranted(AppPermissionCapability.BLE_DEVICE_SCAN)) {
                 startScan();
             }
         }

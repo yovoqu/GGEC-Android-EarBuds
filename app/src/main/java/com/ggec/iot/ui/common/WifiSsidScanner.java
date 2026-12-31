@@ -1,12 +1,10 @@
 package com.ggec.iot.ui.common;
 
-import android.Manifest;
 import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.pm.PackageManager;
 import android.location.LocationManager;
 import android.net.wifi.ScanResult;
 import android.net.wifi.WifiInfo;
@@ -16,29 +14,30 @@ import android.text.TextUtils;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.diagnostics.AppFault;
 import com.ggec.iot.domain.diagnostics.AppLog;
+import com.ggec.iot.domain.permission.AppPermissionCapability;
+import com.ggec.iot.domain.permission.AppPermissionHost;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * 可复用的 WiFi 热点扫描器（与「WiFi 配网」页同一套规则）：
- * 需要 ACCESS_FINE_LOCATION（API33+ 另需 NEARBY_WIFI_DEVICES），getScanResults 还要求系统定位开启。
+ * 通过注入的统一权限宿主 {@link AppPermissionHost} 申请 {@link AppPermissionCapability#WIFI_SCAN}，
+ * {@code getScanResults} 还要求系统定位开启。
  *
- * <p>调用方负责：{@link #start()} / {@link #stop()} 跟随生命周期；把
- * {@code onRequestPermissionsResult} 转给 {@link #onRequestPermissionsResult}；
+ * <p>调用方负责：{@link #start()} / {@link #stop()} 跟随生命周期；
+ * 宿主 Activity 将 {@code onRequestPermissionsResult} 统一转发给 {@link AppPermissionHost}；
  * 点扫描调用 {@link #refresh(boolean)}。扫描结果经 {@link Listener#onSsids} 回调（含当前已连接热点）。</p>
  */
 public final class WifiSsidScanner {
 
     private static final String TAG = "WifiSsidScanner";
-    private static final int REQ_SCAN = 4301;
 
     /** 权限/开关类提示，交给调用方映射文案（R.string）。 */
     public interface Listener {
@@ -48,6 +47,7 @@ public final class WifiSsidScanner {
     }
 
     private final Activity host;
+    private final AppPermissionHost permissionHost;
     private final Listener listener;
     private final WifiManager wifiManager;
     private boolean registered;
@@ -65,9 +65,12 @@ public final class WifiSsidScanner {
         }
     };
 
-    public WifiSsidScanner(Activity host, Listener listener) {
-        this.host = host;
-        this.listener = listener;
+    public WifiSsidScanner(@NonNull Activity host,
+                           @NonNull AppPermissionHost permissionHost,
+                           @NonNull Listener listener) {
+        this.host = Objects.requireNonNull(host, "host");
+        this.permissionHost = Objects.requireNonNull(permissionHost, "permissionHost");
+        this.listener = Objects.requireNonNull(listener, "listener");
         this.wifiManager = (WifiManager) host.getApplicationContext()
                 .getSystemService(Context.WIFI_SERVICE);
     }
@@ -142,19 +145,6 @@ public final class WifiSsidScanner {
         if (!started && cached == 0 && userInitiated) {
             listener.onHint(R.string.record_wifi_provision_scan_empty);
         }
-    }
-
-    public boolean onRequestPermissionsResult(int requestCode, String[] permissions,
-                                              int[] grantResults) {
-        if (requestCode != REQ_SCAN) {
-            return false;
-        }
-        if (hasScanPermission()) {
-            refresh(true);
-        } else {
-            listener.onHint(R.string.record_wifi_provision_permission);
-        }
-        return true;
     }
 
     /** 去重后的 SSID 列表（含当前已连接）。返回可选项数量。 */
@@ -280,36 +270,18 @@ public final class WifiSsidScanner {
         }
     }
 
-    public static int requestScanPermissionCode() {
-        return REQ_SCAN;
-    }
-
     private boolean hasScanPermission() {
-        boolean fine = ContextCompat.checkSelfPermission(host,
-                Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
-        if (!fine) {
-            return false;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            return ContextCompat.checkSelfPermission(host,
-                    Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED;
-        }
-        return true;
+        return permissionHost.isGranted(AppPermissionCapability.WIFI_SCAN);
     }
 
     private void requestScanPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ActivityCompat.requestPermissions(host, new String[]{
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                    Manifest.permission.NEARBY_WIFI_DEVICES
-            }, REQ_SCAN);
-        } else {
-            ActivityCompat.requestPermissions(host, new String[]{
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION
-            }, REQ_SCAN);
-        }
+        permissionHost.request(AppPermissionCapability.WIFI_SCAN, outcome -> {
+            if (outcome.granted()) {
+                refresh(true);
+            } else {
+                listener.onHint(R.string.record_wifi_provision_permission);
+            }
+        });
     }
 
     private boolean isLocationEnabled() {

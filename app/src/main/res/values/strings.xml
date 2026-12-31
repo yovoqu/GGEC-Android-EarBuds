@@ -205,8 +205,8 @@
     <string name="device_scan_no_model_body">当前版本没有可用的设备机型目录，请更新应用后再搜索。</string>
     <string name="device_scan_found_count">发现 %1$d 台附近设备</string>
     <string name="device_scan_error_bluetooth_disabled">蓝牙未开启，请先开启手机蓝牙后再搜索。</string>
-    <string name="device_scan_error_permission">需要蓝牙权限才能搜索附近设备。</string>
-    <string name="device_scan_error_permission_settings">蓝牙权限已被关闭，请前往系统设置开启后再搜索。</string>
+    <string name="device_scan_error_permission">需要蓝牙与位置权限才能搜索附近设备。</string>
+    <string name="device_scan_error_permission_settings">蓝牙或位置权限已被关闭，请前往系统设置开启后再搜索。</string>
     <string name="device_scan_error_location_disabled">请先开启系统位置信息服务后再搜索蓝牙设备。</string>
     <string name="device_scan_error_ble_unsupported">当前设备不支持低功耗蓝牙扫描。</string>
     <string name="device_scan_error_throttled">搜索过于频繁，请稍等片刻再试。</string>

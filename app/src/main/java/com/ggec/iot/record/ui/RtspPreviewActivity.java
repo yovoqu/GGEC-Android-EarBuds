@@ -32,6 +32,7 @@ import androidx.core.view.WindowInsetsCompat;
 import com.ggec.iot.R;
 import com.ggec.iot.domain.diagnostics.AppFault;
 import com.ggec.iot.domain.diagnostics.AppLog;
+import com.ggec.iot.domain.permission.AppPermissionHost;
 import com.ggec.iot.domain.record.model.RecordConnectionState;
 import com.ggec.iot.domain.record.model.RecordWifiStatus;
 import com.ggec.iot.domain.record.port.RecordControlPort;
@@ -68,6 +69,7 @@ public final class RtspPreviewActivity extends AppCompatActivity {
     private static final long AUTO_LIVE_STATUS_TIMEOUT_MS = 3_000L;
 
     private RecordControlPort control;
+    private AppPermissionHost permissionHost;
     private TextView statusView;
     private TextView switchWifiHintView;
     private TextView videoPlaceholder;
@@ -144,6 +146,7 @@ public final class RtspPreviewActivity extends AppCompatActivity {
             return;
         }
         control = container.device().recordControlPort();
+        permissionHost = container.openPermissionHost(this);
 
         View root = findViewById(android.R.id.content);
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
@@ -304,7 +307,7 @@ public final class RtspPreviewActivity extends AppCompatActivity {
                 updateWifiMismatch();
             }
         });
-        ssidScanner = new WifiSsidScanner(this, ssidListener);
+        ssidScanner = new WifiSsidScanner(this, permissionHost, ssidListener);
         View scanBtn = findViewById(R.id.rtsp_scan);
         AppMotion.attachPressFeedback(scanBtn, AppTokens.PRESS_SCALE_PILL);
         scanBtn.setOnClickListener(v -> {
@@ -793,8 +796,8 @@ public final class RtspPreviewActivity extends AppCompatActivity {
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
                                            @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (ssidScanner != null) {
-            ssidScanner.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (permissionHost != null) {
+            permissionHost.onRequestPermissionsResult(requestCode, permissions, grantResults);
         }
     }
 

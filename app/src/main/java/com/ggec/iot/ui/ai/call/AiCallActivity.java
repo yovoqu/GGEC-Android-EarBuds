@@ -1,17 +1,12 @@
 package com.ggec.iot.ui.ai.call;
 
-import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.view.WindowManager;
 
 import androidx.activity.OnBackPressedCallback;
-import androidx.activity.result.ActivityResultLauncher;
-import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.lifecycle.ViewModelProvider;
@@ -20,6 +15,8 @@ import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.port.AiAudioRoute;
+import com.ggec.iot.domain.permission.AppPermissionCapability;
+import com.ggec.iot.domain.permission.AppPermissionHost;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.settings.AiSettingsActivity;
 import com.ggec.iot.ui.common.YoUi;
@@ -37,25 +34,10 @@ public final class AiCallActivity extends AppCompatActivity {
     private static final String EXTRA_AUTO_START_FROM_DEVICE = "extra_auto_start_from_device";
 
     private AiCallViewModel viewModel;
+    private AppPermissionHost permissionHost;
     private AiCallScreen screen;
     private boolean finishing;
-    private boolean pendingSwitchToPhoneMic;
-
-    private final ActivityResultLauncher<String> microphone = registerForActivityResult(
-            new ActivityResultContracts.RequestPermission(), granted -> {
-                if (pendingSwitchToPhoneMic) {
-                    pendingSwitchToPhoneMic = false;
-                    if (granted) {
-                        viewModel.setInputSource(AiAudioInputSource.PHONE_MIC);
-                    }
-                    return;
-                }
-                if (granted) {
-                    startCall();
-                } else {
-                    viewModel.permissionDenied();
-                }
-            });
+    private boolean storagePermissionAttempted;
 
     @NonNull
     public static Intent intent(@NonNull Context context) {
@@ -83,8 +65,10 @@ public final class AiCallActivity extends AppCompatActivity {
         }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
-        viewModel = new ViewModelProvider(this, container().ai().factory())
+        AppContainer container = container();
+        viewModel = new ViewModelProvider(this, container.ai().factory())
                 .get(AiCallViewModel.class);
+        permissionHost = container.openPermissionHost(this);
         screen = new AiCallScreen(theme, new ScreenListener());
         setContentView(screen.view());
 
@@ -125,6 +109,14 @@ public final class AiCallActivity extends AppCompatActivity {
     }
 
     @Override
+    public void onRequestPermissionsResult(int requestCode,
+                                           @NonNull String[] permissions,
+                                           @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        permissionHost.onRequestPermissionsResult(requestCode, permissions, grantResults);
+    }
+
+    @Override
     protected void onDestroy() {
         if (!isChangingConfigurations() && !finishing && viewModel != null) {
             viewModel.detachUi();
@@ -145,11 +137,42 @@ public final class AiCallActivity extends AppCompatActivity {
     }
 
     private void handleStartCall() {
-        if (viewModel.canUseExternalDeviceAudio() || viewModel.hasActiveRealtimeSession() || hasMicrophone()) {
+        // 启动 AI 对话前优先确保文件访问权限，避免 AV 流启动后无法读写照片。
+        if (!permissionHost.isGranted(AppPermissionCapability.FILE_STORAGE)
+                && !storagePermissionAttempted) {
+            storagePermissionAttempted = true;
+            YoToast.show(this, getString(R.string.ai_call_storage_permission_hint));
+            permissionHost.request(AppPermissionCapability.FILE_STORAGE, outcome -> {
+                if (finishing || isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (!outcome.granted()) {
+                    YoToast.showWarning(this, getString(R.string.ai_call_storage_permission_denied));
+                }
+                continueStartCallAfterStorage();
+            });
+            return;
+        }
+        continueStartCallAfterStorage();
+    }
+
+    private void continueStartCallAfterStorage() {
+        if (viewModel.canUseExternalDeviceAudio()
+                || viewModel.hasActiveRealtimeSession()
+                || permissionHost.isGranted(AppPermissionCapability.MICROPHONE)) {
             startCall();
             return;
         }
-        microphone.launch(Manifest.permission.RECORD_AUDIO);
+        permissionHost.request(AppPermissionCapability.MICROPHONE, outcome -> {
+            if (finishing || isFinishing() || isDestroyed()) {
+                return;
+            }
+            if (outcome.granted()) {
+                startCall();
+            } else {
+                viewModel.permissionDenied();
+            }
+        });
     }
 
     private void startCall() {
@@ -165,11 +188,6 @@ public final class AiCallActivity extends AppCompatActivity {
         finishing = true;
         viewModel.detachUi();
         finish();
-    }
-
-    private boolean hasMicrophone() {
-        return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-                == PackageManager.PERMISSION_GRANTED;
     }
 
     private final class ScreenListener implements AiCallScreen.Listener {
@@ -191,6 +209,7 @@ public final class AiCallActivity extends AppCompatActivity {
 
         @Override
         public void onStartCall() {
+            storagePermissionAttempted = false;
             handleStartCall();
         }
 
@@ -231,9 +250,13 @@ public final class AiCallActivity extends AppCompatActivity {
 
         @Override
         public void onSelectInputSource(@NonNull AiAudioInputSource source) {
-            if (source == AiAudioInputSource.PHONE_MIC && !hasMicrophone()) {
-                pendingSwitchToPhoneMic = true;
-                microphone.launch(Manifest.permission.RECORD_AUDIO);
+            if (source == AiAudioInputSource.PHONE_MIC
+                    && !permissionHost.isGranted(AppPermissionCapability.MICROPHONE)) {
+                permissionHost.request(AppPermissionCapability.MICROPHONE, outcome -> {
+                    if (outcome.granted()) {
+                        viewModel.setInputSource(AiAudioInputSource.PHONE_MIC);
+                    }
+                });
                 return;
             }
             viewModel.setInputSource(source);

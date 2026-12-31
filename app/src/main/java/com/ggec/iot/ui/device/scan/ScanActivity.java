@@ -11,8 +11,8 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.lifecycle.ViewModelProvider;
 
 import com.ggec.iot.R;
-import com.ggec.iot.domain.device.port.ScanPermissionRequest;
-import com.ggec.iot.domain.device.port.ScanPermissionResult;
+import com.ggec.iot.domain.permission.AppPermissionCapability;
+import com.ggec.iot.domain.permission.AppPermissionHost;
 import com.ggec.iot.record.ui.RecordMainActivity;
 import com.ggec.iot.ui.common.YoUi;
 import com.ggec.iot.ui.device.DeviceFailureText;
@@ -23,13 +23,13 @@ import com.yohu.youi.api.feedback.YoToast;
  * 扫描连接页宿主。扫描的启停决策全在 {@link ScanViewModel}：
  * 本页只把用户动作转发给 VM、按 VM 事件申请权限并回传结果、渲染状态与提示文案。
  *
- * <p>权限请求走宿主能力接口 {@link ScanPermissionRequest}（由装配根注入），界面层不接触
+ * <p>权限请求走统一宿主能力接口 {@link AppPermissionHost}（由装配根注入），界面层不接触
  * 任何权限 SDK。</p>
  */
 public final class ScanActivity extends AppCompatActivity {
 
     private ScanViewModel viewModel;
-    private ScanPermissionRequest permissionRequest;
+    private AppPermissionHost permissionHost;
     private ScanScreen screen;
 
     @NonNull
@@ -44,7 +44,7 @@ public final class ScanActivity extends AppCompatActivity {
         AppContainer container = container();
         viewModel = new ViewModelProvider(this, container.device().scanFactory())
                 .get(ScanViewModel.class);
-        permissionRequest = container.device().scanPermissionRequest(this);
+        permissionHost = container.openPermissionHost(this);
         screen = new ScanScreen(this, new ScanScreen.Listener() {
             @Override
             public void onBack() {
@@ -108,18 +108,7 @@ public final class ScanActivity extends AppCompatActivity {
                                            @NonNull String[] permissions,
                                            @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        ScanPermissionResult result = permissionRequest.onResult(requestCode, permissions,
-                grantResults);
-        if (!result.handled()) {
-            return;
-        }
-        viewModel.onPermissionAnswer(result.granted());
-        if (result.granted()) {
-            return;
-        }
-        YoToast.showWarning(this, getString(result.permanentlyDenied()
-                ? R.string.device_scan_error_permission_settings
-                : R.string.device_scan_error_permission));
+        permissionHost.onRequestPermissionsResult(requestCode, permissions, grantResults);
     }
 
     @Override
@@ -140,9 +129,14 @@ public final class ScanActivity extends AppCompatActivity {
     }
 
     private void requestScanPermissions() {
-        if (permissionRequest.ensureGranted()) {
-            viewModel.onPermissionAnswer(true);
-        }
+        permissionHost.request(AppPermissionCapability.BLE_DEVICE_SCAN, outcome -> {
+            viewModel.onPermissionAnswer(outcome.granted());
+            if (!outcome.granted()) {
+                YoToast.showWarning(this, getString(outcome.permanentlyDenied()
+                        ? R.string.device_scan_error_permission_settings
+                        : R.string.device_scan_error_permission));
+            }
+        });
     }
 
     @NonNull

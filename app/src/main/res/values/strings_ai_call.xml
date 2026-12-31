@@ -143,6 +143,8 @@
     <string name="ai_call_transcript_empty">开始说话，实时字幕将在此显示</string>
     <string name="ai_call_failure_title">连接遇到问题</string>
     <string name="ai_call_back">返回</string>
+    <string name="ai_call_storage_permission_hint">请开启文件访问权限，确保 AV 流启动时可正常获取照片</string>
+    <string name="ai_call_storage_permission_denied">未开启文件访问权限，AV 流可能无法获取照片</string>
 
     <!-- AI 对话页 -->
     <string name="ai_model_select_title">AI 对话</string>
