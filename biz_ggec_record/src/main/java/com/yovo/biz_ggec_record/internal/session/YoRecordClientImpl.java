@@ -1236,23 +1236,15 @@ public final class YoRecordClientImpl implements YoRecordClient {
             return;
         }
         RecordAvStatus currentAv = avStatus;
-        if (currentAv.status() == 2 && currentAv.avType() == 1) {
-            RecordLog.w(TAG, "captureLatestPhoto: camera covered (av_type=1)");
-            mainHandler.post(() -> callback.onFailure(
-                    RecordPhotoFailure.CAMERA_COVERED,
-                    "Camera cover is closed (audio-only mode)"));
-            return;
-        }
-        if (deviceInfo.hallStatus() == 1) {
-            RecordLog.w(TAG, "captureLatestPhoto: hall sensor reports cover closed");
-            mainHandler.post(() -> callback.onFailure(
-                    RecordPhotoFailure.CAMERA_COVERED,
-                    "Camera cover is closed"));
-            return;
-        }
-
-        // 1. AV 流正在运行（带视频）：优先复用新鲜缓存帧（0ms），无新鲜帧则等待下一帧推送
+        // 1. AV 流正在运行：以实时 avType 与媒体流为最高事实源，避免被陈旧的静态 HallStatus 缓存误拦截
         if (isAvStreamActive()) {
+            if (currentAv.status() == 2 && currentAv.avType() == 1) {
+                RecordLog.w(TAG, "captureLatestPhoto: camera covered (av_type=1)");
+                mainHandler.post(() -> callback.onFailure(
+                        RecordPhotoFailure.CAMERA_COVERED,
+                        "Camera cover is closed (audio-only mode)"));
+                return;
+            }
             PendantMediaRecorder.LatestJpegFrame cached = pendantMedia.latestJpegFrame();
             long nowElapsed = SystemClock.elapsedRealtime();
             if (cached != null
@@ -1287,7 +1279,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
             return;
         }
 
-        // 3. 设备空闲态：自治短时拉起纯流式 AV 取首帧，收到后立即停流复原，不落盘、不污染外部状态
+        // 3. 设备空闲态：不信任连接初态可能已过期的 HallStatus（固件开/合盖不主动推 HallStatus IND），
+        // 直接自治短开 AV 由固件基于实时硬件 Hall 传感器判定 av_type（0=视频，1=合盖纯音频即回 CAMERA_COVERED）。
         RecordLog.i(TAG, "captureLatestPhoto: device idle, starting transient AV stream for single JPEG frame");
         armPendingPhotoCallback(callback, true, COLD_PHOTO_WAIT_TIMEOUT_MS);
         startPendantStreamOnlyIfIdle();
@@ -2743,6 +2736,8 @@ public final class YoRecordClientImpl implements YoRecordClient {
                     RecordLog.i(TAG, "Parsed Temperature: " + iv.value());
                     next = next.withTemperature(iv.value());
                 } else if (cmd == 19) {
+                    RecordLog.i(TAG, "Parsed HallStatus: " + iv.value()
+                            + (iv.value() == 1 ? " (open)" : " (closed)"));
                     next = next.withHallStatus(iv.value());
                 }
             } else if (parsed instanceof RecordDevModels.TextValue tv && cmd == 14) {

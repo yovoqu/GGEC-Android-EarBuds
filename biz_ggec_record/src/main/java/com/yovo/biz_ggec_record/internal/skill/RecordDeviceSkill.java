@@ -259,6 +259,7 @@ public final class RecordDeviceSkill implements DeviceSkill {
             root.put("buildNo", info.buildNo());
             root.put("hallDetectionEnabled", info.hallDetection() >= 0 ? (info.hallDetection() > 0) : JSONObject.NULL);
             root.put("touchDetectionEnabled", info.touchDetection() >= 0 ? (info.touchDetection() > 0) : JSONObject.NULL);
+            root.put("cameraCoverOpen", info.hallStatus() >= 0 ? info.isCameraCoverOpen() : JSONObject.NULL);
             root.put("hallSlideStatus", info.hallStatus() >= 0 ? info.hallStatus() : JSONObject.NULL);
             root.put("storageTotalMb", info.storageTotalMb());
             root.put("storageUsedMb", info.storageUsedMb());

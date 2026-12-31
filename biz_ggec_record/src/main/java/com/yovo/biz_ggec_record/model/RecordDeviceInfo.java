@@ -173,6 +173,16 @@ public final class RecordDeviceInfo {
         return hallStatus;
     }
 
+    /** 固件协议语义（CmdHallStatus cmd=19）：1=滑盖已开（镜头露出），0=滑盖已合，-1=未知。 */
+    public boolean isCameraCoverOpen() {
+        return hallStatus == 1;
+    }
+
+    /** 固件协议语义（CmdHallStatus cmd=19）：0=滑盖已合（镜头遮挡），1=滑盖已开，-1=未知。 */
+    public boolean isCameraCoverClosed() {
+        return hallStatus == 0;
+    }
+
     public int temperature() {
         return temperature;
     }
