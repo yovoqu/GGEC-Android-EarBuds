@@ -81,4 +81,40 @@ public final class PermissionPolicyTest {
                 .contains(Permission.WRITE_EXTERNAL_STORAGE));
         assertTrue(PermissionPolicy.STORAGE_DIRECT.requiredFor(28).isEmpty());
     }
+
+    @Test
+    public void bleScanWithLocation_includesBluetoothAndLocationOnAndroid12Plus() {
+        List<Permission> api31 = PermissionPolicy.BLE_SCAN_WITH_LOCATION.requiredFor(31);
+        assertEquals(4, api31.size());
+        assertTrue(api31.contains(Permission.BLUETOOTH_CONNECT));
+        assertTrue(api31.contains(Permission.BLUETOOTH_SCAN));
+        assertTrue(api31.contains(Permission.ACCESS_FINE_LOCATION));
+        assertTrue(api31.contains(Permission.ACCESS_COARSE_LOCATION));
+
+        List<Permission> api30 = PermissionPolicy.BLE_SCAN_WITH_LOCATION.requiredFor(30);
+        assertEquals(2, api30.size());
+        assertTrue(api30.contains(Permission.ACCESS_FINE_LOCATION));
+        assertTrue(api30.contains(Permission.ACCESS_COARSE_LOCATION));
+    }
+
+    @Test
+    public void wifiScan_includesNearbyWifiOnAndroid13Plus() {
+        List<Permission> api33 = PermissionPolicy.WIFI_SCAN.requiredFor(33);
+        assertEquals(3, api33.size());
+        assertTrue(api33.contains(Permission.ACCESS_FINE_LOCATION));
+        assertTrue(api33.contains(Permission.ACCESS_COARSE_LOCATION));
+        assertTrue(api33.contains(Permission.NEARBY_WIFI_DEVICES));
+
+        List<Permission> api32 = PermissionPolicy.WIFI_SCAN.requiredFor(32);
+        assertEquals(2, api32.size());
+        assertTrue(api32.contains(Permission.ACCESS_FINE_LOCATION));
+        assertTrue(api32.contains(Permission.ACCESS_COARSE_LOCATION));
+    }
+
+    @Test
+    public void microphone_requiresRecordAudioFromApi23() {
+        assertTrue(PermissionPolicy.MICROPHONE.requiredFor(22).isEmpty());
+        assertEquals(List.of(Permission.RECORD_AUDIO), PermissionPolicy.MICROPHONE.requiredFor(23));
+        assertEquals(List.of(Permission.RECORD_AUDIO), PermissionPolicy.MICROPHONE.requiredFor(37));
+    }
 }

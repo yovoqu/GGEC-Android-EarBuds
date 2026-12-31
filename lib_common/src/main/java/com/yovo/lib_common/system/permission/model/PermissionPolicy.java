@@ -140,6 +140,66 @@ public enum PermissionPolicy {
         }
     },
 
+    /**
+     * 添加新设备 / BLE 扫描发现（蓝牙权限 + 位置权限）：
+     * Android 12+ 需同时申请 BLUETOOTH_CONNECT、BLUETOOTH_SCAN 与精确/大致位置权限
+     * （兼容部分厂商 ROM 扫描限制及后续 Wi-Fi 配网）；Android 6–11 申请精确/大致位置权限。
+     */
+    BLE_SCAN_WITH_LOCATION {
+        @NonNull
+        @Override
+        public List<Permission> requiredFor(int sdkInt) {
+            if (sdkInt >= 31) {
+                return Arrays.asList(
+                        Permission.BLUETOOTH_CONNECT,
+                        Permission.BLUETOOTH_SCAN,
+                        Permission.ACCESS_FINE_LOCATION,
+                        Permission.ACCESS_COARSE_LOCATION);
+            }
+            if (sdkInt >= 23) {
+                return Arrays.asList(
+                        Permission.ACCESS_FINE_LOCATION,
+                        Permission.ACCESS_COARSE_LOCATION);
+            }
+            return Collections.emptyList();
+        }
+    },
+
+    /**
+     * Wi-Fi 热点扫描（WifiManager.startScan / getScanResults）：
+     * Android 13+ 需同时具备精确/大致位置与 NEARBY_WIFI_DEVICES；
+     * Android 6–12 需具备精确/大致位置权限。
+     */
+    WIFI_SCAN {
+        @NonNull
+        @Override
+        public List<Permission> requiredFor(int sdkInt) {
+            if (sdkInt >= 33) {
+                return Arrays.asList(
+                        Permission.ACCESS_FINE_LOCATION,
+                        Permission.ACCESS_COARSE_LOCATION,
+                        Permission.NEARBY_WIFI_DEVICES);
+            }
+            if (sdkInt >= 23) {
+                return Arrays.asList(
+                        Permission.ACCESS_FINE_LOCATION,
+                        Permission.ACCESS_COARSE_LOCATION);
+            }
+            return Collections.emptyList();
+        }
+    },
+
+    /** 麦克风语音采集（AI 实时语音对话等）。 */
+    MICROPHONE {
+        @NonNull
+        @Override
+        public List<Permission> requiredFor(int sdkInt) {
+            return sdkInt >= 23
+                    ? Collections.singletonList(Permission.RECORD_AUDIO)
+                    : Collections.emptyList();
+        }
+    },
+
     /** 安装未知来源应用（Android 8+ 特殊访问权限）。 */
     INSTALL_UNKNOWN_SOURCES {
         @NonNull

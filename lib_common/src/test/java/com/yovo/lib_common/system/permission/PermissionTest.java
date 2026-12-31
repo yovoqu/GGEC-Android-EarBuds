@@ -19,11 +19,12 @@ public final class PermissionTest {
     }
 
     @Test
-    public void fineLocation_requiredFrom23To30() {
+    public void fineLocation_requiredFromApi23WithoutUpperBound() {
         assertFalse(Permission.ACCESS_FINE_LOCATION.isRequired(22));
         assertTrue(Permission.ACCESS_FINE_LOCATION.isRequired(23));
         assertTrue(Permission.ACCESS_FINE_LOCATION.isRequired(30));
-        assertFalse(Permission.ACCESS_FINE_LOCATION.isRequired(31));
+        assertTrue(Permission.ACCESS_FINE_LOCATION.isRequired(31));
+        assertTrue(Permission.ACCESS_FINE_LOCATION.isRequired(37));
     }
 
     @Test
@@ -75,12 +76,19 @@ public final class PermissionTest {
     }
 
     @Test
-    public void advertiseAndCoarseLocation_areTracked() {
+    public void advertiseCoarseLocationMicAndNearbyWifi_areTracked() {
         assertTrue(Permission.BLUETOOTH_ADVERTISE.isRequired(31));
         assertFalse(Permission.BLUETOOTH_ADVERTISE.isRequired(30));
         assertTrue(Permission.ACCESS_COARSE_LOCATION.isRequired(30));
-        assertFalse(Permission.ACCESS_COARSE_LOCATION.isRequired(31));
+        assertTrue(Permission.ACCESS_COARSE_LOCATION.isRequired(31));
+        assertTrue(Permission.ACCESS_COARSE_LOCATION.isRequired(37));
         assertTrue(Permission.READ_EXTERNAL_STORAGE.isRequired(29));
         assertFalse(Permission.READ_EXTERNAL_STORAGE.isRequired(30));
+        assertFalse(Permission.RECORD_AUDIO.isRequired(22));
+        assertTrue(Permission.RECORD_AUDIO.isRequired(23));
+        assertTrue(Permission.RECORD_AUDIO.isRequired(37));
+        assertFalse(Permission.NEARBY_WIFI_DEVICES.isRequired(32));
+        assertTrue(Permission.NEARBY_WIFI_DEVICES.isRequired(33));
+        assertTrue(Permission.NEARBY_WIFI_DEVICES.isRequired(37));
     }
 }

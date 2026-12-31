@@ -132,6 +132,38 @@ public class PermissionCorePendingTest {
         assertEquals(PermissionIgnoreReason.NO_PENDING_REQUEST, result.ignoreReason());
     }
 
+    @Test
+    public void specialAccess_resumedActivity_waitsForPauseThenResume() {
+        var controller = Robolectric.buildActivity(ComponentActivity.class).setup();
+        ComponentActivity activity = controller.get();
+        boolean[] granted = {false};
+        int[] callbacks = {0};
+        boolean[] lastResult = {false};
+        PermissionCore core = PermissionCore.create(
+                (context, permission) -> granted[0]
+                        ? PermissionStatus.GRANTED
+                        : PermissionStatus.DENIED,
+                new RecordingRequester(),
+                (act, permission) -> false);
+
+        core.requestSpecialAccess(
+                activity,
+                List.of(Permission.SYSTEM_ALERT_WINDOW),
+                (allGranted, denied) -> {
+                    callbacks[0]++;
+                    lastResult[0] = allGranted;
+                });
+
+        assertEquals("拉起设置页后未经历 onPause 前不得提前回调", 0, callbacks[0]);
+
+        controller.pause();
+        granted[0] = true;
+        controller.resume();
+
+        assertEquals("从设置页返回 onResume 后应准确回调一次", 1, callbacks[0]);
+        assertTrue(lastResult[0]);
+    }
+
     /** 全部权限判为拒绝的独立实例（构造注入 checker 桩）。 */
     private static PermissionCore deniedCore(@NonNull RecordingRequester requester) {
         return PermissionCore.create(

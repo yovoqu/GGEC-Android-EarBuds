@@ -86,6 +86,23 @@ public final class YoPermission {
         return CORE.requestIfNeeded(activity, permissions, requestCode);
     }
 
+    public static boolean requestIfNeeded(@NonNull Activity activity,
+                                          @NonNull PermissionPolicy policy) {
+        return CORE.requestIfNeeded(activity, policy.requiredFor(Build.VERSION.SDK_INT));
+    }
+
+    public static boolean requestIfNeeded(@NonNull Activity activity,
+                                          @NonNull PermissionPolicy policy,
+                                          int requestCode) {
+        return CORE.requestIfNeeded(activity, policy.requiredFor(Build.VERSION.SDK_INT), requestCode);
+    }
+
+    public static void requestSpecialAccess(@NonNull Activity activity,
+                                            @NonNull PermissionPolicy policy,
+                                            @NonNull SpecialAccessCallback callback) {
+        requestSpecialAccess(activity, policy.requiredFor(Build.VERSION.SDK_INT), callback);
+    }
+
     public static void requestSpecialAccess(@NonNull Activity activity,
                                             @NonNull List<Permission> permissions,
                                             @NonNull SpecialAccessCallback callback) {

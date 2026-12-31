@@ -37,13 +37,13 @@ public enum Permission {
             PermissionKind.RUNTIME,
             0x0003,
             23,
-            30),
+            0),
     ACCESS_COARSE_LOCATION(
             "android.permission.ACCESS_COARSE_LOCATION",
             PermissionKind.RUNTIME,
             0x0003,
             23,
-            30),
+            0),
     BLUETOOTH_ADVERTISE(
             "android.permission.BLUETOOTH_ADVERTISE",
             PermissionKind.RUNTIME,
@@ -97,6 +97,18 @@ public enum Permission {
             PermissionKind.SPECIAL_ACCESS,
             0x000B,
             24,
+            0),
+    RECORD_AUDIO(
+            "android.permission.RECORD_AUDIO",
+            PermissionKind.RUNTIME,
+            0x000C,
+            23,
+            0),
+    NEARBY_WIFI_DEVICES(
+            "android.permission.NEARBY_WIFI_DEVICES",
+            PermissionKind.RUNTIME,
+            0x000D,
+            33,
             0);
 
     private final String androidPermission;

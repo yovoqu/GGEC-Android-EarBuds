@@ -24,6 +24,7 @@ public final class SpecialAccessLifecycleObserver implements LifecycleEventObser
     private final List<Permission> permissions;
     private final PermissionCore.SpecialAccessCallback callback;
     private final PermissionCore core;
+    private boolean sawPause;
     private boolean called;
 
     private SpecialAccessLifecycleObserver(
@@ -53,8 +54,16 @@ public final class SpecialAccessLifecycleObserver implements LifecycleEventObser
     @Override
     public void onStateChanged(@NonNull LifecycleOwner source,
                                @NonNull Lifecycle.Event event) {
-        if (event != Lifecycle.Event.ON_RESUME
-                && event != Lifecycle.Event.ON_DESTROY) {
+        if (event == Lifecycle.Event.ON_PAUSE) {
+            sawPause = true;
+            return;
+        }
+        if (event == Lifecycle.Event.ON_DESTROY) {
+            source.getLifecycle().removeObserver(this);
+            called = true;
+            return;
+        }
+        if (event != Lifecycle.Event.ON_RESUME || !sawPause) {
             return;
         }
         source.getLifecycle().removeObserver(this);
