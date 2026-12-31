@@ -14,6 +14,8 @@ import com.yovo.lib_ai.responses.YoResponseTextFormat;
 import com.yovo.lib_ai.responses.YoResponseTool;
 import com.yovo.lib_ai.responses.YoResponseToolChoice;
 import com.yovo.lib_ai.responses.YoResponseUsage;
+import com.yovo.lib_ai.schema.YoJsonSchema;
+import com.yovo.lib_ai.schema.YoSchemaDialect;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -274,7 +276,9 @@ public final class ResponsesCodec {
         json.put("type", "function");
         json.put("name", tool.name());
         Jsons.put(json, "description", tool.description());
-        json.put("parameters", tool.parameters());
+        boolean strict = Boolean.TRUE.equals(tool.strict());
+        json.put("parameters", YoJsonSchema.compileToolParameters(
+                tool.parameters(), YoSchemaDialect.OPENAI_FUNCTION, strict));
         Jsons.put(json, "strict", tool.strict());
         return json;
     }
@@ -305,7 +309,8 @@ public final class ResponsesCodec {
                     inner.put("type", "json_schema");
                     inner.put("name", format.name());
                     inner.put("strict", format.strict());
-                    inner.put("schema", format.schema());
+                    inner.put("schema", YoJsonSchema.compileStructuredOutput(
+                            format.schema(), YoSchemaDialect.OPENAI_STRUCTURED_OUTPUT, format.strict()));
                 }
                 default -> throw new JSONException("Unsupported text format");
             }

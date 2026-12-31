@@ -20,6 +20,8 @@ import com.yovo.lib_ai.retrieval.YoEmbeddingRequest;
 import com.yovo.lib_ai.retrieval.YoEmbeddingResult;
 import com.yovo.lib_ai.retrieval.YoTokenCountRequest;
 import com.yovo.lib_ai.retrieval.YoTokenCountResult;
+import com.yovo.lib_ai.schema.YoJsonSchema;
+import com.yovo.lib_ai.schema.YoSchemaDialect;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -67,7 +69,8 @@ public final class GeminiCodec {
                 JSONObject decl = new JSONObject();
                 decl.put("name", tool.name());
                 Jsons.put(decl, "description", tool.description());
-                JSONObject params = tool.parameters();
+                JSONObject params = YoJsonSchema.compileToolParameters(
+                        tool.parameters(), YoSchemaDialect.GEMINI_SCHEMA, false);
                 if (params.length() > 0) {
                     decl.put("parameters", params);
                 }
@@ -109,7 +112,8 @@ public final class GeminiCodec {
         if (responseSchema != null) {
             config.put("responseMimeType", responseSchema.mimeType());
             if (responseSchema.schema() != null) {
-                config.put("responseSchema", responseSchema.schema());
+                config.put("responseSchema", YoJsonSchema.compileStructuredOutput(
+                        responseSchema.schema(), YoSchemaDialect.GEMINI_SCHEMA, false));
             }
         }
 

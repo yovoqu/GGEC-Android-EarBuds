@@ -16,6 +16,8 @@ import com.yovo.lib_ai.messages.YoMessageTurn;
 import com.yovo.lib_ai.messages.YoMessageUsage;
 import com.yovo.lib_ai.messages.YoSystemBlock;
 import com.yovo.lib_ai.messages.YoThinkingConfig;
+import com.yovo.lib_ai.schema.YoJsonSchema;
+import com.yovo.lib_ai.schema.YoSchemaDialect;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -74,7 +76,10 @@ public final class MessagesCodec {
                 JSONObject encoded = new JSONObject();
                 encoded.put("name", tool.name());
                 Jsons.put(encoded, "description", tool.description());
-                encoded.put("input_schema", tool.inputSchema());
+                encoded.put("input_schema", YoJsonSchema.compileToolParameters(
+                        tool.inputSchema(),
+                        YoSchemaDialect.ANTHROPIC_TOOL,
+                        Boolean.TRUE.equals(tool.strict())));
                 Jsons.put(encoded, "strict", tool.strict());
                 Jsons.put(encoded, "input_examples", tool.inputExamples());
                 Jsons.put(encoded, "defer_loading", tool.deferLoading());
@@ -95,7 +100,7 @@ public final class MessagesCodec {
         if (request.thinking() != null) {
             json.put("thinking", encodeThinking(request.thinking()));
         }
-        Jsons.put(json, "output_config", request.outputConfig());
+        Jsons.put(json, "output_config", encodeOutputConfig(request.outputConfig()));
         Jsons.put(json, "service_tier", request.serviceTier());
         if (!request.stopSequences().isEmpty()) {
             JSONArray stop = new JSONArray();
@@ -438,6 +443,22 @@ public final class MessagesCodec {
         } catch (IllegalArgumentException exception) {
             throw new YoAiProtocolException(exception.getMessage(), block.toString(), exception);
         }
+    }
+
+    @Nullable
+    private static JSONObject encodeOutputConfig(@Nullable JSONObject rawConfig) throws JSONException {
+        if (rawConfig == null) {
+            return null;
+        }
+        JSONObject copy = new JSONObject(rawConfig.toString());
+        JSONObject format = copy.optJSONObject("format");
+        if (format != null && format.has("schema") && format.optJSONObject("schema") != null) {
+            format.put("schema", YoJsonSchema.compileStructuredOutput(
+                    format.getJSONObject("schema"),
+                    YoSchemaDialect.ANTHROPIC_STRUCTURED_OUTPUT,
+                    false));
+        }
+        return copy;
     }
 
     /**

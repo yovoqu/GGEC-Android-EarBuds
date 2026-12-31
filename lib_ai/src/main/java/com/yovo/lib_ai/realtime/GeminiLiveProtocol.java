@@ -6,6 +6,8 @@ import androidx.annotation.Nullable;
 import com.yovo.lib_ai.api.YoAiDiagnostics;
 import com.yovo.lib_ai.error.YoAiProtocolException;
 import com.yovo.lib_ai.models.YoServiceEndpoints;
+import com.yovo.lib_ai.schema.YoJsonSchema;
+import com.yovo.lib_ai.schema.YoSchemaDialect;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -116,7 +118,8 @@ final class GeminiLiveProtocol implements RealtimeWireProtocol {
             for (YoRealtimeTool tool : config.tools()) {
                 JSONObject decl = new JSONObject().put("name", tool.name());
                 RealtimeWireCodec.putIfPresent(decl, "description", tool.description());
-                JSONObject params = tool.parameters();
+                JSONObject params = YoJsonSchema.compileToolParameters(
+                        tool.parameters(), YoSchemaDialect.GEMINI_SCHEMA, false);
                 if (params.length() > 0) {
                     decl.put("parameters", params);
                 }

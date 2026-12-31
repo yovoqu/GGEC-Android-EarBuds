@@ -5,6 +5,8 @@ import androidx.annotation.NonNull;
 import com.yovo.lib_ai.error.YoAiProtocolException;
 import com.yovo.lib_ai.retrieval.YoTokenCountRequest;
 import com.yovo.lib_ai.retrieval.YoTokenCountResult;
+import com.yovo.lib_ai.schema.YoJsonSchema;
+import com.yovo.lib_ai.schema.YoSchemaDialect;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -31,7 +33,7 @@ public final class TokenCodec {
         if (!request.tools().isEmpty()) {
             JSONArray tools = new JSONArray();
             for (JSONObject tool : request.tools()) {
-                tools.put(tool);
+                tools.put(compileToolSchema(tool, "input_schema", YoSchemaDialect.ANTHROPIC_TOOL));
             }
             json.put("tools", tools);
         }
@@ -63,11 +65,25 @@ public final class TokenCodec {
         if (!request.tools().isEmpty()) {
             JSONArray tools = new JSONArray();
             for (JSONObject tool : request.tools()) {
-                tools.put(tool);
+                tools.put(compileToolSchema(tool, "parameters", YoSchemaDialect.OPENAI_FUNCTION));
             }
             json.put("tools", tools);
         }
         return json;
+    }
+
+    @NonNull
+    private static JSONObject compileToolSchema(
+            @NonNull JSONObject rawTool,
+            @NonNull String schemaKey,
+            @NonNull YoSchemaDialect dialect) throws JSONException {
+        JSONObject copy = new JSONObject(rawTool.toString());
+        if (copy.has(schemaKey) && copy.optJSONObject(schemaKey) != null) {
+            boolean strict = copy.optBoolean("strict", false);
+            copy.put(schemaKey, YoJsonSchema.compileToolParameters(
+                    copy.getJSONObject(schemaKey), dialect, strict));
+        }
+        return copy;
     }
 
     @NonNull

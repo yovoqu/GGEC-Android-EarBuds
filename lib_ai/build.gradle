@@ -64,7 +64,8 @@ def publicRoots = [
         'src/main/java/com/yovo/lib_ai/realtime/',
         'src/main/java/com/yovo/lib_ai/speech/',
         'src/main/java/com/yovo/lib_ai/retrieval/',
-        'src/main/java/com/yovo/lib_ai/media/'
+        'src/main/java/com/yovo/lib_ai/media/',
+        'src/main/java/com/yovo/lib_ai/schema/'
 ]
 
 tasks.register('checkLibAiPublicBoundary') {

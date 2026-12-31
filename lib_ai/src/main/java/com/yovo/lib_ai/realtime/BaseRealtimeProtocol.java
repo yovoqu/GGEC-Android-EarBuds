@@ -4,6 +4,8 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.lib_ai.error.YoAiProtocolException;
+import com.yovo.lib_ai.schema.YoJsonSchema;
+import com.yovo.lib_ai.schema.YoSchemaDialect;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -475,7 +477,8 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
     protected JSONObject encodeToolObject(@NonNull YoRealtimeTool tool) throws JSONException {
         JSONObject encoded = new JSONObject().put("type", "function").put("name", tool.name());
         RealtimeWireCodec.putIfPresent(encoded, "description", tool.description());
-        encoded.put("parameters", tool.parameters());
+        encoded.put("parameters", YoJsonSchema.compileToolParameters(
+                tool.parameters(), YoSchemaDialect.OPENAI_FUNCTION, false));
         return encoded;
     }
 

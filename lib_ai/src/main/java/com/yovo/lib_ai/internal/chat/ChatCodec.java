@@ -19,6 +19,8 @@ import com.yovo.lib_ai.error.YoAiProtocolException;
 import com.yovo.lib_ai.internal.json.Jsons;
 import com.yovo.lib_ai.internal.protocol.ProtocolSupport;
 import com.yovo.lib_ai.internal.protocol.UsageFields;
+import com.yovo.lib_ai.schema.YoJsonSchema;
+import com.yovo.lib_ai.schema.YoSchemaDialect;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -179,7 +181,9 @@ public final class ChatCodec {
         JSONObject function = new JSONObject();
         function.put("name", tool.name());
         Jsons.put(function, "description", tool.description());
-        function.put("parameters", tool.parameters());
+        boolean strict = Boolean.TRUE.equals(tool.strict());
+        function.put("parameters", YoJsonSchema.compileToolParameters(
+                tool.parameters(), YoSchemaDialect.OPENAI_FUNCTION, strict));
         Jsons.put(function, "strict", tool.strict());
         JSONObject json = new JSONObject();
         json.put("type", "function");
@@ -212,7 +216,8 @@ public final class ChatCodec {
                 json.put("type", "json_schema");
                 JSONObject schema = new JSONObject();
                 schema.put("name", format.schemaName());
-                schema.put("schema", format.schema());
+                schema.put("schema", YoJsonSchema.compileStructuredOutput(
+                        format.schema(), YoSchemaDialect.OPENAI_STRUCTURED_OUTPUT, format.strict()));
                 schema.put("strict", format.strict());
                 json.put("json_schema", schema);
             }

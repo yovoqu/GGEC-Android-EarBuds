@@ -147,6 +147,7 @@ final class RealtimeWireCodec {
         }
         if (containsAny(haystack, "invalid_request", "invalid_argument", "invalid_value",
                 "invalid_parameter", "invalidparameter", "invalid_param", "invalid param",
+                "invalid_schema", "invalid schema",
                 "bad_request", "missing_required", "<400>", "is not supported", "unsupported")) {
             return YoAiErrorKind.BAD_REQUEST;
         }

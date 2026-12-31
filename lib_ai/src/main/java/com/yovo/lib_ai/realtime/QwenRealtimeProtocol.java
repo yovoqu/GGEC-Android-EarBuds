@@ -4,6 +4,8 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.lib_ai.models.YoServiceEndpoints;
+import com.yovo.lib_ai.schema.YoJsonSchema;
+import com.yovo.lib_ai.schema.YoSchemaDialect;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -81,7 +83,8 @@ final class QwenRealtimeProtocol extends BaseRealtimeProtocol {
         // 百炼 Qwen-Omni-Realtime 官方 schema：tools[].type="function" 且详情嵌套在 function 对象内
         JSONObject fn = new JSONObject().put("name", tool.name());
         RealtimeWireCodec.putIfPresent(fn, "description", tool.description());
-        fn.put("parameters", tool.parameters());
+        fn.put("parameters", YoJsonSchema.compileToolParameters(
+                tool.parameters(), YoSchemaDialect.OPENAI_FUNCTION, false));
         return new JSONObject()
                 .put("type", "function")
                 .put("function", fn);

@@ -739,6 +739,63 @@ public final class RealtimeProtocolTest {
         assertInstanceOf(YoRealtimeOutput.ResponseDone.class, fallback.events().get(1).output());
     }
 
+    @Test
+    public void realtimeProtocolsCompileNonCanonicalToolSchemasForEveryDialect() throws Exception {
+        JSONObject legacyForgetSchema = new JSONObject("{"
+                + "\"type\":\"object\","
+                + "\"properties\":{"
+                + "\"fact_id\":{\"type\":\"string\",\"minLength\":1},"
+                + "\"topic\":{\"type\":\"string\",\"minLength\":1}"
+                + "},"
+                + "\"anyOf\":[{\"required\":[\"fact_id\"]},{\"required\":[\"topic\"]}],"
+                + "\"additionalProperties\":false"
+                + "}");
+        YoRealtimeTool forgetTool = YoRealtimeTool.function("forget_memory", "Forget memory", legacyForgetSchema);
+        YoRealtimeTool emptyTool = YoRealtimeTool.function("ping", "Ping",
+                new JSONObject("{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"));
+
+        // OpenAI Realtime GA
+        JSONObject gaParams = OpenAiRealtimeGaProtocol.INSTANCE.encodeSessionUpdate(base()
+                .dialect(YoRealtimeDialect.OPENAI_GA)
+                .tools(java.util.List.of(forgetTool))
+                .build()).getJSONObject("session").getJSONArray("tools").getJSONObject(0).getJSONObject("parameters");
+        assertEquals("object", gaParams.getString("type"));
+        assertFalse("OpenAI Realtime GA must strip top-level anyOf", gaParams.has("anyOf"));
+        assertTrue(gaParams.getJSONObject("properties").has("fact_id"));
+        assertTrue(gaParams.getJSONObject("properties").has("topic"));
+
+        // OpenAI Realtime Beta
+        JSONObject betaParams = OpenAiRealtimeBetaProtocol.INSTANCE.encodeSessionUpdate(base()
+                .dialect(YoRealtimeDialect.OPENAI_BETA)
+                .tools(java.util.List.of(forgetTool))
+                .build()).getJSONObject("session").getJSONArray("tools").getJSONObject(0).getJSONObject("parameters");
+        assertEquals("object", betaParams.getString("type"));
+        assertFalse("OpenAI Realtime Beta must strip top-level anyOf", betaParams.has("anyOf"));
+
+        // Qwen Omni-Realtime
+        JSONObject qwenParams = QwenRealtimeProtocol.INSTANCE.encodeSessionUpdate(base()
+                .dialect(YoRealtimeDialect.QWEN)
+                .tools(java.util.List.of(forgetTool))
+                .build()).getJSONObject("session").getJSONArray("tools").getJSONObject(0)
+                .getJSONObject("function").getJSONObject("parameters");
+        assertEquals("object", qwenParams.getString("type"));
+        assertFalse("Qwen Realtime must strip top-level anyOf", qwenParams.has("anyOf"));
+
+        // Gemini Live: strips additionalProperties & anyOf; omits parameters for zero-arg tool
+        JSONObject gemSetup = new GeminiLiveProtocol().encodeSetup(base()
+                .dialect(YoRealtimeDialect.GEMINI_LIVE)
+                .model("gemini-2.5-flash-native-audio-preview-12-2025")
+                .tools(java.util.List.of(forgetTool, emptyTool))
+                .build()).getJSONObject("setup");
+        org.json.JSONArray decls = gemSetup.getJSONArray("tools").getJSONObject(0)
+                .getJSONArray("functionDeclarations");
+        JSONObject gemForgetParams = decls.getJSONObject(0).getJSONObject("parameters");
+        assertEquals("OBJECT", gemForgetParams.getString("type"));
+        assertFalse("Gemini Live must strip additionalProperties", gemForgetParams.has("additionalProperties"));
+        assertFalse("Gemini Live must strip top-level anyOf", gemForgetParams.has("anyOf"));
+        assertFalse("Gemini Live should omit parameters for zero-arg tool", decls.getJSONObject(1).has("parameters"));
+    }
+
     private static String urlOf(YoRealtimeConfig config) {
         return RealtimeWireProtocol.forDialect(config.dialect()).webSocketUrl(config);
     }
