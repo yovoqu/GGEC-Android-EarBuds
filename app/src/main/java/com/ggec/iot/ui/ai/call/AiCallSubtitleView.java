@@ -250,8 +250,9 @@ public final class AiCallSubtitleView extends FrameLayout {
         boolean wasVisible = getVisibility() == VISIBLE;
         setVisibility(VISIBLE);
 
-        // 幂等防御：若文本数据与显示状态均未变化，直接返回，杜绝闪烁与误触滚动
-        if (visible == lastCaptionsEnabled && items.equals(lastRenderedItems)) {
+        // 幂等防御：若文本数据与显示状态均未变化，优先按引用相等 O(1) 跳过，杜绝闪烁、误触滚动与大数组比对开销
+        if (visible == lastCaptionsEnabled
+                && (items == lastRenderedItems || items.equals(lastRenderedItems))) {
             return;
         }
         int prevCount = lastRenderedItems.size();

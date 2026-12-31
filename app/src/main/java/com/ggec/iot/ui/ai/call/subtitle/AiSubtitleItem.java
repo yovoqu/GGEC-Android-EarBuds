@@ -38,8 +38,7 @@ public record AiSubtitleItem(
     public AiSubtitleItem(@NonNull String id, @NonNull Speaker speaker,
                           @NonNull String text, boolean isFinal,
                           @Nullable byte[] imageBytes, @Nullable String imageMimeType) {
-        this(id, speaker, text, isFinal, imageBytes, imageMimeType,
-                speaker == Speaker.TOOL ? AgentToolPresentation.from(null, imageBytes, imageMimeType) : null);
+        this(id, speaker, text, isFinal, imageBytes, imageMimeType, null);
     }
 
     public AiSubtitleItem {
@@ -47,16 +46,8 @@ public record AiSubtitleItem(
         Objects.requireNonNull(speaker, "speaker");
         Objects.requireNonNull(text, "text");
         if (speaker == Speaker.TOOL) {
-            if (toolPresentation == null && imageBytes != null && imageBytes.length > 0) {
-                toolPresentation = AgentToolPresentation.from(null, imageBytes, imageMimeType);
-            }
-            if (toolPresentation instanceof AgentToolPresentation.MediaCapture media) {
-                imageBytes = media.imageBytes();
-                imageMimeType = media.mimeType();
-            } else {
-                imageBytes = null;
-                imageMimeType = null;
-            }
+            imageBytes = null;
+            imageMimeType = null;
         } else {
             toolPresentation = null;
             imageBytes = imageBytes != null && imageBytes.length > 0 ? imageBytes.clone() : null;

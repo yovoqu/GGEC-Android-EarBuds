@@ -16,7 +16,7 @@ import com.ggec.iot.domain.ai.bot.BotVisualState;
 import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
 import com.ggec.iot.domain.ai.port.AiAudioRouteSnapshot;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 
 import org.junit.Test;
 
@@ -30,7 +30,7 @@ public final class AiCallUiStateTest {
                 "s1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
                 AgentUiActivity.SPEAKING, BotVisualState.SPEAKING,
                 true, true, false, "gpt-realtime", null,
-                VoiceDuplex.FULL_DUPLEX, false, false, false, false,
+                VoiceTurnPolicy.BARGE_IN, false, false, false, false,
                 0.4f, null, "Hello", List.of(), null, null, 1000L, null);
 
         AiCallUiState ui = AiCallUiState.fromRealtime(
@@ -49,7 +49,7 @@ public final class AiCallUiStateTest {
                 "s1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
                 AgentUiActivity.ERROR, BotVisualState.ERROR,
                 false, false, false, null, null,
-                VoiceDuplex.FULL_DUPLEX, false, false, false, false,
+                VoiceTurnPolicy.BARGE_IN, false, false, false, false,
                 0f, null, null, List.of(), AiFailureKind.VOICE_NOT_CONFIGURED, null, 1000L, null);
         AiCallUiState uiAuth = AiCallUiState.fromRealtime(
                 authErr, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);
@@ -60,7 +60,7 @@ public final class AiCallUiStateTest {
                 "s1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
                 AgentUiActivity.ERROR, BotVisualState.ERROR,
                 false, false, false, null, null,
-                VoiceDuplex.FULL_DUPLEX, false, false, false, false,
+                VoiceTurnPolicy.BARGE_IN, false, false, false, false,
                 0f, null, null, List.of(), AiFailureKind.NETWORK, null, 1000L, null);
         AiCallUiState uiNet = AiCallUiState.fromRealtime(
                 netErr, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);
@@ -81,7 +81,7 @@ public final class AiCallUiStateTest {
                 "s1", "agent.yobot", AgentRealtimeMode.TOUCH_TO_TALK,
                 AgentUiActivity.CONNECTED_READY, BotVisualState.OBSERVING,
                 true, true, false, "qwen3.8-omni-flash-realtime", null,
-                VoiceDuplex.HALF_DUPLEX, false, false, false, false,
+                VoiceTurnPolicy.TURN_BY_TURN, false, false, false, false,
                 0f, null, null, List.of(), null, null, 1000L, null);
         AiCallUiState uiReady = AiCallUiState.fromRealtime(
                 connectedReady, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);
@@ -94,7 +94,7 @@ public final class AiCallUiStateTest {
                 "s1", "agent.yobot", AgentRealtimeMode.SINGLE_TURN_QA,
                 AgentUiActivity.STANDBY, BotVisualState.SLEEPING,
                 false, false, false, "qwen3.8-omni-flash-realtime", null,
-                VoiceDuplex.HALF_DUPLEX, false, false, false, false,
+                VoiceTurnPolicy.TURN_BY_TURN, false, false, false, false,
                 0f, null, null, List.of(), null, null, 1000L, null);
         AiCallUiState uiStandby = AiCallUiState.fromRealtime(
                 offlineStandby, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);
@@ -107,7 +107,7 @@ public final class AiCallUiStateTest {
                 "s1", "agent.yobot", AgentRealtimeMode.TOUCH_TO_TALK,
                 AgentUiActivity.LISTENING, BotVisualState.LISTENING,
                 true, true, false, "qwen3.8-omni-flash-realtime", null,
-                VoiceDuplex.HALF_DUPLEX, false, false, true, false,
+                VoiceTurnPolicy.TURN_BY_TURN, false, false, true, false,
                 0.5f, null, null, List.of(), null, null, 1000L, null);
         AiCallUiState uiListening = AiCallUiState.fromRealtime(
                 instantListening, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);
@@ -119,7 +119,7 @@ public final class AiCallUiStateTest {
         AgentRealtimeView pausedView = new AgentRealtimeView(
                 "s1", "agent.yobot", AgentRealtimeMode.AMBIENT_COMPANION,
                 AgentUiActivity.PAUSED, BotVisualState.PAUSED,
-                true, false, true, "gpt-realtime", null, VoiceDuplex.FULL_DUPLEX,
+                true, false, true, "gpt-realtime", null, VoiceTurnPolicy.BARGE_IN,
                 false, false, false, true, 0f, null, null, List.of(), null, null, 1000L, null);
         AiCallUiState uiPaused = AiCallUiState.fromRealtime(
                 pausedView, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);
@@ -136,7 +136,7 @@ public final class AiCallUiStateTest {
         AgentRealtimeView photoToolView = new AgentRealtimeView(
                 "s1", "agent.yobot", AgentRealtimeMode.AMBIENT_COMPANION,
                 AgentUiActivity.THINKING, BotVisualState.THINKING,
-                true, true, false, "gpt-realtime", null, VoiceDuplex.FULL_DUPLEX,
+                true, true, false, "gpt-realtime", null, VoiceTurnPolicy.BARGE_IN,
                 false, true, false, true, 0f, null, null, List.of(), null, null, 1000L,
                 "custom_cam_action", photoActivity);
         AiCallUiState uiPhotoTool = AiCallUiState.fromRealtime(
@@ -168,7 +168,7 @@ public final class AiCallUiStateTest {
                 "s1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
                 AgentUiActivity.ERROR, BotVisualState.ERROR,
                 false, false, true, "gpt-realtime", null,
-                VoiceDuplex.FULL_DUPLEX, true, false, false, false,
+                VoiceTurnPolicy.BARGE_IN, true, false, false, false,
                 0f, null, null, List.of(), AiFailureKind.NETWORK, null, 1000L, null);
         AiCallUiState uiError = AiCallUiState.fromRealtime(
                 errorWhilePaused, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);
@@ -180,7 +180,7 @@ public final class AiCallUiStateTest {
                 "s1", "agent.yobot", AgentRealtimeMode.AMBIENT_COMPANION,
                 AgentUiActivity.SUSPENDED, BotVisualState.CONNECTING,
                 true, false, true, "gpt-realtime", null,
-                VoiceDuplex.FULL_DUPLEX, true, false, false, true,
+                VoiceTurnPolicy.BARGE_IN, true, false, false, true,
                 0f, null, null, List.of(), null, null, 1000L, null);
         AiCallUiState uiReconnecting = AiCallUiState.fromRealtime(
                 reconnectingWhilePaused, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);
@@ -192,7 +192,7 @@ public final class AiCallUiStateTest {
                 "s1", "agent.yobot", AgentRealtimeMode.AMBIENT_COMPANION,
                 AgentUiActivity.PAUSED, BotVisualState.PAUSED,
                 true, true, true, "gpt-realtime", null,
-                VoiceDuplex.FULL_DUPLEX, true, false, false, true,
+                VoiceTurnPolicy.BARGE_IN, true, false, false, true,
                 0f, null, null, List.of(), null, null, 1000L, null);
         AiCallUiState uiPaused = AiCallUiState.fromRealtime(
                 pausedAndMuted, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);
@@ -204,7 +204,7 @@ public final class AiCallUiStateTest {
                 "s1", "agent.yobot", AgentRealtimeMode.TOUCH_TO_TALK,
                 AgentUiActivity.LISTENING, BotVisualState.LISTENING,
                 true, true, false, "gpt-realtime", null,
-                VoiceDuplex.HALF_DUPLEX, true, false, true, false,
+                VoiceTurnPolicy.TURN_BY_TURN, true, false, true, false,
                 0.5f, null, null, List.of(), null, null, 1000L, null);
         AiCallUiState uiListening = AiCallUiState.fromRealtime(
                 listeningAndMuted, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);
@@ -216,7 +216,7 @@ public final class AiCallUiStateTest {
                 "s1", "agent.yobot", AgentRealtimeMode.AMBIENT_COMPANION,
                 AgentUiActivity.SILENT_LISTENING, BotVisualState.OBSERVING,
                 true, true, false, "gpt-realtime", null,
-                VoiceDuplex.FULL_DUPLEX, true, false, false, true,
+                VoiceTurnPolicy.BARGE_IN, true, false, false, true,
                 0f, null, null, List.of(), null, null, 1000L, null);
         AiCallUiState uiMuted = AiCallUiState.fromRealtime(
                 mutedObserving, AiAudioRouteSnapshot.speaker(), false, AiAudioInputSource.PHONE_MIC);

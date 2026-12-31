@@ -19,7 +19,7 @@ import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiSpeedResult;
 import com.ggec.iot.domain.ai.model.AiVoiceConfig;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 
 import org.junit.Test;
 
@@ -77,7 +77,7 @@ public final class AiJsonTest {
                         new AiModel("gpt-4o-realtime-preview", "gpt-4o-realtime-preview",
                                 null, null, Set.of(), false, AiModelCategory.REALTIME)))
                 .withRealtimeModel("gpt-4o-realtime-preview")
-                .withDefaultDuplex(VoiceDuplex.FULL_DUPLEX);
+                .withTurnPolicy(VoiceTurnPolicy.BARGE_IN);
         AiSettings settings = new AiSettings(List.of(), null, voice, AiChatPreferences.DEFAULT);
 
         String text = settingsJson.encode(settings);
@@ -88,7 +88,37 @@ public final class AiJsonTest {
         assertEquals(2, decoded.realtimeModels().size());
         assertEquals("gpt-4o-realtime-preview", decoded.realtimeModelId());
         assertFalse(decoded.configured());
-        assertEquals(VoiceDuplex.FULL_DUPLEX, decoded.defaultDuplex());
+        assertEquals(VoiceTurnPolicy.BARGE_IN, decoded.turnPolicy());
+        assertTrue(text.contains("\"turnPolicy\":\"barge_in\""));
+    }
+
+    @Test
+    public void legacyDefaultDuplexMigratesCleanlyToVoiceTurnPolicy() {
+        AiVoiceConfig migratedBargeIn = settingsJson.decode("""
+                {"v":7,"platforms":[],
+                 "voice":{"model":"chatgpt","defaultDuplex":"full_duplex","providers":{}},
+                 "preferences":{"systemPrompt":"x","showReasoning":true,"showUserBubbleWithReply":true,"lastSettingsMode":"TEXT"}}
+                """).voice();
+        assertEquals(VoiceTurnPolicy.BARGE_IN, migratedBargeIn.turnPolicy());
+
+        AiVoiceConfig migratedTurnByTurn = settingsJson.decode("""
+                {"v":7,"platforms":[],
+                 "voice":{"model":"chatgpt","defaultDuplex":"half_duplex","providers":{}},
+                 "preferences":{"systemPrompt":"x","showReasoning":true,"showUserBubbleWithReply":true,"lastSettingsMode":"TEXT"}}
+                """).voice();
+        assertEquals(VoiceTurnPolicy.TURN_BY_TURN, migratedTurnByTurn.turnPolicy());
+
+        assertEquals("voice.defaultDuplex", expectFormat(() -> settingsJson.decode("""
+                {"v":7,"platforms":[],
+                 "voice":{"model":"chatgpt","defaultDuplex":"alien_duplex","providers":{}},
+                 "preferences":{"systemPrompt":"x","showReasoning":true,"showUserBubbleWithReply":true,"lastSettingsMode":"TEXT"}}
+                """)).field());
+
+        assertEquals("voice.turnPolicy", expectFormat(() -> settingsJson.decode("""
+                {"v":7,"platforms":[],
+                 "voice":{"model":"chatgpt","providers":{}},
+                 "preferences":{"systemPrompt":"x","showReasoning":true,"showUserBubbleWithReply":true,"lastSettingsMode":"TEXT"}}
+                """)).field());
     }
 
     @Test
@@ -108,19 +138,19 @@ public final class AiJsonTest {
     public void missingRequiredFieldsAreCorrupt() {
         assertEquals("lastSettingsMode", expectFormat(() -> settingsJson.decode("""
                 {"v":7,
-                 "voice":{"model":"chatgpt","defaultDuplex":"half_duplex","providers":{}},
+                 "voice":{"model":"chatgpt","turnPolicy":"turn_by_turn","providers":{}},
                  "platforms":[],
                  "preferences":{"systemPrompt":"x","showReasoning":true,"showUserBubbleWithReply":true}}
                 """)).field());
         assertEquals("showUserBubbleWithReply", expectFormat(() -> settingsJson.decode("""
                 {"v":7,
-                 "voice":{"model":"chatgpt","defaultDuplex":"half_duplex","providers":{}},
+                 "voice":{"model":"chatgpt","turnPolicy":"turn_by_turn","providers":{}},
                  "platforms":[],
                  "preferences":{"systemPrompt":"x","showReasoning":true,"lastSettingsMode":"TEXT"}}
                 """)).field());
         assertEquals("templateId", expectFormat(() -> settingsJson.decode("""
                 {"v":7,
-                 "voice":{"model":"chatgpt","defaultDuplex":"half_duplex","providers":{}},
+                 "voice":{"model":"chatgpt","turnPolicy":"turn_by_turn","providers":{}},
                  "platforms":[{"id":"p","name":"p","protocol":"chat_completions","models":[],"speed":[],"fetchedAt":0}],
                  "preferences":{"systemPrompt":"x","showReasoning":true,"showUserBubbleWithReply":true,"lastSettingsMode":"TEXT"}}
                 """)).field());
@@ -130,7 +160,7 @@ public final class AiJsonTest {
     public void unknownEnumValuesAreCorruptNotDefaults() {
         assertEquals("platforms.p.protocol", expectFormat(() -> settingsJson.decode("""
                 {"v":7,
-                 "voice":{"model":"chatgpt","defaultDuplex":"half_duplex","providers":{}},
+                 "voice":{"model":"chatgpt","turnPolicy":"turn_by_turn","providers":{}},
                  "platforms":[{"id":"p","templateId":"t","name":"p","protocol":"warp_drive",
                    "models":[],"speed":[],"fetchedAt":0}],
                  "preferences":{"systemPrompt":"x","showReasoning":true,"showUserBubbleWithReply":true,"lastSettingsMode":"TEXT"}}
@@ -138,13 +168,19 @@ public final class AiJsonTest {
 
         assertEquals("voice.model", expectFormat(() -> settingsJson.decode("""
                 {"v":7,"platforms":[],
-                 "voice":{"model":"some-other-vendor","defaultDuplex":"half_duplex","providers":{}},
+                 "voice":{"model":"some-other-vendor","turnPolicy":"turn_by_turn","providers":{}},
+                 "preferences":{"systemPrompt":"x","showReasoning":true,"showUserBubbleWithReply":true,"lastSettingsMode":"TEXT"}}
+                """)).field());
+
+        assertEquals("voice.turnPolicy", expectFormat(() -> settingsJson.decode("""
+                {"v":7,"platforms":[],
+                 "voice":{"model":"chatgpt","turnPolicy":"warp_turn","providers":{}},
                  "preferences":{"systemPrompt":"x","showReasoning":true,"showUserBubbleWithReply":true,"lastSettingsMode":"TEXT"}}
                 """)).field());
 
         assertEquals("preferences.lastSettingsMode", expectFormat(() -> settingsJson.decode("""
                 {"v":7,"platforms":[],
-                 "voice":{"model":"chatgpt","defaultDuplex":"half_duplex","providers":{}},
+                 "voice":{"model":"chatgpt","turnPolicy":"turn_by_turn","providers":{}},
                  "preferences":{"systemPrompt":"x","showReasoning":true,"showUserBubbleWithReply":true,"lastSettingsMode":"VIDEO"}}
                 """)).field());
     }
@@ -153,7 +189,7 @@ public final class AiJsonTest {
     public void legacyKeysAreNotAcceptedAnyMore() {
         DocumentFormatException failure = expectFormat(() -> settingsJson.decode("""
                 {"v":7,"platforms":[],
-                 "voice":{"model":"chatgpt","defaultDuplex":"half_duplex",
+                 "voice":{"model":"chatgpt","turnPolicy":"turn_by_turn",
                    "providers":{"chatgpt":{"baseUrl":"","realtimeModel":"",
                      "realtimeModels":[{"id":"gpt-realtime","category":"realtime"}]}}},
                  "preferences":{"systemPrompt":"x","showReasoning":true,"showUserBubbleWithReply":true,"lastSettingsMode":"TEXT"}}

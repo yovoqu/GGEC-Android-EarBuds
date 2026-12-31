@@ -3,6 +3,7 @@ package com.ggec.iot.provider.biz_agent.catalog;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.ggec.iot.domain.ai.model.AiChatPreferences;
 import com.ggec.iot.domain.ai.model.AiModel;
 import com.ggec.iot.domain.ai.model.AiModelCategory;
 import com.ggec.iot.domain.ai.model.AiModelFeature;
@@ -194,7 +195,15 @@ public final class AppModelPoolAdapter implements ModelPoolPort {
     @Nullable
     @Override
     public String userCustomInstructions() {
-        return currentSettings().preferences().systemPrompt();
+        String prompt = currentSettings().preferences().systemPrompt();
+        if (prompt == null) {
+            return null;
+        }
+        String trimmed = prompt.trim();
+        if (trimmed.isEmpty() || trimmed.equals(AiChatPreferences.LEGACY_DEFAULT_SYSTEM_PROMPT.trim())) {
+            return null;
+        }
+        return trimmed;
     }
 
     @Override

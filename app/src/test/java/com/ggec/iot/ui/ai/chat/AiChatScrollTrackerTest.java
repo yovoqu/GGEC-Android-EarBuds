@@ -100,7 +100,7 @@ public final class AiChatScrollTrackerTest {
                 streaming,
                 AiMessageUi.Notice.NONE,
                 null,
-                role == AiRole.TOOL ? "工具调用结果" : "GPT",
+                role == AiRole.TOOL ? "" : "GPT",
                 0L,
                 0,
                 false,

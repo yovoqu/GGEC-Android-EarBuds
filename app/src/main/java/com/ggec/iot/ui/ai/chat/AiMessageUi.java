@@ -5,7 +5,6 @@ import androidx.annotation.Nullable;
 
 import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
-import com.ggec.iot.domain.ai.model.AiProcessDisplayMode;
 import com.ggec.iot.domain.ai.model.AiRole;
 
 import java.util.Arrays;
@@ -33,8 +32,7 @@ public record AiMessageUi(
         boolean canDelete,
         @Nullable byte[] imageBytes,
         @Nullable String imageMimeType,
-        @Nullable AgentToolPresentation toolPresentation,
-        @NonNull AiProcessDisplayMode processDisplayMode) {
+        @Nullable AgentToolPresentation toolPresentation) {
 
     /** 消息下方需要额外说明的情况。 */
     public enum Notice {
@@ -52,7 +50,15 @@ public record AiMessageUi(
         Objects.requireNonNull(text, "text");
         Objects.requireNonNull(notice, "notice");
         Objects.requireNonNull(modelLabel, "modelLabel");
-        processDisplayMode = processDisplayMode != null ? processDisplayMode : AiProcessDisplayMode.defaultMode();
+        if (role == AiRole.TOOL) {
+            imageBytes = null;
+            imageMimeType = null;
+        } else {
+            toolPresentation = null;
+            imageBytes = imageBytes != null && imageBytes.length > 0
+                    ? Arrays.copyOf(imageBytes, imageBytes.length)
+                    : null;
+        }
     }
 
     public AiMessageUi(
@@ -72,8 +78,7 @@ public record AiMessageUi(
             boolean canDelete) {
         this(id, fromUser ? AiRole.USER : AiRole.ASSISTANT, fromUser, text, reasoning,
                 reasoningExpanded, streaming, notice, failureKind, modelLabel, elapsedMillis,
-                outputTokens, canRegenerate, canContinue, canDelete, null, null, null,
-                AiProcessDisplayMode.defaultMode());
+                outputTokens, canRegenerate, canContinue, canDelete, null, null, null);
     }
 
     public AiMessageUi(
@@ -96,7 +101,7 @@ public record AiMessageUi(
             @Nullable String imageMimeType) {
         this(id, role, fromUser, text, reasoning, reasoningExpanded, streaming, notice, failureKind,
                 modelLabel, elapsedMillis, outputTokens, canRegenerate, canContinue, canDelete,
-                imageBytes, imageMimeType, null, AiProcessDisplayMode.defaultMode());
+                imageBytes, imageMimeType, null);
     }
 
     public boolean isTool() {
@@ -109,6 +114,10 @@ public record AiMessageUi(
 
     public boolean hasToolPresentation() {
         return toolPresentation != null;
+    }
+
+    public boolean hasRenderableToolMedia() {
+        return toolPresentation != null && toolPresentation.hasRenderableMedia();
     }
 
     public boolean waitingForFirstToken() {
@@ -140,15 +149,14 @@ public record AiMessageUi(
                 && modelLabel.equals(other.modelLabel)
                 && Arrays.equals(imageBytes, other.imageBytes)
                 && Objects.equals(imageMimeType, other.imageMimeType)
-                && Objects.equals(toolPresentation, other.toolPresentation)
-                && processDisplayMode == other.processDisplayMode;
+                && Objects.equals(toolPresentation, other.toolPresentation);
     }
 
     @Override
     public int hashCode() {
         int result = Objects.hash(id, role, fromUser, text, reasoning, reasoningExpanded,
                 streaming, notice, failureKind, modelLabel, elapsedMillis, outputTokens,
-                canRegenerate, canContinue, canDelete, imageMimeType, toolPresentation, processDisplayMode);
+                canRegenerate, canContinue, canDelete, imageMimeType, toolPresentation);
         result = 31 * result + Arrays.hashCode(imageBytes);
         return result;
     }

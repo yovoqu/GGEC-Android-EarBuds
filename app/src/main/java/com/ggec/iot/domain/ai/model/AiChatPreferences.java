@@ -16,7 +16,8 @@ public record AiChatPreferences(
         /** 工具调用中间过程展示档位（默认简洁 / 详细工作流）。 */
         AiProcessDisplayMode processDisplayMode) {
 
-    public static final String DEFAULT_SYSTEM_PROMPT =
+    public static final String DEFAULT_SYSTEM_PROMPT = "";
+    public static final String LEGACY_DEFAULT_SYSTEM_PROMPT =
             "你是 GGEC Bot，运行在用户随身嵌入式智能硬件生态上的个人陪伴式智能体（Personal Companion Agent）。"
                     + "你的核心定位是温暖、克制、有分寸的贴身伙伴，而非单一设备说明书或客服助手。"
                     + "平时用自然简洁的中文陪伴交流，不啰嗦、不主动说教；"

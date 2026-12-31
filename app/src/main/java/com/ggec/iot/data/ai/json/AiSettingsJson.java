@@ -20,7 +20,7 @@ import com.ggec.iot.domain.ai.model.AiSpeedResult;
 import com.ggec.iot.domain.ai.model.AiVoiceConfig;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.model.AiVoiceProvider;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -146,7 +146,7 @@ public final class AiSettingsJson {
     private static JSONObject encodeVoice(AiVoiceConfig voice) {
         JSONObject json = new JSONObject();
         JsonValues.put(json, "model", voice.model().id());
-        JsonValues.put(json, "defaultDuplex", voice.defaultDuplex().id());
+        JsonValues.put(json, "turnPolicy", voice.turnPolicy().id());
         JsonValues.put(json, "wearableMessageTiming", voice.wearableMessageTiming().id());
         JsonValues.put(json, "audioDeviceMessageTiming", voice.audioDeviceMessageTiming().id());
         JSONObject providers = new JSONObject();
@@ -184,9 +184,7 @@ public final class AiSettingsJson {
         AiVoiceModel model = AiVoiceModel.fromId(JsonValues.requiredString(json, "model"))
                 .orElseThrow(() -> new DocumentFormatException("voice.model",
                         "unknown voice model in the settings document"));
-        VoiceDuplex defaultDuplex = VoiceDuplex.fromId(JsonValues.requiredString(json, "defaultDuplex"))
-                .orElseThrow(() -> new DocumentFormatException("voice.defaultDuplex",
-                        "unknown duplex mode in the settings document"));
+        VoiceTurnPolicy turnPolicy = decodeTurnPolicy(json);
         AiMessageTiming wearableTiming = decodeOptionalTiming(
                 json, "wearableMessageTiming", AiMessageTiming.defaultForWearable());
         AiMessageTiming audioTiming = decodeOptionalTiming(
@@ -203,7 +201,24 @@ public final class AiSettingsJson {
                 providers.put(owner, decoded);
             }
         }
-        return new AiVoiceConfig(model, Set.of(), providers, defaultDuplex, wearableTiming, audioTiming);
+        return new AiVoiceConfig(model, Set.of(), providers, turnPolicy, wearableTiming, audioTiming);
+    }
+
+    private static VoiceTurnPolicy decodeTurnPolicy(JSONObject json) {
+        Optional<String> rawTurnPolicy = JsonValues.optionalString(json, "turnPolicy");
+        if (rawTurnPolicy.isPresent()) {
+            return VoiceTurnPolicy.fromId(rawTurnPolicy.get())
+                    .orElseThrow(() -> new DocumentFormatException("voice.turnPolicy",
+                            "unknown turn policy in the settings document: " + rawTurnPolicy.get()));
+        }
+        Optional<String> legacyDuplex = JsonValues.optionalString(json, "defaultDuplex");
+        if (legacyDuplex.isPresent()) {
+            return VoiceTurnPolicy.fromLegacyDuplexId(legacyDuplex.get())
+                    .orElseThrow(() -> new DocumentFormatException("voice.defaultDuplex",
+                            "unknown duplex mode in the settings document: " + legacyDuplex.get()));
+        }
+        throw new DocumentFormatException("voice.turnPolicy",
+                "missing turnPolicy in the settings document");
     }
 
     private static AiMessageTiming decodeOptionalTiming(

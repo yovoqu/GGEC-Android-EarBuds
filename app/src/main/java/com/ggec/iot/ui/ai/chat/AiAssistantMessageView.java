@@ -184,10 +184,11 @@ final class AiAssistantMessageView extends LinearLayout {
         addView(footer, footerParams);
 
         setOnLongClickListener(view -> {
-            if (message != null && !message.streaming()) {
+            if (message != null && !message.streaming() && !message.isTool()) {
                 actions.onLongPress(this, message);
+                return true;
             }
-            return true;
+            return false;
         });
     }
 
@@ -198,28 +199,22 @@ final class AiAssistantMessageView extends LinearLayout {
 
         message = next;
         AgentToolPresentation presentation = next.toolPresentation();
-        if (presentation instanceof AgentToolPresentation.WorkflowSummary summary) {
+        if (presentation != null) {
             hideMessageContentForToolCard();
-            toolCard.bindSummary(summary);
-            return;
-        }
-        if (presentation instanceof AgentToolPresentation.WorkflowStep step) {
-            hideMessageContentForToolCard();
-            toolCard.bindStep(step);
+            toolCard.bind(presentation, onImageHeightChanged);
             return;
         }
 
-        toolCard.setVisibility(GONE);
+        toolCard.clear();
         header.setVisibility(VISIBLE);
         boolean isTool = next.isTool();
-        boolean isMediaCaptureTool = next.toolPresentation() instanceof AgentToolPresentation.MediaCapture;
         if (renderedToolBadge == null || renderedToolBadge != isTool) {
             renderedToolBadge = isTool;
             badge.setBackground(isTool
                     ? theme.rounded(TOOL_BADGE_BG, 10f)
                     : theme.gradient(theme.aiGlowStart, theme.aiGlowMid, 10f));
         }
-        if (isMediaCaptureTool) {
+        if (isTool) {
             name.setText(R.string.ai_call_tag_tool);
         } else {
             name.setText(next.modelLabel().isEmpty() ? theme.context.getString(R.string.ai_assistant_name)
@@ -236,7 +231,7 @@ final class AiAssistantMessageView extends LinearLayout {
             AiMessageImageLoader.clear(imageView);
         }
 
-        boolean hasText = !isMediaCaptureTool && !next.text().isEmpty();
+        boolean hasText = !next.text().isEmpty();
         markdown.setVisibility(hasText ? VISIBLE : GONE);
         if (hasText && !next.text().equals(shownText)) {
             markdown.setMarkdown(next.text());

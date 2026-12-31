@@ -6,7 +6,7 @@ import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.model.AiMessageTiming;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.port.Subscription;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 
 import java.util.function.Consumer;
 
@@ -15,7 +15,7 @@ import java.util.function.Consumer;
  */
 public interface AgentRealtimePort {
 
-    void openOrAttachVoiceCall(@NonNull VoiceDuplex duplex);
+    void openOrAttachVoiceCall(@NonNull VoiceTurnPolicy turnPolicy);
 
     void releaseVoiceCallUi();
 
@@ -27,7 +27,7 @@ public interface AgentRealtimePort {
     default void setVoicePaused(boolean paused) {
     }
 
-    void setVoiceDuplex(@NonNull VoiceDuplex duplex);
+    void setVoiceTurnPolicy(@NonNull VoiceTurnPolicy turnPolicy);
 
     /** 热切换当前活跃实时会话的 AI 消息触发时机（触摸时 / 主动陪伴 / 实时对话），零断连生效。 */
     default void setMessageTiming(@NonNull AiMessageTiming timing) {

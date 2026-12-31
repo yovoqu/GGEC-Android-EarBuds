@@ -8,7 +8,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 import com.ggec.iot.testing.ai.AiFixtures;
 
 import org.junit.Test;
@@ -195,15 +195,15 @@ public class AiSettingsModelTest {
     }
 
     @Test
-    public void defaultDuplexIsIndependentFromProviderSwitchesAndCredentialDerivation() {
+    public void turnPolicyIsIndependentFromProviderSwitchesAndCredentialDerivation() {
         AiVoiceConfig config = AiFixtures.voice(AiVoiceModel.QWEN, "sk-qwen")
-                .withDefaultDuplex(VoiceDuplex.HALF_DUPLEX)
+                .withTurnPolicy(VoiceTurnPolicy.TURN_BY_TURN)
                 .withModel(AiVoiceModel.CHATGPT)
                 .withConfigured(true)
                 .withConfiguredProviders(Set.of(AiVoiceModel.CHATGPT));
 
-        assertEquals(VoiceDuplex.HALF_DUPLEX, config.defaultDuplex());
-        assertEquals(VoiceDuplex.FULL_DUPLEX, AiVoiceConfig.DEFAULT.defaultDuplex());
+        assertEquals(VoiceTurnPolicy.TURN_BY_TURN, config.turnPolicy());
+        assertEquals(VoiceTurnPolicy.BARGE_IN, AiVoiceConfig.DEFAULT.turnPolicy());
     }
 
     @Test

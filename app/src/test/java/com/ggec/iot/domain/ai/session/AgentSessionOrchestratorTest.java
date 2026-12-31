@@ -21,7 +21,7 @@ import com.ggec.iot.domain.ai.model.AiModelCategory;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiSettingsChanges;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 import com.ggec.iot.domain.device.port.AgentEndpointPort;
 import com.ggec.iot.domain.device.port.Subscription;
 
@@ -46,8 +46,8 @@ public final class AgentSessionOrchestratorTest {
                 () -> AiSettings.EMPTY,
                 new AgentSessionOrchestrator.HostCallbacks() {
                     @Override
-                    public void onPersistDefaultDuplex(@NonNull VoiceDuplex duplex) {
-                        log.add("persistDuplex:" + duplex.name());
+                    public void onPersistTurnPolicy(@NonNull VoiceTurnPolicy turnPolicy) {
+                        log.add("persistTurnPolicy:" + turnPolicy.name());
                     }
 
                     @NonNull
@@ -73,7 +73,7 @@ public final class AgentSessionOrchestratorTest {
         AgentRealtimeView failed = new AgentRealtimeView(
                 "rt-1", "agent.yobot", AgentRealtimeMode.AMBIENT_COMPANION,
                 AgentUiActivity.ERROR, BotVisualState.ERROR,
-                false, false, false, null, null, VoiceDuplex.FULL_DUPLEX,
+                false, false, false, null, null, VoiceTurnPolicy.BARGE_IN,
                 false, false, false, true, 0f, null, null, List.of(),
                 AiFailureKind.NETWORK, null, 100L, null);
         orchestrator.onRuntimeSnapshot(new AgentRealtimeSnapshot(true, false, failed, 1L));
@@ -94,8 +94,8 @@ public final class AgentSessionOrchestratorTest {
         assertTrue(log.contains("activityEnd:ep.pendant"));
 
         // 4. 持久化回调向外发出而非 Provider 写盘
-        orchestrator.setVoiceDuplex(VoiceDuplex.HALF_DUPLEX);
-        assertTrue(log.contains("persistDuplex:HALF_DUPLEX"));
+        orchestrator.setVoiceTurnPolicy(VoiceTurnPolicy.TURN_BY_TURN);
+        assertTrue(log.contains("persistTurnPolicy:TURN_BY_TURN"));
 
         // 5. 设置仓库切换实时子模型（如 AI 模型配置页切换 gpt-realtime-2.1 -> gpt-live-1.2）必须热切在途会话
         log.clear();
@@ -115,15 +115,15 @@ public final class AgentSessionOrchestratorTest {
         orchestrator.onVoiceSettingsChanged(prev, next);
         assertEquals(countBefore, log.size());
 
-        // 6. 设置仓库修改默认双工模式必须热同步至活跃实时会话，且重复通知去重（步骤 4 已下发 HALF_DUPLEX，此处切换至 FULL_DUPLEX）
+        // 6. 设置仓库修改默认交流模式必须热同步至活跃实时会话，且重复通知去重（步骤 4 已下发 TURN_BY_TURN，此处切换至 BARGE_IN）
         log.clear();
-        AiSettings halfDuplexSettings = AiSettingsChanges.voiceDefaultDuplex(VoiceDuplex.HALF_DUPLEX).apply(next);
-        AiSettings fullDuplexSettings = AiSettingsChanges.voiceDefaultDuplex(VoiceDuplex.FULL_DUPLEX).apply(halfDuplexSettings);
-        orchestrator.onVoiceSettingsChanged(halfDuplexSettings, fullDuplexSettings);
-        assertTrue(log.contains("setDuplex:rt-1:FULL_DUPLEX"));
-        int afterDuplexCount = log.size();
-        orchestrator.onVoiceSettingsChanged(halfDuplexSettings, fullDuplexSettings);
-        assertEquals(afterDuplexCount, log.size());
+        AiSettings turnByTurnSettings = AiSettingsChanges.voiceTurnPolicy(VoiceTurnPolicy.TURN_BY_TURN).apply(next);
+        AiSettings bargeInSettings = AiSettingsChanges.voiceTurnPolicy(VoiceTurnPolicy.BARGE_IN).apply(turnByTurnSettings);
+        orchestrator.onVoiceSettingsChanged(turnByTurnSettings, bargeInSettings);
+        assertTrue(log.contains("setTurnPolicy:rt-1:BARGE_IN"));
+        int afterPolicyCount = log.size();
+        orchestrator.onVoiceSettingsChanged(turnByTurnSettings, bargeInSettings);
+        assertEquals(afterPolicyCount, log.size());
     }
 
     @Test
@@ -138,7 +138,7 @@ public final class AgentSessionOrchestratorTest {
                 () -> AiSettings.EMPTY,
                 new AgentSessionOrchestrator.HostCallbacks() {
                     @Override
-                    public void onPersistDefaultDuplex(@NonNull VoiceDuplex duplex) {
+                    public void onPersistTurnPolicy(@NonNull VoiceTurnPolicy turnPolicy) {
                     }
 
                     @NonNull
@@ -187,14 +187,14 @@ public final class AgentSessionOrchestratorTest {
                 gateway,
                 settingsRef::get,
                 new AgentSessionOrchestrator.HostCallbacks() {
-                    @Override public void onPersistDefaultDuplex(@NonNull VoiceDuplex duplex) {}
+                    @Override public void onPersistTurnPolicy(@NonNull VoiceTurnPolicy turnPolicy) {}
                     @NonNull @Override public String onPersistVoiceModel(@NonNull AiVoiceModel model) { return "resolved"; }
                     @Override public void onDeviceAvailabilityChanged() {}
                     @Override public void onGlobalEnabledSyncedFromEndpoint(boolean enabled) {}
                 });
 
         // 1. 实时对话模式启动全屏通话页 -> 初始打开 INTERACTIVE_CALL
-        orchestrator.openOrAttachVoiceCall(VoiceDuplex.FULL_DUPLEX);
+        orchestrator.openOrAttachVoiceCall(VoiceTurnPolicy.BARGE_IN);
         assertTrue(log.contains("open:INTERACTIVE_CALL"));
         gateway.runningSid = "rt-1";
 
@@ -206,10 +206,10 @@ public final class AgentSessionOrchestratorTest {
         assertFalse("返回上一级页面严禁挂断会话", log.contains("close:rt-1"));
         assertEquals(AgentSessionOrchestrator.SessionOwnership.DEVICE_AMBIENT, orchestrator.ownership());
 
-        // 3. 再次进入全屏页（同模式同双工）-> 幂等零抖动，不重复发送 SwitchMode
+        // 3. 再次进入全屏页（同模式同轮次策略）-> 幂等零抖动，不重复发送 SwitchMode
         log.clear();
-        orchestrator.openOrAttachVoiceCall(VoiceDuplex.FULL_DUPLEX);
-        assertTrue("同模式同双工重附着不应产生冗余 SwitchMode",
+        orchestrator.openOrAttachVoiceCall(VoiceTurnPolicy.BARGE_IN);
+        assertTrue("同模式同轮次策略重附着不应产生冗余 SwitchMode",
                 log.stream().noneMatch(e -> e.startsWith("switchMode:")));
 
         // 4. 在设置页热切换为「主动陪伴」-> 立即同步 AMBIENT_COMPANION，重复通知去重
@@ -242,12 +242,12 @@ public final class AgentSessionOrchestratorTest {
                 hostGateway,
                 () -> AiSettingsChanges.voiceMessageTiming(false, AiMessageTiming.REALTIME_CONVERSATION).apply(AiSettings.EMPTY),
                 new AgentSessionOrchestrator.HostCallbacks() {
-                    @Override public void onPersistDefaultDuplex(@NonNull VoiceDuplex duplex) {}
+                    @Override public void onPersistTurnPolicy(@NonNull VoiceTurnPolicy turnPolicy) {}
                     @NonNull @Override public String onPersistVoiceModel(@NonNull AiVoiceModel model) { return "resolved"; }
                     @Override public void onDeviceAvailabilityChanged() {}
                     @Override public void onGlobalEnabledSyncedFromEndpoint(boolean enabled) {}
                 });
-        hostOrchestrator.openOrAttachVoiceCall(VoiceDuplex.FULL_DUPLEX);
+        hostOrchestrator.openOrAttachVoiceCall(VoiceTurnPolicy.BARGE_IN);
         assertTrue(hostLog.contains("open:INTERACTIVE_CALL"));
         hostGateway.runningSid = "rt-1";
         hostLog.clear();
@@ -257,6 +257,65 @@ public final class AgentSessionOrchestratorTest {
         hostOrchestrator.hangUpVoiceCall();
         assertTrue(hostLog.contains("close:rt-1"));
         assertEquals(AgentSessionOrchestrator.SessionOwnership.NONE, hostOrchestrator.ownership());
+    }
+
+    @Test
+    public void onVoiceSettingsChangedFollowedByDirectCallDispatchesOnlyOnce() {
+        List<String> log = new ArrayList<>();
+        RecordingNode pendant = new RecordingNode("ep.pendant", log);
+        DeviceNodeFederation federation = new DeviceNodeFederation(List.of(pendant));
+        RecordingGateway gateway = new RecordingGateway(log);
+        gateway.runningSid = null;
+
+        AiSettings initialSettings = AiSettingsChanges
+                .voiceMessageTiming(true, AiMessageTiming.REALTIME_CONVERSATION)
+                .apply(AiSettingsChanges.voiceTurnPolicy(VoiceTurnPolicy.BARGE_IN).apply(AiSettings.EMPTY));
+        AgentSessionOrchestrator orchestrator = new AgentSessionOrchestrator(
+                federation,
+                gateway,
+                () -> initialSettings,
+                new AgentSessionOrchestrator.HostCallbacks() {
+                    @Override public void onPersistTurnPolicy(@NonNull VoiceTurnPolicy turnPolicy) {
+                        log.add("persistTurnPolicy:" + turnPolicy.name());
+                    }
+                    @NonNull @Override public String onPersistVoiceModel(@NonNull AiVoiceModel model) { return "resolved"; }
+                    @Override public void onDeviceAvailabilityChanged() {}
+                    @Override public void onGlobalEnabledSyncedFromEndpoint(boolean enabled) {}
+                });
+
+        orchestrator.openOrAttachVoiceCall(VoiceTurnPolicy.BARGE_IN);
+        gateway.runningSid = "rt-1";
+        // Simulate live snapshot still reporting BARGE_IN & INTERACTIVE_CALL before async SDK echo arrives
+        AgentRealtimeView staleRunning = new AgentRealtimeView(
+                "rt-1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
+                AgentUiActivity.LISTENING, BotVisualState.LISTENING,
+                true, true, false, "Qwen", null, VoiceTurnPolicy.BARGE_IN,
+                false, false, false, false, 0f, null, null, List.of(),
+                null, null, 100L, null);
+        orchestrator.onRuntimeSnapshot(new AgentRealtimeSnapshot(true, true, staleRunning, 1L));
+
+        log.clear();
+        AiSettings turnByTurnSettings = AiSettingsChanges.voiceTurnPolicy(VoiceTurnPolicy.TURN_BY_TURN)
+                .apply(initialSettings);
+        orchestrator.onVoiceSettingsChanged(initialSettings, turnByTurnSettings);
+        orchestrator.setVoiceTurnPolicy(VoiceTurnPolicy.TURN_BY_TURN);
+        long turnPolicyDispatches = log.stream()
+                .filter("setTurnPolicy:rt-1:TURN_BY_TURN"::equals)
+                .count();
+        assertEquals("onVoiceSettingsChanged + setVoiceTurnPolicy must dispatch SetTurnPolicy only once",
+                1L, turnPolicyDispatches);
+
+        log.clear();
+        AiSettings companionSettings = AiSettingsChanges
+                .voiceMessageTiming(true, AiMessageTiming.PROACTIVE_COMPANION)
+                .apply(turnByTurnSettings);
+        orchestrator.onVoiceSettingsChanged(turnByTurnSettings, companionSettings);
+        orchestrator.setMessageTiming(AiMessageTiming.PROACTIVE_COMPANION);
+        long switchModeDispatches = log.stream()
+                .filter("switchMode:rt-1:AMBIENT_COMPANION"::equals)
+                .count();
+        assertEquals("onVoiceSettingsChanged + setMessageTiming must dispatch SwitchMode only once",
+                1L, switchModeDispatches);
     }
 
     private static final class RecordingNode implements AgentEndpointPort {
@@ -358,7 +417,7 @@ public final class AgentSessionOrchestratorTest {
 
         @Override
         public void sendSwitchMode(@NonNull String sessionId, @NonNull AgentRealtimeMode mode,
-                                   @Nullable VoiceDuplex duplex) {
+                                   @Nullable VoiceTurnPolicy turnPolicy) {
             log.add("switchMode:" + sessionId + ":" + mode.name());
         }
 
@@ -372,8 +431,8 @@ public final class AgentSessionOrchestratorTest {
         }
 
         @Override
-        public void sendSetDuplex(@NonNull String sessionId, @NonNull VoiceDuplex duplex) {
-            log.add("setDuplex:" + sessionId + ":" + duplex.name());
+        public void sendSetTurnPolicy(@NonNull String sessionId, @NonNull VoiceTurnPolicy turnPolicy) {
+            log.add("setTurnPolicy:" + sessionId + ":" + turnPolicy.name());
         }
 
         @Override

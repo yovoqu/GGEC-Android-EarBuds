@@ -10,7 +10,7 @@ import com.ggec.iot.domain.ai.agent.AgentRealtimeSnapshot;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
 import com.ggec.iot.domain.ai.agent.AgentUiActivity;
 import com.ggec.iot.domain.ai.bot.BotVisualState;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 
 import org.junit.Test;
 
@@ -97,7 +97,7 @@ public final class OrbUiMapperTest {
                 AgentUiActivity.PAUSED,
                 BotVisualState.PAUSED,
                 true, true, true, "gpt-realtime", null,
-                VoiceDuplex.FULL_DUPLEX, false, false, false, true, 0f,
+                VoiceTurnPolicy.BARGE_IN, false, false, false, true, 0f,
                 null, null, List.of(), null, null, 1_000L, null);
         OrbUiState pausedUi = OrbUiMapper.map(
                 new AgentRealtimeSnapshot(true, true, pausedView, 1L),
@@ -111,7 +111,7 @@ public final class OrbUiMapperTest {
                 AgentUiActivity.SPEAKING,
                 BotVisualState.SPEAKING,
                 true, true, false, "gpt-realtime", null,
-                VoiceDuplex.FULL_DUPLEX, true, false, false, false, 0f,
+                VoiceTurnPolicy.BARGE_IN, true, false, false, false, 0f,
                 null, "正在为您回答", List.of(), null, null, 1_000L, null);
         OrbBubbleStateMachine speakingFsm = new OrbBubbleStateMachine();
         AgentRealtimeSnapshot mutedSpeakingSnap = new AgentRealtimeSnapshot(true, true, mutedSpeakingView, 1L);
@@ -128,7 +128,7 @@ public final class OrbUiMapperTest {
                 AgentUiActivity.LISTENING,
                 BotVisualState.LISTENING,
                 true, true, false, "gpt-realtime", null,
-                VoiceDuplex.HALF_DUPLEX, true, false, true, false, 0.5f,
+                VoiceTurnPolicy.TURN_BY_TURN, true, false, true, false, 0.5f,
                 "你好", null, List.of(), null, null, 1_000L, null);
         OrbUiState mutedListeningUi = OrbUiMapper.map(
                 new AgentRealtimeSnapshot(true, true, mutedListeningView, 1L),
@@ -142,7 +142,7 @@ public final class OrbUiMapperTest {
                 AgentUiActivity.ERROR,
                 BotVisualState.ERROR,
                 false, false, true, "gpt-realtime", null,
-                VoiceDuplex.FULL_DUPLEX, true, false, false, true, 0f,
+                VoiceTurnPolicy.BARGE_IN, true, false, false, true, 0f,
                 null, null, List.of(), null, null, 1_000L, null);
         OrbUiState errorPausedUi = OrbUiMapper.map(
                 new AgentRealtimeSnapshot(true, true, errorPausedView, 1L),
@@ -158,7 +158,7 @@ public final class OrbUiMapperTest {
                 activity,
                 BotVisualState.OBSERVING,
                 true, true, false, "qwen3.8-omni-flash-realtime", null,
-                VoiceDuplex.FULL_DUPLEX, false, hasVideo, false, true, 0.2f,
+                VoiceTurnPolicy.BARGE_IN, false, hasVideo, false, true, 0.2f,
                 userText, assistantText, List.of(), null, null, 1_000L, null);
         return new AgentRealtimeSnapshot(true, true, view, 1L);
     }

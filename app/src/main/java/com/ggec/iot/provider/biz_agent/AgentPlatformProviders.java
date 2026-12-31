@@ -7,7 +7,10 @@ import androidx.annotation.Nullable;
 
 import com.ggec.iot.domain.ai.agent.AgentControlPort;
 import com.ggec.iot.domain.ai.agent.AgentRealtimePort;
+import com.ggec.iot.domain.ai.agent.AgentRealtimeSnapshot;
+import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
 import com.ggec.iot.domain.ai.agent.AgentTextChatPort;
+import com.ggec.iot.domain.ai.agent.AgentTurnView;
 import com.ggec.iot.domain.ai.agent.DeviceSignalBridgePort;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
@@ -24,7 +27,7 @@ import com.ggec.iot.domain.ai.port.AiVoiceModelGateway;
 import com.ggec.iot.domain.ai.port.Subscription;
 import com.ggec.iot.domain.ai.session.AgentSessionOrchestrator;
 import com.ggec.iot.domain.ai.session.DeviceNodeFederation;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 import com.ggec.iot.domain.device.port.AgentEndpointPort;
 import com.ggec.iot.domain.diagnostics.AppLog;
 import com.ggec.iot.provider.biz_agent.catalog.AgentCatalogAdapter;
@@ -38,6 +41,7 @@ import com.ggec.iot.provider.biz_agent.realtime.RealtimeChannelAdapter;
 import com.ggec.iot.provider.biz_agent.runtime.AgentRuntimeAssembler;
 import com.yovo.biz_agent.YoAgentPlatform;
 import com.yovo.biz_agent.api.AgentSubscription;
+import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentRuntimeSnapshot;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
 import com.yovo.biz_agent.model.session.AgentSessionSummary;
@@ -63,7 +67,7 @@ public final class AgentPlatformProviders {
 
     /** 持久化副作用由装配根注入 Domain 用例执行，严禁 Provider 层直接写盘。 */
     public interface PersistenceCallbacks {
-        void persistDefaultDuplex(@NonNull VoiceDuplex duplex);
+        void persistTurnPolicy(@NonNull VoiceTurnPolicy turnPolicy);
 
         @NonNull
         String persistVoiceModel(@NonNull AiVoiceModel model);
@@ -83,8 +87,52 @@ public final class AgentPlatformProviders {
     private volatile boolean closed;
 
     private final RealtimePublishSignature lastRealtimePublishSignature = new RealtimePublishSignature();
+    private final RealtimeTurnsMemoizer realtimeTurnsMemoizer = new RealtimeTurnsMemoizer();
     private final TextPublishSignature lastTextPublishSignature = new TextPublishSignature();
     private volatile AiSettings latestSettings = AiSettings.EMPTY;
+
+    private static final class RealtimeTurnsMemoizer {
+        @Nullable
+        private List<AgentMessage> lastMessagesRef;
+        @Nullable
+        private String lastLiveUserText;
+        @Nullable
+        private String lastLiveAssistantText;
+        @Nullable
+        private List<AgentTurnView> cachedTurns;
+
+        @NonNull
+        synchronized AgentRealtimeSnapshot map(@NonNull AgentRuntimeSnapshot raw) {
+            AgentSessionSnapshot session = raw.activeRealtimeSession();
+            if (session == null) {
+                clear();
+                return AgentValueMapper.mapRealtimeSnapshot(raw, null);
+            }
+            List<AgentTurnView> reusable = null;
+            if (cachedTurns != null
+                    && lastMessagesRef == session.messages()
+                    && Objects.equals(lastLiveUserText, session.liveUserText())
+                    && Objects.equals(lastLiveAssistantText, session.liveAssistantText())) {
+                reusable = cachedTurns;
+            }
+            AgentRealtimeSnapshot mapped = AgentValueMapper.mapRealtimeSnapshot(raw, reusable);
+            AgentRealtimeView mappedRt = mapped.activeRealtime();
+            if (reusable == null && mappedRt != null) {
+                lastMessagesRef = session.messages();
+                lastLiveUserText = session.liveUserText();
+                lastLiveAssistantText = session.liveAssistantText();
+                cachedTurns = mappedRt.turns();
+            }
+            return mapped;
+        }
+
+        synchronized void clear() {
+            lastMessagesRef = null;
+            lastLiveUserText = null;
+            lastLiveAssistantText = null;
+            cachedTurns = null;
+        }
+    }
 
     private static final class RealtimePublishSignature {
         boolean initialized;
@@ -157,7 +205,7 @@ public final class AgentPlatformProviders {
         this.modelPool.attachCatalog(this.platform.catalog());
 
         AgentMediaAdapter mediaAdapter = new AgentMediaAdapter(phoneMicCapture, playbackFactory, audioRoutePort);
-        this.nodeBridge = new DeviceNodeBridgeAdapter(platform.extensions());
+        this.nodeBridge = new DeviceNodeBridgeAdapter(platform.extensions(), endpoints);
         this.controlAdapter = new AgentControlAdapter(
                 platform.models(),
                 platform.governance(),
@@ -181,8 +229,8 @@ public final class AgentPlatformProviders {
                 settingsSupplier,
                 new AgentSessionOrchestrator.HostCallbacks() {
                     @Override
-                    public void onPersistDefaultDuplex(@NonNull VoiceDuplex duplex) {
-                        persistenceCallbacks.persistDefaultDuplex(duplex);
+                    public void onPersistTurnPolicy(@NonNull VoiceTurnPolicy turnPolicy) {
+                        persistenceCallbacks.persistTurnPolicy(turnPolicy);
                     }
 
                     @NonNull
@@ -249,7 +297,7 @@ public final class AgentPlatformProviders {
         this.runtimeSub = platform.governance().observe(raw -> {
             controlAdapter.onRuntimeSnapshot(raw);
             if (lastRealtimePublishSignature.shouldPublish(raw)) {
-                orchestrator.onRuntimeSnapshot(AgentValueMapper.mapRealtimeSnapshot(raw));
+                orchestrator.onRuntimeSnapshot(realtimeTurnsMemoizer.map(raw));
             }
             if (lastTextPublishSignature.shouldPublish(raw)) {
                 textChatAdapter.publish(raw, latestSettings);
@@ -301,6 +349,7 @@ public final class AgentPlatformProviders {
         closed = true;
         runtimeSub.cancel();
         settingsSub.cancel();
+        realtimeTurnsMemoizer.clear();
         realtimeChannel.clear();
         nodeBridge.clearAll();
         orchestrator.clear();

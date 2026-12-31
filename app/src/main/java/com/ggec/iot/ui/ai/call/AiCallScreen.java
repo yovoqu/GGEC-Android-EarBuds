@@ -47,7 +47,7 @@ public final class AiCallScreen {
         void onOpenSettings();
         void onSwitchVoiceModel(@NonNull AiVoiceModel model);
         void onToggleSubtitles();
-        void onToggleDuplex();
+        void onToggleTurnPolicy();
         void onToggleMicMute();
         void onSelectInputSource(@NonNull AiAudioInputSource source);
         void onSelectAudioRoute(@NonNull AiAudioRoute route);
@@ -147,8 +147,8 @@ public final class AiCallScreen {
             }
 
             @Override
-            public void onToggleDuplex() {
-                listener.onToggleDuplex();
+            public void onToggleTurnPolicy() {
+                listener.onToggleTurnPolicy();
             }
         });
         headerView.setId(View.generateViewId());

@@ -18,7 +18,7 @@ import com.ggec.iot.data.store.DocumentStore;
 import com.ggec.iot.data.store.FileDocumentStore;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 import com.ggec.iot.domain.ai.policy.AiApiKeyPolicy;
 import com.ggec.iot.domain.ai.policy.AiBaseUrlPolicy;
 import com.ggec.iot.domain.ai.policy.AiModelIdPolicy;
@@ -113,9 +113,9 @@ public final class AiGraph {
                 audioRouter,
                 new AgentPlatformProviders.PersistenceCallbacks() {
                     @Override
-                    public void persistDefaultDuplex(@NonNull VoiceDuplex duplex) {
+                    public void persistTurnPolicy(@NonNull VoiceTurnPolicy turnPolicy) {
                         try {
-                            settings.update(cur -> cur.withVoice(cur.voice().withDefaultDuplex(duplex)));
+                            settings.update(cur -> cur.withVoice(cur.voice().withTurnPolicy(turnPolicy)));
                         } catch (RuntimeException ignored) {
                         }
                     }

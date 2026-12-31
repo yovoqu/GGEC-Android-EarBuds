@@ -42,7 +42,8 @@ public final class AgentRuntimeAssembler {
 
     private static final String CORE_STYLE =
             "Listen attentively with warm, calm companionship. Avoid robotic pleasantries and never lecture. "
-                    + "When the user asks about surroundings, hardware status, or device controls, invoke the connected Device Skills directly and report the real result plainly without guessing.";
+                    + "When the user asks about surroundings, hardware status, or device controls, invoke the connected Device Skills directly and report the real result plainly without guessing. "
+                    + "Only invoke tools currently exposed in your active tool list; if a hardware device is listed as DISCONNECTED in <endpoint_topology>, never pretend to execute its action — tell the user concisely that the device is disconnected.";
 
     private static final String VOICE_CHANNEL_STYLE =
             "Keep spoken answers concise and natural (usually 1-3 short sentences), conversational, and free of markdown or bullet lists.";
@@ -119,7 +120,7 @@ public final class AgentRuntimeAssembler {
                     profile.proactiveAmbientWakeup(),
                     profile.physicalVadInstantTurn(),
                     modalities,
-                    !ep.tools().isEmpty());
+                    ep.deviceSkill() != null || !ep.tools().isEmpty());
             WakeupPolicy policy;
             if (profile.proactiveAmbientWakeup() && profile.physicalVadInstantTurn()) {
                 policy = WakeupPolicy.PROACTIVE_WITH_PHYSICAL_VAD;

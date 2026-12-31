@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModel;
 import com.ggec.iot.domain.ai.agent.AgentRealtimePort;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeSnapshot;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
+import com.ggec.iot.domain.ai.agent.AgentTurnView;
 import com.ggec.iot.domain.ai.agent.AgentUiActivity;
 import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.model.AiProcessDisplayMode;
@@ -20,7 +21,8 @@ import com.ggec.iot.domain.ai.port.AiAudioRouteSnapshot;
 import com.ggec.iot.domain.ai.port.Subscription;
 import com.ggec.iot.domain.ai.usecase.LoadAiSettings;
 import com.ggec.iot.domain.ai.usecase.ObserveAiSettings;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
+import com.ggec.iot.ui.ai.call.subtitle.AiSubtitleItem;
 import com.ggec.iot.ui.ai.call.subtitle.AiSubtitleMapper;
 import com.yovo.lib_common.event.OneShotLiveData;
 
@@ -47,8 +49,8 @@ public final class AiCallViewModel extends ViewModel {
 
     /** 结构化一次性界面提示（零 Android 资源 ID 耦合）。 */
     public enum Notice {
-        DUPLEX_FULL,
-        DUPLEX_HALF
+        TURN_POLICY_BARGE_IN,
+        TURN_POLICY_TURN_BY_TURN
     }
 
     private enum AttachState {
@@ -66,14 +68,22 @@ public final class AiCallViewModel extends ViewModel {
     private final AiAudioRoutePort.Observer routeObserver = this::onAudioRouteChanged;
 
     private final MutableLiveData<AiCallUiState> uiState =
-            new MutableLiveData<>(AiCallUiState.idle(VoiceDuplex.defaultMode()));
+            new MutableLiveData<>(AiCallUiState.idle(VoiceTurnPolicy.defaultMode()));
     private final OneShotLiveData<Notice> notices = new OneShotLiveData<>();
 
     private AttachState attachState = AttachState.IDLE;
     private AiAudioInputSource selectedInputSource;
+    private boolean userModifiedTurnPolicy;
+    private boolean settingsHydrated;
     private long activeSessionStartedAtMs;
     private long pausedSinceMs;
     private long accumulatedPausedMs;
+    @Nullable
+    private List<AgentTurnView> lastSubtitleSourceTurns;
+    @Nullable
+    private AiProcessDisplayMode lastSubtitleProcessMode;
+    @NonNull
+    private List<AiSubtitleItem> cachedSubtitleItems = List.of();
 
     private final Runnable timerRunnable = new Runnable() {
         @Override
@@ -181,8 +191,9 @@ public final class AiCallViewModel extends ViewModel {
         AgentRealtimeView existing = realtimePort.realtimeSnapshot().activeRealtime();
         boolean alreadyLive = existing != null && existing.running();
         attachState = alreadyLive ? AttachState.LIVE_ATTACHED : AttachState.CONNECTING_ATTACHED;
+        VoiceTurnPolicy effectiveTurnPolicy = alreadyLive ? existing.turnPolicy() : current.turnPolicy();
         if (!alreadyLive) {
-            uiState.setValue(AiCallUiState.connecting(current.duplex())
+            uiState.setValue(AiCallUiState.connecting(effectiveTurnPolicy)
                     .withMicMuted(current.micMuted())
                     .withAudioRoute(audioRoutePort.snapshot())
                     .withCaptionsVisible(current.captionsVisible())
@@ -195,7 +206,7 @@ public final class AiCallViewModel extends ViewModel {
                     .withMeter(0f)
                     .withSubtitleItems(List.of()));
         }
-        realtimePort.openOrAttachVoiceCall(current.duplex());
+        realtimePort.openOrAttachVoiceCall(effectiveTurnPolicy);
         if (current.micMuted()) {
             realtimePort.setVoiceMuted(true);
         }
@@ -215,7 +226,7 @@ public final class AiCallViewModel extends ViewModel {
         AiCallUiState current = requireState(uiState.getValue());
         stopTimer();
         attachState = AttachState.IDLE;
-        uiState.setValue(AiCallUiState.permissionDenied(current.duplex())
+        uiState.setValue(AiCallUiState.permissionDenied(current.turnPolicy())
                 .withMicMuted(current.micMuted())
                 .withAudioRoute(current.audioRoute())
                 .withCaptionsVisible(current.captionsVisible())
@@ -266,23 +277,27 @@ public final class AiCallViewModel extends ViewModel {
         audioRoutePort.selectRoute(route);
     }
 
-    public void setDuplex(@NonNull VoiceDuplex mode) {
-        Objects.requireNonNull(mode, "mode");
-        uiState.setValue(requireState(uiState.getValue()).withDuplex(mode));
-        realtimePort.setVoiceDuplex(mode);
+    public void setTurnPolicy(@NonNull VoiceTurnPolicy policy) {
+        Objects.requireNonNull(policy, "policy");
+        userModifiedTurnPolicy = true;
+        uiState.setValue(requireState(uiState.getValue()).withTurnPolicy(policy));
+        realtimePort.setVoiceTurnPolicy(policy);
     }
 
-    public void toggleDuplex() {
-        VoiceDuplex next = duplex() == VoiceDuplex.FULL_DUPLEX
-                ? VoiceDuplex.HALF_DUPLEX
-                : VoiceDuplex.FULL_DUPLEX;
-        setDuplex(next);
-        notices.setValue(next == VoiceDuplex.FULL_DUPLEX ? Notice.DUPLEX_FULL : Notice.DUPLEX_HALF);
+    public void toggleTurnPolicy() {
+        userModifiedTurnPolicy = true;
+        VoiceTurnPolicy next = turnPolicy() == VoiceTurnPolicy.BARGE_IN
+                ? VoiceTurnPolicy.TURN_BY_TURN
+                : VoiceTurnPolicy.BARGE_IN;
+        setTurnPolicy(next);
+        notices.setValue(next == VoiceTurnPolicy.BARGE_IN
+                ? Notice.TURN_POLICY_BARGE_IN
+                : Notice.TURN_POLICY_TURN_BY_TURN);
     }
 
     @NonNull
-    public VoiceDuplex duplex() {
-        return requireState(uiState.getValue()).duplex();
+    public VoiceTurnPolicy turnPolicy() {
+        return requireState(uiState.getValue()).turnPolicy();
     }
 
     public void toggleCaptions() {
@@ -354,6 +369,7 @@ public final class AiCallViewModel extends ViewModel {
     public void hangUp() {
         attachState = AttachState.IDLE;
         stopTimer();
+        clearSubtitleMemo();
         activeSessionStartedAtMs = 0L;
         pausedSinceMs = 0L;
         accumulatedPausedMs = 0L;
@@ -370,6 +386,7 @@ public final class AiCallViewModel extends ViewModel {
         settingsSubscription.cancel();
         hostSubscription.cancel();
         stopTimer();
+        clearSubtitleMemo();
         if (isStarted()) {
             attachState = AttachState.DETACHED;
             realtimePort.releaseVoiceCallUi();
@@ -390,6 +407,8 @@ public final class AiCallViewModel extends ViewModel {
     }
 
     private void applySettings(@NonNull AiSettings settings) {
+        boolean firstHydration = !settingsHydrated;
+        settingsHydrated = true;
         AiCallUiState current = requireState(uiState.getValue());
         AiProcessDisplayMode nextProcessMode = settings.preferences().processDisplayMode();
         AiCallUiState next = current
@@ -399,16 +418,24 @@ public final class AiCallViewModel extends ViewModel {
         if (nextProcessMode != current.processDisplayMode()) {
             AgentRealtimeView rt = realtimePort.realtimeSnapshot().activeRealtime();
             if (rt != null) {
-                next = next.withSubtitleItems(
-                        AiSubtitleMapper.fromAgentTurns(rt.turns(), nextProcessMode));
+                next = next.withSubtitleItems(mapSubtitleItems(rt.turns(), nextProcessMode));
             }
         }
-        VoiceDuplex configured = settings.voice().defaultDuplex();
-        if (!isStarted() && !current.live() && current.duplex() != configured) {
-            next = next.withDuplex(configured);
+        VoiceTurnPolicy configured = settings.voice().turnPolicy();
+        boolean syncConnectingTurnPolicy = false;
+        if (!userModifiedTurnPolicy && current.turnPolicy() != configured) {
+            if (!isStarted() && !current.live()) {
+                next = next.withTurnPolicy(configured);
+            } else if (attachState == AttachState.CONNECTING_ATTACHED && firstHydration) {
+                next = next.withTurnPolicy(configured);
+                syncConnectingTurnPolicy = true;
+            }
         }
         if (!Objects.equals(current, next)) {
             uiState.setValue(next);
+        }
+        if (syncConnectingTurnPolicy) {
+            realtimePort.setVoiceTurnPolicy(configured);
         }
     }
 
@@ -433,6 +460,7 @@ public final class AiCallViewModel extends ViewModel {
                 return;
             }
             stopTimer();
+            clearSubtitleMemo();
             attachState = AttachState.IDLE;
             if (previous.live()) {
                 uiState.setValue(previous.withNormalEnded(audioRoutePort.snapshot()));
@@ -469,7 +497,7 @@ public final class AiCallViewModel extends ViewModel {
                 duration,
                 previous.captionsVisible(),
                 level,
-                AiSubtitleMapper.fromAgentTurns(rt.turns(), previous.processDisplayMode()),
+                mapSubtitleItems(rt.turns(), previous.processDisplayMode()),
                 resolvedModel,
                 previous.configuredVoiceModels(),
                 previous.processDisplayMode());
@@ -506,6 +534,26 @@ public final class AiCallViewModel extends ViewModel {
 
     private void stopTimer() {
         ticker.removeCallbacks(timerRunnable);
+    }
+
+    @NonNull
+    private List<AiSubtitleItem> mapSubtitleItems(
+            @NonNull List<AgentTurnView> turns,
+            @NonNull AiProcessDisplayMode processMode) {
+        if (lastSubtitleSourceTurns == turns && lastSubtitleProcessMode == processMode) {
+            return cachedSubtitleItems;
+        }
+        List<AiSubtitleItem> mapped = List.copyOf(AiSubtitleMapper.fromAgentTurns(turns, processMode));
+        lastSubtitleSourceTurns = turns;
+        lastSubtitleProcessMode = processMode;
+        cachedSubtitleItems = mapped;
+        return mapped;
+    }
+
+    private void clearSubtitleMemo() {
+        lastSubtitleSourceTurns = null;
+        lastSubtitleProcessMode = null;
+        cachedSubtitleItems = List.of();
     }
 
     @NonNull

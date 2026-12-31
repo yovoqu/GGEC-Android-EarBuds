@@ -71,8 +71,8 @@ public final class AiVoiceModelSelectActivity extends AppCompatActivity {
                     }
 
                     @Override
-                    public void onSelectDefaultDuplex(@NonNull String duplexId) {
-                        viewModel.selectDefaultDuplex(duplexId);
+                    public void onSelectTurnPolicy(@NonNull String turnPolicyId) {
+                        viewModel.selectTurnPolicy(turnPolicyId);
                     }
 
                     @Override

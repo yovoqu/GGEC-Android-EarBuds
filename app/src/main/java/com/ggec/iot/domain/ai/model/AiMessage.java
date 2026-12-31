@@ -68,16 +68,8 @@ public record AiMessage(
         Objects.requireNonNull(finishReason, "finishReason");
         reasoning = reasoning == null || reasoning.isEmpty() ? null : reasoning;
         if (role == AiRole.TOOL) {
-            if (toolPresentation == null && imageBytes != null && imageBytes.length > 0) {
-                toolPresentation = AgentToolPresentation.from(null, imageBytes, imageMimeType);
-            }
-            if (toolPresentation instanceof AgentToolPresentation.MediaCapture media) {
-                imageBytes = media.imageBytes();
-                imageMimeType = media.mimeType();
-            } else {
-                imageBytes = null;
-                imageMimeType = null;
-            }
+            imageBytes = null;
+            imageMimeType = null;
         } else {
             toolPresentation = null;
             if (imageBytes != null) {

@@ -4,8 +4,7 @@ import androidx.annotation.NonNull;
 
 import com.ggec.iot.domain.ai.agent.AgentPendingApproval;
 import com.ggec.iot.domain.ai.agent.AgentTextView;
-import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
-import com.ggec.iot.domain.ai.agent.AgentToolTraceView;
+import com.ggec.iot.domain.ai.agent.AgentToolTimelineProjector;
 import com.ggec.iot.domain.ai.model.AiActiveModel;
 import com.ggec.iot.domain.ai.model.AiFinishReason;
 import com.ggec.iot.domain.ai.model.AiMessage;
@@ -15,21 +14,18 @@ import com.ggec.iot.domain.ai.model.AiProcessDisplayMode;
 import com.ggec.iot.domain.ai.model.AiRole;
 import com.ggec.iot.ui.ai.common.AiFormat;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 /**
- * 把领域侧 {@link AgentTextView} 翻译成界面状态。纯函数无副作用：
+ * 把领域侧 {@link AgentTextView} 翻译成界面状态。纯函数无副作用，
+ * 工具分组折叠逻辑统一委托 {@link AgentToolTimelineProjector}：
  * <ul>
- *   <li>{@link AiProcessDisplayMode#DEFAULT}：将连续工具步骤收敛为单一 {@link AgentToolPresentation.WorkflowSummary}；</li>
- *   <li>{@link AiProcessDisplayMode#DETAILED}：逐轮输出每一个 {@link AgentToolPresentation.WorkflowStep}；</li>
- *   <li>{@link AgentToolPresentation.MediaCapture}（拍照出图）在两档下均独立保留为简洁图片消息。</li>
+ *   <li>{@link AiProcessDisplayMode#DEFAULT}：将连续工具步骤（含拍照工具）收敛为单一 {@code WorkflowSummary}（聚合媒体附件）；</li>
+ *   <li>{@link AiProcessDisplayMode#DETAILED}：逐轮输出每一个具象 {@code WorkflowStep} 及其媒体附件。</li>
  * </ul>
  */
 public final class AiChatUiMapper {
-
-    private static final String TOOL_SUMMARY_ID_PREFIX = "tool_summary:";
 
     public AiChatUiState map(AgentTextView state, Map<String, Boolean> reasoningOverrides) {
         return map(state, reasoningOverrides, "", List.of());
@@ -42,36 +38,33 @@ public final class AiChatUiMapper {
             @NonNull List<AgentPendingApproval> pendingApprovals) {
         List<AiMessage> messages = state.conversation().messages();
         AiProcessDisplayMode displayMode = state.preferences().processDisplayMode();
-        List<AiMessageUi> items = new ArrayList<>(messages.size());
+        int lastIndex = messages.size() - 1;
 
-        String pendingGroupFirstId = null;
-        List<AgentToolTraceView> pendingTraces = null;
-
-        for (int i = 0; i < messages.size(); i++) {
-            AiMessage message = messages.get(i);
-            if (displayMode == AiProcessDisplayMode.DEFAULT
-                    && message.role() == AiRole.TOOL
-                    && message.toolPresentation() instanceof AgentToolPresentation.WorkflowStep step) {
-                if (pendingTraces == null) {
-                    pendingGroupFirstId = message.id();
-                    pendingTraces = new ArrayList<>();
-                }
-                pendingTraces.add(step.trace());
-                continue;
-            }
-
-            if (pendingTraces != null) {
-                items.add(buildSummaryMessage(pendingGroupFirstId, pendingTraces, state));
-                pendingGroupFirstId = null;
-                pendingTraces = null;
-            }
-
-            items.add(map(message, i == messages.size() - 1, state, reasoningOverrides));
-        }
-
-        if (pendingTraces != null) {
-            items.add(buildSummaryMessage(pendingGroupFirstId, pendingTraces, state));
-        }
+        List<AiMessageUi> items = AgentToolTimelineProjector.project(
+                messages,
+                displayMode,
+                AiMessage::id,
+                message -> message.role() == AiRole.TOOL ? message.toolPresentation() : null,
+                (message, index) -> map(message, index == lastIndex, state, reasoningOverrides),
+                (summaryId, summary) -> new AiMessageUi(
+                        summaryId,
+                        AiRole.TOOL,
+                        false,
+                        "",
+                        null,
+                        false,
+                        summary.isActive(),
+                        AiMessageUi.Notice.NONE,
+                        null,
+                        "",
+                        summary.totalDurationMs(),
+                        0,
+                        false,
+                        false,
+                        false,
+                        null,
+                        null,
+                        summary));
 
         AiActiveModel model = state.model();
         String label = model == null ? ""
@@ -87,34 +80,6 @@ public final class AiChatUiMapper {
                 state.voiceReady(),
                 state.activityView(),
                 state.dualBrain());
-    }
-
-    @NonNull
-    private static AiMessageUi buildSummaryMessage(
-            @NonNull String firstMessageId,
-            @NonNull List<AgentToolTraceView> traces,
-            @NonNull AgentTextView state) {
-        AgentToolPresentation.WorkflowSummary summary = AgentToolPresentation.summarize(traces);
-        return new AiMessageUi(
-                TOOL_SUMMARY_ID_PREFIX + firstMessageId,
-                AiRole.TOOL,
-                false,
-                "",
-                null,
-                false,
-                summary.isActive(),
-                AiMessageUi.Notice.NONE,
-                null,
-                "",
-                summary.totalDurationMs(),
-                0,
-                false,
-                false,
-                !state.generating(),
-                null,
-                null,
-                summary,
-                state.preferences().processDisplayMode());
     }
 
     private static AiChatUiState.Welcome welcome(AgentTextView state) {
@@ -139,7 +104,7 @@ public final class AiChatUiMapper {
         boolean canRegenerate = last && !message.user() && !isTool && !state.generating() && state.ready();
         AiMessageFailure failure = message.failure();
         String displayLabel = isTool
-                ? "工具调用结果"
+                ? ""
                 : (message.modelLabel() == null ? "" : message.modelLabel());
         return new AiMessageUi(
                 message.id(),
@@ -156,11 +121,10 @@ public final class AiChatUiMapper {
                 message.usage() == null ? 0 : message.usage().outputTokens(),
                 canRegenerate,
                 canRegenerate && notice == AiMessageUi.Notice.TRUNCATED,
-                !state.generating(),
+                !isTool && !state.generating(),
                 message.imageBytes(),
                 message.imageMimeType(),
-                message.toolPresentation(),
-                state.preferences().processDisplayMode());
+                message.toolPresentation());
     }
 
     private static AiMessageUi.Notice notice(AiMessage message) {

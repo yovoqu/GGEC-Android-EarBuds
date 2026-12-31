@@ -1,13 +1,15 @@
 package com.ggec.iot.provider.biz_agent.node;
 
-import android.os.Looper;
-
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
+import com.ggec.iot.domain.ai.model.AiToolError;
+import com.ggec.iot.domain.ai.model.AiToolMediaAttachment;
 import com.ggec.iot.domain.ai.model.AiToolSpec;
 import com.ggec.iot.domain.device.port.AgentEndpointPort;
 import com.ggec.iot.domain.device.skill.DomainDeviceSkill;
 import com.yovo.biz_agent.api.AgentSubscription;
+import com.yovo.biz_agent.api.EndpointContracts;
 import com.yovo.biz_agent.api.ExtensionApi;
 import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.session.ContentPart;
@@ -15,6 +17,7 @@ import com.yovo.biz_agent.model.tool.ResourceDescriptor;
 import com.yovo.biz_agent.model.tool.SkillDescriptor;
 import com.yovo.biz_agent.model.tool.ToolAnnotations;
 import com.yovo.biz_agent.model.tool.ToolCategory;
+import com.yovo.biz_agent.model.tool.ToolError;
 import com.yovo.biz_agent.model.tool.ToolExecutionClass;
 import com.yovo.biz_agent.model.tool.ToolInvocationContext;
 import com.yovo.biz_agent.model.tool.ToolOrigin;
@@ -32,8 +35,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -43,40 +44,55 @@ import java.util.regex.Pattern;
  * <ul>
  *   <li>严格按 {@link DomainDeviceSkill.Snapshot#contentHash()}（无技能描述的回退节点按工具列表签名）去重，
  *       杜绝 VAD / 环境流高频事件触发重复注册与 {@code session.update} 风暴；</li>
- *   <li>完整追踪所有已注册工具命名空间 {@link #registeredToolOwners}，
- *       保证 {@link #clearAll()} 同步注销缺乏 {@code deviceSkill()} 的回退节点。</li>
+ *   <li>先完成技能摘要与动态技能注册，再触发 {@code registerTools}，消除实时会话读取 {@code resource://endpoint/skills} 的竞态窗口；</li>
+ *   <li>在 {@link EndpointContracts#SKILLS_RESOURCE_URI} 中同时发布在线可用端点与已知离线端点的权威拓扑，防模型对离线设备幻觉应答；</li>
+ *   <li>完整透传 {@code displayName / outputSchemaJson / retryableOnTransient}、结构化 {@link ToolError}、
+ *       {@code modelGuidance / displaySummary} 及原始全质量多模态附件（由通道网关按需压缩）。</li>
  * </ul>
  */
 public final class DeviceNodeBridgeAdapter {
 
-    public static final String SKILLS_RESOURCE_URI = "resource://endpoint/skills";
+    public static final String SKILLS_RESOURCE_URI = EndpointContracts.SKILLS_RESOURCE_URI;
 
     private final ExtensionApi extensions;
+    private final Map<String, AgentEndpointPort> knownEndpoints = new LinkedHashMap<>();
     private final Map<String, DomainDeviceSkill.Snapshot> connectedSkills = new LinkedHashMap<>();
     private final Map<String, String> alignedPromptSummaries = new LinkedHashMap<>();
     private final Map<String, String> registeredFingerprints = new LinkedHashMap<>();
     private final Map<String, AgentSubscription> skillSubscriptions = new LinkedHashMap<>();
     private final Set<String> registeredToolOwners = new LinkedHashSet<>();
+    private final Set<String> connectedEndpointIds = new LinkedHashSet<>();
     private final AgentSubscription resourceSubscription;
-    private final ExecutorService imageCompressionExecutor;
 
     public DeviceNodeBridgeAdapter(@NonNull ExtensionApi extensions) {
+        this(extensions, List.of());
+    }
+
+    public DeviceNodeBridgeAdapter(
+            @NonNull ExtensionApi extensions,
+            @NonNull List<AgentEndpointPort> registeredEndpoints) {
         this.extensions = Objects.requireNonNull(extensions, "extensions");
+        Objects.requireNonNull(registeredEndpoints, "registeredEndpoints");
+        for (AgentEndpointPort endpoint : registeredEndpoints) {
+            if (endpoint != null) {
+                knownEndpoints.put(endpoint.endpointId(), endpoint);
+                if (endpoint.isConnected()) {
+                    connectedEndpointIds.add(endpoint.endpointId());
+                }
+            }
+        }
         this.resourceSubscription = this.extensions.registerResource(new ConnectedDeviceSkillsResource());
-        this.imageCompressionExecutor = Executors.newSingleThreadExecutor(task -> {
-            Thread thread = new Thread(task, "ai-tool-image-compress");
-            thread.setDaemon(true);
-            return thread;
-        });
     }
 
     public synchronized void syncEndpoint(@NonNull AgentEndpointPort endpoint) {
         Objects.requireNonNull(endpoint, "endpoint");
         String ownerId = endpoint.endpointId();
+        knownEndpoints.put(ownerId, endpoint);
         if (!endpoint.isConnected()) {
             clearEndpoint(ownerId);
             return;
         }
+        connectedEndpointIds.add(ownerId);
         DomainDeviceSkill skill = endpoint.deviceSkill();
         DomainDeviceSkill.Snapshot skillSnapshot = skill != null ? skill.describe() : null;
         List<AiToolSpec> declared = skillSnapshot != null ? skillSnapshot.operations() : endpoint.tools();
@@ -89,19 +105,8 @@ public final class DeviceNodeBridgeAdapter {
             return;
         }
 
-        if (declared.isEmpty()) {
-            if (registeredToolOwners.remove(ownerId)) {
-                extensions.unregisterToolsByOwner(ownerId);
-            }
-        } else {
-            List<ToolExecutor> executors = new ArrayList<>(declared.size());
-            for (AiToolSpec spec : declared) {
-                executors.add(toToolExecutor(endpoint, spec));
-            }
-            extensions.registerTools(ownerId, executors);
-            registeredToolOwners.add(ownerId);
-        }
-
+        // 先更新在线技能状态并注册 3 参动态技能，确保随后 registerTools 触发 onToolsChanged() 时
+        // resource://endpoint/skills 与 SkillPort 已经处于最新状态。
         unregisterSkillSubLocked(ownerId);
         if (skillSnapshot != null) {
             connectedSkills.put(ownerId, skillSnapshot);
@@ -116,16 +121,35 @@ public final class DeviceNodeBridgeAdapter {
                     skillSnapshot.summary(),
                     Set.of("device", skillSnapshot.deviceCategory()),
                     List.of(SKILLS_RESOURCE_URI));
-            skillSubscriptions.put(ownerId, extensions.registerSkill(descriptor, alignedMarkdown));
+            skillSubscriptions.put(ownerId, extensions.registerSkill(ownerId, descriptor, alignedMarkdown));
         } else {
             connectedSkills.remove(ownerId);
-            alignedPromptSummaries.remove(ownerId);
+            if (!declared.isEmpty()) {
+                alignedPromptSummaries.put(ownerId, buildFallbackConnectedSummary(ownerId, endpoint, declared));
+            } else {
+                alignedPromptSummaries.remove(ownerId);
+            }
         }
         registeredFingerprints.put(ownerId, fingerprint);
+
+        if (declared.isEmpty()) {
+            if (registeredToolOwners.remove(ownerId)) {
+                extensions.unregisterToolsByOwner(ownerId);
+            }
+        } else {
+            List<ToolExecutor> executors = new ArrayList<>(declared.size());
+            for (AiToolSpec spec : declared) {
+                executors.add(toToolExecutor(endpoint, spec));
+            }
+            registeredToolOwners.add(ownerId);
+            extensions.registerTools(ownerId, executors);
+        }
     }
 
     public synchronized void clearEndpoint(@NonNull String endpointId) {
         Objects.requireNonNull(endpointId, "endpointId");
+        // 保留 knownEndpoints 中的设备登记，使其立即进入「已知离线端点」拓扑清单。
+        connectedEndpointIds.remove(endpointId);
         connectedSkills.remove(endpointId);
         alignedPromptSummaries.remove(endpointId);
         registeredFingerprints.remove(endpointId);
@@ -136,6 +160,8 @@ public final class DeviceNodeBridgeAdapter {
 
     public synchronized void clearAll() {
         Set<String> allOwners = new LinkedHashSet<>();
+        allOwners.addAll(knownEndpoints.keySet());
+        allOwners.addAll(connectedEndpointIds);
         allOwners.addAll(connectedSkills.keySet());
         allOwners.addAll(skillSubscriptions.keySet());
         allOwners.addAll(registeredToolOwners);
@@ -144,12 +170,12 @@ public final class DeviceNodeBridgeAdapter {
             unregisterSkillSubLocked(owner);
             extensions.unregisterToolsByOwner(owner);
         }
+        connectedEndpointIds.clear();
         connectedSkills.clear();
         alignedPromptSummaries.clear();
         registeredFingerprints.clear();
         registeredToolOwners.clear();
         resourceSubscription.cancel();
-        imageCompressionExecutor.shutdownNow();
     }
 
     private void unregisterSkillSubLocked(@NonNull String ownerId) {
@@ -157,6 +183,7 @@ public final class DeviceNodeBridgeAdapter {
         if (previous != null) {
             previous.cancel();
         }
+        extensions.unregisterSkillsByOwner(ownerId);
     }
 
     @NonNull
@@ -167,12 +194,15 @@ public final class DeviceNodeBridgeAdapter {
         StringBuilder sb = new StringBuilder(tools.size() * 64);
         for (AiToolSpec spec : tools) {
             sb.append(spec.name()).append('|')
+                    .append(spec.displayName()).append('|')
                     .append(spec.description()).append('|')
                     .append(spec.parametersJson()).append('|')
+                    .append(spec.outputSchemaJson()).append('|')
                     .append(spec.category().name()).append('|')
                     .append(spec.executionClass().name()).append('|')
                     .append(spec.riskTier().name()).append('|')
                     .append(spec.requiresVision()).append('|')
+                    .append(spec.retryableOnTransient()).append('|')
                     .append(spec.timeoutMs()).append(';');
         }
         return sb.toString();
@@ -180,20 +210,116 @@ public final class DeviceNodeBridgeAdapter {
 
     @NonNull
     private String buildConnectedSkillsContext() {
-        List<String> summaries;
+        List<String> onlineSummaries;
+        List<String> offlineEntries;
         synchronized (this) {
-            if (alignedPromptSummaries.isEmpty()) {
-                return "Connected Personal Hardware Skills: None currently connected.";
+            onlineSummaries = List.copyOf(alignedPromptSummaries.values());
+            offlineEntries = new ArrayList<>();
+            for (Map.Entry<String, AgentEndpointPort> entry : knownEndpoints.entrySet()) {
+                String ownerId = entry.getKey();
+                if (connectedSkills.containsKey(ownerId)
+                        || registeredToolOwners.contains(ownerId)
+                        || connectedEndpointIds.contains(ownerId)
+                        || entry.getValue().isConnected()) {
+                    continue;
+                }
+                offlineEntries.add(formatOfflineEndpointEntry(entry.getValue()));
             }
-            summaries = List.copyOf(alignedPromptSummaries.values());
         }
-        StringBuilder sb = new StringBuilder(512);
-        sb.append("Connected Personal Hardware Skills (live, authoritative):\n");
-        for (String summary : summaries) {
-            sb.append(summary).append('\n');
+        StringBuilder sb = new StringBuilder(768);
+        sb.append("## Connected Hardware Endpoints (live, authoritative)\n");
+        if (onlineSummaries.isEmpty()) {
+            sb.append("- None currently connected.\n");
+        } else {
+            for (String summary : onlineSummaries) {
+                sb.append(summary).append('\n');
+            }
+            sb.append("Invoke the listed tools immediately using their exact tool names when the user asks to see, check battery/status, or adjust settings on these connected devices.\n");
         }
-        sb.append("Invoke the listed tools immediately using their exact tool names when the user asks to see, check battery/status, or adjust settings on these devices.");
+        if (!offlineEntries.isEmpty()) {
+            sb.append("\n## Known Disconnected / Offline Hardware Endpoints\n");
+            for (String entry : offlineEntries) {
+                sb.append(entry).append('\n');
+            }
+        }
         return sb.toString().trim();
+    }
+
+    @NonNull
+    private String buildFallbackConnectedSummary(
+            @NonNull String ownerId,
+            @NonNull AgentEndpointPort endpoint,
+            @NonNull List<AiToolSpec> declared) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("- ").append(resolveEndpointLabel(endpoint)).append(" (`").append(ownerId).append("`): ");
+        for (int i = 0; i < declared.size(); i++) {
+            if (i > 0) {
+                sb.append(", ");
+            }
+            sb.append(extensions.canonicalToolName(ownerId, declared.get(i).name()));
+        }
+        return sb.toString();
+    }
+
+    @NonNull
+    private static String formatOfflineEndpointEntry(@NonNull AgentEndpointPort endpoint) {
+        String label = resolveEndpointLabel(endpoint);
+        String capabilities = describeOfflineCapabilities(endpoint);
+        StringBuilder sb = new StringBuilder(160);
+        sb.append("- ").append(label)
+                .append(" (`").append(endpoint.endpointId()).append("`)");
+        if (!capabilities.isEmpty()) {
+            sb.append(" [").append(capabilities).append(']');
+        }
+        sb.append(": Currently DISCONNECTED — its tools are unavailable. "
+                + "Do NOT claim to take photos, check live status, or control this device; "
+                + "briefly inform the user that the device is disconnected.");
+        return sb.toString();
+    }
+
+    @NonNull
+    private static String resolveEndpointLabel(@NonNull AgentEndpointPort endpoint) {
+        DomainDeviceSkill skill = endpoint.deviceSkill();
+        if (skill != null) {
+            try {
+                DomainDeviceSkill.Snapshot snapshot = skill.describe();
+                if (!snapshot.displayName().isBlank()) {
+                    return snapshot.displayName().trim();
+                }
+            } catch (RuntimeException ignored) {
+                // Fall back to endpoint kind & id below.
+            }
+        }
+        return switch (endpoint.kind()) {
+            case MULTIMODAL_WEARABLE -> "Multimodal Wearable";
+            case AUDIO_EARBUDS -> "Audio Earbuds";
+            case LOCAL_PHONE -> "Local Phone";
+        };
+    }
+
+    @NonNull
+    private static String describeOfflineCapabilities(@NonNull AgentEndpointPort endpoint) {
+        List<String> parts = new ArrayList<>(3);
+        if (endpoint.supportsVision()) {
+            parts.add("camera/vision");
+        }
+        if (endpoint.kind() == AgentEndpointPort.EndpointKind.AUDIO_EARBUDS) {
+            parts.add("earbuds telemetry & controls");
+        } else if (endpoint.kind() == AgentEndpointPort.EndpointKind.MULTIMODAL_WEARABLE) {
+            parts.add("wearable telemetry & controls");
+        }
+        DomainDeviceSkill skill = endpoint.deviceSkill();
+        if (skill != null) {
+            try {
+                String summary = skill.describe().summary().trim();
+                if (!summary.isEmpty()) {
+                    parts.add(summary);
+                }
+            } catch (RuntimeException ignored) {
+                // Ignore descriptor lookup errors for offline devices.
+            }
+        }
+        return String.join("; ", parts);
     }
 
     @NonNull
@@ -221,8 +347,8 @@ public final class DeviceNodeBridgeAdapter {
 
         private final List<ResourceDescriptor> descriptors = List.of(new ResourceDescriptor(
                 SKILLS_RESOURCE_URI,
-                "Connected Device Skills",
-                "Live summary of connected embedded hardware devices, their capabilities, and registered skill operations.",
+                "Hardware Endpoint Topology & Skills",
+                "Live authoritative summary of connected embedded hardware skills and known disconnected/offline devices.",
                 "text/markdown"));
 
         @NonNull
@@ -264,7 +390,10 @@ public final class DeviceNodeBridgeAdapter {
                 ToolOrigin.HOST_ENDPOINT,
                 mapRiskTier(spec.riskTier()),
                 spec.timeoutMs(),
-                requiredCaps);
+                requiredCaps,
+                spec.displayName(),
+                spec.outputSchemaJson(),
+                spec.retryableOnTransient());
         return new ToolExecutor() {
             @NonNull
             @Override
@@ -279,32 +408,69 @@ public final class DeviceNodeBridgeAdapter {
                     @NonNull Consumer<ToolOutcome> callback) {
                 endpoint.executeTool(spec.name(), argumentsJson, result -> {
                     if (!result.ok()) {
-                        String code = result.errorCode() != null && !result.errorCode().isBlank()
-                                ? result.errorCode() : "DEVICE_SKILL_ERR";
-                        String msg = result.errorMessage() != null && !result.errorMessage().isBlank()
-                                ? result.errorMessage() : "Device skill execution failed";
-                        callback.accept(new ToolOutcome.Failure(code, msg));
+                        callback.accept(new ToolOutcome.Failure(toToolError(result.error(), result.errorCode(), result.errorMessage())));
                         return;
                     }
-                    byte[] imgBytes = result.imageBytes();
-                    if (!result.hasImage() || imgBytes == null) {
-                        callback.accept(new ToolOutcome.Respond(result.outputJson(), List.of()));
-                        return;
-                    }
-                    String mime = result.imageMimeType() != null ? result.imageMimeType() : "image/jpeg";
-                    Runnable compressAndRespond = () -> {
-                        byte[] compressed = ImageFrameCompressor.compressForRealtime(imgBytes, mime);
-                        List<ContentPart> atts = List.of(new ContentPart.Image(
-                                compressed, mime, System.currentTimeMillis()));
-                        callback.accept(new ToolOutcome.Respond(result.outputJson(), atts));
-                    };
-                    if (Looper.myLooper() == Looper.getMainLooper() && !imageCompressionExecutor.isShutdown()) {
-                        imageCompressionExecutor.execute(compressAndRespond);
+                    List<AiToolMediaAttachment> media = result.mediaAttachments();
+                    List<ContentPart> attachments;
+                    if (media.isEmpty()) {
+                        attachments = List.of();
                     } else {
-                        compressAndRespond.run();
+                        attachments = new ArrayList<>(media.size());
+                        for (AiToolMediaAttachment att : media) {
+                            if (att.byteLength() > 0) {
+                                long capturedAtMs = att.capturedAtMs() > 0L
+                                        ? att.capturedAtMs()
+                                        : System.currentTimeMillis();
+                                attachments.add(new ContentPart.Image(
+                                        att.bytes(), att.mimeType(), capturedAtMs));
+                            }
+                        }
                     }
+                    callback.accept(new ToolOutcome.Respond(
+                            result.outputJson(),
+                            attachments,
+                            result.modelGuidance(),
+                            result.displaySummary()));
                 });
             }
+        };
+    }
+
+    @NonNull
+    private static ToolError toToolError(
+            @Nullable AiToolError err,
+            @Nullable String fallbackCode,
+            @Nullable String fallbackMessage) {
+        if (err != null) {
+            ToolError.Category category = mapErrorCategory(err.category());
+            boolean tripsCircuitBreaker = category == ToolError.Category.TRANSIENT
+                    || category == ToolError.Category.INTERNAL;
+            return new ToolError(
+                    err.code(),
+                    category,
+                    err.retryable(),
+                    tripsCircuitBreaker,
+                    err.message(),
+                    err.recoveryGuidance(),
+                    null);
+        }
+        String code = (fallbackCode != null && !fallbackCode.isBlank())
+                ? fallbackCode : "DEVICE_SKILL_ERR";
+        String msg = (fallbackMessage != null && !fallbackMessage.isBlank())
+                ? fallbackMessage : "Device skill execution failed";
+        return ToolError.fromLegacy(code, msg);
+    }
+
+    @NonNull
+    private static ToolError.Category mapErrorCategory(@NonNull AiToolError.Category category) {
+        return switch (category) {
+            case VALIDATION -> ToolError.Category.VALIDATION;
+            case PRECONDITION, UNSUPPORTED -> ToolError.Category.PRECONDITION;
+            case DEVICE_BUSY -> ToolError.Category.DEVICE_BUSY;
+            case DISCONNECTED -> ToolError.Category.DISCONNECTED;
+            case TRANSIENT -> ToolError.Category.TRANSIENT;
+            case INTERNAL -> ToolError.Category.INTERNAL;
         };
     }
 

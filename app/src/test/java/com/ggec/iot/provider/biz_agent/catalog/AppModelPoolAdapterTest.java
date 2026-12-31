@@ -1,11 +1,13 @@
 package com.ggec.iot.provider.biz_agent.catalog;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.ggec.iot.domain.ai.model.AiChatPreferences;
 import com.ggec.iot.domain.ai.model.AiFailure;
 import com.ggec.iot.domain.ai.model.AiPlatformConfig;
 import com.ggec.iot.domain.ai.model.AiSettings;
@@ -88,6 +90,51 @@ public final class AppModelPoolAdapterTest {
         assertEquals(first.size(), rebuilt.size());
         assertEquals(voiceAfterFirst * 2, voiceKeyLookups.get());
         assertEquals(platformAfterFirst * 2, platformKeyLookups.get());
+    }
+
+    @Test
+    public void userCustomInstructionsSuppressesEmptyAndLegacyDefaultPrompt() {
+        AiCredentialStore noopCreds = new AiCredentialStore() {
+            @Nullable
+            @Override
+            public String platformKey(@NonNull String platformId) {
+                return null;
+            }
+
+            @Nullable
+            @Override
+            public String voiceKey(@NonNull AiVoiceModel model) {
+                return null;
+            }
+
+            @Override
+            public boolean hasPlatformKey(@NonNull String platformId) {
+                return false;
+            }
+
+            @Override
+            public boolean hasVoiceKey(@NonNull AiVoiceModel model) {
+                return false;
+            }
+        };
+
+        AiSettings defaultSettings = AiFixtures.readySettings()
+                .withPreferences(AiChatPreferences.DEFAULT);
+        AppModelPoolAdapter defaultPool = new AppModelPoolAdapter(
+                new CountingSettingsRepository(defaultSettings, new AtomicInteger()), noopCreds);
+        assertNull(defaultPool.userCustomInstructions());
+
+        AiSettings legacySettings = AiFixtures.readySettings()
+                .withPreferences(AiChatPreferences.DEFAULT.withSystemPrompt(AiChatPreferences.LEGACY_DEFAULT_SYSTEM_PROMPT));
+        AppModelPoolAdapter legacyPool = new AppModelPoolAdapter(
+                new CountingSettingsRepository(legacySettings, new AtomicInteger()), noopCreds);
+        assertNull(legacyPool.userCustomInstructions());
+
+        AiSettings customSettings = AiFixtures.readySettings()
+                .withPreferences(AiChatPreferences.DEFAULT.withSystemPrompt("  请始终用简短粤语风格回复  "));
+        AppModelPoolAdapter customPool = new AppModelPoolAdapter(
+                new CountingSettingsRepository(customSettings, new AtomicInteger()), noopCreds);
+        assertEquals("请始终用简短粤语风格回复", customPool.userCustomInstructions());
     }
 
     private static final class CountingSettingsRepository implements AiSettingsRepository {

@@ -213,9 +213,10 @@ public class AiSettingsUiMapperTest {
 
     @Test
     public void theDefaultPromptIsNamedInsteadOfPreviewed() {
-        AiText preview = AiSettingsUiMapper.promptPreview(AiChatPreferences.DEFAULT_SYSTEM_PROMPT);
-
-        assertEquals(AiText.of(R.string.ai_settings_prompt_default), preview);
+        assertEquals(AiText.of(R.string.ai_settings_prompt_empty),
+                AiSettingsUiMapper.promptPreview(AiChatPreferences.DEFAULT_SYSTEM_PROMPT));
+        assertEquals(AiText.of(R.string.ai_settings_prompt_default),
+                AiSettingsUiMapper.promptPreview(AiChatPreferences.LEGACY_DEFAULT_SYSTEM_PROMPT));
     }
 
     @Test

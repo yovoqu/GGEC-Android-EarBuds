@@ -242,7 +242,7 @@ public final class AiAvatarOrbView extends View {
                 targetSecondary = 0xFF82A6FF;
             }
             case CONNECTED_READY -> {
-                // 云端已接通热备待命（半双工）：清澈翡翠绿（一眼区别于未接通、静默聆听与已结束）
+                // 云端已接通热备待命（触摸触发就绪）：清澈翡翠绿（一眼区别于未接通、静默聆听与已结束）
                 targetPrimary = 0xFF0D6E59;
                 targetSecondary = 0xFF2CE5A7;
             }
@@ -610,7 +610,7 @@ public final class AiAvatarOrbView extends View {
                 canvas.drawCircle(cx + eyeOffsetX, eyeY, rR, eyePaint);
             }
             case CONNECTED_READY -> {
-                // 云端已接通热备（半双工）：清澈睁眼圆润双眸（带自然眨眼，清晰传达“已在线就绪”）
+                // 云端已接通热备（触摸触发就绪）：清澈睁眼圆润双眸（带自然眨眼，清晰传达“已在线就绪”）
                 eyePaint.setStyle(Paint.Style.FILL);
                 float h = 3.2f * unit * blinkScale;
                 drawCapsuleEye(canvas, cx - eyeOffsetX, eyeY, 3.0f * unit, h);

@@ -14,7 +14,7 @@ import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.usecase.LoadAiSettings;
 import com.ggec.iot.domain.ai.usecase.ObserveAiSettings;
 import com.ggec.iot.domain.ai.usecase.SaveAiSettings;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 import com.ggec.iot.testing.ai.FakeAgentPorts;
 import com.ggec.iot.testing.ai.MemorySecretStore;
 import com.ggec.iot.testing.ai.MemorySettingsRepository;
@@ -31,11 +31,11 @@ public final class AiVoiceModelSelectViewModelTest {
     public final InstantTaskExecutorRule tasks = new InstantTaskExecutorRule();
 
     @Test
-    public void loadsSingleSourceActiveModelAndDuplexFromSettingsRepository() {
+    public void loadsSingleSourceActiveModelAndTurnPolicyFromSettingsRepository() {
         AiSettings initial = AiSettings.EMPTY.withVoice(
                 AiSettings.EMPTY.voice()
                         .withModel(AiVoiceModel.QWEN)
-                        .withDefaultDuplex(VoiceDuplex.HALF_DUPLEX));
+                        .withTurnPolicy(VoiceTurnPolicy.TURN_BY_TURN));
         MemorySettingsRepository repository = new MemorySettingsRepository(initial, new MemorySecretStore());
         FakeAgentPorts ports = new FakeAgentPorts();
 
@@ -54,10 +54,10 @@ public final class AiVoiceModelSelectViewModelTest {
         assertEquals(2, state.voiceOptions().size());
         assertFalse(state.voiceOptions().get(0).current());
         assertTrue(state.voiceOptions().get(1).current());
-        assertEquals(VoiceDuplex.HALF_DUPLEX.id(), state.defaultDuplexId());
-        assertEquals(2, state.duplexOptions().size());
-        assertFalse(state.duplexOptions().get(0).current());
-        assertTrue(state.duplexOptions().get(1).current());
+        assertEquals(VoiceTurnPolicy.TURN_BY_TURN.id(), state.turnPolicyId());
+        assertEquals(2, state.turnPolicyOptions().size());
+        assertFalse(state.turnPolicyOptions().get(0).current());
+        assertTrue(state.turnPolicyOptions().get(1).current());
 
         viewModel.selectVoiceModel(AiVoiceModel.CHATGPT.id());
         assertEquals(AiVoiceModel.CHATGPT, repository.load().voice().model());
@@ -65,7 +65,7 @@ public final class AiVoiceModelSelectViewModelTest {
     }
 
     @Test
-    public void selectingDefaultDuplexPersistsThroughSingleSource() {
+    public void selectingTurnPolicyPersistsThroughSingleSource() {
         MemorySettingsRepository repository = new MemorySettingsRepository(AiSettings.EMPTY, new MemorySecretStore());
         FakeAgentPorts ports = new FakeAgentPorts();
         AiVoiceModelSelectViewModel viewModel = new AiVoiceModelSelectViewModel(
@@ -76,15 +76,15 @@ public final class AiVoiceModelSelectViewModelTest {
                 ports);
         viewModel.start();
 
-        assertEquals(VoiceDuplex.FULL_DUPLEX.id(), viewModel.uiState().getValue().defaultDuplexId());
+        assertEquals(VoiceTurnPolicy.BARGE_IN.id(), viewModel.uiState().getValue().turnPolicyId());
 
-        viewModel.selectDefaultDuplex(VoiceDuplex.HALF_DUPLEX.id());
-        assertEquals(VoiceDuplex.HALF_DUPLEX, repository.load().voice().defaultDuplex());
-        assertEquals(VoiceDuplex.HALF_DUPLEX.id(), viewModel.uiState().getValue().defaultDuplexId());
-        assertTrue(ports.log.contains("setVoiceDuplex:HALF_DUPLEX"));
+        viewModel.selectTurnPolicy(VoiceTurnPolicy.TURN_BY_TURN.id());
+        assertEquals(VoiceTurnPolicy.TURN_BY_TURN, repository.load().voice().turnPolicy());
+        assertEquals(VoiceTurnPolicy.TURN_BY_TURN.id(), viewModel.uiState().getValue().turnPolicyId());
+        assertTrue(ports.log.contains("setVoiceTurnPolicy:TURN_BY_TURN"));
 
-        viewModel.selectDefaultDuplex("alien_mode");
-        assertEquals(VoiceDuplex.HALF_DUPLEX, repository.load().voice().defaultDuplex());
+        viewModel.selectTurnPolicy("alien_mode");
+        assertEquals(VoiceTurnPolicy.TURN_BY_TURN, repository.load().voice().turnPolicy());
         assertEquals(Integer.valueOf(R.string.ai_settings_value_invalid), viewModel.toasts().getValue());
     }
 

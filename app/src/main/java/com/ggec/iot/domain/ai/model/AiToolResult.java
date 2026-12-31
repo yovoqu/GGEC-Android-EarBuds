@@ -3,38 +3,64 @@ package com.ggec.iot.domain.ai.model;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import java.util.List;
 import java.util.Objects;
 
 /**
- * 一次设备工具（Function Calling）的执行结果，可附带一张图片载荷供模型多模态理解，
- * 失败时携带结构化 {@code errorCode} 与纯文本 {@code errorMessage}，避免 JSON 双重嵌套。
+ * 一次设备工具（Function Calling）的标准执行结果：
+ * 承载结构化 JSON 输出、不可变媒体附件清单、结构化错误对象、面向大模型的防幻觉指引与人类可读摘要。
  */
 public record AiToolResult(
         boolean ok,
         @NonNull String outputJson,
-        @Nullable byte[] imageBytes,
-        @Nullable String imageMimeType,
-        @Nullable String errorCode,
-        @Nullable String errorMessage) {
-
-    public AiToolResult(
-            boolean ok,
-            @NonNull String outputJson,
-            @Nullable byte[] imageBytes,
-            @Nullable String imageMimeType) {
-        this(ok, outputJson, imageBytes, imageMimeType, ok ? null : "TOOL_ERROR", ok ? null : outputJson);
-    }
+        @NonNull List<AiToolMediaAttachment> mediaAttachments,
+        @Nullable AiToolError error,
+        @Nullable String modelGuidance,
+        @Nullable String displaySummary) {
 
     public AiToolResult {
-        Objects.requireNonNull(outputJson, "outputJson");
-        if (imageBytes != null) {
-            imageBytes = imageBytes.clone();
+        mediaAttachments = mediaAttachments == null ? List.of() : List.copyOf(mediaAttachments);
+        modelGuidance = (modelGuidance != null && !modelGuidance.isBlank()) ? modelGuidance.trim() : null;
+        displaySummary = (displaySummary != null && !displaySummary.isBlank()) ? displaySummary.trim() : null;
+        if (ok) {
+            outputJson = (outputJson == null || outputJson.isBlank()) ? "{}" : outputJson;
+            error = null;
+        } else {
+            AiToolError resolvedError = error != null
+                    ? error
+                    : AiToolError.internal(
+                            AiToolError.DEFAULT_CODE,
+                            (outputJson != null && !outputJson.isBlank()) ? outputJson : "unknown error");
+            error = resolvedError;
+            outputJson = (outputJson == null || outputJson.isBlank())
+                    ? buildErrorJson(resolvedError.code(), resolvedError.message())
+                    : outputJson;
         }
     }
 
     @NonNull
     public static AiToolResult ok(@NonNull String outputJson) {
-        return new AiToolResult(true, outputJson, null, null, null, null);
+        return ok(outputJson, null, null);
+    }
+
+    @NonNull
+    public static AiToolResult ok(
+            @NonNull String outputJson,
+            @Nullable String modelGuidance,
+            @Nullable String displaySummary) {
+        Objects.requireNonNull(outputJson, "outputJson");
+        return new AiToolResult(true, outputJson, List.of(), null, modelGuidance, displaySummary);
+    }
+
+    @NonNull
+    public static AiToolResult okWithAttachments(
+            @NonNull String outputJson,
+            @NonNull List<AiToolMediaAttachment> attachments,
+            @Nullable String modelGuidance,
+            @Nullable String displaySummary) {
+        Objects.requireNonNull(outputJson, "outputJson");
+        Objects.requireNonNull(attachments, "attachments");
+        return new AiToolResult(true, outputJson, attachments, null, modelGuidance, displaySummary);
     }
 
     @NonNull
@@ -42,28 +68,70 @@ public record AiToolResult(
             @NonNull String outputJson,
             @NonNull byte[] imageBytes,
             @NonNull String mimeType) {
+        Objects.requireNonNull(outputJson, "outputJson");
         Objects.requireNonNull(imageBytes, "imageBytes");
-        Objects.requireNonNull(mimeType, "mimeType");
-        return new AiToolResult(true, outputJson, imageBytes, mimeType, null, null);
+        String resolvedMime = (mimeType == null || mimeType.isBlank()) ? "image/jpeg" : mimeType.trim();
+        return okWithAttachments(
+                outputJson,
+                List.of(new AiToolMediaAttachment(resolvedMime, imageBytes, 0L, false, null)),
+                null,
+                null);
+    }
+
+    @NonNull
+    public static AiToolResult error(@NonNull AiToolError error) {
+        Objects.requireNonNull(error, "error");
+        return new AiToolResult(
+                false,
+                buildErrorJson(error.code(), error.message()),
+                List.of(),
+                error,
+                null,
+                null);
     }
 
     @NonNull
     public static AiToolResult error(@NonNull String reason) {
-        return error("DEVICE_TOOL_ERR", reason);
+        return error(AiToolError.DEFAULT_CODE, reason);
     }
 
     @NonNull
     public static AiToolResult error(@NonNull String errorCode, @NonNull String message) {
-        String code = (errorCode == null || errorCode.isBlank()) ? "DEVICE_TOOL_ERR" : errorCode.trim();
+        String code = (errorCode == null || errorCode.isBlank()) ? AiToolError.DEFAULT_CODE : errorCode.trim();
         String msg = (message == null || message.isBlank()) ? "unknown error" : message.trim();
-        String json = "{\"ok\":false,\"error\":\"" + escapeJson(code)
-                + "\",\"message\":\"" + escapeJson(msg) + "\"}";
-        return new AiToolResult(false, json, null, null, code, msg);
+        return error(AiToolError.internal(code, msg));
     }
 
     public boolean hasImage() {
-        return imageBytes != null && imageBytes.length > 0
-                && imageMimeType != null && !imageMimeType.isBlank();
+        return !mediaAttachments.isEmpty()
+                && mediaAttachments.get(0).byteLength() > 0
+                && !mediaAttachments.get(0).mimeType().isBlank();
+    }
+
+    @Nullable
+    public byte[] imageBytes() {
+        return mediaAttachments.isEmpty() ? null : mediaAttachments.get(0).bytes();
+    }
+
+    @Nullable
+    public String imageMimeType() {
+        return mediaAttachments.isEmpty() ? null : mediaAttachments.get(0).mimeType();
+    }
+
+    @Nullable
+    public String errorCode() {
+        return error != null ? error.code() : null;
+    }
+
+    @Nullable
+    public String errorMessage() {
+        return error != null ? error.message() : null;
+    }
+
+    @NonNull
+    private static String buildErrorJson(@NonNull String code, @NonNull String message) {
+        return "{\"ok\":false,\"error\":\"" + escapeJson(code)
+                + "\",\"message\":\"" + escapeJson(message) + "\"}";
     }
 
     @NonNull

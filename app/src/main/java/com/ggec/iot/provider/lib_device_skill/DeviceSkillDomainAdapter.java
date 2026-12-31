@@ -2,12 +2,17 @@ package com.ggec.iot.provider.lib_device_skill;
 
 import androidx.annotation.NonNull;
 
+import com.ggec.iot.domain.ai.model.AiToolError;
+import com.ggec.iot.domain.ai.model.AiToolMediaAttachment;
 import com.ggec.iot.domain.ai.model.AiToolResult;
 import com.ggec.iot.domain.ai.model.AiToolSpec;
 import com.ggec.iot.domain.device.skill.DomainDeviceSkill;
 import com.yovo.lib_device_skill.DeviceSkill;
 import com.yovo.lib_device_skill.DeviceSkillDescriptor;
+import com.yovo.lib_device_skill.DeviceSkillError;
+import com.yovo.lib_device_skill.DeviceSkillErrorCategory;
 import com.yovo.lib_device_skill.DeviceSkillKind;
+import com.yovo.lib_device_skill.DeviceSkillMediaAttachment;
 import com.yovo.lib_device_skill.DeviceSkillOperation;
 import com.yovo.lib_device_skill.DeviceSkillResult;
 import com.yovo.lib_device_skill.DeviceSkillRisk;
@@ -80,27 +85,58 @@ public final class DeviceSkillDomainAdapter {
                 op.risk() == DeviceSkillRisk.HIGH_RISK,
                 false,
                 op.timeoutMs(),
-                op.requiresVision());
+                op.requiresVision(),
+                op.title(),
+                op.outputSchemaJson(),
+                op.retryableOnTransient());
     }
 
     @NonNull
     private static AiToolResult toAiToolResult(@NonNull DeviceSkillResult result) {
         if (!result.ok()) {
+            DeviceSkillError rawError = result.error();
+            if (rawError != null) {
+                return AiToolResult.error(new AiToolError(
+                        rawError.code(),
+                        mapErrorCategory(rawError.category()),
+                        rawError.retryable(),
+                        rawError.message(),
+                        rawError.recoveryGuidance()));
+            }
             return AiToolResult.error(
                     result.errorCode() != null ? result.errorCode() : "DEVICE_SKILL_ERROR",
                     result.errorMessage() != null ? result.errorMessage() : "Device skill execution failed");
         }
-        if (result.hasMedia()) {
-            // mediaBytes() 每次调用都会返回防御性拷贝，仅读取一次消除冗余内存分配。
-            byte[] media = result.mediaBytes();
-            if (media != null && media.length > 0) {
-                return AiToolResult.okWithImage(
-                        result.outputJson(),
-                        media,
-                        result.mediaMimeType() != null ? result.mediaMimeType() : "image/jpeg");
+        List<DeviceSkillMediaAttachment> rawAttachments = result.mediaAttachments();
+        List<AiToolMediaAttachment> mappedAttachments = new ArrayList<>(rawAttachments.size());
+        for (DeviceSkillMediaAttachment att : rawAttachments) {
+            if (att.byteLength() > 0) {
+                mappedAttachments.add(new AiToolMediaAttachment(
+                        att.mimeType(),
+                        att.bytes(),
+                        att.capturedAtMs(),
+                        att.persisted(),
+                        att.caption()));
             }
         }
-        return AiToolResult.ok(result.outputJson());
+        return AiToolResult.okWithAttachments(
+                result.outputJson(),
+                mappedAttachments,
+                result.modelGuidance(),
+                result.displaySummary());
+    }
+
+    @NonNull
+    private static AiToolError.Category mapErrorCategory(@NonNull DeviceSkillErrorCategory category) {
+        return switch (category) {
+            case VALIDATION -> AiToolError.Category.VALIDATION;
+            case PRECONDITION -> AiToolError.Category.PRECONDITION;
+            case DEVICE_BUSY -> AiToolError.Category.DEVICE_BUSY;
+            case DISCONNECTED -> AiToolError.Category.DISCONNECTED;
+            case TRANSIENT -> AiToolError.Category.TRANSIENT;
+            case UNSUPPORTED -> AiToolError.Category.UNSUPPORTED;
+            case INTERNAL -> AiToolError.Category.INTERNAL;
+        };
     }
 
     @NonNull

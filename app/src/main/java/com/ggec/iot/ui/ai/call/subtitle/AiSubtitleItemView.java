@@ -71,7 +71,7 @@ public final class AiSubtitleItemView extends LinearLayout {
         this.onImageVisible = onImageVisible;
         setOrientation(VERTICAL);
 
-        // 1. 角色标识行：[微型彩色状态点] [角色标签 "你" / "设备拍照" / "GGEC Bot"]
+        // 1. 角色标识行：[微型彩色状态点] [角色标签 "你" / "工具" / "GGEC Bot"]
         roleHeader = new LinearLayout(context);
         roleHeader.setOrientation(HORIZONTAL);
         roleHeader.setGravity(Gravity.CENTER_VERTICAL);
@@ -139,26 +139,16 @@ public final class AiSubtitleItemView extends LinearLayout {
         }
 
         AgentToolPresentation presentation = item.toolPresentation();
-        if (presentation instanceof AgentToolPresentation.WorkflowSummary summary) {
+        if (presentation != null) {
             roleHeader.setVisibility(GONE);
             AiMessageImageLoader.clear(imageView);
             contentText.setVisibility(GONE);
-            toolCard.setVisibility(VISIBLE);
-            toolCard.bindSummary(summary);
-            hasBound = true;
-            return;
-        }
-        if (presentation instanceof AgentToolPresentation.WorkflowStep step) {
-            roleHeader.setVisibility(GONE);
-            AiMessageImageLoader.clear(imageView);
-            contentText.setVisibility(GONE);
-            toolCard.setVisibility(VISIBLE);
-            toolCard.bindStep(step);
+            toolCard.bind(presentation, onImageVisible);
             hasBound = true;
             return;
         }
 
-        toolCard.setVisibility(GONE);
+        toolCard.clear();
         roleHeader.setVisibility(VISIBLE);
 
         boolean animate = hasBound && isAttachedToWindow() && isLaidOut();

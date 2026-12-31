@@ -96,8 +96,8 @@ public final class AiCallActivity extends AppCompatActivity {
         viewModel.notices().observe(this, notice -> {
             if (notice != null) {
                 int messageRes = switch (notice) {
-                    case DUPLEX_FULL -> R.string.ai_call_duplex_full_hint;
-                    case DUPLEX_HALF -> R.string.ai_call_duplex_half_hint;
+                    case TURN_POLICY_BARGE_IN -> R.string.ai_call_turn_barge_in_hint;
+                    case TURN_POLICY_TURN_BY_TURN -> R.string.ai_call_turn_by_turn_hint;
                 };
                 YoToast.show(this, getString(messageRes));
             }
@@ -250,8 +250,8 @@ public final class AiCallActivity extends AppCompatActivity {
         }
 
         @Override
-        public void onToggleDuplex() {
-            viewModel.toggleDuplex();
+        public void onToggleTurnPolicy() {
+            viewModel.toggleTurnPolicy();
         }
 
         @Override

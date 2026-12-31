@@ -10,7 +10,7 @@ import com.ggec.iot.domain.ai.agent.AgentTextChatPort;
 import com.ggec.iot.domain.ai.agent.AgentTextChatSnapshot;
 import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.port.Subscription;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -56,8 +56,8 @@ public final class FakeAgentPorts implements AgentRealtimePort, AgentTextChatPor
     }
 
     @Override
-    public void openOrAttachVoiceCall(@NonNull VoiceDuplex duplex) {
-        log.add("openOrAttachVoiceCall:" + duplex.name());
+    public void openOrAttachVoiceCall(@NonNull VoiceTurnPolicy turnPolicy) {
+        log.add("openOrAttachVoiceCall:" + turnPolicy.name());
     }
 
     @Override
@@ -76,8 +76,8 @@ public final class FakeAgentPorts implements AgentRealtimePort, AgentTextChatPor
     }
 
     @Override
-    public void setVoiceDuplex(@NonNull VoiceDuplex duplex) {
-        log.add("setVoiceDuplex:" + duplex.name());
+    public void setVoiceTurnPolicy(@NonNull VoiceTurnPolicy turnPolicy) {
+        log.add("setVoiceTurnPolicy:" + turnPolicy.name());
     }
 
     @Override

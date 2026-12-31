@@ -39,7 +39,7 @@ import java.util.List;
  * <ol>
  *   <li><b>GGEC Bot 主卡</b>：品牌光球 + 标题「GGEC Bot」+ 卡片内模型下拉切换（ChatGPT / Qwen）+ 通栏「进入 AI 对话」主按钮；</li>
  *   <li><b>设备控制分区</b>：声明式按需渲染——仅当 {@code state.deviceControl() != null}（如已连接支持 AI 开关的 AI 吊坠）时展示「AI 开关」；</li>
- *   <li><b>通话体验分区</b>：全宽「交流模式」分段控件（全双工 / 半双工）与「气泡显示用户消息」开关；</li>
+ *   <li><b>通话体验分区</b>：全宽「交流模式」分段控件（实时打断 / 一问一答）与「气泡显示用户消息」开关；</li>
  *   <li><b>模型与服务分区</b>：简洁「AI 模型配置」入口。</li>
  * </ol>
  */
@@ -58,7 +58,7 @@ final class AiVoiceModelSelectScreen {
 
         void onSelectMessageTiming(@NonNull String timingId);
 
-        void onSelectDefaultDuplex(@NonNull String duplexId);
+        void onSelectTurnPolicy(@NonNull String turnPolicyId);
 
         void onSelectProcessDisplayMode(@NonNull String modeId);
 
@@ -84,16 +84,14 @@ final class AiVoiceModelSelectScreen {
 
     // Experience card views
     private final FrameLayout timingSlot;
-    private final TextView timingDescView;
-    private final FrameLayout duplexSlot;
+    private final FrameLayout turnPolicySlot;
     private final FrameLayout processDisplaySlot;
-    private final TextView processDisplayDescView;
     private final YoSwitch userBubbleSwitch;
 
     @Nullable
     private YoSegmentButton timingSegment;
     @Nullable
-    private YoSegmentButton duplexSegment;
+    private YoSegmentButton turnPolicySegment;
     @Nullable
     private YoSegmentButton processDisplaySegment;
     @Nullable
@@ -101,15 +99,13 @@ final class AiVoiceModelSelectScreen {
     @Nullable
     private List<AiVoiceModelSelectUiState.TimingOption> currentTimingOptions;
     @Nullable
-    private List<AiVoiceModelSelectUiState.DuplexOption> currentDuplexOptions;
+    private List<AiVoiceModelSelectUiState.TurnPolicyOption> currentTurnPolicyOptions;
     @Nullable
     private List<AiVoiceModelSelectUiState.ProcessDisplayOption> currentProcessDisplayOptions;
     private String lastVoiceOptionsSignature = "";
     private int lastVoiceSelectedId = -1;
     private String lastVoiceValue = "";
     private int lastVoiceIconRes;
-    private int renderedTimingDescRes;
-    private int renderedProcessDisplayDescRes;
     @Nullable
     private Boolean renderedDeviceControlVisible;
     @Nullable
@@ -118,7 +114,7 @@ final class AiVoiceModelSelectScreen {
     private Boolean renderedShowUserBubble;
     private boolean bindingSwitch;
     private boolean bindingTiming;
-    private boolean bindingDuplex;
+    private boolean bindingTurnPolicy;
     private boolean bindingProcessDisplay;
     private boolean updatingModelSelect;
 
@@ -252,23 +248,12 @@ final class AiVoiceModelSelectScreen {
         aiSwitchRow.setGravity(Gravity.CENTER_VERTICAL);
         aiSwitchRow.setPadding(theme.dp(16f), theme.dp(14f), theme.dp(16f), theme.dp(14f));
 
-        LinearLayout aiSwitchTextCol = new LinearLayout(context);
-        aiSwitchTextCol.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams aiSwitchTextLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        aiSwitchTextLp.setMarginEnd(theme.dp(12f));
-
         TextView aiSwitchTitle = theme.text(AiTheme.TEXT_BODY, theme.text1, AiTheme.Weight.MEDIUM);
         aiSwitchTitle.setText(R.string.ai_model_select_switch_title);
-        aiSwitchTextCol.addView(aiSwitchTitle, AppLayouts.matchWrap());
-
-        TextView aiSwitchSub = theme.text(AiTheme.TEXT_CAPTION, theme.text3);
-        aiSwitchSub.setText(R.string.ai_model_select_switch_subtitle);
-        LinearLayout.LayoutParams aiSwitchSubLp = AppLayouts.matchWrap();
-        aiSwitchSubLp.topMargin = theme.dp(3f);
-        aiSwitchTextCol.addView(aiSwitchSub, aiSwitchSubLp);
-
-        aiSwitchRow.addView(aiSwitchTextCol, aiSwitchTextLp);
+        LinearLayout.LayoutParams aiSwitchTitleLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        aiSwitchTitleLp.setMarginEnd(theme.dp(12f));
+        aiSwitchRow.addView(aiSwitchTitle, aiSwitchTitleLp);
 
         aiSwitch = YoSwitch.create(context)
                 .setChecked(true)
@@ -289,7 +274,7 @@ final class AiVoiceModelSelectScreen {
         column.addView(deviceControlSection, AppLayouts.matchWrap());
 
         // ============================================================
-        // 3. Experience Settings Card (Message Timing + Duplex + User Bubble)
+        // 3. Experience Settings Card (Message Timing + Turn Policy + User Bubble)
         // ============================================================
         column.addView(AppSectionHeader.titleOnly(theme.base, context,
                 context.getString(R.string.ai_chat_section_experience)), AppLayouts.matchWrap());
@@ -308,12 +293,6 @@ final class AiVoiceModelSelectScreen {
         timingTitle.setText(R.string.ai_settings_voice_message_timing);
         timingBlock.addView(timingTitle, AppLayouts.matchWrap());
 
-        timingDescView = theme.text(AiTheme.TEXT_CAPTION, theme.text3);
-        timingDescView.setText(R.string.ai_settings_voice_timing_on_touch_desc);
-        LinearLayout.LayoutParams timingDescLp = AppLayouts.matchWrap();
-        timingDescLp.topMargin = theme.dp(3f);
-        timingBlock.addView(timingDescView, timingDescLp);
-
         timingSlot = new FrameLayout(context);
         timingSlot.setClipChildren(false);
         timingSlot.setClipToPadding(false);
@@ -330,23 +309,23 @@ final class AiVoiceModelSelectScreen {
         timingDivLp.rightMargin = theme.dp(16f);
         experienceCard.addView(timingDivider, timingDivLp);
 
-        LinearLayout duplexBlock = new LinearLayout(context);
-        duplexBlock.setOrientation(LinearLayout.VERTICAL);
-        duplexBlock.setPadding(theme.dp(16f), theme.dp(16f), theme.dp(16f), theme.dp(16f));
-        duplexBlock.setClipChildren(false);
-        duplexBlock.setClipToPadding(false);
+        LinearLayout turnPolicyBlock = new LinearLayout(context);
+        turnPolicyBlock.setOrientation(LinearLayout.VERTICAL);
+        turnPolicyBlock.setPadding(theme.dp(16f), theme.dp(16f), theme.dp(16f), theme.dp(16f));
+        turnPolicyBlock.setClipChildren(false);
+        turnPolicyBlock.setClipToPadding(false);
 
-        TextView duplexTitle = theme.text(AiTheme.TEXT_BODY, theme.text1, AiTheme.Weight.MEDIUM);
-        duplexTitle.setText(R.string.ai_settings_voice_communication_mode);
-        duplexBlock.addView(duplexTitle, AppLayouts.matchWrap());
+        TextView turnPolicyTitle = theme.text(AiTheme.TEXT_BODY, theme.text1, AiTheme.Weight.MEDIUM);
+        turnPolicyTitle.setText(R.string.ai_settings_voice_communication_mode);
+        turnPolicyBlock.addView(turnPolicyTitle, AppLayouts.matchWrap());
 
-        duplexSlot = new FrameLayout(context);
-        duplexSlot.setClipChildren(false);
-        duplexSlot.setClipToPadding(false);
+        turnPolicySlot = new FrameLayout(context);
+        turnPolicySlot.setClipChildren(false);
+        turnPolicySlot.setClipToPadding(false);
         LinearLayout.LayoutParams slotLp = AppLayouts.matchWrap();
         slotLp.topMargin = theme.dp(12f);
-        duplexBlock.addView(duplexSlot, slotLp);
-        experienceCard.addView(duplexBlock, AppLayouts.matchWrap());
+        turnPolicyBlock.addView(turnPolicySlot, slotLp);
+        experienceCard.addView(turnPolicyBlock, AppLayouts.matchWrap());
 
         View processDivider = new View(context);
         processDivider.setBackgroundColor(theme.divider);
@@ -365,12 +344,6 @@ final class AiVoiceModelSelectScreen {
         TextView processTitle = theme.text(AiTheme.TEXT_BODY, theme.text1, AiTheme.Weight.MEDIUM);
         processTitle.setText(R.string.ai_settings_voice_process_display);
         processDisplayBlock.addView(processTitle, AppLayouts.matchWrap());
-
-        processDisplayDescView = theme.text(AiTheme.TEXT_CAPTION, theme.text3);
-        processDisplayDescView.setText(R.string.ai_settings_voice_process_default_desc);
-        LinearLayout.LayoutParams processDescLp = AppLayouts.matchWrap();
-        processDescLp.topMargin = theme.dp(3f);
-        processDisplayBlock.addView(processDisplayDescView, processDescLp);
 
         processDisplaySlot = new FrameLayout(context);
         processDisplaySlot.setClipChildren(false);
@@ -393,23 +366,12 @@ final class AiVoiceModelSelectScreen {
         bubbleRow.setGravity(Gravity.CENTER_VERTICAL);
         bubbleRow.setPadding(theme.dp(16f), theme.dp(14f), theme.dp(16f), theme.dp(14f));
 
-        LinearLayout bubbleTextCol = new LinearLayout(context);
-        bubbleTextCol.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams bubbleTextLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        bubbleTextLp.setMarginEnd(theme.dp(12f));
-
         TextView bubbleTitle = theme.text(AiTheme.TEXT_BODY, theme.text1, AiTheme.Weight.MEDIUM);
         bubbleTitle.setText(R.string.ai_settings_voice_bubble_show_user);
-        bubbleTextCol.addView(bubbleTitle, AppLayouts.matchWrap());
-
-        TextView bubbleSub = theme.text(AiTheme.TEXT_CAPTION, theme.text3);
-        bubbleSub.setText(R.string.ai_settings_voice_bubble_show_user_desc);
-        LinearLayout.LayoutParams bubbleSubLp = AppLayouts.matchWrap();
-        bubbleSubLp.topMargin = theme.dp(3f);
-        bubbleTextCol.addView(bubbleSub, bubbleSubLp);
-
-        bubbleRow.addView(bubbleTextCol, bubbleTextLp);
+        LinearLayout.LayoutParams bubbleTitleLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        bubbleTitleLp.setMarginEnd(theme.dp(12f));
+        bubbleRow.addView(bubbleTitle, bubbleTitleLp);
 
         userBubbleSwitch = YoSwitch.create(context)
                 .setChecked(true)
@@ -481,9 +443,9 @@ final class AiVoiceModelSelectScreen {
 
         bindModelSelect(state);
         bindDeviceControl(state.deviceControl());
-        bindTimingRow(state.messageTimingOptions(), state.messageTimingDescRes());
-        bindDuplexRow(state.duplexOptions());
-        bindProcessDisplayRow(state.processDisplayOptions(), state.processDisplayDescRes());
+        bindTimingRow(state.messageTimingOptions());
+        bindTurnPolicyRow(state.turnPolicyOptions());
+        bindProcessDisplayRow(state.processDisplayOptions());
 
         boolean showUserBubble = state.showUserBubbleWithReply();
         if (renderedShowUserBubble == null || renderedShowUserBubble != showUserBubble) {
@@ -552,14 +514,8 @@ final class AiVoiceModelSelectScreen {
         }
     }
 
-    private void bindTimingRow(
-            @NonNull List<AiVoiceModelSelectUiState.TimingOption> options,
-            int descRes) {
+    private void bindTimingRow(@NonNull List<AiVoiceModelSelectUiState.TimingOption> options) {
         currentTimingOptions = options;
-        if (descRes != 0 && descRes != renderedTimingDescRes) {
-            renderedTimingDescRes = descRes;
-            timingDescView.setText(descRes);
-        }
         if (options.isEmpty()) {
             return;
         }
@@ -609,13 +565,13 @@ final class AiVoiceModelSelectScreen {
         return 0;
     }
 
-    private void bindDuplexRow(@NonNull List<AiVoiceModelSelectUiState.DuplexOption> options) {
-        currentDuplexOptions = options;
+    private void bindTurnPolicyRow(@NonNull List<AiVoiceModelSelectUiState.TurnPolicyOption> options) {
+        currentTurnPolicyOptions = options;
         if (options.isEmpty()) {
             return;
         }
-        int targetIndex = selectedIndex(options);
-        if (duplexSegment == null) {
+        int targetIndex = selectedTurnPolicyIndex(options);
+        if (turnPolicySegment == null) {
             YoSegmentButton.Builder builder = YoSegmentButton.create(context)
                     .setType(YoSegmentButton.SegmentType.SINGLE_CHOICE)
                     .setSize(YoSegmentButton.Size.MEDIUM)
@@ -623,35 +579,35 @@ final class AiVoiceModelSelectScreen {
             for (int i = 0; i < options.size(); i++) {
                 builder.addSegment(i, context.getString(options.get(i).labelRes()));
             }
-            duplexSegment = builder.setSelectedIndex(targetIndex)
-                    .setOnSelectionChangeListener(this::dispatchDuplexSelection)
+            turnPolicySegment = builder.setSelectedIndex(targetIndex)
+                    .setOnSelectionChangeListener(this::dispatchTurnPolicySelection)
                     .build();
-            components.own(duplexSegment::destroy);
-            duplexSlot.addView(duplexSegment.getView(), new FrameLayout.LayoutParams(
+            components.own(turnPolicySegment::destroy);
+            turnPolicySlot.addView(turnPolicySegment.getView(), new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             return;
         }
-        if (duplexSegment.getSelectedIndex() != targetIndex) {
-            bindingDuplex = true;
+        if (turnPolicySegment.getSelectedIndex() != targetIndex) {
+            bindingTurnPolicy = true;
             try {
-                duplexSegment.setSelectedIndex(targetIndex);
+                turnPolicySegment.setSelectedIndex(targetIndex);
             } finally {
-                bindingDuplex = false;
+                bindingTurnPolicy = false;
             }
         }
     }
 
-    private void dispatchDuplexSelection(int index) {
-        if (bindingDuplex) {
+    private void dispatchTurnPolicySelection(int index) {
+        if (bindingTurnPolicy) {
             return;
         }
-        List<AiVoiceModelSelectUiState.DuplexOption> options = currentDuplexOptions;
+        List<AiVoiceModelSelectUiState.TurnPolicyOption> options = currentTurnPolicyOptions;
         if (options != null && index >= 0 && index < options.size()) {
-            listener.onSelectDefaultDuplex(options.get(index).id());
+            listener.onSelectTurnPolicy(options.get(index).id());
         }
     }
 
-    private static int selectedIndex(@NonNull List<AiVoiceModelSelectUiState.DuplexOption> options) {
+    private static int selectedTurnPolicyIndex(@NonNull List<AiVoiceModelSelectUiState.TurnPolicyOption> options) {
         for (int i = 0; i < options.size(); i++) {
             if (options.get(i).current()) {
                 return i;
@@ -661,13 +617,8 @@ final class AiVoiceModelSelectScreen {
     }
 
     private void bindProcessDisplayRow(
-            @NonNull List<AiVoiceModelSelectUiState.ProcessDisplayOption> options,
-            int descRes) {
+            @NonNull List<AiVoiceModelSelectUiState.ProcessDisplayOption> options) {
         currentProcessDisplayOptions = options;
-        if (descRes != 0 && descRes != renderedProcessDisplayDescRes) {
-            renderedProcessDisplayDescRes = descRes;
-            processDisplayDescView.setText(descRes);
-        }
         if (options.isEmpty()) {
             return;
         }

@@ -6,7 +6,7 @@ import androidx.annotation.Nullable;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeMode;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.session.AgentSessionOrchestrator;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 import com.ggec.iot.domain.device.port.AgentEndpointPort;
 import com.ggec.iot.provider.biz_agent.catalog.AgentValueMapper;
 import com.ggec.iot.provider.biz_agent.catalog.AppModelPoolAdapter;
@@ -123,7 +123,7 @@ public final class RealtimeChannelAdapter implements AgentSessionOrchestrator.Se
                 mediaSources,
                 sink,
                 outProfile,
-                AgentValueMapper.toSdkDuplex(cmd.duplex()),
+                AgentValueMapper.toSdkTurnPolicy(cmd.turnPolicy()),
                 null,
                 AgentValueMapper.toSdkMode(cmd.mode()),
                 cmd.preRollPcm16(),
@@ -158,10 +158,10 @@ public final class RealtimeChannelAdapter implements AgentSessionOrchestrator.Se
     public void sendSwitchMode(
             @NonNull String sessionId,
             @NonNull AgentRealtimeMode mode,
-            @Nullable VoiceDuplex duplex) {
+            @Nullable VoiceTurnPolicy turnPolicy) {
         realtimeApi.sendSignal(sessionId, new SessionSignal.SwitchMode(
                 AgentValueMapper.toSdkMode(mode),
-                duplex != null ? AgentValueMapper.toSdkDuplex(duplex) : null));
+                turnPolicy != null ? AgentValueMapper.toSdkTurnPolicy(turnPolicy) : null));
     }
 
     @Override
@@ -175,8 +175,9 @@ public final class RealtimeChannelAdapter implements AgentSessionOrchestrator.Se
     }
 
     @Override
-    public void sendSetDuplex(@NonNull String sessionId, @NonNull VoiceDuplex duplex) {
-        realtimeApi.sendSignal(sessionId, new SessionSignal.SetDuplex(AgentValueMapper.toSdkDuplex(duplex)));
+    public void sendSetTurnPolicy(@NonNull String sessionId, @NonNull VoiceTurnPolicy turnPolicy) {
+        realtimeApi.sendSignal(sessionId, new SessionSignal.SetTurnPolicy(
+                AgentValueMapper.toSdkTurnPolicy(turnPolicy)));
     }
 
     @Override

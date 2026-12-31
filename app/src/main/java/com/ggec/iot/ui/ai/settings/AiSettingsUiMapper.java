@@ -170,7 +170,7 @@ public final class AiSettingsUiMapper {
         if (flat.isEmpty()) {
             return AiText.of(R.string.ai_settings_prompt_empty);
         }
-        if (flat.equals(AiChatPreferences.DEFAULT_SYSTEM_PROMPT.strip())) {
+        if (flat.equals(AiChatPreferences.LEGACY_DEFAULT_SYSTEM_PROMPT.strip())) {
             return AiText.of(R.string.ai_settings_prompt_default);
         }
         if (flat.length() <= PROMPT_PREVIEW_LENGTH) {

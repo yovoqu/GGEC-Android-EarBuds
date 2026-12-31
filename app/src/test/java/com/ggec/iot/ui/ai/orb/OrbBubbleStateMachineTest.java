@@ -15,7 +15,7 @@ import com.ggec.iot.domain.ai.agent.AgentUiActivity;
 import com.ggec.iot.domain.ai.bot.BotVisualState;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
 import com.ggec.iot.domain.ai.model.AiRole;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 
 import org.junit.Test;
 
@@ -211,7 +211,7 @@ public final class OrbBubbleStateMachineTest {
                 false,
                 "qwen3.8-omni-flash-realtime",
                 null,
-                VoiceDuplex.FULL_DUPLEX,
+                VoiceTurnPolicy.BARGE_IN,
                 false,
                 false,
                 explicitHold,

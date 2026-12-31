@@ -14,7 +14,7 @@ import com.ggec.iot.domain.ai.model.AiMessageTiming;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.port.Subscription;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 import com.ggec.iot.domain.device.port.AgentEndpointPort;
 import com.ggec.iot.domain.diagnostics.AppLog;
 
@@ -31,7 +31,7 @@ import java.util.function.Supplier;
  *   <li>会话关闭或失败时（包括 {@link SessionOwnership#DEVICE_AMBIENT}）确定性重置所有权并释放外设媒体流；</li>
  *   <li>切换输入源回 {@link AiAudioInputSource#PHONE_MIC} 时主动停止原外设私有媒体流，杜绝 BLE 流泄漏；</li>
  *   <li>{@code ActivityEnd} 严格透传发起端 {@code endpointId} 与 {@code turnToken}；</li>
- *   <li>持久化副作用（默认双工模式 / 语音模型选择）经由回调向外发出，Provider 层保持零写盘纯翻译。</li>
+ *   <li>持久化副作用（默认交流模式 / 语音模型选择）经由回调向外发出，Provider 层保持零写盘纯翻译。</li>
  * </ul>
  */
 public final class AgentSessionOrchestrator implements AgentRealtimePort, DeviceSignalBridgePort {
@@ -55,13 +55,13 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
             @Nullable AgentEndpointPort audioEndpoint,
             boolean usePrivateStream,
             boolean attachVisual,
-            @NonNull VoiceDuplex duplex,
+            @NonNull VoiceTurnPolicy turnPolicy,
             @NonNull AgentRealtimeMode mode,
             @Nullable byte[] preRollPcm16,
             int sampleRateHz) {
 
         public OpenCommand {
-            Objects.requireNonNull(duplex, "duplex");
+            Objects.requireNonNull(turnPolicy, "turnPolicy");
             Objects.requireNonNull(mode, "mode");
         }
     }
@@ -88,13 +88,13 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
         void sendSwitchMode(
                 @NonNull String sessionId,
                 @NonNull AgentRealtimeMode mode,
-                @Nullable VoiceDuplex duplex);
+                @Nullable VoiceTurnPolicy turnPolicy);
 
         void sendSetMuted(@NonNull String sessionId, boolean muted);
 
         void sendSetPaused(@NonNull String sessionId, boolean paused);
 
-        void sendSetDuplex(@NonNull String sessionId, @NonNull VoiceDuplex duplex);
+        void sendSetTurnPolicy(@NonNull String sessionId, @NonNull VoiceTurnPolicy turnPolicy);
 
         void sendInterrupt(@NonNull String sessionId);
 
@@ -164,7 +164,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
 
     /** 宿主策略与持久化副作用回调（由 wiring 注入至 Domain UseCase / Repository）。 */
     public interface HostCallbacks {
-        void onPersistDefaultDuplex(@NonNull VoiceDuplex duplex);
+        void onPersistTurnPolicy(@NonNull VoiceTurnPolicy turnPolicy);
 
         @NonNull
         String onPersistVoiceModel(@NonNull AiVoiceModel model);
@@ -196,11 +196,11 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
     @Nullable
     private volatile String lastDispatchedVoiceModelKey;
     @Nullable
-    private volatile VoiceDuplex lastDispatchedDuplex;
+    private volatile VoiceTurnPolicy lastDispatchedTurnPolicy;
     @Nullable
     private volatile AgentRealtimeMode lastDispatchedMode;
     private volatile boolean switchingVoiceModelInProgress;
-    private volatile boolean switchingDuplexInProgress;
+    private volatile boolean switchingTurnPolicyInProgress;
     private volatile SessionOwnership ownership = SessionOwnership.NONE;
     private volatile boolean sessionObservedActive;
     private volatile boolean fullScreenCallAttached;
@@ -250,8 +250,8 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                     if (lastDispatchedMode == null) {
                         lastDispatchedMode = active.mode();
                     }
-                    if (lastDispatchedDuplex == null) {
-                        lastDispatchedDuplex = active.duplex();
+                    if (lastDispatchedTurnPolicy == null) {
+                        lastDispatchedTurnPolicy = active.turnPolicy();
                     }
                 }
             } else if (failed && (trackedSessionId == null || trackedSessionId.equals(active.sessionId()))) {
@@ -261,7 +261,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                 activeAmbientEndpoint = null;
                 lastExplicitStartEndpointId = null;
                 lastDispatchedVoiceModelKey = null;
-                lastDispatchedDuplex = null;
+                lastDispatchedTurnPolicy = null;
                 lastDispatchedMode = null;
                 setOwnershipLocked(SessionOwnership.NONE, "runtime_failed");
                 streamToStop = detachPrivateStreamLocked();
@@ -272,7 +272,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                 activeAmbientEndpoint = null;
                 lastExplicitStartEndpointId = null;
                 lastDispatchedVoiceModelKey = null;
-                lastDispatchedDuplex = null;
+                lastDispatchedTurnPolicy = null;
                 lastDispatchedMode = null;
                 setOwnershipLocked(SessionOwnership.NONE, "runtime_closed");
                 streamToStop = detachPrivateStreamLocked();
@@ -296,7 +296,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
             activeAmbientEndpoint = null;
             lastExplicitStartEndpointId = null;
             lastDispatchedVoiceModelKey = null;
-            lastDispatchedDuplex = null;
+            lastDispatchedTurnPolicy = null;
             lastDispatchedMode = null;
             setOwnershipLocked(SessionOwnership.NONE, "orchestrator_cleared");
             sessionObservedActive = false;
@@ -311,8 +311,8 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
     // ---- AgentRealtimePort ----
 
     @Override
-    public void openOrAttachVoiceCall(@NonNull VoiceDuplex duplex) {
-        Objects.requireNonNull(duplex, "duplex");
+    public void openOrAttachVoiceCall(@NonNull VoiceTurnPolicy turnPolicy) {
+        Objects.requireNonNull(turnPolicy, "turnPolicy");
         String switchExistingSid = null;
         AgentRealtimeMode switchMode = null;
         AgentEndpointPort endpointToStartStream = null;
@@ -341,10 +341,10 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                 }
                 boolean needsSwitch = wasSingleTurn
                         || lastDispatchedMode != configuredMode
-                        || lastDispatchedDuplex != duplex;
+                        || lastDispatchedTurnPolicy != turnPolicy;
                 if (needsSwitch) {
                     lastDispatchedMode = configuredMode;
-                    lastDispatchedDuplex = duplex;
+                    lastDispatchedTurnPolicy = turnPolicy;
                     switchExistingSid = existingSid;
                     switchMode = configuredMode;
                 }
@@ -363,7 +363,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                 }
                 sessionObservedActive = false;
                 lastDispatchedMode = configuredMode;
-                lastDispatchedDuplex = duplex;
+                lastDispatchedTurnPolicy = turnPolicy;
                 if (usePrivateStream && privateEndpoint != null) {
                     activePrivateStreamEndpoint = privateEndpoint;
                     if (!privateEndpoint.isAmbientStreamActive()) {
@@ -374,19 +374,19 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                         usePrivateStream ? privateEndpoint : null,
                         usePrivateStream,
                         attachVisual,
-                        duplex,
+                        turnPolicy,
                         configuredMode,
                         null,
                         16_000);
             }
         }
         if (switchExistingSid != null && switchMode != null) {
-            gateway.sendSwitchMode(switchExistingSid, switchMode, duplex);
+            gateway.sendSwitchMode(switchExistingSid, switchMode, turnPolicy);
             gateway.dispatchSessionStartTrigger(LOCAL_UI_ENDPOINT_ID, false, true);
             return;
         }
         if (openCommand == null) {
-            // 复连已处于目标模式与双工态的会话：零 SwitchMode 抖动，直接接管全屏 UI
+            // 复连已处于目标模式与轮次策略的会话：零 SwitchMode 抖动，直接接管全屏 UI
             gateway.dispatchSessionStartTrigger(LOCAL_UI_ENDPOINT_ID, false, true);
             return;
         }
@@ -460,7 +460,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
             activeAmbientEndpoint = null;
             lastExplicitStartEndpointId = null;
             lastDispatchedVoiceModelKey = null;
-            lastDispatchedDuplex = null;
+            lastDispatchedTurnPolicy = null;
             lastDispatchedMode = null;
             setOwnershipLocked(SessionOwnership.NONE, "hang_up_voice_call");
             closingSid = resolveActiveOrTrackedSessionIdLocked(gatewayLastSid);
@@ -493,28 +493,26 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
     }
 
     @Override
-    public void setVoiceDuplex(@NonNull VoiceDuplex duplex) {
-        Objects.requireNonNull(duplex, "duplex");
-        switchingDuplexInProgress = true;
+    public void setVoiceTurnPolicy(@NonNull VoiceTurnPolicy turnPolicy) {
+        Objects.requireNonNull(turnPolicy, "turnPolicy");
+        switchingTurnPolicyInProgress = true;
         try {
-            callbacks.onPersistDefaultDuplex(duplex);
+            callbacks.onPersistTurnPolicy(turnPolicy);
         } finally {
-            switchingDuplexInProgress = false;
+            switchingTurnPolicyInProgress = false;
         }
         String gatewayLastSid = gateway.activeOrLastSessionId();
-        AgentRealtimeView live = latestSnapshot.activeRealtime();
-        boolean liveDiffers = live != null && live.running() && live.duplex() != duplex;
         String sid;
         boolean shouldDispatch;
         synchronized (stateLock) {
             sid = resolveActiveOrTrackedSessionIdLocked(gatewayLastSid);
-            shouldDispatch = sid != null && (duplex != lastDispatchedDuplex || liveDiffers);
+            shouldDispatch = sid != null && turnPolicy != lastDispatchedTurnPolicy;
             if (shouldDispatch) {
-                lastDispatchedDuplex = duplex;
+                lastDispatchedTurnPolicy = turnPolicy;
             }
         }
         if (shouldDispatch) {
-            gateway.sendSetDuplex(sid, duplex);
+            gateway.sendSetTurnPolicy(sid, turnPolicy);
         }
     }
 
@@ -523,13 +521,11 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
         Objects.requireNonNull(timing, "timing");
         AgentRealtimeMode nextMode = timing.toRealtimeMode();
         String gatewayLastSid = gateway.activeOrLastSessionId();
-        AgentRealtimeView live = latestSnapshot.activeRealtime();
-        boolean liveDiffers = live != null && live.running() && live.mode() != nextMode;
         String sid;
         boolean shouldDispatch;
         synchronized (stateLock) {
             sid = resolveActiveOrTrackedSessionIdLocked(gatewayLastSid);
-            shouldDispatch = sid != null && (nextMode != lastDispatchedMode || liveDiffers);
+            shouldDispatch = sid != null && nextMode != lastDispatchedMode;
             if (shouldDispatch) {
                 lastDispatchedMode = nextMode;
             }
@@ -676,7 +672,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
     }
 
     /**
-     * 响应单一设置数据源（{@code AiSettingsRepository}）的语音服务商、实时子模型或默认双工变更，
+     * 响应单一设置数据源（{@code AiSettingsRepository}）的语音服务商、实时子模型或默认交流模式变更，
      * 确保从「AI 模型配置」或「AI 对话」等任意入口修改后，当前在途/后台光球实时会话立即热切生效。
      */
     public void onVoiceSettingsChanged(@NonNull AiSettings previous, @NonNull AiSettings next) {
@@ -691,12 +687,12 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
         boolean modelChanged = !switchingVoiceModelInProgress
                 && (prevModel != nextModel || !Objects.equals(prevResolved, nextResolved));
 
-        VoiceDuplex prevDuplex = previous.voice().defaultDuplex();
-        VoiceDuplex nextDuplex = next.voice().defaultDuplex();
-        boolean duplexChanged = !switchingDuplexInProgress && prevDuplex != nextDuplex;
+        VoiceTurnPolicy prevTurnPolicy = previous.voice().turnPolicy();
+        VoiceTurnPolicy nextTurnPolicy = next.voice().turnPolicy();
+        boolean turnPolicyChanged = !switchingTurnPolicyInProgress && prevTurnPolicy != nextTurnPolicy;
 
         String modelSid = null;
-        String duplexSid = null;
+        String turnPolicySid = null;
         String modeSid = null;
         AgentRealtimeMode nextMode = null;
         String key = nextModel.id() + ":" + nextResolved;
@@ -707,7 +703,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
             AiMessageTiming nextTiming = next.voice().messageTimingForWearable(wearableProfile);
             boolean timingChanged = prevTiming != nextTiming;
 
-            if (!modelChanged && !duplexChanged && !timingChanged) {
+            if (!modelChanged && !turnPolicyChanged && !timingChanged) {
                 return;
             }
             String sid = resolveRunningSessionIdLocked(gatewayRunningSid);
@@ -718,16 +714,13 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                 lastDispatchedVoiceModelKey = key;
                 modelSid = sid;
             }
-            AgentRealtimeView liveSnap = latestSnapshot.activeRealtime();
-            boolean liveDuplexDiffers = liveSnap != null && liveSnap.running() && liveSnap.duplex() != nextDuplex;
-            if ((duplexChanged || liveDuplexDiffers) && (nextDuplex != lastDispatchedDuplex || liveDuplexDiffers)) {
-                lastDispatchedDuplex = nextDuplex;
-                duplexSid = sid;
+            if (turnPolicyChanged && nextTurnPolicy != lastDispatchedTurnPolicy) {
+                lastDispatchedTurnPolicy = nextTurnPolicy;
+                turnPolicySid = sid;
             }
             if (timingChanged) {
                 AgentRealtimeMode candidate = nextTiming.toRealtimeMode();
-                boolean liveModeDiffers = liveSnap != null && liveSnap.running() && liveSnap.mode() != candidate;
-                if (candidate != lastDispatchedMode || liveModeDiffers) {
+                if (candidate != lastDispatchedMode) {
                     lastDispatchedMode = candidate;
                     modeSid = sid;
                     nextMode = candidate;
@@ -740,11 +733,11 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                             + " model=" + nextModel.id() + ":" + nextResolved);
             gateway.sendSwitchModel(modelSid, nextModel, nextResolved);
         }
-        if (duplexSid != null) {
+        if (turnPolicySid != null) {
             AppLog.i("AgentSessionOrchestrator",
-                    "Voice defaultDuplex changed while session active -> hot-syncing sid=" + duplexSid
-                            + " duplex=" + nextDuplex.name());
-            gateway.sendSetDuplex(duplexSid, nextDuplex);
+                    "Voice turnPolicy changed while session active -> hot-syncing sid=" + turnPolicySid
+                            + " turnPolicy=" + nextTurnPolicy.name());
+            gateway.sendSetTurnPolicy(turnPolicySid, nextTurnPolicy);
         }
         if (modeSid != null && nextMode != null) {
             AppLog.i("AgentSessionOrchestrator",
@@ -845,7 +838,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                 setOwnershipLocked(SessionOwnership.DEVICE_SINGLE_TURN, "physical_activity_start");
                 sessionObservedActive = false;
                 lastDispatchedMode = AgentRealtimeMode.SINGLE_TURN_QA;
-                lastDispatchedDuplex = VoiceDuplex.HALF_DUPLEX;
+                lastDispatchedTurnPolicy = VoiceTurnPolicy.TURN_BY_TURN;
                 if (usePrivate) {
                     activePrivateStreamEndpoint = endpoint;
                 }
@@ -853,7 +846,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                         usePrivate ? endpoint : null,
                         usePrivate,
                         false,
-                        VoiceDuplex.HALF_DUPLEX,
+                        VoiceTurnPolicy.TURN_BY_TURN,
                         AgentRealtimeMode.SINGLE_TURN_QA,
                         null,
                         16_000);
@@ -912,11 +905,11 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                 boolean usePrivate = endpoint != null
                         && endpoint.audioTransportMode() == AiAudioTransportMode.DEVICE_PRIVATE_STREAM;
                 boolean attachVisual = endpoint != null && endpoint.isVisualStreamActive();
-                VoiceDuplex duplex = configuredInteractiveDuplex();
+                VoiceTurnPolicy turnPolicy = configuredInteractiveTurnPolicy();
                 setOwnershipLocked(SessionOwnership.HOST_CALL, "hybrid_wakeup_accepted");
                 sessionObservedActive = false;
                 lastDispatchedMode = AgentRealtimeMode.INTERACTIVE_CALL;
-                lastDispatchedDuplex = duplex;
+                lastDispatchedTurnPolicy = turnPolicy;
                 if (usePrivate && endpoint != null) {
                     activePrivateStreamEndpoint = endpoint;
                 }
@@ -924,7 +917,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                         usePrivate ? endpoint : null,
                         usePrivate,
                         attachVisual,
-                        duplex,
+                        turnPolicy,
                         AgentRealtimeMode.INTERACTIVE_CALL,
                         preRollPcm16,
                         sampleRateHz);
@@ -993,19 +986,19 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                         detachVisualSid = existingSid;
                     }
                 } else if (globalEnabled) {
-                    VoiceDuplex duplex = configuredInteractiveDuplex();
+                    VoiceTurnPolicy turnPolicy = configuredInteractiveTurnPolicy();
                     AgentRealtimeMode ambientMode = configuredSessionMode(true);
                     activeAmbientEndpoint = endpoint;
                     activePrivateStreamEndpoint = endpoint;
                     setOwnershipLocked(SessionOwnership.DEVICE_AMBIENT, "ambient_stream_open");
                     sessionObservedActive = false;
                     lastDispatchedMode = ambientMode;
-                    lastDispatchedDuplex = duplex;
+                    lastDispatchedTurnPolicy = turnPolicy;
                     openCommand = new OpenCommand(
                             endpoint,
                             true,
                             hasVideo,
-                            duplex,
+                            turnPolicy,
                             ambientMode,
                             null,
                             16_000);
@@ -1018,7 +1011,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                     setOwnershipLocked(SessionOwnership.NONE, "ambient_stream_stopped");
                     sessionObservedActive = false;
                     activePrivateStreamEndpoint = null;
-                    lastDispatchedDuplex = null;
+                    lastDispatchedTurnPolicy = null;
                     lastDispatchedMode = null;
                     closingSid = resolveActiveOrTrackedSessionIdLocked(gatewayLastSid);
                     trackedSessionId = null;
@@ -1071,13 +1064,15 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                 AgentRealtimeMode mode = singleTurn
                         ? AgentRealtimeMode.SINGLE_TURN_QA
                         : AgentRealtimeMode.INTERACTIVE_CALL;
-                VoiceDuplex duplex = singleTurn ? VoiceDuplex.HALF_DUPLEX : configuredInteractiveDuplex();
+                VoiceTurnPolicy turnPolicy = singleTurn
+                        ? VoiceTurnPolicy.TURN_BY_TURN
+                        : configuredInteractiveTurnPolicy();
                 setOwnershipLocked(
                         singleTurn ? SessionOwnership.DEVICE_SINGLE_TURN : SessionOwnership.HOST_CALL,
                         singleTurn ? "explicit_single_turn_start" : "explicit_session_start");
                 sessionObservedActive = false;
                 lastDispatchedMode = mode;
-                lastDispatchedDuplex = duplex;
+                lastDispatchedTurnPolicy = turnPolicy;
                 if (usePrivate) {
                     activePrivateStreamEndpoint = endpoint;
                 }
@@ -1085,7 +1080,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                         usePrivate ? endpoint : null,
                         usePrivate,
                         false,
-                        duplex,
+                        turnPolicy,
                         mode,
                         null,
                         16_000);
@@ -1155,7 +1150,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
                 }
                 if (remainingAudio == null || ownership == SessionOwnership.NONE) {
                     sessionObservedActive = false;
-                    lastDispatchedDuplex = null;
+                    lastDispatchedTurnPolicy = null;
                     lastDispatchedMode = null;
                     closingSid = resolveActiveOrTrackedSessionIdLocked(gatewayLastSid);
                     trackedSessionId = null;
@@ -1249,9 +1244,9 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
     }
 
     @NonNull
-    private VoiceDuplex configuredInteractiveDuplex() {
+    private VoiceTurnPolicy configuredInteractiveTurnPolicy() {
         AiSettings loaded = safeSettings();
-        return loaded.voice().defaultDuplex();
+        return loaded.voice().turnPolicy();
     }
 
     @NonNull

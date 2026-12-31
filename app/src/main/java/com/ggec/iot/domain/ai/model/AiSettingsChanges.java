@@ -2,7 +2,7 @@ package com.ggec.iot.domain.ai.model;
 
 import androidx.annotation.NonNull;
 
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 
 import java.util.Objects;
 import java.util.function.UnaryOperator;
@@ -77,9 +77,9 @@ public final class AiSettingsChanges {
     }
 
     @NonNull
-    public static UnaryOperator<AiSettings> voiceDefaultDuplex(@NonNull VoiceDuplex duplex) {
-        Objects.requireNonNull(duplex, "duplex");
-        return settings -> settings.withVoice(settings.voice().withDefaultDuplex(duplex));
+    public static UnaryOperator<AiSettings> voiceTurnPolicy(@NonNull VoiceTurnPolicy turnPolicy) {
+        Objects.requireNonNull(turnPolicy, "turnPolicy");
+        return settings -> settings.withVoice(settings.voice().withTurnPolicy(turnPolicy));
     }
 
     @NonNull

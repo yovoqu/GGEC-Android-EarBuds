@@ -6,7 +6,7 @@ import com.ggec.iot.domain.ai.agent.AgentUiActivity;
 import com.ggec.iot.domain.ai.bot.BotVisualState;
 import com.yovo.biz_agent.model.agent.AgentArchetype;
 import com.yovo.biz_agent.model.media.MediaPerceptionSnapshot;
-import com.yovo.biz_agent.model.session.AgentDuplex;
+import com.yovo.biz_agent.model.session.AgentTurnPolicy;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
 import com.yovo.biz_agent.model.session.AgentTurnState;
@@ -118,7 +118,7 @@ public final class BotPresentationMapperTest {
         return new AgentSessionSnapshot(
                 "rt_1", "agent.yobot", AgentArchetype.REALTIME_STREAM, ExecutionChannel.AUDIO_REALTIME,
                 mode, phase, transport, turn, gate,
-                "TestModel", null, AgentDuplex.FULL_DUPLEX, muted,
+                "TestModel", null, AgentTurnPolicy.BARGE_IN, muted,
                 MediaPerceptionSnapshot.EMPTY, userSpeaking, 0f,
                 null, null, List.of(), null, error, 100L, 200L, SessionActivitySnapshot.IDLE, null);
     }

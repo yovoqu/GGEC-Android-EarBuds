@@ -3,12 +3,15 @@ package com.ggec.iot.ui.ai.common;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.graphics.Outline;
 import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -18,25 +21,32 @@ import androidx.annotation.Nullable;
 import androidx.core.graphics.ColorUtils;
 
 import com.ggec.iot.R;
-import com.ggec.iot.domain.ai.agent.AgentToolAction;
 import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
 import com.ggec.iot.domain.ai.agent.AgentToolTraceView;
+import com.ggec.iot.domain.ai.agent.ToolMediaAttachment;
 import com.ggec.iot.ui.ai.AiTheme;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
  * 统一 Agent 工具调用过程胶囊组件（供实时语音字幕与文本对话流复用，严禁向用户裸露原始 JSON）：
  * <ul>
- *   <li><b>默认档（{@link AgentToolPresentation.WorkflowSummary}）</b>：单轮或多轮连续工具调用收敛为单一简洁状态提示
- *       （执行中显示“工具调用中…”，结束后显示“工具调用完成 / 未完成”及简洁步数或本地化原因）；</li>
- *   <li><b>详细档（{@link AgentToolPresentation.WorkflowStep}）</b>：逐轮呈现具体调用了什么工具动作与执行状态
- *       （语义动作名 + 来源/状态/耗时或本地化失败原因，底层 JSON 参数与返回值默认封装不展示）。</li>
+ *   <li><b>默认档（{@link AgentToolPresentation.WorkflowSummary}）</b>：单轮或多轮连续工具调用（含拍照）
+ *       收敛为单一简洁状态卡片，并在卡片内嵌缩略图区展示全部图片附件；</li>
+ *   <li><b>详细档（{@link AgentToolPresentation.WorkflowStep}）</b>：逐轮呈现具体调用的工具标题、
+ *       来源/状态/耗时或本地化失败原因，以及该步骤产出的图片缩略图。</li>
  * </ul>
  */
 public final class AiToolStepCardView extends LinearLayout {
 
     private static final float CARD_RADIUS_DP = 14f;
+    private static final float MEDIA_WIDTH_DP = 160f;
+    private static final float MEDIA_HEIGHT_DP = 108f;
+    private static final float MEDIA_RADIUS_DP = 12f;
+    private static final float MEDIA_GAP_DP = 8f;
+    private static final int IMAGE_DECODE_MAX_PX = 480;
 
     private static final int COLOR_RUNNING = 0xFF38B6FF;
     private static final int COLOR_COMPLETED = 0xFF2CE5A7;
@@ -49,6 +59,8 @@ public final class AiToolStepCardView extends LinearLayout {
     private final ImageView statusIcon;
     private final TextView titleView;
     private final TextView metaView;
+    private final HorizontalScrollView mediaScrollView;
+    private final LinearLayout mediaStrip;
 
     @Nullable
     private ObjectAnimator pulseAnimator;
@@ -56,8 +68,7 @@ public final class AiToolStepCardView extends LinearLayout {
     public AiToolStepCardView(@NonNull Context context, @NonNull AiTheme theme) {
         super(context);
         this.theme = theme;
-        setOrientation(HORIZONTAL);
-        setGravity(Gravity.CENTER_VERTICAL);
+        setOrientation(VERTICAL);
 
         int bgColor = theme.isDark()
                 ? ColorUtils.setAlphaComponent(theme.cardElevated, 0xB8)
@@ -68,6 +79,11 @@ public final class AiToolStepCardView extends LinearLayout {
         int padV = theme.dp(9f);
         setPadding(padH, padV, padH, padV);
 
+        // Row 1: [statusBadge] + [titleView, metaView]
+        LinearLayout headerRow = new LinearLayout(context);
+        headerRow.setOrientation(HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+
         statusBadge = new FrameLayout(context);
         int badgeSize = theme.dp(20f);
         statusIcon = theme.icon(R.drawable.ic_ai_bolt, COLOR_RUNNING);
@@ -75,7 +91,7 @@ public final class AiToolStepCardView extends LinearLayout {
         statusBadge.addView(statusIcon, new FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER));
         LayoutParams badgeLp = new LayoutParams(badgeSize, badgeSize);
         badgeLp.setMarginEnd(theme.dp(8f));
-        addView(statusBadge, badgeLp);
+        headerRow.addView(statusBadge, badgeLp);
 
         LinearLayout textCol = new LinearLayout(context);
         textCol.setOrientation(VERTICAL);
@@ -95,12 +111,49 @@ public final class AiToolStepCardView extends LinearLayout {
         metaLp.topMargin = theme.dp(1.5f);
         textCol.addView(metaView, metaLp);
 
-        addView(textCol, textColLp);
+        headerRow.addView(textCol, textColLp);
+        addView(headerRow, new LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Row 2: mediaScrollView -> mediaStrip (GONE when no attachments with bytes)
+        mediaScrollView = new HorizontalScrollView(context);
+        mediaScrollView.setHorizontalScrollBarEnabled(false);
+        mediaScrollView.setOverScrollMode(OVER_SCROLL_IF_CONTENT_SCROLLS);
+        mediaScrollView.setVisibility(GONE);
+
+        mediaStrip = new LinearLayout(context);
+        mediaStrip.setOrientation(HORIZONTAL);
+        mediaStrip.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        mediaScrollView.addView(mediaStrip, new HorizontalScrollView.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LayoutParams mediaLp = new LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mediaLp.topMargin = theme.dp(8f);
+        addView(mediaScrollView, mediaLp);
     }
 
-    /** 绑定「默认」档位下的多轮工具汇总态。 */
-    public void bindSummary(@NonNull AgentToolPresentation.WorkflowSummary summary) {
+    /** 唯一统一绑定入口：穷举分发默认汇总态与详细步骤态，并在卡片内联动渲染全部多模态缩略图。 */
+    public void bind(
+            @NonNull AgentToolPresentation presentation,
+            @Nullable Runnable onMediaHeightChanged) {
         setVisibility(VISIBLE);
+        switch (presentation) {
+            case AgentToolPresentation.WorkflowSummary summary -> bindSummary(summary, onMediaHeightChanged);
+            case AgentToolPresentation.WorkflowStep step -> bindStep(step, onMediaHeightChanged);
+        }
+    }
+
+    /** 视图被复用为普通非工具消息时清理动画与缩略图槽位。 */
+    public void clear() {
+        stopPulse();
+        clearMediaStrip();
+        setVisibility(GONE);
+    }
+
+    private void bindSummary(
+            @NonNull AgentToolPresentation.WorkflowSummary summary,
+            @Nullable Runnable onMediaHeightChanged) {
         applyStatusVisual(summary.status());
         if (summary.isActive()) {
             startPulse();
@@ -110,14 +163,14 @@ public final class AiToolStepCardView extends LinearLayout {
 
         Context ctx = getContext();
         titleView.setText(resolveSummaryTitle(ctx, summary.status()));
-        String meta = buildSummaryMeta(ctx, summary);
-        bindMeta(meta);
+        bindMeta(buildSummaryMeta(ctx, summary));
+        bindMediaStrip(summary.mediaAttachments(), onMediaHeightChanged);
     }
 
-    /** 绑定「详细」档位下的单轮具象工具步骤（清晰展示具体调用了什么工具，严禁透出原始 JSON）。 */
-    public void bindStep(@NonNull AgentToolPresentation.WorkflowStep step) {
+    private void bindStep(
+            @NonNull AgentToolPresentation.WorkflowStep step,
+            @Nullable Runnable onMediaHeightChanged) {
         AgentToolTraceView trace = step.trace();
-        setVisibility(VISIBLE);
         applyStatusVisual(trace.status());
         if (trace.isActive()) {
             startPulse();
@@ -128,12 +181,104 @@ public final class AiToolStepCardView extends LinearLayout {
         Context ctx = getContext();
         titleView.setText(resolveActionTitle(ctx, trace));
         bindMeta(buildStepMeta(ctx, trace));
+        bindMediaStrip(step.mediaAttachments(), onMediaHeightChanged);
     }
 
     @Override
     protected void onDetachedFromWindow() {
         stopPulse();
         super.onDetachedFromWindow();
+    }
+
+    private void bindMediaStrip(
+            @NonNull List<ToolMediaAttachment> attachments,
+            @Nullable Runnable onMediaHeightChanged) {
+        List<ToolMediaAttachment> renderable = new ArrayList<>();
+        for (ToolMediaAttachment attachment : attachments) {
+            if (attachment.hasBytes()) {
+                renderable.add(attachment);
+            }
+        }
+        if (renderable.isEmpty()) {
+            clearMediaStrip();
+            return;
+        }
+        boolean wasHidden = mediaScrollView.getVisibility() != VISIBLE;
+        if (wasHidden) {
+            mediaScrollView.scrollTo(0, 0);
+        }
+        mediaScrollView.setVisibility(VISIBLE);
+        int widthPx = theme.dp(MEDIA_WIDTH_DP);
+        int heightPx = theme.dp(MEDIA_HEIGHT_DP);
+        int gapPx = theme.dp(MEDIA_GAP_DP);
+        int radiusPx = theme.dp(MEDIA_RADIUS_DP);
+
+        for (int i = 0; i < renderable.size(); i++) {
+            ImageView thumb;
+            if (i < mediaStrip.getChildCount()) {
+                thumb = (ImageView) mediaStrip.getChildAt(i);
+            } else {
+                thumb = createThumbnailView(getContext(), radiusPx);
+                LayoutParams lp = new LayoutParams(widthPx, heightPx);
+                if (i > 0) {
+                    lp.setMarginStart(gapPx);
+                }
+                mediaStrip.addView(thumb, lp);
+            }
+            ToolMediaAttachment att = renderable.get(i);
+            String expectedCacheKey = AiMessageImageLoader.cacheKey(
+                    att.attachmentId(), att.sizeBytes(), IMAGE_DECODE_MAX_PX);
+            if (expectedCacheKey.equals(thumb.getTag()) && thumb.getDrawable() != null) {
+                if (thumb.getVisibility() != VISIBLE) {
+                    thumb.setVisibility(VISIBLE);
+                    if (onMediaHeightChanged != null) {
+                        onMediaHeightChanged.run();
+                    }
+                }
+                continue;
+            }
+            byte[] bytes = att.bytes();
+            if (bytes != null && bytes.length > 0) {
+                AiMessageImageLoader.bind(
+                        thumb,
+                        att.attachmentId(),
+                        bytes,
+                        IMAGE_DECODE_MAX_PX,
+                        onMediaHeightChanged);
+            } else {
+                AiMessageImageLoader.clear(thumb);
+            }
+        }
+        for (int i = renderable.size(); i < mediaStrip.getChildCount(); i++) {
+            AiMessageImageLoader.clear((ImageView) mediaStrip.getChildAt(i));
+        }
+        if (wasHidden && onMediaHeightChanged != null) {
+            onMediaHeightChanged.run();
+        }
+    }
+
+    private void clearMediaStrip() {
+        for (int i = 0; i < mediaStrip.getChildCount(); i++) {
+            AiMessageImageLoader.clear((ImageView) mediaStrip.getChildAt(i));
+        }
+        mediaScrollView.scrollTo(0, 0);
+        mediaScrollView.setVisibility(GONE);
+    }
+
+    @NonNull
+    private static ImageView createThumbnailView(@NonNull Context context, int radiusPx) {
+        ImageView imageView = new ImageView(context);
+        imageView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        imageView.setContentDescription(context.getString(R.string.ai_call_subtitle_image_desc));
+        imageView.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radiusPx);
+            }
+        });
+        imageView.setClipToOutline(true);
+        imageView.setVisibility(GONE);
+        return imageView;
     }
 
     private void bindMeta(@Nullable String meta) {
@@ -231,30 +376,9 @@ public final class AiToolStepCardView extends LinearLayout {
 
     @NonNull
     private static String resolveActionTitle(@NonNull Context ctx, @NonNull AgentToolTraceView trace) {
-        AgentToolAction action = trace.action();
-        int specificRes = switch (action) {
-            case TAKE_PHOTO -> R.string.ai_tool_action_photo;
-            case PENDANT_DEVICE_INFO -> R.string.ai_tool_action_pendant_info;
-            case PENDANT_HALL_DETECTION -> R.string.ai_tool_action_pendant_hall;
-            case PENDANT_TOUCH_DETECTION -> R.string.ai_tool_action_pendant_touch;
-            case HEADSET_BATTERY -> R.string.ai_tool_action_headset_battery;
-            case HEADSET_READ_SWITCHES -> R.string.ai_tool_action_headset_read;
-            case HEADSET_WRITE_SWITCH -> R.string.ai_tool_action_headset_write;
-            case HEADSET_DEVICE_INFO -> R.string.ai_tool_action_headset_info;
-            case MEMORY_RECALL -> R.string.ai_tool_action_memory_recall;
-            case MEMORY_SAVE -> R.string.ai_tool_action_memory_save;
-            case MEMORY_FORGET -> R.string.ai_tool_action_memory_forget;
-            case MEMORY_UPDATE_CORE -> R.string.ai_tool_action_memory_core;
-            case SKILL_ACTIVATE -> R.string.ai_tool_action_skill_activate;
-            case SKILL_READ_RESOURCE -> R.string.ai_tool_action_skill_resource;
-            case SKILL_DEACTIVATE -> R.string.ai_tool_action_skill_deactivate;
-            case READ_ARTIFACT -> R.string.ai_tool_action_read_artifact;
-            case ESCALATE_REASONER -> R.string.ai_tool_action_escalate_reasoner;
-            case STAY_SILENT -> R.string.ai_tool_action_stay_silent;
-            case CUSTOM -> 0;
-        };
-        if (specificRes != 0) {
-            return ctx.getString(specificRes);
+        String displayName = trace.displayName().trim();
+        if (isHumanReadableDisplayName(displayName)) {
+            return displayName;
         }
         int fallbackRes = switch (trace.category()) {
             case MEDIA_PERCEPTION -> R.string.ai_tool_action_photo;
@@ -265,12 +389,27 @@ public final class AiToolStepCardView extends LinearLayout {
             case AGENT_ORCHESTRATION -> R.string.ai_tool_action_orchestration;
             case EXTERNAL_SERVICE -> R.string.ai_tool_action_external;
         };
-        String base = ctx.getString(fallbackRes);
-        String name = trace.displayName().trim();
-        if (!name.isEmpty()) {
-            return base + " · " + name;
+        return ctx.getString(fallbackRes);
+    }
+
+    private static boolean isHumanReadableDisplayName(@NonNull String name) {
+        if (name.isEmpty()) {
+            return false;
         }
-        return base;
+        boolean hasUppercase = false;
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c > 0x7F || Character.isWhitespace(c)) {
+                return true;
+            }
+            if (c == '_' || c == ':' || c == '.' || c == '/') {
+                return false;
+            }
+            if (c >= 'A' && c <= 'Z') {
+                hasUppercase = true;
+            }
+        }
+        return hasUppercase;
     }
 
     @NonNull

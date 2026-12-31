@@ -44,8 +44,7 @@ public record AgentTurnView(
             boolean finalTranscript,
             @Nullable byte[] imageBytes,
             @Nullable String imageMimeType) {
-        this(id, role, user, text, finalTranscript, imageBytes, imageMimeType,
-                role == AiRole.TOOL ? AgentToolPresentation.from(null, imageBytes, imageMimeType) : null);
+        this(id, role, user, text, finalTranscript, imageBytes, imageMimeType, null);
     }
 
     public AgentTurnView {
@@ -54,16 +53,8 @@ public record AgentTurnView(
         Objects.requireNonNull(text, "text");
         user = role == AiRole.USER;
         if (role == AiRole.TOOL) {
-            if (toolPresentation == null && imageBytes != null && imageBytes.length > 0) {
-                toolPresentation = AgentToolPresentation.from(null, imageBytes, imageMimeType);
-            }
-            if (toolPresentation instanceof AgentToolPresentation.MediaCapture media) {
-                imageBytes = media.imageBytes();
-                imageMimeType = media.mimeType();
-            } else {
-                imageBytes = null;
-                imageMimeType = null;
-            }
+            imageBytes = null;
+            imageMimeType = null;
         } else {
             toolPresentation = null;
             imageBytes = imageBytes != null && imageBytes.length > 0 ? imageBytes.clone() : null;

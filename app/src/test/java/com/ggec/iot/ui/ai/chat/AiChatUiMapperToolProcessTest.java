@@ -1,15 +1,17 @@
 package com.ggec.iot.ui.ai.chat;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import com.ggec.iot.domain.ai.agent.AgentActivityView;
 import com.ggec.iot.domain.ai.agent.AgentDualBrainView;
 import com.ggec.iot.domain.ai.agent.AgentTextView;
-import com.ggec.iot.domain.ai.agent.AgentToolAction;
 import com.ggec.iot.domain.ai.agent.AgentToolCategory;
 import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
 import com.ggec.iot.domain.ai.agent.AgentToolTraceView;
+import com.ggec.iot.domain.ai.agent.ToolMediaAttachment;
 import com.ggec.iot.domain.ai.model.AiChatPreferences;
 import com.ggec.iot.domain.ai.model.AiConversation;
 import com.ggec.iot.domain.ai.model.AiFinishReason;
@@ -26,24 +28,26 @@ import java.util.Map;
 public final class AiChatUiMapperToolProcessTest {
 
     @Test
-    public void defaultModeSummarizesMultiRoundToolsAndDetailedModeShowsEachConcreteRound() {
+    public void defaultModeSummarizesMultiRoundToolsWithPhotosAndDetailedModeShowsEachConcreteRound() {
+        ToolMediaAttachment photo = new ToolMediaAttachment("photo_1", "image/jpeg", new byte[]{10, 20, 30}, 3L, 120L);
         AgentToolTraceView step1 = new AgentToolTraceView(
-                "c1", "ep__pendant__pendant_get_device_info", "pendant_get_device_info",
+                "c1", "ep__pendant__pendant_get_device_info", "查询吊坠状态",
                 AgentToolCategory.ENDPOINT_TELEMETRY, AgentToolTraceView.Origin.DEVICE,
                 AgentToolTraceView.Status.COMPLETED,
                 new AgentToolTraceView.Payload("{}", "{\"battery\":85}", "battery=85"),
                 null,
                 new AgentToolTraceView.Metrics(10L, 100L, 0));
         AgentToolTraceView step2 = new AgentToolTraceView(
-                "c2", "ep__hs__hs_get_battery", "hs_get_battery",
-                AgentToolCategory.ENDPOINT_TELEMETRY, AgentToolTraceView.Origin.DEVICE,
+                "c2", "ep__pendant__pendant_take_photo", "拍摄照片",
+                AgentToolCategory.MEDIA_PERCEPTION, AgentToolTraceView.Origin.DEVICE,
                 AgentToolTraceView.Status.COMPLETED,
-                new AgentToolTraceView.Payload("{}", "{\"left\":90}", "left=90"),
+                new AgentToolTraceView.Payload("{}", "{\"ok\":true}", "已拍摄照片"),
                 null,
-                new AgentToolTraceView.Metrics(110L, 80L, 0));
+                new AgentToolTraceView.Metrics(110L, 80L, 0),
+                List.of(photo));
 
         List<AiMessage> messages = List.of(
-                new AiMessage("u1", AiRole.USER, "看看吊坠和耳机电量", null, AiMessageStatus.COMPLETE,
+                new AiMessage("u1", AiRole.USER, "看看吊坠状态并拍照", null, AiMessageStatus.COMPLETE,
                         null, AiFinishReason.STOP, null, 1L, 0L, null, null, null, null),
                 new AiMessage("t1", AiRole.TOOL, "", null, AiMessageStatus.COMPLETE,
                         null, AiFinishReason.STOP, null, 2L, 100L, null, null, null,
@@ -51,10 +55,10 @@ public final class AiChatUiMapperToolProcessTest {
                 new AiMessage("t2", AiRole.TOOL, "", null, AiMessageStatus.COMPLETE,
                         null, AiFinishReason.STOP, null, 3L, 80L, null, null, null,
                         new AgentToolPresentation.WorkflowStep(step2)),
-                new AiMessage("a1", AiRole.ASSISTANT, "吊坠 85%，耳机 90%", null, AiMessageStatus.COMPLETE,
+                new AiMessage("a1", AiRole.ASSISTANT, "吊坠电量 85%，拍到了水杯", null, AiMessageStatus.COMPLETE,
                         null, AiFinishReason.STOP, "Qwen", 4L, 200L, null, null, null, null)
         );
-        AiConversation conversation = new AiConversation("conv_1", "电量查询", 1L, 4L, messages);
+        AiConversation conversation = new AiConversation("conv_1", "状态与拍照", 1L, 4L, messages);
         AgentDualBrainView emptyDualBrain = new AgentDualBrainView(List.of(), List.of());
 
         AiChatUiMapper mapper = new AiChatUiMapper();
@@ -66,12 +70,18 @@ public final class AiChatUiMapperToolProcessTest {
                 1, AgentActivityView.IDLE, emptyDualBrain);
         AiChatUiState defaultUi = mapper.map(defaultState, Map.of());
         assertEquals(3, defaultUi.messages().size());
+        assertTrue(defaultUi.messages().get(0).canDelete());
+        assertFalse("WorkflowSummary tool card must disable delete", defaultUi.messages().get(1).canDelete());
+        assertTrue(defaultUi.messages().get(2).canDelete());
+        assertEquals("", defaultUi.messages().get(1).modelLabel());
         assertTrue(defaultUi.messages().get(1).toolPresentation() instanceof AgentToolPresentation.WorkflowSummary);
         AgentToolPresentation.WorkflowSummary summary =
                 (AgentToolPresentation.WorkflowSummary) defaultUi.messages().get(1).toolPresentation();
         assertEquals(AgentToolTraceView.Status.COMPLETED, summary.status());
         assertEquals(2, summary.stepCount());
         assertEquals(180L, summary.totalDurationMs());
+        assertEquals(1, summary.mediaAttachments().size());
+        assertArrayEquals(new byte[]{10, 20, 30}, summary.mediaAttachments().get(0).bytes());
 
         AgentTextView detailedState = new AgentTextView(
                 true, conversation, null, AgentTextView.Readiness.READY,
@@ -80,11 +90,19 @@ public final class AiChatUiMapperToolProcessTest {
                 1, AgentActivityView.IDLE, emptyDualBrain);
         AiChatUiState detailedUi = mapper.map(detailedState, Map.of());
         assertEquals(4, detailedUi.messages().size());
+        assertTrue(detailedUi.messages().get(0).canDelete());
+        assertFalse("WorkflowStep tool card must disable delete", detailedUi.messages().get(1).canDelete());
+        assertFalse("WorkflowStep tool card must disable delete", detailedUi.messages().get(2).canDelete());
+        assertTrue(detailedUi.messages().get(3).canDelete());
+        assertEquals("", detailedUi.messages().get(1).modelLabel());
         AgentToolPresentation.WorkflowStep first =
                 (AgentToolPresentation.WorkflowStep) detailedUi.messages().get(1).toolPresentation();
         AgentToolPresentation.WorkflowStep second =
                 (AgentToolPresentation.WorkflowStep) detailedUi.messages().get(2).toolPresentation();
-        assertEquals(AgentToolAction.PENDANT_DEVICE_INFO, first.trace().action());
-        assertEquals(AgentToolAction.HEADSET_BATTERY, second.trace().action());
+        assertEquals("查询吊坠状态", first.trace().displayName());
+        assertTrue(first.mediaAttachments().isEmpty());
+        assertEquals("拍摄照片", second.trace().displayName());
+        assertEquals(1, second.mediaAttachments().size());
+        assertArrayEquals(new byte[]{10, 20, 30}, second.mediaAttachments().get(0).bytes());
     }
 }

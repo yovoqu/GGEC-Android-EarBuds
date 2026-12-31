@@ -1,15 +1,16 @@
 package com.ggec.iot.ui.ai.call.subtitle;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
-import com.ggec.iot.domain.ai.agent.AgentToolAction;
 import com.ggec.iot.domain.ai.agent.AgentToolCategory;
 import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
 import com.ggec.iot.domain.ai.agent.AgentToolTraceView;
 import com.ggec.iot.domain.ai.agent.AgentTurnView;
+import com.ggec.iot.domain.ai.agent.ToolMediaAttachment;
 import com.ggec.iot.domain.ai.model.AiProcessDisplayMode;
 import com.ggec.iot.domain.ai.model.AiRole;
 
@@ -20,16 +21,27 @@ import java.util.List;
 public final class AiSubtitleMapperTest {
 
     @Test
-    public void filtersEmptyTurnsAndDistinguishesUserMediaToolAndAssistant() {
+    public void filtersEmptyTurnsAndDistinguishesUserToolWithPhotoAndAssistant() {
+        ToolMediaAttachment photo = new ToolMediaAttachment("img_1", "image/jpeg", new byte[]{4, 5, 6}, 3L, 100L);
+        AgentToolTraceView photoTrace = new AgentToolTraceView(
+                "c_photo", "ep__pendant__pendant_take_photo", "拍摄照片",
+                AgentToolCategory.MEDIA_PERCEPTION, AgentToolTraceView.Origin.DEVICE,
+                AgentToolTraceView.Status.COMPLETED,
+                new AgentToolTraceView.Payload("{}", "{\"ok\":true}", "已拍摄照片"),
+                null,
+                new AgentToolTraceView.Metrics(100L, 45L, 0),
+                List.of(photo));
+
         List<AgentTurnView> turns = List.of(
                 new AgentTurnView("1", true, "   ", true, null, null),
                 new AgentTurnView("2", true, "  你好世界  ", true, null, null),
                 new AgentTurnView("3", false, " 正在思考 ", false, null, null),
                 new AgentTurnView("4", AiRole.USER, true, "看看这是什么", true, new byte[]{1, 2, 3}, "image/jpeg"),
-                new AgentTurnView("5", AiRole.TOOL, false, "", true, new byte[]{4, 5, 6}, "image/jpeg")
+                new AgentTurnView("5", AiRole.TOOL, false, "", true, null, null,
+                        new AgentToolPresentation.WorkflowStep(photoTrace))
         );
 
-        List<AiSubtitleItem> items = AiSubtitleMapper.fromAgentTurns(turns);
+        List<AiSubtitleItem> items = AiSubtitleMapper.fromAgentTurns(turns, AiProcessDisplayMode.DEFAULT);
 
         assertEquals(4, items.size());
         assertEquals(AiSubtitleItem.Speaker.USER, items.get(0).speaker());
@@ -50,8 +62,11 @@ public final class AiSubtitleMapperTest {
         assertEquals(AiSubtitleItem.Speaker.TOOL, items.get(3).speaker());
         assertTrue(items.get(3).isTool());
         assertFalse(items.get(3).isUser());
-        assertTrue(items.get(3).hasImage());
-        assertTrue(items.get(3).toolPresentation() instanceof AgentToolPresentation.MediaCapture);
+        assertTrue(items.get(3).toolPresentation() instanceof AgentToolPresentation.WorkflowSummary);
+        AgentToolPresentation.WorkflowSummary summary =
+                (AgentToolPresentation.WorkflowSummary) items.get(3).toolPresentation();
+        assertEquals(1, summary.mediaAttachments().size());
+        assertArrayEquals(new byte[]{4, 5, 6}, summary.mediaAttachments().get(0).bytes());
     }
 
     @Test
@@ -68,35 +83,43 @@ public final class AiSubtitleMapperTest {
     }
 
     @Test
-    public void defaultModeCollapsesMultiRoundToolCallsIntoSingleWorkflowSummaryWhilePreservingPhotos() {
+    public void defaultModeCollapsesMultiRoundToolCallsIncludingPhotosIntoSingleWorkflowSummary() {
+        ToolMediaAttachment photo = new ToolMediaAttachment("p_1", "image/jpeg", new byte[]{1, 2, 3}, 3L, 250L);
         AgentToolTraceView step1 = new AgentToolTraceView(
-                "c_1", "ep__pendant__pendant_get_device_info", "pendant_get_device_info",
+                "c_1", "ep__pendant__pendant_get_device_info", "查询吊坠状态",
                 AgentToolCategory.ENDPOINT_TELEMETRY, AgentToolTraceView.Origin.DEVICE,
                 AgentToolTraceView.Status.COMPLETED,
                 new AgentToolTraceView.Payload("{}", "{\"battery\":85}", "battery=85"),
                 null,
                 new AgentToolTraceView.Metrics(100L, 120L, 0));
         AgentToolTraceView step2 = new AgentToolTraceView(
-                "c_2", "recall_memory", "recall_memory",
+                "c_photo", "ep__pendant__pendant_take_photo", "拍摄照片",
+                AgentToolCategory.MEDIA_PERCEPTION, AgentToolTraceView.Origin.DEVICE,
+                AgentToolTraceView.Status.COMPLETED,
+                new AgentToolTraceView.Payload("{}", "{\"ok\":true}", "已拍摄照片"),
+                null,
+                new AgentToolTraceView.Metrics(220L, 60L, 0),
+                List.of(photo));
+        AgentToolTraceView step3 = new AgentToolTraceView(
+                "c_2", "recall_memory", "检索长期记忆",
                 AgentToolCategory.COGNITION_MEMORY, AgentToolTraceView.Origin.BUILTIN,
                 AgentToolTraceView.Status.EXECUTING,
                 new AgentToolTraceView.Payload("{\"query\":\"电量\"}", null, null),
                 null,
-                new AgentToolTraceView.Metrics(220L, 0L, 0));
+                new AgentToolTraceView.Metrics(280L, 0L, 0));
 
         List<AgentTurnView> turns = List.of(
-                new AgentTurnView("u_1", AiRole.USER, true, "查下吊坠状态和记忆", true, null, null, null),
+                new AgentTurnView("u_1", AiRole.USER, true, "查下吊坠状态并拍照", true, null, null, null),
                 new AgentTurnView("t_1", AiRole.TOOL, false, "", true, null, null,
                         new AgentToolPresentation.WorkflowStep(step1)),
-                new AgentTurnView("t_2", AiRole.TOOL, false, "", false, null, null,
+                new AgentTurnView("t_photo", AiRole.TOOL, false, "", true, null, null,
                         new AgentToolPresentation.WorkflowStep(step2)),
-                new AgentTurnView("t_photo", AiRole.TOOL, false, "", true,
-                        new byte[]{1, 2, 3}, "image/jpeg",
-                        new AgentToolPresentation.MediaCapture(new byte[]{1, 2, 3}, "image/jpeg"))
+                new AgentTurnView("t_2", AiRole.TOOL, false, "", false, null, null,
+                        new AgentToolPresentation.WorkflowStep(step3))
         );
 
         List<AiSubtitleItem> defaultItems = AiSubtitleMapper.fromAgentTurns(turns, AiProcessDisplayMode.DEFAULT);
-        assertEquals(3, defaultItems.size());
+        assertEquals(2, defaultItems.size());
         assertEquals(AiSubtitleItem.Speaker.USER, defaultItems.get(0).speaker());
         assertEquals("tool_summary:t_1", defaultItems.get(1).id());
         assertFalse(defaultItems.get(1).isFinal());
@@ -104,24 +127,24 @@ public final class AiSubtitleMapperTest {
         AgentToolPresentation.WorkflowSummary summary =
                 (AgentToolPresentation.WorkflowSummary) defaultItems.get(1).toolPresentation();
         assertEquals(AgentToolTraceView.Status.EXECUTING, summary.status());
-        assertEquals(2, summary.stepCount());
-        assertEquals(1, summary.completedCount());
+        assertEquals(3, summary.stepCount());
+        assertEquals(2, summary.completedCount());
         assertTrue(summary.isActive());
-
-        assertTrue(defaultItems.get(2).toolPresentation() instanceof AgentToolPresentation.MediaCapture);
+        assertEquals(1, summary.mediaAttachments().size());
+        assertArrayEquals(new byte[]{1, 2, 3}, summary.mediaAttachments().get(0).bytes());
     }
 
     @Test
     public void detailedModePreservesEveryConcreteToolRound() {
         AgentToolTraceView step1 = new AgentToolTraceView(
-                "c_1", "ep__pendant__pendant_get_device_info", "pendant_get_device_info",
+                "c_1", "ep__pendant__pendant_get_device_info", "查询吊坠状态",
                 AgentToolCategory.ENDPOINT_TELEMETRY, AgentToolTraceView.Origin.DEVICE,
                 AgentToolTraceView.Status.COMPLETED,
                 new AgentToolTraceView.Payload("{}", "{\"battery\":85}", null),
                 null,
                 new AgentToolTraceView.Metrics(100L, 120L, 0));
         AgentToolTraceView step2 = new AgentToolTraceView(
-                "c_2", "recall_memory", "recall_memory",
+                "c_2", "recall_memory", "检索长期记忆",
                 AgentToolCategory.COGNITION_MEMORY, AgentToolTraceView.Origin.BUILTIN,
                 AgentToolTraceView.Status.FAILED,
                 new AgentToolTraceView.Payload("{}", null, null),
@@ -143,8 +166,8 @@ public final class AiSubtitleMapperTest {
                 (AgentToolPresentation.WorkflowStep) detailedItems.get(1).toolPresentation();
         assertNotNull(first);
         assertNotNull(second);
-        assertEquals(AgentToolAction.PENDANT_DEVICE_INFO, first.trace().action());
-        assertEquals(AgentToolAction.MEMORY_RECALL, second.trace().action());
+        assertEquals("查询吊坠状态", first.trace().displayName());
+        assertEquals("检索长期记忆", second.trace().displayName());
         assertEquals(AgentToolTraceView.FailureKind.TIMEOUT, second.trace().failure().kind());
 
         List<AiSubtitleItem> defaultItems = AiSubtitleMapper.fromAgentTurns(turns, AiProcessDisplayMode.DEFAULT);

@@ -18,6 +18,7 @@ import com.ggec.iot.domain.ai.agent.AgentToolCategory;
 import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
 import com.ggec.iot.domain.ai.agent.AgentToolTraceView;
 import com.ggec.iot.domain.ai.agent.AgentTurnView;
+import com.ggec.iot.domain.ai.agent.ToolMediaAttachment;
 import com.ggec.iot.domain.ai.model.AiActiveModel;
 import com.ggec.iot.domain.ai.model.AiConversation;
 import com.ggec.iot.domain.ai.model.AiConversationSummary;
@@ -30,7 +31,7 @@ import com.ggec.iot.domain.ai.model.AiRole;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiUsage;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 import com.ggec.iot.provider.biz_agent.BotPresentationMapper;
 import com.yovo.biz_agent.model.cognition.SlowBrainTaskStatus;
 import com.yovo.biz_agent.model.cognition.WorkingBeliefSnapshot;
@@ -38,7 +39,7 @@ import com.yovo.biz_agent.model.media.MediaModality;
 import com.yovo.biz_agent.model.model.ModelCandidate;
 import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.session.ActiveToolExecution;
-import com.yovo.biz_agent.model.session.AgentDuplex;
+import com.yovo.biz_agent.model.session.AgentTurnPolicy;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentRuntimeSnapshot;
@@ -57,6 +58,9 @@ import com.yovo.biz_agent.model.tool.ToolOrigin;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 纯无状态值对象翻译器（{@code :biz_agent} 内核事实 -&gt; {@code :app} 领域视图）。
@@ -68,13 +72,23 @@ import java.util.List;
  */
 public final class AgentValueMapper {
 
+    private static final String INLINE_IMAGE_URI_PREFIX = "inline://image/";
+    private static final Pattern LABEL_BYTES_PATTERN = Pattern.compile("(\\d+)\\s+bytes");
+
     private AgentValueMapper() {
     }
 
     @NonNull
     public static AgentRealtimeSnapshot mapRealtimeSnapshot(@NonNull AgentRuntimeSnapshot raw) {
+        return mapRealtimeSnapshot(raw, null);
+    }
+
+    @NonNull
+    public static AgentRealtimeSnapshot mapRealtimeSnapshot(
+            @NonNull AgentRuntimeSnapshot raw,
+            @Nullable List<AgentTurnView> cachedTurns) {
         AgentRealtimeView realtime = raw.activeRealtimeSession() != null
-                ? mapRealtime(raw.activeRealtimeSession()) : null;
+                ? mapRealtime(raw.activeRealtimeSession(), cachedTurns) : null;
         return new AgentRealtimeSnapshot(
                 raw.globalEnabled(),
                 raw.networkAvailable(),
@@ -196,35 +210,77 @@ public final class AgentValueMapper {
 
     @NonNull
     public static AgentRealtimeView mapRealtime(@NonNull AgentSessionSnapshot s) {
+        return mapRealtime(s, null);
+    }
+
+    @NonNull
+    public static AgentRealtimeView mapRealtime(
+            @NonNull AgentSessionSnapshot s,
+            @Nullable List<AgentTurnView> cachedTurns) {
+        List<AgentTurnView> turns = cachedTurns != null ? cachedTurns : mapRealtimeTurns(s);
+        AiVoiceModel activeVoiceModel = s.activeModelRef() != null
+                ? AppModelPoolAdapter.voicePresetFromProviderId(s.activeModelRef().providerId())
+                : null;
+        AgentRealtimeMode mode = mapMode(s.mode());
+        boolean ambientCompanion = mode == AgentRealtimeMode.AMBIENT_COMPANION;
+        AgentActivityView activityView = mapActivity(s.activity(), s.pendingApproval());
+        // 绝不透传原始英文 error().detail() 给界面，文案统一由 UI 层依据结构化 errorKind 本地化渲染。
+        return new AgentRealtimeView(
+                s.sessionId(),
+                s.activeAgentId(),
+                mode,
+                BotPresentationMapper.projectUiActivity(s),
+                BotPresentationMapper.projectBotVisualState(s),
+                s.isRunning(),
+                s.isConnected(),
+                s.isPaused(),
+                s.activeModelLabel(),
+                activeVoiceModel,
+                s.turnPolicy() == AgentTurnPolicy.TURN_BY_TURN
+                        ? VoiceTurnPolicy.TURN_BY_TURN
+                        : VoiceTurnPolicy.BARGE_IN,
+                s.muted(),
+                s.hasActiveModality(MediaModality.IMAGE),
+                s.isExplicitTurnActive(),
+                ambientCompanion,
+                s.inputAudioLevel(),
+                s.liveUserText(),
+                s.liveAssistantText(),
+                turns,
+                s.error() != null ? mapFailureKind(s.error().kind()) : null,
+                null,
+                s.startedAtMs(),
+                s.activeToolName(),
+                activityView,
+                s.userSpeaking());
+    }
+
+    @NonNull
+    private static List<AgentTurnView> mapRealtimeTurns(@NonNull AgentSessionSnapshot s) {
         List<AgentTurnView> turns = new ArrayList<>(s.messages().size() + 2);
         for (AgentMessage m : s.messages()) {
-            if (m.role() != AgentMessage.Role.USER
-                    && m.role() != AgentMessage.Role.ASSISTANT
-                    && m.role() != AgentMessage.Role.TOOL) {
+            if (m.role() == AgentMessage.Role.TOOL) {
+                AgentToolTraceView mappedTrace = mapToolExecution(m);
+                AgentToolPresentation presentation = AgentToolPresentation.from(mappedTrace);
+                if (presentation == null) {
+                    continue;
+                }
+                boolean finalized = !mappedTrace.isActive();
+                turns.add(new AgentTurnView(
+                        m.id(), AiRole.TOOL, false, "", finalized, null, null, presentation));
+                continue;
+            }
+            if (m.role() != AgentMessage.Role.USER && m.role() != AgentMessage.Role.ASSISTANT) {
                 continue;
             }
             byte[] img = null;
             String mime = null;
-            ContentPart.ToolTrace rawTrace = null;
             for (ContentPart p : m.parts()) {
-                if (img == null && p instanceof ContentPart.Image i && i.data().length > 0) {
+                if (p instanceof ContentPart.Image i && i.data().length > 0) {
                     img = i.data();
                     mime = i.mimeType();
-                } else if (rawTrace == null && p instanceof ContentPart.ToolTrace tt) {
-                    rawTrace = tt;
+                    break;
                 }
-            }
-            if (m.role() == AgentMessage.Role.TOOL) {
-                AgentToolTraceView mappedTrace = rawTrace != null ? mapToolTrace(rawTrace) : null;
-                AgentToolPresentation presentation = AgentToolPresentation.from(mappedTrace, img, mime);
-                if (presentation == null) {
-                    continue;
-                }
-                boolean finalized = !(presentation instanceof AgentToolPresentation.WorkflowStep step
-                        && step.trace().isActive());
-                turns.add(new AgentTurnView(
-                        m.id(), AiRole.TOOL, false, "", finalized, img, mime, presentation));
-                continue;
             }
             String text = m.plainText().trim();
             if (text.isEmpty() && img == null) {
@@ -248,39 +304,7 @@ public final class AgentValueMapper {
                         "live_assistant", AiRole.ASSISTANT, false, s.liveAssistantText(), false, null, null, null));
             }
         }
-        AiVoiceModel activeVoiceModel = s.activeModelRef() != null
-                ? AppModelPoolAdapter.voicePresetFromProviderId(s.activeModelRef().providerId())
-                : null;
-        AgentRealtimeMode mode = mapMode(s.mode());
-        boolean ambientCompanion = mode == AgentRealtimeMode.AMBIENT_COMPANION;
-        AgentActivityView activityView = mapActivity(s.activity(), s.pendingApproval());
-        // 绝不透传原始英文 error().detail() 给界面，文案统一由 UI 层依据结构化 errorKind 本地化渲染。
-        return new AgentRealtimeView(
-                s.sessionId(),
-                s.activeAgentId(),
-                mode,
-                BotPresentationMapper.projectUiActivity(s),
-                BotPresentationMapper.projectBotVisualState(s),
-                s.isRunning(),
-                s.isConnected(),
-                s.isPaused(),
-                s.activeModelLabel(),
-                activeVoiceModel,
-                s.duplex() == AgentDuplex.HALF_DUPLEX ? VoiceDuplex.HALF_DUPLEX : VoiceDuplex.FULL_DUPLEX,
-                s.muted(),
-                s.hasActiveModality(MediaModality.IMAGE),
-                s.isExplicitTurnActive(),
-                ambientCompanion,
-                s.inputAudioLevel(),
-                s.liveUserText(),
-                s.liveAssistantText(),
-                turns,
-                s.error() != null ? mapFailureKind(s.error().kind()) : null,
-                null,
-                s.startedAtMs(),
-                s.activeToolName(),
-                activityView,
-                s.userSpeaking());
+        return List.copyOf(turns);
     }
 
     @NonNull
@@ -326,36 +350,46 @@ public final class AgentValueMapper {
             if (role == null) {
                 continue;
             }
-            byte[] img = null;
-            String mime = null;
-            ContentPart.ToolTrace rawTrace = null;
-            for (ContentPart part : m.parts()) {
-                if (img == null && part instanceof ContentPart.Image image) {
-                    img = image.data();
-                    mime = image.mimeType();
-                } else if (rawTrace == null && part instanceof ContentPart.ToolTrace tt) {
-                    rawTrace = tt;
+            if (role == AiRole.TOOL) {
+                AgentToolTraceView mappedTrace = mapToolExecution(m);
+                AgentToolPresentation toolPresentation = AgentToolPresentation.from(mappedTrace);
+                if (toolPresentation == null) {
+                    continue;
                 }
-            }
-            AgentToolTraceView mappedTrace = rawTrace != null ? mapToolTrace(rawTrace) : null;
-            AgentToolPresentation toolPresentation = role == AiRole.TOOL
-                    ? AgentToolPresentation.from(mappedTrace, img, mime)
-                    : null;
-            if (role == AiRole.TOOL && toolPresentation == null && m.plainText().isBlank()) {
+                AiMessageStatus status = switch (m.status()) {
+                    case PENDING, STREAMING -> AiMessageStatus.STREAMING;
+                    case STOPPED, INTERRUPTED -> AiMessageStatus.STOPPED;
+                    case FAILED -> AiMessageStatus.ERROR;
+                    case COMPLETE -> AiMessageStatus.COMPLETE;
+                };
+                long elapsed = Math.max(0L, m.updatedAtMs() - m.createdAtMs());
+                messages.add(new AiMessage(
+                        m.id(),
+                        AiRole.TOOL,
+                        "",
+                        null,
+                        status,
+                        null,
+                        mapFinishReason(m.finishReason()),
+                        m.modelLabel(),
+                        m.createdAtMs(),
+                        elapsed,
+                        null,
+                        null,
+                        null,
+                        toolPresentation));
                 continue;
             }
-            String text = m.plainText();
-            if (role == AiRole.TOOL) {
-                if (toolPresentation instanceof AgentToolPresentation.MediaCapture) {
-                    text = "";
-                } else if (text.isBlank()) {
-                    if (toolPresentation instanceof AgentToolPresentation.WorkflowStep step) {
-                        text = step.trace().payload().summary() != null ? step.trace().payload().summary() : "";
-                    } else {
-                        text = formatToolSummary(m.parts());
-                    }
+            byte[] img = null;
+            String mime = null;
+            for (ContentPart part : m.parts()) {
+                if (part instanceof ContentPart.Image image && image.data().length > 0) {
+                    img = image.data();
+                    mime = image.mimeType();
+                    break;
                 }
             }
+            String text = m.plainText();
             String reasoning = m.reasoningText();
             AiMessageStatus status = switch (m.status()) {
                 case PENDING, STREAMING -> AiMessageStatus.STREAMING;
@@ -384,7 +418,7 @@ public final class AgentValueMapper {
                     usage,
                     img,
                     mime,
-                    toolPresentation));
+                    null));
         }
         String title = "";
         for (AgentSessionSummary summary : history) {
@@ -431,8 +465,89 @@ public final class AgentValueMapper {
         };
     }
 
+    /**
+     * 跨实时语音流与文本对话流共用的单条工具消息映射器：
+     * 统一提取 {@link ContentPart.ToolTrace}、全部 {@link ContentPart.Image} 与历史重载 {@link ContentPart.DataRef}
+     * 媒体附件元信息；无 {@code ToolTrace} 的原始 JSON 噪声消息直接跳过返回 {@code null}。
+     */
+    @Nullable
+    public static AgentToolTraceView mapToolExecution(@NonNull AgentMessage m) {
+        ContentPart.ToolTrace rawTrace = null;
+        List<ToolMediaAttachment> attachments = new ArrayList<>();
+        int mediaIndex = 0;
+        for (ContentPart part : m.parts()) {
+            if (rawTrace == null && part instanceof ContentPart.ToolTrace tt) {
+                rawTrace = tt;
+            } else if (part instanceof ContentPart.Image img && img.data().length > 0) {
+                String attachmentId = m.id() + ":img:" + mediaIndex++;
+                attachments.add(new ToolMediaAttachment(
+                        attachmentId,
+                        img.mimeType(),
+                        img.data(),
+                        img.data().length,
+                        img.capturedAtMs()));
+            } else if (part instanceof ContentPart.DataRef ref && isImageDataRef(ref)) {
+                String attachmentId = !ref.uri().isBlank()
+                        ? ref.uri()
+                        : (m.id() + ":ref:" + mediaIndex++);
+                attachments.add(new ToolMediaAttachment(
+                        attachmentId,
+                        ref.mimeType().isBlank() ? "image/jpeg" : ref.mimeType(),
+                        null,
+                        parseDataRefSizeBytes(ref.label()),
+                        parseDataRefTimestampMs(ref.uri(), m.createdAtMs())));
+            }
+        }
+        if (rawTrace == null) {
+            return null;
+        }
+        return mapToolTrace(rawTrace, attachments);
+    }
+
+    private static boolean isImageDataRef(@NonNull ContentPart.DataRef ref) {
+        String mime = ref.mimeType().toLowerCase(Locale.ROOT);
+        return mime.startsWith("image/") || ref.uri().startsWith(INLINE_IMAGE_URI_PREFIX);
+    }
+
+    private static long parseDataRefSizeBytes(@Nullable String label) {
+        if (label == null || label.isBlank()) {
+            return 0L;
+        }
+        Matcher matcher = LABEL_BYTES_PATTERN.matcher(label);
+        if (matcher.find()) {
+            try {
+                return Long.parseLong(matcher.group(1));
+            } catch (NumberFormatException ignored) {
+                return 0L;
+            }
+        }
+        return 0L;
+    }
+
+    private static long parseDataRefTimestampMs(@NonNull String uri, long fallbackMs) {
+        if (uri.startsWith(INLINE_IMAGE_URI_PREFIX)) {
+            String suffix = uri.substring(INLINE_IMAGE_URI_PREFIX.length()).trim();
+            try {
+                long parsed = Long.parseLong(suffix);
+                if (parsed > 0L) {
+                    return parsed;
+                }
+            } catch (NumberFormatException ignored) {
+                return Math.max(0L, fallbackMs);
+            }
+        }
+        return Math.max(0L, fallbackMs);
+    }
+
     @NonNull
     public static AgentToolTraceView mapToolTrace(@NonNull ContentPart.ToolTrace trace) {
+        return mapToolTrace(trace, List.of());
+    }
+
+    @NonNull
+    public static AgentToolTraceView mapToolTrace(
+            @NonNull ContentPart.ToolTrace trace,
+            @NonNull List<ToolMediaAttachment> mediaAttachments) {
         AgentToolTraceView.Failure failure = null;
         if (trace.status() == ToolTraceStatus.FAILED || trace.failure() != null) {
             String rawCode = trace.failure() != null ? trace.failure().code() : null;
@@ -453,7 +568,8 @@ public final class AgentValueMapper {
                 new AgentToolTraceView.Metrics(
                         trace.metrics().startedAtMs(),
                         trace.metrics().durationMs(),
-                        trace.metrics().retryCount()));
+                        trace.metrics().retryCount()),
+                mediaAttachments);
     }
 
     @NonNull
@@ -466,21 +582,26 @@ public final class AgentValueMapper {
         if (rawCode == null || rawCode.isBlank()) {
             return AgentToolTraceView.FailureKind.EXECUTION_FAILED;
         }
-        String normalized = rawCode.trim().toUpperCase(java.util.Locale.ROOT);
+        String normalized = rawCode.trim().toUpperCase(Locale.ROOT);
         return switch (normalized) {
             case "CAMERA_COVERED" -> AgentToolTraceView.FailureKind.CAMERA_COVERED;
             case "NOT_CONNECTED", "DEVICE_NOT_CONNECTED", "NETWORK_OFFLINE" ->
                     AgentToolTraceView.FailureKind.DEVICE_DISCONNECTED;
             case "BUSY_MEETING_RECORD" -> AgentToolTraceView.FailureKind.DEVICE_BUSY_RECORDING;
             case "BUSY_AUDIO_SESSION" -> AgentToolTraceView.FailureKind.DEVICE_BUSY_AUDIO;
-            case "TIMEOUT", "TOOL_TIMEOUT" -> AgentToolTraceView.FailureKind.TIMEOUT;
-            case "TOOL_POLICY_DENIED", "READ_ONLY_SANDBOX_DENIED", "GLOBAL_DISABLED",
-                    "HUMAN_REJECTED", "OUTPUT_GUARDRAIL_BLOCKED" ->
+            case "TIMEOUT", "TOOL_TIMEOUT", "MCP_TIMEOUT", "WORKFLOW_TOOL_TIMEOUT", "HITL_TIMED_OUT" ->
+                    AgentToolTraceView.FailureKind.TIMEOUT;
+            case "TOOL_POLICY_DENIED", "POLICY_DENIED", "PERMISSION_DENIED",
+                    "READ_ONLY_SANDBOX_DENIED", "GLOBAL_DISABLED",
+                    "HUMAN_REJECTED", "HITL_REJECTED", "HITL_POLICY_DENIED",
+                    "OUTPUT_GUARDRAIL_BLOCKED", "TOOL_GUARDRAIL_BLOCKED",
+                    "TOOL_RISK_EXCEEDED", "ARTIFACT_ACCESS_DENIED" ->
                     AgentToolTraceView.FailureKind.PERMISSION_DENIED;
             case "TOOL_RATE_LIMITED", "TOOL_BULKHEAD_REJECTED", "TOOL_CIRCUIT_OPEN" ->
                     AgentToolTraceView.FailureKind.RATE_LIMITED;
             case "TOOL_CANCELLED" -> AgentToolTraceView.FailureKind.CANCELLED;
-            case "UNSUPPORTED_OPERATION", "REASONER_UNAVAILABLE" ->
+            case "UNSUPPORTED", "UNSUPPORTED_OPERATION", "UNSUPPORTED_SETTING",
+                    "UNSUPPORTED_CAPABILITY", "REASONER_UNAVAILABLE" ->
                     AgentToolTraceView.FailureKind.UNSUPPORTED;
             default -> AgentToolTraceView.FailureKind.EXECUTION_FAILED;
         };
@@ -557,8 +678,10 @@ public final class AgentValueMapper {
     }
 
     @NonNull
-    public static AgentDuplex toSdkDuplex(@NonNull VoiceDuplex duplex) {
-        return duplex == VoiceDuplex.HALF_DUPLEX ? AgentDuplex.HALF_DUPLEX : AgentDuplex.FULL_DUPLEX;
+    public static AgentTurnPolicy toSdkTurnPolicy(@NonNull VoiceTurnPolicy turnPolicy) {
+        return turnPolicy == VoiceTurnPolicy.TURN_BY_TURN
+                ? AgentTurnPolicy.TURN_BY_TURN
+                : AgentTurnPolicy.BARGE_IN;
     }
 
     @NonNull
@@ -592,25 +715,6 @@ public final class AgentValueMapper {
             }
         }
         return false;
-    }
-
-    @NonNull
-    private static String formatToolSummary(@NonNull List<ContentPart> parts) {
-        StringBuilder sb = new StringBuilder();
-        for (ContentPart part : parts) {
-            if (part instanceof ContentPart.ToolOutput to) {
-                if (sb.length() > 0) {
-                    sb.append('\n');
-                }
-                sb.append(to.resultJson());
-            } else if (part instanceof ContentPart.ToolInvocation ti) {
-                if (sb.length() > 0) {
-                    sb.append('\n');
-                }
-                sb.append(ti.toolName());
-            }
-        }
-        return sb.toString();
     }
 
     /** 完整映射全部结构化 {@link AgentError.Kind}，避免不同错误塌缩为 UNKNOWN。 */

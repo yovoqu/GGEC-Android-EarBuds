@@ -23,7 +23,7 @@ import androidx.annotation.Nullable;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.design.AppHeaderButton;
 import com.ggec.iot.ui.design.AppTokens;
@@ -33,7 +33,7 @@ import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 
 /**
  * 通话页悬浮磨砂顶栏：
- * 左侧返回 + 中央状态胶囊（状态灯、阶段、时长、双工切换）+ 右侧双按钮（当前模型图标 + 实时字幕开关）。
+ * 左侧返回 + 中央状态胶囊（状态灯、阶段、时长、交流模式切换）+ 右侧双按钮（当前模型图标 + 实时字幕开关）。
  */
 public final class AiCallHeaderView extends RelativeLayout {
 
@@ -41,11 +41,11 @@ public final class AiCallHeaderView extends RelativeLayout {
         void onClose();
         void onModelClick(@NonNull View anchor);
         void onToggleSubtitles();
-        void onToggleDuplex();
+        void onToggleTurnPolicy();
     }
 
     private static final float STATUS_DOT_SIZE = 7f;
-    private static final float DUPLEX_ICON_SIZE = 14f;
+    private static final float TURN_POLICY_ICON_SIZE = 14f;
     private static final float BUTTON_SIZE_DP = 40f;
     private static final float RIGHT_BUTTON_GAP_DP = 8f;
 
@@ -57,9 +57,9 @@ public final class AiCallHeaderView extends RelativeLayout {
     private final GradientDrawable statusDotDrawable;
     private final TextView statusText;
     private final TextView durationText;
-    private final LinearLayout duplexButton;
-    private final ImageView duplexIcon;
-    private final TextView duplexText;
+    private final LinearLayout turnPolicyButton;
+    private final ImageView turnPolicyIcon;
+    private final TextView turnPolicyText;
     @Nullable
     private ObjectAnimator dotPulse;
     @Nullable
@@ -71,7 +71,7 @@ public final class AiCallHeaderView extends RelativeLayout {
     private int lastDotColor = Integer.MIN_VALUE;
     private int currentDotColor = Integer.MIN_VALUE;
     @Nullable
-    private VoiceDuplex lastDuplex;
+    private VoiceTurnPolicy lastTurnPolicy;
     @Nullable
     private AiVoiceModel lastModel;
     @Nullable
@@ -181,34 +181,34 @@ public final class AiCallHeaderView extends RelativeLayout {
         divParams.rightMargin = theme.dp(4f);
         centerPill.addView(divider, divParams);
 
-        duplexButton = new LinearLayout(context);
-        duplexButton.setOrientation(LinearLayout.HORIZONTAL);
-        duplexButton.setGravity(Gravity.CENTER);
-        duplexButton.setClickable(true);
-        duplexButton.setFocusable(true);
-        duplexButton.setPadding(theme.dp(4f), theme.dp(4f), theme.dp(4f), theme.dp(4f));
+        turnPolicyButton = new LinearLayout(context);
+        turnPolicyButton.setOrientation(LinearLayout.HORIZONTAL);
+        turnPolicyButton.setGravity(Gravity.CENTER);
+        turnPolicyButton.setClickable(true);
+        turnPolicyButton.setFocusable(true);
+        turnPolicyButton.setPadding(theme.dp(4f), theme.dp(4f), theme.dp(4f), theme.dp(4f));
 
-        GradientDrawable duplexRippleMask = new GradientDrawable();
-        duplexRippleMask.setCornerRadius(theme.dp(12f));
-        duplexRippleMask.setColor(AiTheme.MEDIA_WHITE);
-        duplexButton.setBackground(new RippleDrawable(
-                ColorStateList.valueOf(theme.brandSoft), null, duplexRippleMask));
-        AppMotion.attachPressFeedback(duplexButton, AppTokens.PRESS_SCALE_PILL);
-        duplexButton.setOnClickListener(v -> listener.onToggleDuplex());
+        GradientDrawable turnPolicyRippleMask = new GradientDrawable();
+        turnPolicyRippleMask.setCornerRadius(theme.dp(12f));
+        turnPolicyRippleMask.setColor(AiTheme.MEDIA_WHITE);
+        turnPolicyButton.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(theme.brandSoft), null, turnPolicyRippleMask));
+        AppMotion.attachPressFeedback(turnPolicyButton, AppTokens.PRESS_SCALE_PILL);
+        turnPolicyButton.setOnClickListener(v -> listener.onToggleTurnPolicy());
 
-        duplexIcon = new ImageView(context);
-        duplexIcon.setImageResource(R.drawable.ic_ai_swap);
-        int iconPx = theme.dp(DUPLEX_ICON_SIZE);
-        duplexButton.addView(duplexIcon, new LinearLayout.LayoutParams(iconPx, iconPx));
+        turnPolicyIcon = new ImageView(context);
+        turnPolicyIcon.setImageResource(R.drawable.ic_ai_swap);
+        int iconPx = theme.dp(TURN_POLICY_ICON_SIZE);
+        turnPolicyButton.addView(turnPolicyIcon, new LinearLayout.LayoutParams(iconPx, iconPx));
 
-        duplexText = theme.text(AiTheme.TEXT_CAPTION, theme.brand, AiTheme.Weight.MEDIUM);
-        duplexText.setSingleLine(true);
+        turnPolicyText = theme.text(AiTheme.TEXT_CAPTION, theme.brand, AiTheme.Weight.MEDIUM);
+        turnPolicyText.setSingleLine(true);
         LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         textParams.leftMargin = theme.dp(3f);
-        duplexButton.addView(duplexText, textParams);
+        turnPolicyButton.addView(turnPolicyText, textParams);
 
-        centerPill.addView(duplexButton, new LinearLayout.LayoutParams(
+        centerPill.addView(turnPolicyButton, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         centerSlot.addView(centerPill, new LinearLayout.LayoutParams(
@@ -254,27 +254,31 @@ public final class AiCallHeaderView extends RelativeLayout {
             updateDotPulse(pulseActive);
         }
 
-        VoiceDuplex currentDuplex = state.duplex();
-        if (currentDuplex != lastDuplex) {
-            boolean wasSet = lastDuplex != null;
-            lastDuplex = currentDuplex;
-            boolean isFull = currentDuplex == VoiceDuplex.FULL_DUPLEX;
-            int targetColor = isFull ? theme.brand : theme.text2;
-            duplexText.setText(isFull ? R.string.ai_call_duplex_full : R.string.ai_call_duplex_half);
-            AppMotion.animateTextColor(duplexText, targetColor,
+        VoiceTurnPolicy currentTurnPolicy = state.turnPolicy();
+        if (currentTurnPolicy != lastTurnPolicy) {
+            boolean wasSet = lastTurnPolicy != null;
+            lastTurnPolicy = currentTurnPolicy;
+            boolean isBargeIn = currentTurnPolicy == VoiceTurnPolicy.BARGE_IN;
+            int targetColor = isBargeIn ? theme.brand : theme.text2;
+            turnPolicyText.setText(isBargeIn
+                    ? R.string.ai_call_turn_barge_in
+                    : R.string.ai_call_turn_by_turn);
+            AppMotion.animateTextColor(turnPolicyText, targetColor,
                     (wasSet && animate) ? AppTokens.DURATION_EDGE : 0L);
-            duplexIcon.setColorFilter(targetColor);
+            turnPolicyIcon.setColorFilter(targetColor);
             if (wasSet && animate) {
-                duplexIcon.animate().cancel();
-                duplexIcon.animate()
+                turnPolicyIcon.animate().cancel();
+                turnPolicyIcon.animate()
                         .rotationBy(180f)
                         .setDuration(AppTokens.DURATION_NORMAL)
                         .setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_DECELERATE)
                         .start();
             }
-            duplexButton.setContentDescription(getContext().getString(
-                    R.string.ai_call_duplex_toggle_desc,
-                    getContext().getString(isFull ? R.string.ai_call_duplex_full : R.string.ai_call_duplex_half)));
+            turnPolicyButton.setContentDescription(getContext().getString(
+                    R.string.ai_call_turn_policy_toggle_desc,
+                    getContext().getString(isBargeIn
+                            ? R.string.ai_call_turn_barge_in
+                            : R.string.ai_call_turn_by_turn)));
         }
 
         AiVoiceModel activeModel = state.activeVoiceModel();

@@ -23,12 +23,10 @@ public record AiVoiceModelSelectUiState(
         @DrawableRes int activeProviderIconRes,
         @NonNull List<VoiceOption> voiceOptions,
         @NonNull String messageTimingId,
-        @StringRes int messageTimingDescRes,
         @NonNull List<TimingOption> messageTimingOptions,
-        @NonNull String defaultDuplexId,
-        @NonNull List<DuplexOption> duplexOptions,
+        @NonNull String turnPolicyId,
+        @NonNull List<TurnPolicyOption> turnPolicyOptions,
         @NonNull String processDisplayId,
-        @StringRes int processDisplayDescRes,
         @NonNull List<ProcessDisplayOption> processDisplayOptions) {
 
     public AiVoiceModelSelectUiState {
@@ -37,8 +35,8 @@ public record AiVoiceModelSelectUiState(
         voiceOptions = List.copyOf(Objects.requireNonNull(voiceOptions, "voiceOptions"));
         Objects.requireNonNull(messageTimingId, "messageTimingId");
         messageTimingOptions = List.copyOf(Objects.requireNonNull(messageTimingOptions, "messageTimingOptions"));
-        Objects.requireNonNull(defaultDuplexId, "defaultDuplexId");
-        duplexOptions = List.copyOf(Objects.requireNonNull(duplexOptions, "duplexOptions"));
+        Objects.requireNonNull(turnPolicyId, "turnPolicyId");
+        turnPolicyOptions = List.copyOf(Objects.requireNonNull(turnPolicyOptions, "turnPolicyOptions"));
         Objects.requireNonNull(processDisplayId, "processDisplayId");
         processDisplayOptions = List.copyOf(Objects.requireNonNull(processDisplayOptions, "processDisplayOptions"));
     }
@@ -63,9 +61,9 @@ public record AiVoiceModelSelectUiState(
         }
     }
 
-    /** 通话交流模式分段项：纯展示数据，View 不接触领域枚举。 */
-    public record DuplexOption(@NonNull String id, @StringRes int labelRes, boolean current) {
-        public DuplexOption {
+    /** 通话交流模式分段项（实时打断 / 一问一答）：纯展示数据，View 不接触领域枚举。 */
+    public record TurnPolicyOption(@NonNull String id, @StringRes int labelRes, boolean current) {
+        public TurnPolicyOption {
             Objects.requireNonNull(id, "id");
         }
     }
@@ -80,7 +78,7 @@ public record AiVoiceModelSelectUiState(
     @NonNull
     public static AiVoiceModelSelectUiState empty() {
         return new AiVoiceModelSelectUiState(
-                false, null, true, "", "", 0, List.of(), "", 0, List.of(), "", List.of(),
-                "", 0, List.of());
+                false, null, true, "", "", 0, List.of(), "", List.of(), "", List.of(),
+                "", List.of());
     }
 }

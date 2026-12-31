@@ -43,6 +43,11 @@ public final class AiMessageImageLoader {
     private AiMessageImageLoader() {
     }
 
+    @NonNull
+    static String cacheKey(@NonNull String itemId, long byteLength, int maxEdgePx) {
+        return itemId + ":" + byteLength + ":" + maxEdgePx;
+    }
+
     public static void bind(
             @NonNull ImageView target,
             @NonNull String itemId,
@@ -53,7 +58,7 @@ public final class AiMessageImageLoader {
             clear(target);
             return;
         }
-        String cacheKey = itemId + ":" + imageBytes.length + ":" + maxEdgePx;
+        String cacheKey = cacheKey(itemId, imageBytes.length, maxEdgePx);
         if (cacheKey.equals(target.getTag()) && target.getDrawable() != null) {
             if (target.getVisibility() != View.VISIBLE) {
                 target.setVisibility(View.VISIBLE);

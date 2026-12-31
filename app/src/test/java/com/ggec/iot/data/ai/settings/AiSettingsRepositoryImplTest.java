@@ -22,7 +22,7 @@ import com.ggec.iot.domain.ai.model.AiSettingsPersistenceStatus;
 import com.ggec.iot.domain.ai.model.AiVoiceConfig;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.port.Subscription;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 import com.ggec.iot.testing.ai.AiFixtures;
 import com.ggec.iot.testing.ai.MemoryDocumentStore;
 import com.ggec.iot.testing.ai.MemorySecretStore;
@@ -180,13 +180,13 @@ public class AiSettingsRepositoryImplTest {
     }
 
     @Test
-    public void voiceDefaultDuplexSurvivesRestartBesideCredentials() {
+    public void voiceTurnPolicySurvivesRestartBesideCredentials() {
         repository().saveVoiceKey(AiVoiceModel.CHATGPT, "sk-gpt");
-        repository().update(s -> s.withVoice(s.voice().withDefaultDuplex(VoiceDuplex.FULL_DUPLEX)));
+        repository().update(s -> s.withVoice(s.voice().withTurnPolicy(VoiceTurnPolicy.TURN_BY_TURN)));
 
         AiVoiceConfig reloaded = repository().load().voice();
 
-        assertEquals(VoiceDuplex.FULL_DUPLEX, reloaded.defaultDuplex());
+        assertEquals(VoiceTurnPolicy.TURN_BY_TURN, reloaded.turnPolicy());
         assertTrue(reloaded.configured());
     }
 

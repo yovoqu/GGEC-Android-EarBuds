@@ -23,7 +23,7 @@ import com.ggec.iot.domain.ai.port.Subscription;
 import com.ggec.iot.domain.ai.usecase.LoadAiSettings;
 import com.ggec.iot.domain.ai.usecase.ObserveAiSettings;
 import com.ggec.iot.domain.ai.usecase.SaveAiSettings;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 import com.ggec.iot.ui.ai.common.AiMessages;
 import com.yovo.lib_common.event.OneShotLiveData;
 
@@ -35,7 +35,7 @@ import java.util.concurrent.CompletableFuture;
 /**
  * AI 对话页 ViewModel（单一数据源 + 响应声明式设备能力投影）：
  * <ul>
- *   <li>模型选择、AI 消息时机（触摸时 / 主动陪伴 / 实时对话）、默认双工模式、气泡显示偏好全部直接读写 {@code AiSettingsRepository}；</li>
+ *   <li>模型选择、AI 消息时机（触摸时 / 主动陪伴 / 实时对话）、默认交流模式、气泡显示偏好全部直接读写 {@code AiSettingsRepository}；</li>
  *   <li>AI 消息时机按当前已连接终端形态自动映射默认项（穿戴陪伴终端如 AI 吊坠默认「触摸时」，AI 耳机/手机默认「实时对话」），
  *       用户手动切换后立即持久化并零断连热同步至活跃实时会话；</li>
  *   <li>「设备控制 / AI 开关」完全按 {@link AgentControlPort#supportsDeviceAiSwitch()} 动态声明。</li>
@@ -216,19 +216,19 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
         }
     }
 
-    public void selectDefaultDuplex(@NonNull String duplexId) {
+    public void selectTurnPolicy(@NonNull String turnPolicyId) {
         if (!settingsLoaded) {
             return;
         }
-        VoiceDuplex duplex = VoiceDuplex.fromId(duplexId).orElse(null);
-        if (duplex == null) {
+        VoiceTurnPolicy turnPolicy = VoiceTurnPolicy.fromId(turnPolicyId).orElse(null);
+        if (turnPolicy == null) {
             toasts.postValue(R.string.ai_settings_value_invalid);
             return;
         }
         try {
-            saveSettings.execute(AiSettingsChanges.voiceDefaultDuplex(duplex));
+            saveSettings.execute(AiSettingsChanges.voiceTurnPolicy(turnPolicy));
             if (realtimePort != null) {
-                realtimePort.setVoiceDuplex(duplex);
+                realtimePort.setVoiceTurnPolicy(turnPolicy);
             }
         } catch (AiFailure failure) {
             toasts.postValue(AiMessages.failure(failure.kind()));
@@ -276,7 +276,7 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
     private void publish(@NonNull AiSettings settings, boolean sync) {
         AiVoiceConfig voice = settings.voice();
         AiVoiceModel active = voice.model();
-        VoiceDuplex defaultDuplex = voice.defaultDuplex();
+        VoiceTurnPolicy turnPolicy = voice.turnPolicy();
         AiMessageTiming activeTiming = voice.messageTimingForWearable(wearableProfileConnected);
         AiProcessDisplayMode processMode = settings.preferences().processDisplayMode();
         boolean showUserBubble = settings.preferences().showUserBubbleWithReply();
@@ -298,12 +298,10 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
                 iconFor(active),
                 voiceOptions,
                 activeTiming.id(),
-                timingDesc(activeTiming),
                 timingOptions(activeTiming),
-                defaultDuplex.id(),
-                duplexOptions(defaultDuplex),
+                turnPolicy.id(),
+                turnPolicyOptions(turnPolicy),
                 processMode.id(),
-                processDisplayDesc(processMode),
                 processDisplayOptions(processMode));
         if (!Objects.equals(uiState.getValue(), next)) {
             if (sync) {
@@ -338,31 +336,23 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
         };
     }
 
-    @StringRes
-    private static int timingDesc(@NonNull AiMessageTiming timing) {
-        return switch (timing) {
-            case ON_TOUCH -> R.string.ai_settings_voice_timing_on_touch_desc;
-            case PROACTIVE_COMPANION -> R.string.ai_settings_voice_timing_proactive_desc;
-            case REALTIME_CONVERSATION -> R.string.ai_settings_voice_timing_realtime_desc;
-        };
-    }
-
     @NonNull
-    private static List<AiVoiceModelSelectUiState.DuplexOption> duplexOptions(@NonNull VoiceDuplex selected) {
-        VoiceDuplex[] ordered = {VoiceDuplex.FULL_DUPLEX, VoiceDuplex.HALF_DUPLEX};
-        List<AiVoiceModelSelectUiState.DuplexOption> items = new ArrayList<>(ordered.length);
-        for (VoiceDuplex mode : ordered) {
-            items.add(new AiVoiceModelSelectUiState.DuplexOption(
-                    mode.id(), duplexLabel(mode), mode == selected));
+    private static List<AiVoiceModelSelectUiState.TurnPolicyOption> turnPolicyOptions(
+            @NonNull VoiceTurnPolicy selected) {
+        VoiceTurnPolicy[] ordered = {VoiceTurnPolicy.BARGE_IN, VoiceTurnPolicy.TURN_BY_TURN};
+        List<AiVoiceModelSelectUiState.TurnPolicyOption> items = new ArrayList<>(ordered.length);
+        for (VoiceTurnPolicy mode : ordered) {
+            items.add(new AiVoiceModelSelectUiState.TurnPolicyOption(
+                    mode.id(), turnPolicyLabel(mode), mode == selected));
         }
         return items;
     }
 
     @StringRes
-    private static int duplexLabel(@NonNull VoiceDuplex mode) {
+    private static int turnPolicyLabel(@NonNull VoiceTurnPolicy mode) {
         return switch (mode) {
-            case FULL_DUPLEX -> R.string.ai_settings_voice_duplex_full;
-            case HALF_DUPLEX -> R.string.ai_settings_voice_duplex_half;
+            case BARGE_IN -> R.string.ai_settings_voice_turn_barge_in;
+            case TURN_BY_TURN -> R.string.ai_settings_voice_turn_by_turn;
         };
     }
 
@@ -386,14 +376,6 @@ public final class AiVoiceModelSelectViewModel extends ViewModel {
         return switch (mode) {
             case DEFAULT -> R.string.ai_settings_voice_process_default;
             case DETAILED -> R.string.ai_settings_voice_process_detailed;
-        };
-    }
-
-    @StringRes
-    private static int processDisplayDesc(@NonNull AiProcessDisplayMode mode) {
-        return switch (mode) {
-            case DEFAULT -> R.string.ai_settings_voice_process_default_desc;
-            case DETAILED -> R.string.ai_settings_voice_process_detailed_desc;
         };
     }
 

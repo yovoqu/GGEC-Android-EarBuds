@@ -3,13 +3,14 @@ package com.ggec.iot.domain.ai.agent;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import java.util.List;
 import java.util.Objects;
 
 /**
  * 单次工具调用在领域层收敛后的过程轨迹视图：
  * <ul>
- *   <li>以嵌套值对象封装载荷（{@link Payload}）、失败（{@link Failure}）与耗时指标（{@link Metrics}），
- *       避免跨层透传扁平大字段表或 SDK 内部状态机细节；</li>
+ *   <li>以嵌套值对象封装载荷（{@link Payload}）、失败（{@link Failure}）、耗时指标（{@link Metrics}）
+ *       与多模态媒体附件清单（{@link #mediaAttachments}），避免跨层透传扁平大字段表或 SDK 内部状态机细节；</li>
  *   <li>供 {@link AgentToolPresentation} 统一聚合为声明式呈现契约，消除 UI 侧对多字段组合的重复猜测。</li>
  * </ul>
  */
@@ -22,7 +23,8 @@ public record AgentToolTraceView(
         @NonNull Status status,
         @NonNull Payload payload,
         @Nullable Failure failure,
-        @NonNull Metrics metrics) {
+        @NonNull Metrics metrics,
+        @NonNull List<ToolMediaAttachment> mediaAttachments) {
 
     public enum Origin {
         BUILTIN,
@@ -99,6 +101,19 @@ public record AgentToolTraceView(
         }
     }
 
+    public AgentToolTraceView(
+            @NonNull String callId,
+            @NonNull String toolName,
+            @NonNull String displayName,
+            @NonNull AgentToolCategory category,
+            @NonNull Origin origin,
+            @NonNull Status status,
+            @NonNull Payload payload,
+            @Nullable Failure failure,
+            @NonNull Metrics metrics) {
+        this(callId, toolName, displayName, category, origin, status, payload, failure, metrics, List.of());
+    }
+
     public AgentToolTraceView {
         Objects.requireNonNull(callId, "callId");
         Objects.requireNonNull(toolName, "toolName");
@@ -108,6 +123,7 @@ public record AgentToolTraceView(
         Objects.requireNonNull(status, "status");
         Objects.requireNonNull(payload, "payload");
         Objects.requireNonNull(metrics, "metrics");
+        mediaAttachments = mediaAttachments == null ? List.of() : List.copyOf(mediaAttachments);
     }
 
     public boolean isActive() {
@@ -122,8 +138,16 @@ public record AgentToolTraceView(
         return payload.hasArguments();
     }
 
-    @NonNull
-    public AgentToolAction action() {
-        return AgentToolAction.fromToolName(displayName.isBlank() ? toolName : displayName);
+    public boolean hasMediaAttachments() {
+        return !mediaAttachments.isEmpty();
+    }
+
+    public boolean hasRenderableMedia() {
+        for (ToolMediaAttachment attachment : mediaAttachments) {
+            if (attachment.hasBytes()) {
+                return true;
+            }
+        }
+        return false;
     }
 }

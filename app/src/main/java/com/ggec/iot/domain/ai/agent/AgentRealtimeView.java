@@ -6,7 +6,7 @@ import androidx.annotation.Nullable;
 import com.ggec.iot.domain.ai.bot.BotVisualState;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
-import com.ggec.iot.domain.ai.voice.VoiceDuplex;
+import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 
 import java.util.List;
 import java.util.Objects;
@@ -27,7 +27,7 @@ public record AgentRealtimeView(
         boolean paused,
         @Nullable String activeModelLabel,
         @Nullable AiVoiceModel activeVoiceModel,
-        @NonNull VoiceDuplex duplex,
+        @NonNull VoiceTurnPolicy turnPolicy,
         boolean muted,
         boolean visualStreamActive,
         boolean explicitTurnActive,
@@ -49,7 +49,7 @@ public record AgentRealtimeView(
         Objects.requireNonNull(mode, "mode");
         Objects.requireNonNull(activity, "activity");
         Objects.requireNonNull(botState, "botState");
-        Objects.requireNonNull(duplex, "duplex");
+        Objects.requireNonNull(turnPolicy, "turnPolicy");
         turns = List.copyOf(Objects.requireNonNull(turns, "turns"));
         Objects.requireNonNull(activityView, "activityView");
     }
@@ -65,7 +65,7 @@ public record AgentRealtimeView(
             boolean paused,
             @Nullable String activeModelLabel,
             @Nullable AiVoiceModel activeVoiceModel,
-            @NonNull VoiceDuplex duplex,
+            @NonNull VoiceTurnPolicy turnPolicy,
             boolean muted,
             boolean visualStreamActive,
             boolean explicitTurnActive,
@@ -80,7 +80,7 @@ public record AgentRealtimeView(
             @Nullable String activeToolName,
             @NonNull AgentActivityView activityView) {
         this(sessionId, activeAgentId, mode, activity, botState, running, cloudConnected, paused,
-                activeModelLabel, activeVoiceModel, duplex, muted, visualStreamActive, explicitTurnActive,
+                activeModelLabel, activeVoiceModel, turnPolicy, muted, visualStreamActive, explicitTurnActive,
                 ambientCompanionAgent, audioLevel, liveUserText, liveAssistantText, turns, errorKind,
                 errorDetail, startedAtMs, activeToolName, activityView, explicitTurnActive);
     }
@@ -96,7 +96,7 @@ public record AgentRealtimeView(
             boolean paused,
             @Nullable String activeModelLabel,
             @Nullable AiVoiceModel activeVoiceModel,
-            @NonNull VoiceDuplex duplex,
+            @NonNull VoiceTurnPolicy turnPolicy,
             boolean muted,
             boolean visualStreamActive,
             boolean explicitTurnActive,
@@ -110,7 +110,7 @@ public record AgentRealtimeView(
             long startedAtMs,
             @Nullable String activeToolName) {
         this(sessionId, activeAgentId, mode, activity, botState, running, cloudConnected, paused,
-                activeModelLabel, activeVoiceModel, duplex, muted, visualStreamActive, explicitTurnActive,
+                activeModelLabel, activeVoiceModel, turnPolicy, muted, visualStreamActive, explicitTurnActive,
                 ambientCompanionAgent, audioLevel, liveUserText, liveAssistantText, turns, errorKind,
                 errorDetail, startedAtMs, activeToolName, AgentActivityView.IDLE, explicitTurnActive);
     }

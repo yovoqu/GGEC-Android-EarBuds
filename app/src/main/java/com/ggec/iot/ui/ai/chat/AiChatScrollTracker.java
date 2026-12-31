@@ -69,7 +69,7 @@ final class AiChatScrollTracker {
         String firstId = list.get(0).id();
         AiMessageUi tail = list.get(list.size() - 1);
         int tailTextLen = tail.text().length();
-        boolean tailHasImage = tail.imageBytes() != null && tail.imageBytes().length > 0;
+        boolean tailHasImage = tail.hasImage() || tail.hasRenderableToolMedia();
         boolean tailStreaming = tail.streaming();
 
         boolean conversationChanged = !firstId.equals(firstMessageId) || list.size() < lastCount;
