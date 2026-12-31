@@ -104,6 +104,37 @@ public class WyClassicScannerTest {
         return packet;
     }
 
+    private static byte[] buildAdPacketWithNameAndManufacturer(String localName,
+                                                               String manufacturer,
+                                                               boolean nameFirst) {
+        byte[] nameBytes = localName != null ? localName.getBytes(StandardCharsets.UTF_8) : null;
+        byte[] mfgBytes = manufacturer.getBytes(StandardCharsets.UTF_8);
+        int nameFieldLen = nameBytes != null ? (2 + nameBytes.length) : 0;
+        int mfgFieldLen = 2 + mfgBytes.length;
+        byte[] packet = new byte[3 + nameFieldLen + mfgFieldLen];
+        int offset = 0;
+        // Flags: LE General Discoverable
+        packet[offset++] = 0x02;
+        packet[offset++] = 0x01;
+        packet[offset++] = 0x06;
+        if (nameFirst && nameBytes != null) {
+            packet[offset++] = (byte) (nameBytes.length + 1);
+            packet[offset++] = 0x09;
+            System.arraycopy(nameBytes, 0, packet, offset, nameBytes.length);
+            offset += nameBytes.length;
+        }
+        packet[offset++] = (byte) (mfgBytes.length + 1);
+        packet[offset++] = (byte) 0xFF;
+        System.arraycopy(mfgBytes, 0, packet, offset, mfgBytes.length);
+        offset += mfgBytes.length;
+        if (!nameFirst && nameBytes != null) {
+            packet[offset++] = (byte) (nameBytes.length + 1);
+            packet[offset++] = 0x09;
+            System.arraycopy(nameBytes, 0, packet, offset, nameBytes.length);
+        }
+        return packet;
+    }
+
     private static class FakeBleScan implements WyBleScanPort {
         Predicate<byte[]> advMatcher;
         Listener listener;
@@ -302,5 +333,55 @@ public class WyClassicScannerTest {
         assertEquals("", last.get(0).radios().classicName());
         assertEquals("BleEarbuds-44", last.get(0).radios().displayName());
         assertEquals(0, radio.startDiscoveryCalls);
+    }
+
+    @Test
+    public void testVariableLocalName0x09DoesNotAffect0xFFMatchingAndUpdatesDynamically() {
+        FakeWyClassicRadio radio = new FakeWyClassicRadio();
+        FakeBleScan bleScan = new FakeBleScan();
+        WyClassicScanner scanner = new WyClassicScanner(radio, bleScan, Runnable::run);
+        List<List<WyScan.Found>> updates = new ArrayList<>();
+
+        scanner.start(new WyScan.Listener() {
+            @Override
+            public void onUpdated(List<WyScan.Found> devices) {
+                updates.add(new ArrayList<>(devices));
+            }
+
+            @Override
+            public void onFailed(WyControl.Failure failure) {
+            }
+
+            @Override
+            public void onFinished() {
+            }
+        });
+
+        // 0x09 为任意长度/内容/顺序（短名、任意前缀、中文 UTF-8、位于 0xFF 之后或缺失），
+        // 只要 AD Type 0xFF 包含 GGEC 即按 TLV 识别为 WY01，并动态展示当前 0x09 名称。
+        byte[] packetNameBeforeMfg = buildAdPacketWithNameAndManufacturer("WY01-Lilili", "GGEC", true);
+        byte[] packetRenamed = buildAdPacketWithNameAndManufacturer("我的耳机Pro", "GGEC", true);
+        byte[] packetNameAfterMfg = buildAdPacketWithNameAndManufacturer("A", "GGEC", false);
+        byte[] packetWithoutName = buildAdPacketWithNameAndManufacturer(null, "GGEC", true);
+
+        assertTrue(WyClassicScanner.matchesAdvertisingData(packetNameBeforeMfg));
+        assertTrue(WyClassicScanner.matchesAdvertisingData(packetRenamed));
+        assertTrue(WyClassicScanner.matchesAdvertisingData(packetNameAfterMfg));
+        assertTrue(WyClassicScanner.matchesAdvertisingData(packetWithoutName));
+
+        // 同一设备 0x09 名称变化时，展示名应随新广播动态更新
+        bleScan.emitRaw(packetNameBeforeMfg, "WY01-Lilili", "AA:BB:CC:DD:EE:10", -65, 1000L);
+        assertEquals("WY01-Lilili", updates.get(updates.size() - 1).get(0).radios().displayName());
+
+        bleScan.emitRaw(packetRenamed, "我的耳机Pro", "AA:BB:CC:DD:EE:10", -62, 1001L);
+        assertEquals("我的耳机Pro", updates.get(updates.size() - 1).get(0).radios().displayName());
+
+        // 另一设备 0x09 位于 0xFF 之后且为极短名称
+        bleScan.emitRaw(packetNameAfterMfg, "A", "AA:BB:CC:DD:EE:11", -60, 1002L);
+        assertEquals("A", updates.get(updates.size() - 1).get(1).radios().displayName());
+
+        // 无 0x09 名称字段的设备仍被识别且名称为空串
+        bleScan.emitRaw(packetWithoutName, "", "AA:BB:CC:DD:EE:12", -58, 1003L);
+        assertEquals("", updates.get(updates.size() - 1).get(2).radios().displayName());
     }
 }

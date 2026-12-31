@@ -20,10 +20,12 @@ import java.util.Objects;
 /**
  * WY 设备扫描器：
  * <ul>
- *   <li>发现通道：通过 BLE 广播包 Manufacturer Specific Data ({@code AD Type 0xFF}) 中的
- *       {@code GGEC}（{@code 0x47474543}，兼容旧版 {@code GGEC_CES} / {@code GGEC CES}）标识识别 {@code WY01} 设备，
- *       过滤规则单一定义在本类并下发给 {@link WyBleScanPort}。</li>
- *   <li>设备名称：直接使用 BLE 扫描到的设备名称（{@code bleName}），不再读取或展示经典蓝牙名称；
+ *   <li>设备识别：仅通过 BLE 广播包 Manufacturer Specific Data（{@code AD Type 0xFF}）中的
+ *       固定厂商标识 {@code GGEC}（{@code 0x47474543}，兼容旧版 {@code GGEC_CES} / {@code GGEC CES}）
+ *       按 AD TLV 动态遍历识别 {@code WY01} 设备；过滤规则单一定义在本类并下发给 {@link WyBleScanPort}，
+ *       不依赖 {@code AD Type 0x09} 的内容、前缀、长度或字段顺序。</li>
+ *   <li>设备名称：{@code AD Type 0x09}（Complete Local Name）为动态变化的 BLE 设备名，
+ *       直接透传并随最新广播帧实时更新（{@code bleName}），不再读取或展示经典蓝牙名称；
  *       未扫描到 BLE 名称时保持空串 {@code ""}，严禁兜底。</li>
  * </ul>
  */
