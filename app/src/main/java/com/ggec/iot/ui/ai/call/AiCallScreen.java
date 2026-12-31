@@ -11,6 +11,7 @@ import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -26,12 +27,12 @@ import com.ggec.iot.domain.ai.model.AiAudioInputSource;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.port.AiAudioRoute;
 import com.ggec.iot.ui.ai.AiTheme;
+import com.ggec.iot.ui.ai.call.subtitle.AiSubtitleLayoutMath;
 import com.ggec.iot.ui.ai.orb.AiAvatarOrbView;
 import com.ggec.iot.ui.ai.orb.OrbVisualState;
 import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.ui.design.motion.AppMotionSpecs;
-import com.ggec.iot.ui.design.motion.LayoutBoundsChoreographer;
 import com.yohu.youi.api.navigation.YoMenu;
 
 import java.util.Set;
@@ -72,7 +73,14 @@ public final class AiCallScreen {
     private static final float VISUALIZER_SIZE = 240f;
     private static final float AMBIENT_GLOW_SIZE = 380f;
     private static final float SLIDE_CANCEL_THRESHOLD_DP = 64f;
+    private static final float SUBTITLE_ENTER_SLIDE_DP = 44f;
+    private static final float EXPANDED_ORB_TOP_GAP_DP = 8f;
+    private static final float EXPANDED_ORB_TO_SUBTITLE_GAP_DP = 12f;
     private static final long MIN_INSTANT_HOLD_MS = 200L;
+    private static final long SUBTITLE_ENTER_DURATION_MS = 380L;
+    private static final long SUBTITLE_EXIT_DURATION_MS = 280L;
+    private static final long SUBTITLE_EXPAND_DURATION_MS = 400L;
+    private static final long SUBTITLE_COLLAPSE_DURATION_MS = 360L;
 
     private final AiTheme theme;
     private final Listener listener;
@@ -91,8 +99,28 @@ public final class AiCallScreen {
     private AiCallUiState.Phase renderedAmbientPhase;
     @Nullable
     private ValueAnimator ambientAnimator;
+    @Nullable
+    private ValueAnimator subtitleVisibilityAnimator;
+    @Nullable
+    private ValueAnimator subtitleExpandAnimator;
+    @Nullable
+    private ValueAnimator orbGlideAnimator;
+    @Nullable
+    private ValueAnimator orbPressAnimator;
+    @Nullable
+    private ViewTreeObserver.OnPreDrawListener pendingSubtitlePreDraw;
     private int currentGlowColor;
     private int currentGlowAlpha;
+    private boolean targetSubtitleVisible;
+    private boolean subtitleExpanded;
+    private float subtitleVisibilityProgress;
+    private float subtitleExpandProgress;
+    private float orbBaseScale = 1f;
+    private float orbPressScale = 1f;
+    private float currentAmbientScale = 1f;
+    private float currentOrbTranslationY;
+    private boolean desiredHintVisible;
+    private boolean suppressNextSubtitleLayoutGlide;
     private boolean instantPressActive;
     private boolean slideCancelling;
     private float pressDownY;
@@ -197,21 +225,23 @@ public final class AiCallScreen {
         controlsParams.bottomMargin = theme.dp(AiTheme.SPACE_L);
         root.addView(controlsView, controlsParams);
 
-        // 3. 悬浮歌词式流式字幕区
+        // 3. 悬浮歌词式流式字幕区（顶部内嵌展开/收回图标，与顶部 AI 形象联动丝滑缩放与位移动效）
         subtitleView = new AiCallSubtitleView(context, theme);
         subtitleView.setId(View.generateViewId());
+        subtitleView.setOnExpandToggleListener(this::toggleSubtitleExpanded);
         ConstraintLayout.LayoutParams subParams = new ConstraintLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT);
         subParams.constrainedHeight = true;
         subParams.bottomToTop = controlsView.getId();
         subParams.startToStart = ConstraintLayout.LayoutParams.PARENT_ID;
         subParams.endToEnd = ConstraintLayout.LayoutParams.PARENT_ID;
-        subParams.leftMargin = theme.dp(AiTheme.PAGE_INSET);
-        subParams.rightMargin = theme.dp(AiTheme.PAGE_INSET);
+        int collapsedMarginPx = theme.dp(AiSubtitleLayoutMath.COLLAPSED_HORIZONTAL_MARGIN_DP);
+        subParams.leftMargin = collapsedMarginPx;
+        subParams.rightMargin = collapsedMarginPx;
         subParams.bottomMargin = theme.dp(AiTheme.SPACE_L);
         root.addView(subtitleView, subParams);
 
-        // 4. 中央统一 AI 形象（14 态双眸球体，240dp 等比渲染：支持按住强制打断发送即时消息 / 上滑取消 / 轻触打断）
+        // 4. 中央统一 AI 形象（独立锚定在顶栏与底部控制舱之间，由编排器平滑驱动位移与等比例缩放，杜绝字幕显隐/流式增高瞬跳）
         avatarOrbView = new AiAvatarOrbView(context);
         avatarOrbView.setId(avatarOrbId);
         avatarOrbView.setClickable(true);
@@ -221,7 +251,7 @@ public final class AiCallScreen {
         int orbPx = theme.dp(VISUALIZER_SIZE);
         ConstraintLayout.LayoutParams orbParams = new ConstraintLayout.LayoutParams(orbPx, orbPx);
         orbParams.topToBottom = headerView.getId();
-        orbParams.bottomToTop = subtitleView.getId();
+        orbParams.bottomToTop = controlsView.getId();
         orbParams.startToStart = ConstraintLayout.LayoutParams.PARENT_ID;
         orbParams.endToEnd = ConstraintLayout.LayoutParams.PARENT_ID;
         orbParams.verticalBias = 0.42f;
@@ -281,6 +311,33 @@ public final class AiCallScreen {
             return insets;
         });
 
+        subtitleView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int newH = bottom - top;
+            int oldH = oldBottom - oldTop;
+            if (newH == oldH || subtitleView.getVisibility() != View.VISIBLE) {
+                return;
+            }
+            if (suppressNextSubtitleLayoutGlide) {
+                suppressNextSubtitleLayoutGlide = false;
+                return;
+            }
+            if (subtitleVisibilityAnimator != null) {
+                applySubtitleVisibilityTransforms(subtitleVisibilityProgress);
+                applyOrbAndHintChoreography(-1, false);
+            } else if (subtitleExpandAnimator == null && targetSubtitleVisible && !subtitleExpanded) {
+                applyOrbAndHintChoreography(-1, oldH > 0 && root.isAttachedToWindow() && root.isLaidOut());
+            }
+        });
+
+        root.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if ((bottom - top) != (oldBottom - oldTop) || (right - left) != (oldRight - oldLeft)) {
+                if (subtitleExpanded && targetSubtitleVisible && subtitleExpandAnimator == null) {
+                    subtitleView.setForcedHeightPx(computeExpandedSubtitleHeightPx());
+                }
+                applyOrbAndHintChoreography(-1, false);
+            }
+        });
+
         root.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override
             public void onViewAttachedToWindow(@NonNull View v) {
@@ -288,10 +345,7 @@ public final class AiCallScreen {
 
             @Override
             public void onViewDetachedFromWindow(@NonNull View v) {
-                if (ambientAnimator != null) {
-                    ambientAnimator.cancel();
-                    ambientAnimator = null;
-                }
+                cancelAllAnimators();
             }
         });
     }
@@ -317,19 +371,17 @@ public final class AiCallScreen {
         avatarOrbView.setOrbState(orbState, state.visualStreamActive(), state.meter());
 
         boolean nextSubVisible = !hasError && state.captionsVisible() && !state.subtitleItems().isEmpty();
-        boolean subVisibilityChanged = (subtitleView.getVisibility() == View.VISIBLE) != nextSubVisible;
-        if (animate && subVisibilityChanged) {
-            LayoutBoundsChoreographer.beginHeightTransition(
-                    root, avatarOrbView, ambientBackdrop, hintView);
-        }
 
         if (hasError) {
             setVisualizerVisible(false, animate);
             updateInterruptHint(false, animate);
-            subtitleView.setVisibility(View.GONE);
+            setSubtitlePanelVisible(false, animate);
         } else {
             setVisualizerVisible(true, animate);
-            subtitleView.renderItems(state.subtitleItems(), state.captionsVisible());
+            if (nextSubVisible) {
+                subtitleView.bindItems(state.subtitleItems());
+            }
+            setSubtitlePanelVisible(nextSubVisible, animate);
             if (!instantPressActive) {
                 renderIdleHintForState(state, animate);
             }
@@ -353,7 +405,7 @@ public final class AiCallScreen {
             pressDownY = event.getY();
             pressDownUptimeMs = SystemClock.uptimeMillis();
             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(120L).start();
+            animateOrbPressScale(0.94f, 120L);
             hintView.setTextColor(theme.text1);
             hintView.setText(R.string.ai_call_release_to_send_hint);
             updateInterruptHint(true, true);
@@ -383,7 +435,7 @@ public final class AiCallScreen {
             long heldMs = SystemClock.uptimeMillis() - pressDownUptimeMs;
             instantPressActive = false;
             slideCancelling = false;
-            v.animate().scaleX(1f).scaleY(1f).setDuration(160L).start();
+            animateOrbPressScale(1f, 160L);
             hintView.setTextColor(theme.text3);
             if (shouldCancel) {
                 listener.onCancelInstantMessage();
@@ -458,9 +510,616 @@ public final class AiCallScreen {
     }
 
     private void updateInterruptHint(boolean show, boolean animate) {
-        AppMotion.setVisibilityFadeInvisible(hintView, show, animate, false);
-        if (show) {
+        desiredHintVisible = show;
+        applyEffectiveHintVisibility(animate);
+    }
+
+    private void applyEffectiveHintVisibility(boolean animate) {
+        boolean effective = desiredHintVisible && (instantPressActive || !subtitleExpanded);
+        AppMotion.setVisibilityFadeInvisible(hintView, effective, animate, false);
+        if (effective) {
             hintView.setAlpha(0.92f);
+        }
+    }
+
+    private void toggleSubtitleExpanded() {
+        if (!targetSubtitleVisible) {
+            return;
+        }
+        setSubtitleExpanded(!subtitleExpanded, root.isAttachedToWindow() && root.isLaidOut());
+    }
+
+    private void setSubtitlePanelVisible(boolean show, boolean animate) {
+        if (show == targetSubtitleVisible) {
+            if (!animate && subtitleVisibilityAnimator == null) {
+                if (!show && subtitleView.getVisibility() != View.GONE) {
+                    resetSubtitleToHidden();
+                    applyOrbAndHintChoreography(-1, false);
+                } else if (show && subtitleView.getVisibility() != View.VISIBLE) {
+                    subtitleView.setVisibility(View.VISIBLE);
+                    applySubtitleVisibilityTransforms(1f);
+                    applyOrbAndHintChoreography(-1, false);
+                }
+            }
+            return;
+        }
+        targetSubtitleVisible = show;
+
+        cancelPendingSubtitlePreDraw();
+        if (subtitleVisibilityAnimator != null) {
+            subtitleVisibilityAnimator.cancel();
+            subtitleVisibilityAnimator = null;
+        }
+        if (orbGlideAnimator != null) {
+            orbGlideAnimator.cancel();
+            orbGlideAnimator = null;
+        }
+        if (!show) {
+            subtitleExpanded = false;
+            if (subtitleExpandAnimator != null) {
+                subtitleExpandAnimator.cancel();
+                subtitleExpandAnimator = null;
+            }
+            subtitleView.setBoundsAnimationActive(false);
+            applyEffectiveHintVisibility(animate);
+        }
+
+        if (!animate || !root.isAttachedToWindow() || !root.isLaidOut()
+                || !ValueAnimator.areAnimatorsEnabled()) {
+            subtitleVisibilityProgress = show ? 1f : 0f;
+            if (show) {
+                subtitleView.setVisibility(View.VISIBLE);
+                applySubtitleVisibilityTransforms(1f);
+            } else {
+                resetSubtitleToHidden();
+            }
+            applyOrbAndHintChoreography(-1, false);
+            return;
+        }
+
+        if (show) {
+            boolean needsLayout = subtitleView.getVisibility() != View.VISIBLE;
+            if (needsLayout) {
+                subtitleExpandProgress = 0f;
+                subtitleView.setBoundsAnimationActive(false);
+                subtitleView.clearAnimatedVisualCrop(AiSubtitleLayoutMath.COLLAPSED_CORNER_RADIUS_DP, 0f);
+                subtitleView.setHorizontalInnerPaddingDp(AiSubtitleLayoutMath.COLLAPSED_INNER_PADDING_DP);
+                subtitleView.setForcedHeightPx(-1);
+                applySubtitleHorizontalMargin(0f);
+                subtitleView.setVisibility(View.VISIBLE);
+                applySubtitleVisibilityTransforms(subtitleVisibilityProgress);
+            }
+            Runnable startEnterAnim = () -> {
+                if (!targetSubtitleVisible) {
+                    return;
+                }
+                float startVis = subtitleVisibilityProgress;
+                float startOrbY = currentOrbTranslationY;
+                float startOrbScale = orbBaseScale;
+                float startAmbientScale = currentAmbientScale;
+                int subH = subtitleView.getHeight();
+                float[] endPose = computeTargetOrbPose(subH, 1f, subtitleExpandProgress);
+                long duration = Math.max(160L, Math.round(SUBTITLE_ENTER_DURATION_MS * (1f - startVis)));
+                ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+                animator.setDuration(duration);
+                animator.setInterpolator(AppMotionSpecs.Curves.STANDARD);
+                final boolean[] cancelled = {false};
+                animator.addUpdateListener(anim -> {
+                    float t = (float) anim.getAnimatedValue();
+                    subtitleVisibilityProgress = AppMotionSpecs.lerp(startVis, 1f, t);
+                    applySubtitleVisibilityTransforms(subtitleVisibilityProgress);
+                    orbBaseScale = AppMotionSpecs.lerp(startOrbScale, endPose[1], t);
+                    currentAmbientScale = AppMotionSpecs.lerp(startAmbientScale, endPose[2], t);
+                    ambientBackdrop.setScaleX(currentAmbientScale);
+                    ambientBackdrop.setScaleY(currentAmbientScale);
+                    applyOrbCompositeScale();
+                    applyOrbAndHintTranslationY(AppMotionSpecs.lerp(startOrbY, endPose[0], t));
+                });
+                animator.addListener(new AnimatorListenerAdapter() {
+                    @Override
+                    public void onAnimationCancel(Animator animation) {
+                        cancelled[0] = true;
+                    }
+
+                    @Override
+                    public void onAnimationEnd(Animator animation) {
+                        if (subtitleVisibilityAnimator == animation) {
+                            subtitleVisibilityAnimator = null;
+                        }
+                        if (!cancelled[0] && targetSubtitleVisible) {
+                            subtitleVisibilityProgress = 1f;
+                            applySubtitleVisibilityTransforms(1f);
+                            orbBaseScale = endPose[1];
+                            currentAmbientScale = endPose[2];
+                            ambientBackdrop.setScaleX(currentAmbientScale);
+                            ambientBackdrop.setScaleY(currentAmbientScale);
+                            applyOrbCompositeScale();
+                            applyOrbAndHintTranslationY(endPose[0]);
+                        }
+                    }
+                });
+                subtitleVisibilityAnimator = animator;
+                animator.start();
+            };
+            if (needsLayout) {
+                runOnSubtitlePreDraw(startEnterAnim);
+            } else {
+                startEnterAnim.run();
+            }
+        } else {
+            if (subtitleView.getVisibility() != View.VISIBLE) {
+                resetSubtitleToHidden();
+                applyOrbAndHintChoreography(-1, false);
+                return;
+            }
+            float startVis = subtitleVisibilityProgress;
+            float startExp = subtitleExpandProgress;
+            float startOrbY = currentOrbTranslationY;
+            float startOrbScale = orbBaseScale;
+            float startAmbientScale = currentAmbientScale;
+            float[] endPose = computeTargetOrbPose(0, 0f, 0f);
+            long duration = Math.max(140L, Math.round(SUBTITLE_EXIT_DURATION_MS * Math.max(0.25f, startVis)));
+            ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+            animator.setDuration(duration);
+            animator.setInterpolator(AppMotionSpecs.Curves.STANDARD);
+            final boolean[] cancelled = {false};
+            animator.addUpdateListener(anim -> {
+                float t = (float) anim.getAnimatedValue();
+                subtitleVisibilityProgress = AppMotionSpecs.lerp(startVis, 0f, t);
+                subtitleExpandProgress = AppMotionSpecs.lerp(startExp, 0f, t);
+                applySubtitleVisibilityTransforms(subtitleVisibilityProgress);
+                orbBaseScale = AppMotionSpecs.lerp(startOrbScale, endPose[1], t);
+                currentAmbientScale = AppMotionSpecs.lerp(startAmbientScale, endPose[2], t);
+                ambientBackdrop.setScaleX(currentAmbientScale);
+                ambientBackdrop.setScaleY(currentAmbientScale);
+                applyOrbCompositeScale();
+                applyOrbAndHintTranslationY(AppMotionSpecs.lerp(startOrbY, endPose[0], t));
+            });
+            animator.addListener(new AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationCancel(Animator animation) {
+                    cancelled[0] = true;
+                }
+
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    if (subtitleVisibilityAnimator == animation) {
+                        subtitleVisibilityAnimator = null;
+                    }
+                    if (!cancelled[0] && !targetSubtitleVisible) {
+                        resetSubtitleToHidden();
+                        applyOrbAndHintChoreography(-1, false);
+                    }
+                }
+            });
+            subtitleVisibilityAnimator = animator;
+            animator.start();
+        }
+    }
+
+    private void setSubtitleExpanded(boolean expanded, boolean animate) {
+        if (subtitleExpanded == expanded) {
+            return;
+        }
+        subtitleExpanded = expanded;
+        applyEffectiveHintVisibility(animate);
+
+        cancelPendingSubtitlePreDraw();
+        if (subtitleExpandAnimator != null) {
+            subtitleExpandAnimator.cancel();
+            subtitleExpandAnimator = null;
+        }
+        if (orbGlideAnimator != null) {
+            orbGlideAnimator.cancel();
+            orbGlideAnimator = null;
+        }
+
+        int collapsedMarginPx = theme.dp(AiSubtitleLayoutMath.COLLAPSED_HORIZONTAL_MARGIN_DP);
+        int expandedMarginPx = theme.dp(AiSubtitleLayoutMath.EXPANDED_HORIZONTAL_MARGIN_DP);
+        float maxSideInsetPx = Math.max(0, collapsedMarginPx - expandedMarginPx);
+        int collapsedCardWidthPx = Math.max(0, root.getWidth() - collapsedMarginPx * 2);
+        int expandedHeightPx = computeExpandedSubtitleHeightPx();
+        int collapsedHeightPx = subtitleView.measureNaturalCollapsedHeight(collapsedCardWidthPx);
+        int maxTopClipPx = Math.max(0, expandedHeightPx - collapsedHeightPx);
+
+        if (!animate || !root.isAttachedToWindow() || !root.isLaidOut()
+                || !ValueAnimator.areAnimatorsEnabled()) {
+            subtitleExpandProgress = expanded ? 1f : 0f;
+            suppressNextSubtitleLayoutGlide = true;
+            subtitleView.setBoundsAnimationActive(false);
+            subtitleView.clearAnimatedVisualCrop(
+                    AiSubtitleLayoutMath.computeCornerRadiusDp(subtitleExpandProgress),
+                    subtitleExpandProgress);
+            subtitleView.setHorizontalInnerPaddingDp(expanded
+                    ? AiSubtitleLayoutMath.EXPANDED_INNER_PADDING_DP
+                    : AiSubtitleLayoutMath.COLLAPSED_INNER_PADDING_DP);
+            subtitleView.setForcedHeightPx(expanded ? expandedHeightPx : -1);
+            applySubtitleHorizontalMargin(subtitleExpandProgress);
+            applyOrbAndHintChoreography(expanded ? expandedHeightPx : collapsedHeightPx, false);
+            return;
+        }
+
+        // 零 requestLayout + 零折行刷新 + PreDraw 帧同步轨迹展开/收起：
+        // 1. 展开态与收起态的「外边距+内边距」之和恒定（34dp），文本宽度永不变化、零刷新重排；
+        // 2. 展开前一次性切至展开布局，等待首帧 PreDraw 布局落定后再启动时钟，防止布局耗时吃掉前段轨迹；
+        // 3. 收起期间全程保持展开布局推进 GPU 裁切边界，动画末帧一次性无缝交回 WRAP_CONTENT。
+        subtitleView.setBoundsAnimationActive(true);
+        boolean needsExpandLayout = expanded && subtitleView.getHeight() != expandedHeightPx;
+        if (expanded) {
+            suppressNextSubtitleLayoutGlide = true;
+            subtitleView.setHorizontalInnerPaddingDp(AiSubtitleLayoutMath.EXPANDED_INNER_PADDING_DP);
+            subtitleView.setForcedHeightPx(expandedHeightPx);
+            applySubtitleHorizontalMargin(1f);
+        }
+
+        float startExp = subtitleExpandProgress;
+        float endExp = expanded ? 1f : 0f;
+        float startTopClip = maxTopClipPx * (1f - startExp);
+        float endTopClip = maxTopClipPx * (1f - endExp);
+        float startSideInset = maxSideInsetPx * (1f - startExp);
+        float endSideInset = maxSideInsetPx * (1f - endExp);
+
+        float startOrbY = currentOrbTranslationY;
+        float startOrbScale = orbBaseScale;
+        float startAmbientScale = currentAmbientScale;
+        float[] endOrbPose = computeTargetOrbPose(
+                expanded ? expandedHeightPx : collapsedHeightPx,
+                subtitleVisibilityProgress,
+                endExp);
+        float endOrbY = endOrbPose[0];
+        float endOrbScale = endOrbPose[1];
+        float endAmbientScale = endOrbPose[2];
+
+        subtitleView.setAnimatedVisualCrop(
+                startTopClip,
+                startSideInset,
+                AiSubtitleLayoutMath.computeCornerRadiusDp(startExp),
+                startExp);
+
+        Runnable startExpandAnim = () -> {
+            if (subtitleExpanded != expanded || !targetSubtitleVisible) {
+                return;
+            }
+            subtitleView.setAnimatedVisualCrop(
+                    startTopClip,
+                    startSideInset,
+                    AiSubtitleLayoutMath.computeCornerRadiusDp(startExp),
+                    startExp);
+            long duration = expanded ? SUBTITLE_EXPAND_DURATION_MS : SUBTITLE_COLLAPSE_DURATION_MS;
+            ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+            animator.setDuration(duration);
+            animator.setInterpolator(AppMotionSpecs.Curves.STANDARD);
+            final boolean[] cancelled = {false};
+            animator.addUpdateListener(anim -> {
+                float t = (float) anim.getAnimatedValue();
+                subtitleExpandProgress = AppMotionSpecs.lerp(startExp, endExp, t);
+                float frameTopClip = AppMotionSpecs.lerp(startTopClip, endTopClip, t);
+                float frameSideInset = AppMotionSpecs.lerp(startSideInset, endSideInset, t);
+                subtitleView.setAnimatedVisualCrop(
+                        frameTopClip,
+                        frameSideInset,
+                        AiSubtitleLayoutMath.computeCornerRadiusDp(subtitleExpandProgress),
+                        subtitleExpandProgress);
+
+                orbBaseScale = AppMotionSpecs.lerp(startOrbScale, endOrbScale, t);
+                currentAmbientScale = AppMotionSpecs.lerp(startAmbientScale, endAmbientScale, t);
+                ambientBackdrop.setScaleX(currentAmbientScale);
+                ambientBackdrop.setScaleY(currentAmbientScale);
+                applyOrbCompositeScale();
+                applyOrbAndHintTranslationY(AppMotionSpecs.lerp(startOrbY, endOrbY, t));
+            });
+            animator.addListener(new AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationCancel(Animator animation) {
+                    cancelled[0] = true;
+                }
+
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    if (subtitleExpandAnimator == animation) {
+                        subtitleExpandAnimator = null;
+                    }
+                    if (!cancelled[0]) {
+                        subtitleExpandProgress = endExp;
+                        subtitleView.setBoundsAnimationActive(false);
+                        subtitleView.clearAnimatedVisualCrop(
+                                AiSubtitleLayoutMath.computeCornerRadiusDp(endExp),
+                                endExp);
+                        if (!expanded) {
+                            suppressNextSubtitleLayoutGlide = true;
+                            subtitleView.setHorizontalInnerPaddingDp(
+                                    AiSubtitleLayoutMath.COLLAPSED_INNER_PADDING_DP);
+                            subtitleView.setForcedHeightPx(-1);
+                            applySubtitleHorizontalMargin(0f);
+                        }
+                        orbBaseScale = endOrbScale;
+                        currentAmbientScale = endAmbientScale;
+                        ambientBackdrop.setScaleX(currentAmbientScale);
+                        ambientBackdrop.setScaleY(currentAmbientScale);
+                        applyOrbCompositeScale();
+                        applyOrbAndHintTranslationY(endOrbY);
+                    }
+                }
+            });
+            subtitleExpandAnimator = animator;
+            animator.start();
+        };
+
+        if (needsExpandLayout) {
+            runOnSubtitlePreDraw(startExpandAnim);
+        } else {
+            startExpandAnim.run();
+        }
+    }
+
+    private void resetSubtitleToHidden() {
+        cancelPendingSubtitlePreDraw();
+        subtitleVisibilityProgress = 0f;
+        subtitleExpandProgress = 0f;
+        subtitleExpanded = false;
+        suppressNextSubtitleLayoutGlide = false;
+        subtitleView.setBoundsAnimationActive(false);
+        subtitleView.clearAnimatedVisualCrop(AiSubtitleLayoutMath.COLLAPSED_CORNER_RADIUS_DP, 0f);
+        subtitleView.setHorizontalInnerPaddingDp(AiSubtitleLayoutMath.COLLAPSED_INNER_PADDING_DP);
+        subtitleView.setVisibility(View.GONE);
+        subtitleView.setAlpha(1f);
+        subtitleView.setTranslationY(0f);
+        subtitleView.setScaleX(1f);
+        subtitleView.setScaleY(1f);
+        subtitleView.setForcedHeightPx(-1);
+        applySubtitleHorizontalMargin(0f);
+        if (latestState == null || !latestState.captionsVisible() || latestState.subtitleItems().isEmpty()) {
+            subtitleView.clearItems();
+        }
+    }
+
+    private void runOnSubtitlePreDraw(@NonNull Runnable action) {
+        cancelPendingSubtitlePreDraw();
+        ViewTreeObserver vto = subtitleView.getViewTreeObserver();
+        if (!vto.isAlive()) {
+            action.run();
+            return;
+        }
+        ViewTreeObserver.OnPreDrawListener listener = new ViewTreeObserver.OnPreDrawListener() {
+            @Override
+            public boolean onPreDraw() {
+                if (pendingSubtitlePreDraw == this) {
+                    pendingSubtitlePreDraw = null;
+                }
+                ViewTreeObserver currentVto = subtitleView.getViewTreeObserver();
+                if (currentVto.isAlive()) {
+                    currentVto.removeOnPreDrawListener(this);
+                }
+                action.run();
+                return true;
+            }
+        };
+        pendingSubtitlePreDraw = listener;
+        vto.addOnPreDrawListener(listener);
+    }
+
+    private void cancelPendingSubtitlePreDraw() {
+        if (pendingSubtitlePreDraw != null) {
+            ViewTreeObserver vto = subtitleView.getViewTreeObserver();
+            if (vto.isAlive()) {
+                vto.removeOnPreDrawListener(pendingSubtitlePreDraw);
+            }
+            pendingSubtitlePreDraw = null;
+        }
+    }
+
+    private void applySubtitleVisibilityTransforms(float vis) {
+        float clamped = AppMotionSpecs.clamp01(vis);
+        float slideOffsetPx = theme.dp(SUBTITLE_ENTER_SLIDE_DP);
+        float cardScale = AppMotionSpecs.lerp(0.94f, 1f, clamped);
+        int w = subtitleView.getWidth();
+        int h = subtitleView.getHeight();
+        if (w > 0) {
+            subtitleView.setPivotX(w * 0.5f);
+        }
+        if (h > 0) {
+            subtitleView.setPivotY(h);
+        }
+        subtitleView.setAlpha(clamped);
+        subtitleView.setTranslationY(AppMotionSpecs.lerp(slideOffsetPx, 0f, clamped));
+        subtitleView.setScaleX(cardScale);
+        subtitleView.setScaleY(cardScale);
+    }
+
+    private void applySubtitleHorizontalMargin(float expandProgress) {
+        ConstraintLayout.LayoutParams lp = (ConstraintLayout.LayoutParams) subtitleView.getLayoutParams();
+        if (lp == null) {
+            return;
+        }
+        int collapsedMarginPx = theme.dp(AiSubtitleLayoutMath.COLLAPSED_HORIZONTAL_MARGIN_DP);
+        int expandedMarginPx = theme.dp(AiSubtitleLayoutMath.EXPANDED_HORIZONTAL_MARGIN_DP);
+        int marginPx = AiSubtitleLayoutMath.computeHorizontalMarginPx(
+                collapsedMarginPx, expandedMarginPx, expandProgress);
+        if (lp.leftMargin != marginPx || lp.rightMargin != marginPx) {
+            lp.leftMargin = marginPx;
+            lp.rightMargin = marginPx;
+            subtitleView.setLayoutParams(lp);
+        }
+    }
+
+    private int computeExpandedSubtitleHeightPx() {
+        int headerBottom = headerView.getBottom();
+        int controlsTop = controlsView.getTop();
+        int stageHeight = Math.max(0, controlsTop - headerBottom);
+        return AiSubtitleLayoutMath.computeExpandedSubtitleHeightPx(
+                stageHeight,
+                theme.dp(AiSubtitleLayoutMath.EXPANDED_ORB_SIZE_DP),
+                theme.dp(EXPANDED_ORB_TOP_GAP_DP),
+                theme.dp(EXPANDED_ORB_TO_SUBTITLE_GAP_DP),
+                theme.dp(AiTheme.SPACE_L),
+                theme.dp(AiCallSubtitleView.MAX_HEIGHT_DP));
+    }
+
+    private float[] computeTargetOrbPose(int subHeightPx, float visProgress, float expProgress) {
+        int orbLayoutH = avatarOrbView.getHeight();
+        int controlsTop = controlsView.getTop();
+        int headerBottom = headerView.getBottom();
+        if (orbLayoutH <= 0 || controlsTop <= headerBottom) {
+            return new float[]{0f, 1f, 1f};
+        }
+        int subBottomMarginPx = theme.dp(AiTheme.SPACE_L);
+        float stageTopY = headerBottom + theme.dp(EXPANDED_ORB_TOP_GAP_DP);
+        float subtitleTopY = controlsTop - subBottomMarginPx - subHeightPx - theme.dp(EXPANDED_ORB_TO_SUBTITLE_GAP_DP);
+        float collapsedAvailableAboveSub = Math.max(0f,
+                controlsTop - subBottomMarginPx - Math.min(subHeightPx, theme.dp(AiCallSubtitleView.MAX_HEIGHT_DP)) - stageTopY);
+
+        float targetScale = AiSubtitleLayoutMath.computeOrbTargetScale(
+                orbLayoutH,
+                theme.dp(AiSubtitleLayoutMath.EXPANDED_ORB_SIZE_DP),
+                collapsedAvailableAboveSub,
+                theme.dp(AiTheme.SPACE_M),
+                visProgress,
+                expProgress);
+
+        float layoutCenterY = (avatarOrbView.getTop() + avatarOrbView.getBottom()) * 0.5f;
+        float targetCenterY = AiSubtitleLayoutMath.computeOrbTargetCenterY(
+                layoutCenterY,
+                stageTopY,
+                subtitleTopY,
+                orbLayoutH * targetScale,
+                visProgress,
+                expProgress);
+        float targetTranslationY = targetCenterY - layoutCenterY;
+        float targetAmbientScale = AiSubtitleLayoutMath.computeAmbientTargetScale(visProgress, expProgress);
+        return new float[]{targetTranslationY, targetScale, targetAmbientScale};
+    }
+
+    private void applyOrbAndHintChoreography(int overrideSubHeightPx, boolean smoothGlide) {
+        int orbLayoutH = avatarOrbView.getHeight();
+        int controlsTop = controlsView.getTop();
+        int headerBottom = headerView.getBottom();
+        if (orbLayoutH <= 0 || controlsTop <= headerBottom) {
+            return;
+        }
+        int subHeightPx;
+        if (overrideSubHeightPx >= 0) {
+            subHeightPx = overrideSubHeightPx;
+        } else if (subtitleView.getVisibility() == View.VISIBLE && subtitleView.getHeight() > 0) {
+            subHeightPx = subtitleView.getHeight();
+        } else if (subtitleVisibilityProgress > 0f) {
+            int collapsedMarginPx = theme.dp(AiSubtitleLayoutMath.COLLAPSED_HORIZONTAL_MARGIN_DP);
+            subHeightPx = subtitleView.measureNaturalCollapsedHeight(
+                    Math.max(0, root.getWidth() - collapsedMarginPx * 2));
+        } else {
+            subHeightPx = 0;
+        }
+
+        float[] pose = computeTargetOrbPose(subHeightPx, subtitleVisibilityProgress, subtitleExpandProgress);
+        float targetTranslationY = pose[0];
+        orbBaseScale = pose[1];
+        currentAmbientScale = pose[2];
+
+        ambientBackdrop.setScaleX(currentAmbientScale);
+        ambientBackdrop.setScaleY(currentAmbientScale);
+        applyOrbCompositeScale();
+
+        if (!smoothGlide || !ValueAnimator.areAnimatorsEnabled()
+                || Math.abs(targetTranslationY - currentOrbTranslationY) < 1f) {
+            if (orbGlideAnimator != null) {
+                orbGlideAnimator.cancel();
+                orbGlideAnimator = null;
+            }
+            applyOrbAndHintTranslationY(targetTranslationY);
+            return;
+        }
+
+        if (orbGlideAnimator != null) {
+            orbGlideAnimator.cancel();
+            orbGlideAnimator = null;
+        }
+        float startY = currentOrbTranslationY;
+        ValueAnimator glide = ValueAnimator.ofFloat(startY, targetTranslationY);
+        glide.setDuration(AppTokens.DURATION_HEIGHT);
+        glide.setInterpolator(AppMotionSpecs.Curves.STANDARD);
+        glide.addUpdateListener(anim -> applyOrbAndHintTranslationY((float) anim.getAnimatedValue()));
+        glide.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (orbGlideAnimator == animation) {
+                    orbGlideAnimator = null;
+                }
+            }
+        });
+        orbGlideAnimator = glide;
+        glide.start();
+    }
+
+    private void applyOrbAndHintTranslationY(float translationY) {
+        currentOrbTranslationY = translationY;
+        avatarOrbView.setTranslationY(translationY);
+        ambientBackdrop.setTranslationY(translationY);
+
+        int orbLayoutH = avatarOrbView.getHeight();
+        if (orbLayoutH > 0 && hintView.getTop() > 0) {
+            float layoutCenterY = (avatarOrbView.getTop() + avatarOrbView.getBottom()) * 0.5f;
+            float visualOrbBottom = layoutCenterY + translationY + (orbLayoutH * orbBaseScale) * 0.5f;
+            float desiredHintTop = visualOrbBottom + theme.dp(AiTheme.SPACE_XS);
+            hintView.setTranslationY(desiredHintTop - hintView.getTop());
+        }
+    }
+
+    private void applyOrbCompositeScale() {
+        float finalScale = orbBaseScale * orbPressScale;
+        avatarOrbView.setScaleX(finalScale);
+        avatarOrbView.setScaleY(finalScale);
+    }
+
+    private void animateOrbPressScale(float targetScale, long durationMs) {
+        if (orbPressAnimator != null) {
+            orbPressAnimator.cancel();
+            orbPressAnimator = null;
+        }
+        if (!avatarOrbView.isAttachedToWindow() || !ValueAnimator.areAnimatorsEnabled() || durationMs <= 0L) {
+            orbPressScale = targetScale;
+            applyOrbCompositeScale();
+            return;
+        }
+        float startScale = orbPressScale;
+        ValueAnimator anim = ValueAnimator.ofFloat(startScale, targetScale);
+        anim.setDuration(durationMs);
+        anim.setInterpolator(AppMotionSpecs.Curves.EMPHASIZED_DECELERATE);
+        anim.addUpdateListener(a -> {
+            orbPressScale = (float) a.getAnimatedValue();
+            applyOrbCompositeScale();
+        });
+        anim.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (orbPressAnimator == animation) {
+                    orbPressAnimator = null;
+                }
+            }
+        });
+        orbPressAnimator = anim;
+        anim.start();
+    }
+
+    private void cancelAllAnimators() {
+        cancelPendingSubtitlePreDraw();
+        if (ambientAnimator != null) {
+            ambientAnimator.cancel();
+            ambientAnimator = null;
+        }
+        if (subtitleVisibilityAnimator != null) {
+            subtitleVisibilityAnimator.cancel();
+            subtitleVisibilityAnimator = null;
+        }
+        if (subtitleExpandAnimator != null) {
+            subtitleExpandAnimator.cancel();
+            subtitleExpandAnimator = null;
+        }
+        if (orbGlideAnimator != null) {
+            orbGlideAnimator.cancel();
+            orbGlideAnimator = null;
+        }
+        if (orbPressAnimator != null) {
+            orbPressAnimator.cancel();
+            orbPressAnimator = null;
         }
     }
 
@@ -536,10 +1195,7 @@ public final class AiCallScreen {
     }
 
     public void destroy() {
-        if (ambientAnimator != null) {
-            ambientAnimator.cancel();
-            ambientAnimator = null;
-        }
+        cancelAllAnimators();
     }
 
     private void showInputSourceMenu(@NonNull View anchor) {

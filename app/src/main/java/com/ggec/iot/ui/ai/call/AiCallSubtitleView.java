@@ -1,26 +1,35 @@
 package com.ggec.iot.ui.ai.call;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Canvas;
 import android.graphics.Outline;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.core.graphics.ColorUtils;
 
+import com.ggec.iot.R;
 import com.ggec.iot.ui.ai.AiTheme;
 import com.ggec.iot.ui.ai.call.subtitle.AiSubtitleItem;
 import com.ggec.iot.ui.ai.call.subtitle.AiSubtitleItemView;
+import com.ggec.iot.ui.ai.call.subtitle.AiSubtitleLayoutMath;
 import com.ggec.iot.ui.ai.call.subtitle.AiSubtitleScrollEngine;
 import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
@@ -37,48 +46,73 @@ import java.util.List;
  *   <li><b>数据层解耦</b>：仅依赖不可变 {@link AiSubtitleItem} 列表，单一真实数据源；</li>
  *   <li><b>行为层解耦</b>：滚动判定与防弹回状态机交由 {@link AiSubtitleScrollEngine} 独立驱动；</li>
  *   <li><b>视图层解耦</b>：单条消息卡片由独立组件 {@link AiSubtitleItemView} 负责排版折行；</li>
- *   <li><b>弹性测量</b>：内容少时紧凑包裹，内容多时最大限制 300dp，永不挤压底部操作舱。</li>
+ *   <li><b>零抖动展开/收起</b>：展开与收起动画全程通过 GPU 轮廓裁切与绘制边界驱动（零逐帧
+ *       {@code requestLayout}、零文本重排折行跳动、零异步滚动回弹）。</li>
  * </ul>
  * </p>
  */
 public final class AiCallSubtitleView extends FrameLayout {
 
+    public interface OnExpandToggleListener {
+        void onToggleExpand();
+    }
+
     public static final float MAX_HEIGHT_DP = 280f;
-    private static final float CARD_RADIUS_DP = 24f;
+    private static final float HANDLE_BAR_HEIGHT_DP = 32f;
+    private static final float HANDLE_PILL_WIDTH_DP = 44f;
+    private static final float HANDLE_PILL_HEIGHT_DP = 20f;
+    private static final float HANDLE_ICON_SIZE_DP = 16f;
 
     private final AiTheme theme;
+    private final GradientDrawable cardBackground;
+    private final LinearLayout contentColumn;
+    private final FrameLayout expandHandleBar;
+    private final FrameLayout expandPill;
+    private final ImageView expandChevronIcon;
     private final ScrollView scrollView;
     private final LinearLayout textContainer;
     private final TextView scrollPill;
     private final AiSubtitleScrollEngine scrollEngine;
     private final List<AiSubtitleItemView> itemViews = new ArrayList<>();
+    private final Rect scrollClipRect = new Rect();
 
+    @Nullable
+    private OnExpandToggleListener expandToggleListener;
     private List<AiSubtitleItem> lastRenderedItems = List.of();
     private boolean lastCaptionsEnabled = false;
+    private int forcedHeightPx = -1;
+    private float cornerRadiusDp = AiSubtitleLayoutMath.COLLAPSED_CORNER_RADIUS_DP;
+    private float visualTopClipPx = 0f;
+    private float visualSideInsetPx = 0f;
+    private boolean boundsAnimationActive = false;
 
     public AiCallSubtitleView(@NonNull Context context, @NonNull AiTheme theme) {
         super(context);
         this.theme = theme;
 
-        int padH = theme.dp(AiTheme.PAGE_INSET);
-        int padV = theme.dp(12f);
+        int padH = theme.dp(AiSubtitleLayoutMath.COLLAPSED_INNER_PADDING_DP);
+        int padBottom = theme.dp(12f);
 
-        // 1. 歌词式轻盈半透明磨砂层：与深空流体光场自然融合，不再是割裂的白底硬框
+        // 1. 歌词式轻盈半透明磨砂层：自绘于动态裁切边界内，支持零 requestLayout 丝滑形变
         int cardBgColor = theme.isDark()
                 ? ColorUtils.setAlphaComponent(theme.card, 0x8C)
                 : ColorUtils.setAlphaComponent(AiTheme.MEDIA_WHITE, 0xEE);
-        GradientDrawable bg = theme.roundedStroke(cardBgColor, CARD_RADIUS_DP, theme.glassStroke, 1f);
-        setBackground(bg);
-        setPadding(padH, padV, padH, padV);
+        cardBackground = theme.roundedStroke(cardBgColor, cornerRadiusDp, theme.glassStroke, 1f);
+        setWillNotDraw(false);
+        setPadding(padH, 0, padH, padBottom);
 
-        // 2. 柔光裁切轮廓
+        // 2. 柔光裁切轮廓（边界与圆角随展开态在 GPU 合成层实时平滑过渡）
         setClipChildren(true);
         setClipToPadding(true);
         setElevation(theme.dp(2f));
         setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), theme.dp(CARD_RADIUS_DP));
+                int left = Math.round(visualSideInsetPx);
+                int top = Math.round(visualTopClipPx);
+                int right = Math.max(left, view.getWidth() - left);
+                int bottom = Math.max(top, view.getHeight());
+                outline.setRoundRect(left, top, right, bottom, theme.dp(cornerRadiusDp));
                 outline.setAlpha(1.0f);
             }
         });
@@ -88,14 +122,60 @@ public final class AiCallSubtitleView extends FrameLayout {
         setOutlineSpotShadowColor(ColorUtils.setAlphaComponent(subShadowColor, theme.isDark() ? 0x50 : 0x16));
         setOutlineAmbientShadowColor(ColorUtils.setAlphaComponent(subShadowColor, theme.isDark() ? 0x28 : 0x0B));
 
-        // 3. 滚动视图容器
+        // 3. 主垂直内容列（顶部展开/收起图标条 + 字幕滚动区）
+        contentColumn = new LinearLayout(context);
+        contentColumn.setOrientation(LinearLayout.VERTICAL);
+        contentColumn.setClipChildren(false);
+        contentColumn.setClipToPadding(false);
+
+        // 3a. 面板上方展开/收回图标条
+        expandHandleBar = new FrameLayout(context);
+        expandHandleBar.setClickable(true);
+        expandHandleBar.setFocusable(true);
+        expandHandleBar.setContentDescription(context.getString(R.string.ai_call_subtitle_expand));
+
+        expandPill = new FrameLayout(context);
+        int pillFill = ColorUtils.setAlphaComponent(theme.text1, theme.isDark() ? 0x14 : 0x0E);
+        GradientDrawable handlePillBg = theme.roundedStroke(pillFill, 999f, theme.glassStroke, 0.75f);
+        GradientDrawable handleRippleMask = new GradientDrawable();
+        handleRippleMask.setCornerRadius(theme.dp(999f));
+        handleRippleMask.setColor(AiTheme.MEDIA_WHITE);
+        expandPill.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(theme.brandSoft), handlePillBg, handleRippleMask));
+
+        expandChevronIcon = new ImageView(context);
+        expandChevronIcon.setImageResource(R.drawable.ic_ai_chevron_down);
+        expandChevronIcon.setColorFilter(theme.text2);
+        expandChevronIcon.setRotation(AiSubtitleLayoutMath.computeChevronRotation(0f));
+        int iconPx = theme.dp(HANDLE_ICON_SIZE_DP);
+        LayoutParams iconLp = new LayoutParams(iconPx, iconPx);
+        iconLp.gravity = Gravity.CENTER;
+        expandPill.addView(expandChevronIcon, iconLp);
+
+        LayoutParams handlePillLp = new LayoutParams(
+                theme.dp(HANDLE_PILL_WIDTH_DP), theme.dp(HANDLE_PILL_HEIGHT_DP));
+        handlePillLp.gravity = Gravity.CENTER;
+        expandHandleBar.addView(expandPill, handlePillLp);
+
+        AppMotion.attachPressFeedback(expandHandleBar, expandPill, AppTokens.PRESS_SCALE_PILL);
+        expandHandleBar.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            if (expandToggleListener != null) {
+                expandToggleListener.onToggleExpand();
+            }
+        });
+
+        contentColumn.addView(expandHandleBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, theme.dp(HANDLE_BAR_HEIGHT_DP)));
+
+        // 3b. 滚动视图容器
         scrollView = new ScrollView(context);
         scrollView.setVerticalScrollBarEnabled(false);
         scrollView.setOverScrollMode(OVER_SCROLL_IF_CONTENT_SCROLLS);
         scrollView.setClipChildren(true);
         scrollView.setClipToPadding(true);
         scrollView.setVerticalFadingEdgeEnabled(true);
-        scrollView.setFadingEdgeLength(theme.dp(26f));
+        scrollView.setFadingEdgeLength(theme.dp(24f));
 
         // 4. 消息回合垂直列表容器
         textContainer = new LinearLayout(context);
@@ -104,7 +184,10 @@ public final class AiCallSubtitleView extends FrameLayout {
         scrollView.addView(textContainer, new LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        addView(scrollView, new LayoutParams(
+        contentColumn.addView(scrollView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        addView(contentColumn, new LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // 5. 【↓ 最新】智能悬浮胶囊：在上滑阅读历史时轻巧呼出，支持一键平滑归位
@@ -183,12 +266,12 @@ public final class AiCallSubtitleView extends FrameLayout {
         );
 
         textContainer.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-            if ((bottom - top) != (oldBottom - oldTop)) {
+            if (!boundsAnimationActive && (bottom - top) != (oldBottom - oldTop)) {
                 scrollEngine.onLayoutHeightChanged();
             }
         });
         scrollView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-            if ((bottom - top) != (oldBottom - oldTop)) {
+            if (!boundsAnimationActive && (bottom - top) != (oldBottom - oldTop)) {
                 scrollEngine.onLayoutHeightChanged();
             }
         });
@@ -209,14 +292,148 @@ public final class AiCallSubtitleView extends FrameLayout {
         });
 
         scrollView.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
-            scrollEngine.onScrollChanged(scrollY);
+            if (!boundsAnimationActive) {
+                scrollEngine.onScrollChanged(scrollY);
+            }
         });
 
         setVisibility(GONE);
     }
 
+    public void setOnExpandToggleListener(@Nullable OnExpandToggleListener listener) {
+        this.expandToggleListener = listener;
+    }
+
+    /**
+     * 标记展开/收起动画是否进行中：动画期间禁止异步 {@code scrollView.post()} 回弹，
+     * 改为布局阶段同步贴底，彻底消除展开/收起时的上下抖动。
+     */
+    public void setBoundsAnimationActive(boolean active) {
+        boundsAnimationActive = active;
+    }
+
+    /**
+     * 零 {@code requestLayout} 的 GPU 边界裁切与手柄/内容联动更新：
+     * 展开与收起动画逐帧调用此方法，彻底规避逐帧重测、文本重排折行与滚动跳动。
+     */
+    public void setAnimatedVisualCrop(
+            float topClipPx,
+            float sideInsetPx,
+            float nextCornerRadiusDp,
+            float expandProgress) {
+        visualTopClipPx = Math.max(0f, topClipPx);
+        visualSideInsetPx = Math.max(0f, sideInsetPx);
+        if (Math.abs(cornerRadiusDp - nextCornerRadiusDp) >= 0.05f) {
+            cornerRadiusDp = nextCornerRadiusDp;
+            cardBackground.setCornerRadius(theme.dp(nextCornerRadiusDp));
+        }
+        setExpandVisualProgress(expandProgress);
+
+        expandHandleBar.setTranslationY(visualTopClipPx);
+        scrollPill.setTranslationX(-visualSideInsetPx);
+        applyScrollVisualAnchor();
+
+        invalidateOutline();
+        invalidate();
+    }
+
+    /** 清除动画态临时裁切偏移，归位至静止布局态。 */
+    public void clearAnimatedVisualCrop(float finalCornerRadiusDp, float finalExpandProgress) {
+        visualTopClipPx = 0f;
+        visualSideInsetPx = 0f;
+        if (Math.abs(cornerRadiusDp - finalCornerRadiusDp) >= 0.05f) {
+            cornerRadiusDp = finalCornerRadiusDp;
+            cardBackground.setCornerRadius(theme.dp(finalCornerRadiusDp));
+        }
+        setExpandVisualProgress(finalExpandProgress);
+        expandHandleBar.setTranslationY(0f);
+        scrollPill.setTranslationX(0f);
+        scrollView.setTranslationY(0f);
+        scrollView.setClipBounds(null);
+        invalidateOutline();
+        invalidate();
+    }
+
+    /**
+     * 切换卡片左右内边距（与外边距互补，确保展开/收起前后文本排版宽度严格恒定、零折行刷新）。
+     */
+    public void setHorizontalInnerPaddingDp(float padDp) {
+        int padPx = theme.dp(padDp);
+        if (getPaddingLeft() != padPx || getPaddingRight() != padPx) {
+            setPadding(padPx, getPaddingTop(), padPx, getPaddingBottom());
+        }
+    }
+
+    /**
+     * 设置展开态下的固定高度；传入 {@code < 0} 恢复收起态自适应包裹测量。
+     */
+    public void setForcedHeightPx(int heightPx) {
+        int normalized = heightPx < 0 ? -1 : heightPx;
+        if (forcedHeightPx != normalized) {
+            forcedHeightPx = normalized;
+            requestLayout();
+        }
+    }
+
+    /**
+     * 同步展开进度对应的视觉状态（顶部箭头平滑 180° 旋转及无障碍文案切换）。
+     */
+    public void setExpandVisualProgress(float expandProgress) {
+        expandChevronIcon.setRotation(AiSubtitleLayoutMath.computeChevronRotation(expandProgress));
+        expandHandleBar.setContentDescription(getContext().getString(
+                expandProgress >= 0.5f ? R.string.ai_call_subtitle_collapse : R.string.ai_call_subtitle_expand));
+    }
+
+    /**
+     * 同步卡片圆角半径，配合展开宽度变化呈现细腻形变。
+     */
+    public void setCardCornerRadiusDp(float radiusDp) {
+        if (Math.abs(cornerRadiusDp - radiusDp) < 0.05f) {
+            return;
+        }
+        cornerRadiusDp = radiusDp;
+        cardBackground.setCornerRadius(theme.dp(radiusDp));
+        invalidateOutline();
+        invalidate();
+    }
+
+    /**
+     * 预估收起态下指定卡片宽度时的自然内容高度（上限 {@value #MAX_HEIGHT_DP}dp），
+     * 供收起动画与首次显现动画精确对齐目标高度，消除落位瞬跳。
+     */
+    public int measureNaturalCollapsedHeight(int targetCardWidthPx) {
+        int maxH = theme.dp(MAX_HEIGHT_DP);
+        int collapsedPadH = theme.dp(AiSubtitleLayoutMath.COLLAPSED_INNER_PADDING_DP);
+        int innerWidth = Math.max(0, targetCardWidthPx - collapsedPadH * 2);
+        int verticalPad = getPaddingTop() + getPaddingBottom();
+        int maxInnerH = Math.max(0, maxH - verticalPad);
+        contentColumn.measure(
+                MeasureSpec.makeMeasureSpec(innerWidth, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(maxInnerH, MeasureSpec.AT_MOST)
+        );
+        int minH = theme.dp(HANDLE_BAR_HEIGHT_DP) + verticalPad;
+        return Math.max(minH, Math.min(maxH, contentColumn.getMeasuredHeight() + verticalPad));
+    }
+
+    @Override
+    protected void onDraw(@NonNull Canvas canvas) {
+        int left = Math.round(visualSideInsetPx);
+        int top = Math.round(visualTopClipPx);
+        int right = Math.max(left, getWidth() - left);
+        int bottom = Math.max(top, getHeight());
+        cardBackground.setBounds(left, top, right, bottom);
+        cardBackground.draw(canvas);
+    }
+
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        if (forcedHeightPx >= 0) {
+            int exactHSpec = MeasureSpec.makeMeasureSpec(forcedHeightPx, MeasureSpec.EXACTLY);
+            super.onMeasure(widthMeasureSpec, exactHSpec);
+            setMeasuredDimension(getMeasuredWidth(), forcedHeightPx);
+            return;
+        }
+
         int maxH = theme.dp(MAX_HEIGHT_DP);
         int mode = MeasureSpec.getMode(heightMeasureSpec);
         int size = MeasureSpec.getSize(heightMeasureSpec);
@@ -235,42 +452,77 @@ public final class AiCallSubtitleView extends FrameLayout {
         }
     }
 
-    /**
-     * 渲染结构化字幕项序列（所有默认/详细工具呈现策略均已由映射层收敛完毕）。
-     */
-    public void renderItems(@NonNull List<AiSubtitleItem> items, boolean visible) {
-        if (!visible || items.isEmpty()) {
-            setVisibility(GONE);
-            lastRenderedItems = List.of();
-            lastCaptionsEnabled = visible;
-            scrollEngine.onContentUpdated(false);
+    @Override
+    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        if (!scrollEngine.isScrolledUp() && !scrollEngine.isUserTouching()) {
+            int maxScroll = computeMaxScrollY();
+            if (scrollView.getScrollY() != maxScroll) {
+                scrollView.setScrollY(maxScroll);
+            }
+        }
+        if (visualTopClipPx > 0.01f) {
+            applyScrollVisualAnchor();
+        }
+    }
+
+    private void applyScrollVisualAnchor() {
+        if (visualTopClipPx <= 0.01f) {
+            scrollView.setTranslationY(0f);
+            scrollView.setClipBounds(null);
             return;
         }
+        int cardH = getHeight();
+        int handleH = expandHandleBar.getHeight();
+        int padBottom = getPaddingBottom();
+        int fullScrollAreaH = Math.max(0, cardH - handleH - padBottom);
+        int contentH = textContainer.getHeight();
+        float scrollTransY;
+        if (contentH <= 0 || fullScrollAreaH <= 0) {
+            scrollTransY = visualTopClipPx;
+        } else {
+            scrollTransY = Math.min(visualTopClipPx, Math.max(0f, fullScrollAreaH - contentH));
+        }
+        scrollView.setTranslationY(scrollTransY);
+        int clipTop = Math.max(0, Math.round(visualTopClipPx - scrollTransY));
+        if (clipTop > 0 && scrollView.getWidth() > 0 && scrollView.getHeight() > 0) {
+            scrollClipRect.set(0, clipTop, scrollView.getWidth(), scrollView.getHeight());
+            scrollView.setClipBounds(scrollClipRect);
+        } else {
+            scrollView.setClipBounds(null);
+        }
+    }
 
-        boolean wasVisible = getVisibility() == VISIBLE;
-        setVisibility(VISIBLE);
-
-        // 幂等防御：若文本数据与显示状态均未变化，优先按引用相等 O(1) 跳过，杜绝闪烁、误触滚动与大数组比对开销
-        if (visible == lastCaptionsEnabled
+    /**
+     * 仅绑定非空字幕数据（不直接强制切换显隐，交由宿主编排丝滑入场/退场动画）。
+     */
+    public void bindItems(@NonNull List<AiSubtitleItem> items) {
+        if (items.isEmpty()) {
+            return;
+        }
+        if (lastCaptionsEnabled
                 && (items == lastRenderedItems || items.equals(lastRenderedItems))) {
             return;
         }
+        boolean wasVisible = getVisibility() == VISIBLE;
         int prevCount = lastRenderedItems.size();
         String prevLastId = prevCount > 0 ? lastRenderedItems.get(prevCount - 1).id() : "";
         lastRenderedItems = List.copyOf(items);
-        lastCaptionsEnabled = visible;
+        lastCaptionsEnabled = true;
 
         int count = items.size();
         AiSubtitleItem newest = items.get(count - 1);
         boolean appendedNewUserTurn = count > prevCount
                 && !newest.id().equals(prevLastId)
                 && newest.isUser();
-        boolean atMaxHeight = getHeight() >= theme.dp(MAX_HEIGHT_DP);
-        if (wasVisible && count != itemViews.size() && !atMaxHeight && isAttachedToWindow() && isLaidOut()) {
-            LayoutBoundsChoreographer.beginHeightTransition(this, scrollPill);
+        boolean atFixedOrMaxHeight = boundsAnimationActive
+                || forcedHeightPx >= 0
+                || getHeight() >= theme.dp(MAX_HEIGHT_DP);
+        if (wasVisible && count != itemViews.size() && !atFixedOrMaxHeight
+                && isAttachedToWindow() && isLaidOut()) {
+            LayoutBoundsChoreographer.beginHeightTransition(this, scrollPill, expandHandleBar);
         }
 
-        // 保持复用现存 ItemView，增量多退少补
         while (itemViews.size() > count) {
             AiSubtitleItemView extra = itemViews.remove(itemViews.size() - 1);
             textContainer.removeView(extra);
@@ -290,6 +542,26 @@ public final class AiCallSubtitleView extends FrameLayout {
         }
 
         scrollEngine.onContentUpdated(true, appendedNewUserTurn);
+    }
+
+    /** 清空字幕内容与滚动状态（建议在退场动画完成后调用，避免退场中途画面骤空）。 */
+    public void clearItems() {
+        lastRenderedItems = List.of();
+        lastCaptionsEnabled = false;
+        scrollEngine.onContentUpdated(false);
+    }
+
+    /**
+     * 渲染结构化字幕项序列（所有默认/详细工具呈现策略均已由映射层收敛完毕）。
+     */
+    public void renderItems(@NonNull List<AiSubtitleItem> items, boolean visible) {
+        if (!visible || items.isEmpty()) {
+            setVisibility(GONE);
+            clearItems();
+            return;
+        }
+        setVisibility(VISIBLE);
+        bindItems(items);
     }
 
     private int computeMaxScrollY() {

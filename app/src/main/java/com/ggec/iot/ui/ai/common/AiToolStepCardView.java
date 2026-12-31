@@ -7,6 +7,7 @@ import android.graphics.Outline;
 import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -25,6 +26,8 @@ import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
 import com.ggec.iot.domain.ai.agent.AgentToolTraceView;
 import com.ggec.iot.domain.ai.agent.ToolMediaAttachment;
 import com.ggec.iot.ui.ai.AiTheme;
+import com.ggec.iot.ui.design.AppTokens;
+import com.ggec.iot.ui.design.motion.AppMotion;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -226,8 +229,17 @@ public final class AiToolStepCardView extends LinearLayout {
                 mediaStrip.addView(thumb, lp);
             }
             ToolMediaAttachment att = renderable.get(i);
+            byte[] bytes = att.bytes();
             String expectedCacheKey = AiMessageImageLoader.cacheKey(
                     att.attachmentId(), att.sizeBytes(), IMAGE_DECODE_MAX_PX);
+            if (bytes != null && bytes.length > 0) {
+                thumb.setOnClickListener(v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                    AiImagePreviewDialog.show(v.getContext(), att.attachmentId(), bytes);
+                });
+            } else {
+                thumb.setOnClickListener(null);
+            }
             if (expectedCacheKey.equals(thumb.getTag()) && thumb.getDrawable() != null) {
                 if (thumb.getVisibility() != VISIBLE) {
                     thumb.setVisibility(VISIBLE);
@@ -237,7 +249,6 @@ public final class AiToolStepCardView extends LinearLayout {
                 }
                 continue;
             }
-            byte[] bytes = att.bytes();
             if (bytes != null && bytes.length > 0) {
                 AiMessageImageLoader.bind(
                         thumb,
@@ -250,7 +261,9 @@ public final class AiToolStepCardView extends LinearLayout {
             }
         }
         for (int i = renderable.size(); i < mediaStrip.getChildCount(); i++) {
-            AiMessageImageLoader.clear((ImageView) mediaStrip.getChildAt(i));
+            ImageView extra = (ImageView) mediaStrip.getChildAt(i);
+            extra.setOnClickListener(null);
+            AiMessageImageLoader.clear(extra);
         }
         if (wasHidden && onMediaHeightChanged != null) {
             onMediaHeightChanged.run();
@@ -259,7 +272,9 @@ public final class AiToolStepCardView extends LinearLayout {
 
     private void clearMediaStrip() {
         for (int i = 0; i < mediaStrip.getChildCount(); i++) {
-            AiMessageImageLoader.clear((ImageView) mediaStrip.getChildAt(i));
+            ImageView thumb = (ImageView) mediaStrip.getChildAt(i);
+            thumb.setOnClickListener(null);
+            AiMessageImageLoader.clear(thumb);
         }
         mediaScrollView.scrollTo(0, 0);
         mediaScrollView.setVisibility(GONE);
@@ -269,6 +284,8 @@ public final class AiToolStepCardView extends LinearLayout {
     private static ImageView createThumbnailView(@NonNull Context context, int radiusPx) {
         ImageView imageView = new ImageView(context);
         imageView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        imageView.setClickable(true);
+        imageView.setFocusable(true);
         imageView.setContentDescription(context.getString(R.string.ai_call_subtitle_image_desc));
         imageView.setOutlineProvider(new ViewOutlineProvider() {
             @Override
@@ -277,6 +294,7 @@ public final class AiToolStepCardView extends LinearLayout {
             }
         });
         imageView.setClipToOutline(true);
+        AppMotion.attachPressFeedback(imageView, AppTokens.PRESS_SCALE_CARD);
         imageView.setVisibility(GONE);
         return imageView;
     }

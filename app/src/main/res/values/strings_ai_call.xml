@@ -109,6 +109,8 @@
     <string name="ai_call_subtitles_toggle">实时字幕开关</string>
     <string name="ai_call_subtitles_on">实时字幕已开启</string>
     <string name="ai_call_subtitles_off">实时字幕已关闭</string>
+    <string name="ai_call_subtitle_expand">展开字幕</string>
+    <string name="ai_call_subtitle_collapse">收起字幕</string>
     <string name="ai_call_model_switch_desc">切换语音模型</string>
     <string name="ai_call_model_current_desc">当前语音模型：%1$s，点击切换</string>
     <string name="ai_call_interrupt_hint">轻触打断 · 按住发送即时消息</string>
@@ -128,7 +130,8 @@
     <string name="ai_call_input_bluetooth">蓝牙设备</string>
     <string name="ai_call_input_phone_mic">手机麦克风</string>
     <string name="ai_call_input_mute">静音</string>
-    <string name="ai_call_subtitle_image_desc">图片消息</string>
+    <string name="ai_call_subtitle_image_desc">图片消息，点击预览大图</string>
+    <string name="ai_call_image_preview_close">关闭图片预览</string>
     <string name="ai_call_turn_barge_in">实时打断</string>
     <string name="ai_call_turn_by_turn">一问一答</string>
     <string name="ai_call_turn_barge_in_hint">已开启实时打断 · 对话中可随时插话</string>

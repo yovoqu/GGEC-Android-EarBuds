@@ -5,6 +5,7 @@ import android.graphics.Outline;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.text.LineBreaker;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -18,6 +19,7 @@ import androidx.annotation.Nullable;
 import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
 import com.ggec.iot.ui.ai.AiTheme;
+import com.ggec.iot.ui.ai.common.AiImagePreviewDialog;
 import com.ggec.iot.ui.ai.common.AiMessageImageLoader;
 import com.ggec.iot.ui.ai.common.AiToolStepCardView;
 import com.ggec.iot.ui.design.AppTokens;
@@ -91,9 +93,11 @@ public final class AiSubtitleItemView extends LinearLayout {
         addView(roleHeader, new LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 2. 图片消息缩略图（仅包含图片时可见）
+        // 2. 图片消息缩略图（仅包含图片时可见，点击可展开全屏预览框）
         imageView = new ImageView(context);
         imageView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        imageView.setClickable(true);
+        imageView.setFocusable(true);
         imageView.setContentDescription(context.getString(R.string.ai_call_subtitle_image_desc));
         int radiusPx = theme.dp(IMAGE_RADIUS_DP);
         imageView.setOutlineProvider(new ViewOutlineProvider() {
@@ -103,6 +107,7 @@ public final class AiSubtitleItemView extends LinearLayout {
             }
         });
         imageView.setClipToOutline(true);
+        AppMotion.attachPressFeedback(imageView, AppTokens.PRESS_SCALE_CARD);
         imageView.setVisibility(GONE);
         LayoutParams imgLp = new LayoutParams(theme.dp(IMAGE_MAX_WIDTH_DP), theme.dp(IMAGE_HEIGHT_DP));
         imgLp.topMargin = theme.dp(4f);
@@ -141,6 +146,7 @@ public final class AiSubtitleItemView extends LinearLayout {
         AgentToolPresentation presentation = item.toolPresentation();
         if (presentation != null) {
             roleHeader.setVisibility(GONE);
+            imageView.setOnClickListener(null);
             AiMessageImageLoader.clear(imageView);
             contentText.setVisibility(GONE);
             toolCard.bind(presentation, onImageVisible);
@@ -170,11 +176,17 @@ public final class AiSubtitleItemView extends LinearLayout {
         AppMotion.animateTextColor(contentText, isLast ? theme.text1 : theme.text2,
                 animate ? AppTokens.DURATION_EDGE : 0L);
 
-        // 图片缩略图绑定（共享异步降采样解码 + 缓存，绝不阻塞主线程）
-        if (item.hasImage() && item.imageBytes() != null) {
+        // 图片缩略图绑定（共享异步降采样解码 + 缓存，点击展开高清预览框）
+        byte[] imgBytes = item.imageBytes();
+        if (item.hasImage() && imgBytes != null) {
             AiMessageImageLoader.bind(
-                    imageView, item.id(), item.imageBytes(), IMAGE_DECODE_MAX_PX, onImageVisible);
+                    imageView, item.id(), imgBytes, IMAGE_DECODE_MAX_PX, onImageVisible);
+            imageView.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                AiImagePreviewDialog.show(v.getContext(), item.id(), imgBytes);
+            });
         } else {
+            imageView.setOnClickListener(null);
             AiMessageImageLoader.clear(imageView);
         }
 
