@@ -21,7 +21,7 @@ import java.util.Objects;
  * WY 设备扫描器：
  * <ul>
  *   <li>发现通道：通过 BLE 广播包 Manufacturer Specific Data ({@code AD Type 0xFF}) 中的
- *       {@code GGEC_CES} / {@code GGEC CES} 标识识别 {@code WY01} 设备，
+ *       {@code GGEC}（{@code 0x47474543}，兼容旧版 {@code GGEC_CES} / {@code GGEC CES}）标识识别 {@code WY01} 设备，
  *       过滤规则单一定义在本类并下发给 {@link WyBleScanPort}。</li>
  *   <li>设备名称：直接使用 BLE 扫描到的设备名称（{@code bleName}），不再读取或展示经典蓝牙名称；
  *       未扫描到 BLE 名称时保持空串 {@code ""}，严禁兜底。</li>
@@ -32,8 +32,9 @@ public final class WyClassicScanner {
     private static final String TAG = "WyClassicScanner";
     private static final int AD_TYPE_MANUFACTURER_SPECIFIC_DATA = 0xFF;
     public static final String MODEL_WY01 = "WY01";
-    public static final String BLE_NAME_PREFIX = "GGEC_CES";
-    private static final String LEGACY_BLE_NAME_PREFIX = "GGEC CES";
+    public static final String ADV_MARKER = "GGEC";
+    private static final String LEGACY_ADV_MARKER_UNDERSCORE = "GGEC_CES";
+    private static final String LEGACY_ADV_MARKER_SPACE = "GGEC CES";
 
     public interface MainDispatcher {
         void post(@NonNull Runnable r);
@@ -80,7 +81,7 @@ public final class WyClassicScanner {
         this.currentListener = listener;
         registry.clear();
         long generation = scanSession.begin();
-        WyLog.i(TAG, "启动 WY BLE 扫描 (AD 0xFF: " + BLE_NAME_PREFIX + ")，generation=" + generation);
+        WyLog.i(TAG, "启动 WY BLE 扫描 (AD 0xFF: " + ADV_MARKER + ")，generation=" + generation);
 
         bleScan.start(WyClassicScanner::matchesAdvertisingData, new WyBleScanPort.Listener() {
             @Override
@@ -177,7 +178,9 @@ public final class WyClassicScanner {
             return false;
         }
         String upper = marker.trim().toUpperCase(Locale.US);
-        return upper.startsWith(BLE_NAME_PREFIX) || upper.startsWith(LEGACY_BLE_NAME_PREFIX);
+        return upper.equals(ADV_MARKER)
+                || upper.startsWith(LEGACY_ADV_MARKER_UNDERSCORE)
+                || upper.startsWith(LEGACY_ADV_MARKER_SPACE);
     }
 
     public void setFilterRule(@NonNull WyScan.Rule rule) {

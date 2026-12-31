@@ -158,7 +158,7 @@ public class WyClassicScannerTest {
     }
 
     @Test
-    public void testAdvFilterAcceptsOnlyGgecCesAndDisplaysScannedBleName() {
+    public void testAdvFilterAcceptsGgecAndLegacyMarkersAndDisplaysScannedBleName() {
         FakeWyClassicRadio radio = new FakeWyClassicRadio();
         FakeBleScan bleScan = new FakeBleScan();
         WyClassicScanner scanner = new WyClassicScanner(radio, bleScan, Runnable::run);
@@ -185,36 +185,48 @@ public class WyClassicScannerTest {
         assertTrue(scanner.isScanning());
         assertEquals("BLE 扫描期间不得并行触发经典 Inquiry", 0, radio.startDiscoveryCalls);
 
-        // 1. 非 WY 标识或旧的 AD Type 0x09 必须被忽略
+        // 1. 非 WY 标识或仅在 AD Type 0x09 出现必须被忽略
         bleScan.emitDevice("HS01_Earbuds", "HS01_Earbuds", "11:22:33:44:55:01", -60, 1000L);
         bleScan.emitDevice("WY01_Old", "WY01_Old", "11:22:33:44:55:02", -55, 1001L);
         bleScan.emitDevice("Other_BT", "Other_BT", "11:22:33:44:55:03", -50, 1002L);
+        bleScan.emitDevice("GGEC_OTHER", "GGEC_OTHER", "11:22:33:44:55:07", -50, 1002L);
         bleScan.emitDevice(null, "NoAdv", "11:22:33:44:55:04", -40, 1003L);
+        bleScan.emitRaw(buildAdPacket(0x09, "GGEC"), "GGEC", "11:22:33:44:55:08", -45, 1003L);
         bleScan.emitRaw(buildAdPacket(0x09, "GGEC_CES"), "GGEC_CES", "11:22:33:44:55:05", -45, 1003L);
         bleScan.emitRaw(buildAdPacket(0x09, "GGEC CES"), "GGEC CES", "11:22:33:44:55:06", -45, 1003L);
 
         assertEquals(0, updates.size());
 
-        // 2. AD Type 0xFF + GGEC_CES -> 接受并归属 WY01；直接展示扫描到的 BLE 名称
-        bleScan.emitDevice("GGEC_CES", "WY01_BLE_01", "AA:BB:CC:DD:EE:01", -70, 1004L);
+        // 2. 新版实机广播包：0x0201060C09575930312D4C696C696C6905FF47474543
+        //    (Flags=0x06, 0x09="WY01-Lilili", 0xFF="GGEC")
+        byte[] realWy01Packet = new byte[]{
+                0x02, 0x01, 0x06,
+                0x0C, 0x09, 0x57, 0x59, 0x30, 0x31, 0x2D, 0x4C, 0x69, 0x6C, 0x69, 0x6C, 0x69,
+                0x05, (byte) 0xFF, 0x47, 0x47, 0x45, 0x43
+        };
+        assertEquals("GGEC", WyClassicScanner.extractAdvMarkerFromRaw(realWy01Packet));
+        bleScan.emitRaw(realWy01Packet, "WY01-Lilili", "AA:BB:CC:DD:EE:01", -70, 1004L);
         assertEquals(1, updates.size());
         assertEquals(1, updates.get(0).size());
         assertEquals("WY01", updates.get(0).get(0).modelId());
         assertEquals("AA:BB:CC:DD:EE:01", updates.get(0).get(0).radios().classicAddress());
-        assertEquals("WY01_BLE_01", updates.get(0).get(0).radios().bleName());
+        assertEquals("WY01-Lilili", updates.get(0).get(0).radios().bleName());
         assertEquals("", updates.get(0).get(0).radios().classicName());
-        assertEquals("WY01_BLE_01", updates.get(0).get(0).radios().displayName());
+        assertEquals("WY01-Lilili", updates.get(0).get(0).radios().displayName());
 
-        // 3. 兼容 GGEC CES（空格）与未广播 BLE 名称时保持空串不兜底，并保持首次发现顺序
-        bleScan.emitDevice("ggec ces-pro", "", "AA:BB:CC:DD:EE:02", -50, 1005L);
-        assertEquals(2, updates.size());
-        List<WyScan.Found> latestList = updates.get(1);
-        assertEquals(2, latestList.size());
+        // 3. 兼容旧版 GGEC_CES / GGEC CES 与未广播 BLE 名称时保持空串不兜底，并保持首次发现顺序
+        bleScan.emitDevice("GGEC_CES", "WY01_BLE_02", "AA:BB:CC:DD:EE:02", -55, 1005L);
+        bleScan.emitDevice("ggec ces-pro", "", "AA:BB:CC:DD:EE:03", -50, 1006L);
+        assertEquals(3, updates.size());
+        List<WyScan.Found> latestList = updates.get(2);
+        assertEquals(3, latestList.size());
         assertEquals("AA:BB:CC:DD:EE:01", latestList.get(0).radios().classicAddress());
         assertEquals("AA:BB:CC:DD:EE:02", latestList.get(1).radios().classicAddress());
-        assertEquals("", latestList.get(1).radios().bleName());
-        assertEquals("", latestList.get(1).radios().classicName());
-        assertEquals("", latestList.get(1).radios().displayName());
+        assertEquals("WY01_BLE_02", latestList.get(1).radios().displayName());
+        assertEquals("AA:BB:CC:DD:EE:03", latestList.get(2).radios().classicAddress());
+        assertEquals("", latestList.get(2).radios().bleName());
+        assertEquals("", latestList.get(2).radios().classicName());
+        assertEquals("", latestList.get(2).radios().displayName());
 
         // 4. 扫描完成
         bleScan.emitFinished();
@@ -282,7 +294,7 @@ public class WyClassicScannerTest {
         assertTrue(updates.get(updates.size() - 1).isEmpty());
 
         // 收到 BLE 广播后直接展示扫描到的 BLE 名称，不再使用已配对/协议栈缓存的经典名称
-        bleScan.emitDevice("GGEC_CES", "BleEarbuds-44", "AA:BB:CC:11:22:44", -55, 2000L);
+        bleScan.emitDevice("GGEC", "BleEarbuds-44", "AA:BB:CC:11:22:44", -55, 2000L);
         List<WyScan.Found> last = updates.get(updates.size() - 1);
         assertEquals(1, last.size());
         assertEquals("WY01", last.get(0).modelId());
