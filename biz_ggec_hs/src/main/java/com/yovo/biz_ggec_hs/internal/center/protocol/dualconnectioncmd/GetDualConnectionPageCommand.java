@@ -15,10 +15,11 @@ import java.util.List;
  * 双连接页聚合查询命令。
  * <p>
  * 发送：99 EC BD 00 01 00 12 34
- * 响应：99 EC BD [LEN_H][LEN_L] [顶层 TLV Block...] 12 34
+ * 响应：99 EC BD [顶层 TLV Block...] 12 34
  * <p>
- * 顶层 TLV：0x01 双连接开关 / 0x02 优先设备 / 0x03 设备列表（子项解析见
- * {@link PairedDeviceTlvParser}）。信封与 EC A7 / AC / AE 一致：2 字节长度字段。
+ * 顶层 TLV：0x01 双连接开关（1 字节长度）/ 0x02 优先设备（1 字节长度）/ 0x03 设备列表（2 字节大端长度，
+ * 子项解析见 {@link PairedDeviceTlvParser}）。该响应帧不含外层 2 字节总长度字段，顶层 TLV 直接跟在
+ * {@code 99 EC BD} 之后并以 {@code 12 34} 结尾。
  *
  * <p>解析结果是协议页 {@link ProtocolDual}。双连接开关是
  * 该契约的必填项：帧里没有 0x01 就说明响应不合规，按失败上报，不猜一个「单连接」。</p>
@@ -26,16 +27,15 @@ import java.util.List;
 public class GetDualConnectionPageCommand extends Command {
     private static final String TAG = "GetDualConnectionPageCommand";
 
-    private static final String COMMAND_PREFIX = "99ECBD";
+    private static final String COMMAND_PREFIX = ProtocolValues.DUAL_CONNECTION_PAGE_PREFIX;
     private static final String COMMAND_DATA = "99ECBD000100" + "1234";
-    private static final String COMMAND_SUFFIX = "1234";
 
     private static final int TOP_TLV_DUAL_CONNECTION = 0x01;
     private static final int TOP_TLV_PRIORITY = 0x02;
     private static final int TOP_TLV_DEVICE_LIST = 0x03;
 
-    /** 响应帧最小长度：prefix(6) + 长度(4) + suffix(4) */
-    private static final int MIN_RESPONSE_LENGTH = 14;
+    /** 响应帧最小长度：prefix(6) + suffix(4) */
+    private static final int MIN_RESPONSE_LENGTH = 10;
 
     /** 优先设备状态：已设置（随后 6 字节为地址）。 */
     private static final int PRIORITY_SET = 0x00;
@@ -62,6 +62,10 @@ public class GetDualConnectionPageCommand extends Command {
         return responseData != null && responseData.startsWith(COMMAND_PREFIX);
     }
 
+    @Override
+    public boolean isResponseFrameValid(String responseData) {
+        return ProtocolValues.isDualConnectionPageFrame(responseData);
+    }
 
     @Override
     public Response parseResponse(String responseData) {
@@ -71,13 +75,13 @@ public class GetDualConnectionPageCommand extends Command {
             return completed(ResultCode.FAILED, null, "响应数据格式错误");
         }
 
-        // 与 EC A7 / AC / AE 同一信封：前缀 + 2 字节长度 + TLV 载荷 + 尾标。
-        if (!ProtocolValues.isCompleteFrame(responseData, COMMAND_PREFIX)) {
+        // 固件 99ECBD 响应无外层 2 字节长度：前缀(6) + 顶层 TLV 载荷 + 尾标(4)。
+        if (!ProtocolValues.isDualConnectionPageFrame(responseData)) {
             return completed(ResultCode.FAILED, null, "响应帧信封不完整");
         }
 
         try {
-            String payloadHex = responseData.substring(10, responseData.length() - 4);
+            String payloadHex = responseData.substring(6, responseData.length() - 4);
             ProtocolDual state = parseTopLevelTlv(payloadHex);
             HsLog.i(TAG, "聚合查询解析完成: " + state);
             return completed(ResultCode.SUCCESS, state, "双连接页聚合查询成功");

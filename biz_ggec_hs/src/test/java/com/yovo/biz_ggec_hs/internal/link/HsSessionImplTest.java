@@ -60,8 +60,8 @@ public final class HsSessionImplTest {
     private static final String PAIRED_DEVICES_QUERY = "99ECA70001001234";
     private static final String PAIRED_DEVICES_EMPTY_RESPONSE = "99ECA70001001234";
     private static final String DUAL_PAGE_QUERY = "99ECBD0001001234";
-    /** 双连接页回包：双连接开、优先设备 AA:BB:CC:DD:EE:FF、一条已配对设备。 */
-    private static final String DUAL_PAGE_RESPONSE = "99ECBD" + "002B"
+    /** 双连接页回包（无外层总长度，顶层 TLV 直连 99ECBD）：双连接开、优先设备 AA:BB:CC:DD:EE:FF、一条已配对设备。 */
+    private static final String DUAL_PAGE_RESPONSE = "99ECBD"
             + "0101" + "01"
             + "0207" + "00" + "AABBCCDDEEFF"
             + "03" + "001C" + "01"
