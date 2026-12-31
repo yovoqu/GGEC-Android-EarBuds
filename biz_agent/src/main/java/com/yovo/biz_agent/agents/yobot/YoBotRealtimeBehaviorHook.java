@@ -5,7 +5,7 @@ import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.model.media.AudioStreamDescriptor;
 import com.yovo.biz_agent.model.model.ModelCapability;
-import com.yovo.biz_agent.model.session.AgentDuplex;
+import com.yovo.biz_agent.model.session.AgentTurnPolicy;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
 import com.yovo.biz_agent.model.tool.ToolSpec;
 import com.yovo.biz_agent.spi.RealtimeBehaviorHook;
@@ -29,7 +29,7 @@ final class YoBotRealtimeBehaviorHook implements RealtimeBehaviorHook {
     @Override
     public boolean requiresManualHoldUplinkGate(
             @NonNull RealtimeSessionMode mode,
-            @NonNull AgentDuplex duplex) {
+            @NonNull AgentTurnPolicy turnPolicy) {
         return mode == RealtimeSessionMode.SINGLE_TURN_QA
                 || mode == RealtimeSessionMode.TOUCH_TO_TALK;
     }
@@ -49,7 +49,7 @@ final class YoBotRealtimeBehaviorHook implements RealtimeBehaviorHook {
     @Override
     public TurnDetectionPreference turnDetectionPreference(
             @NonNull RealtimeSessionMode mode,
-            @NonNull AgentDuplex duplex,
+            @NonNull AgentTurnPolicy turnPolicy,
             @NonNull Set<ModelCapability> modelCapabilities) {
         if (mode == RealtimeSessionMode.SINGLE_TURN_QA || mode == RealtimeSessionMode.TOUCH_TO_TALK) {
             return TurnDetectionPreference.MANUAL_COMMIT;
@@ -57,7 +57,7 @@ final class YoBotRealtimeBehaviorHook implements RealtimeBehaviorHook {
         if (mode == RealtimeSessionMode.AMBIENT_COMPANION) {
             return TurnDetectionPreference.AMBIENT_SILENT_OBSERVE;
         }
-        if (duplex == AgentDuplex.HALF_DUPLEX) {
+        if (turnPolicy == AgentTurnPolicy.TURN_BY_TURN) {
             return TurnDetectionPreference.SERVER_VAD_NO_BARGE_IN;
         }
         return modelCapabilities.contains(ModelCapability.SEMANTIC_VAD)

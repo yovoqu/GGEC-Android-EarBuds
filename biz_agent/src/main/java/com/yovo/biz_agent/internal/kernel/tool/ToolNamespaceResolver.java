@@ -249,7 +249,10 @@ public final class ToolNamespaceResolver {
                 origin,
                 originalSpec.riskTier(),
                 originalSpec.timeoutMs(),
-                originalSpec.requiredModelCapabilities());
+                originalSpec.requiredModelCapabilities(),
+                originalSpec.displayName(),
+                originalSpec.outputSchemaJson(),
+                originalSpec.retryableOnTransient());
         ToolExecutor wrapped = new NamespacedToolExecutor(wrappedSpec, executor);
 
         ResolvedEntry entry = new ResolvedEntry(

@@ -21,12 +21,15 @@ public final class ToolTraceSummarizer {
     private ToolTraceSummarizer() {
     }
 
-    /** 解析人类可读的工具短名（自动剥离 {@code ep__<owner>__} / {@code mcp__<server>__} 前缀）。 */
+    /** 解析人类可读的工具展示名（优先采用 {@link ToolSpec#displayName()}，缺省自动剥离命名空间前缀）。 */
     @NonNull
     public static String resolveDisplayName(
             @NonNull String exposedToolName,
             @Nullable ToolPort.ToolSourceMapping sourceMapping,
             @Nullable ToolSpec spec) {
+        if (spec != null && spec.displayName() != null && !spec.displayName().isBlank()) {
+            return spec.displayName().trim();
+        }
         if (sourceMapping != null && !sourceMapping.originalToolName().isBlank()) {
             return sourceMapping.originalToolName().trim();
         }
@@ -38,7 +41,7 @@ public final class ToolTraceSummarizer {
         return name;
     }
 
-    /** 从工具 JSON 结果中提炼简洁可读摘要，优先抽取语义字段，避免直接裸露大段原始 JSON。 */
+    /** 从工具 JSON 结果中提炼简洁可读摘要，优先抽取语义字段，支持嵌套对象单层展平与规范化错误信封。 */
     @Nullable
     public static String summarizeResult(@Nullable String resultJson, boolean isError) {
         if (resultJson == null || resultJson.isBlank()) {
@@ -51,10 +54,17 @@ public final class ToolTraceSummarizer {
         try {
             JSONObject obj = new JSONObject(trimmed);
             if (isError) {
+                JSONObject errObj = obj.optJSONObject("error");
+                if (errObj != null) {
+                    String msg = firstNonBlank(errObj, "message", "code");
+                    if (msg != null) {
+                        return clamp(msg);
+                    }
+                }
                 String msg = firstNonBlank(obj, "message", "error", "reason", "detail");
                 return msg != null ? clamp(msg) : clamp(trimmed);
             }
-            String explicit = firstNonBlank(obj, "summary", "message", "note", "status");
+            String explicit = firstNonBlank(obj, "displaySummary", "summary", "message", "note", "status");
             if (explicit != null && obj.length() <= 4) {
                 return clamp(explicit);
             }
@@ -64,7 +74,7 @@ public final class ToolTraceSummarizer {
             while (keys.hasNext() && shown < 4) {
                 String key = keys.next();
                 if ("ok".equals(key) || "operation".equals(key) || "deviceType".equals(key)
-                        || "capturedAtMs".equals(key)) {
+                        || "capturedAtMs".equals(key) || "modelGuidance".equals(key)) {
                     continue;
                 }
                 if (obj.isNull(key)) {
@@ -72,6 +82,10 @@ public final class ToolTraceSummarizer {
                 }
                 Object val = obj.opt(key);
                 if (val == null) {
+                    continue;
+                }
+                if (val instanceof JSONObject nested) {
+                    shown += appendNestedScalars(sb, key, nested, 4 - shown);
                     continue;
                 }
                 String valStr = String.valueOf(val).trim();
@@ -91,6 +105,38 @@ public final class ToolTraceSummarizer {
         } catch (JSONException ignored) {
             return clamp(trimmed);
         }
+    }
+
+    private static int appendNestedScalars(
+            @NonNull StringBuilder sb,
+            @NonNull String prefix,
+            @NonNull JSONObject nested,
+            int remainingSlots) {
+        if (remainingSlots <= 0) {
+            return 0;
+        }
+        int added = 0;
+        Iterator<String> keys = nested.keys();
+        while (keys.hasNext() && added < remainingSlots) {
+            String childKey = keys.next();
+            if (nested.isNull(childKey)) {
+                continue;
+            }
+            Object childVal = nested.opt(childKey);
+            if (childVal == null) {
+                continue;
+            }
+            String childStr = String.valueOf(childVal).trim();
+            if (childStr.isEmpty() || childStr.startsWith("{") || childStr.startsWith("[")) {
+                continue;
+            }
+            if (sb.length() > 0) {
+                sb.append(" · ");
+            }
+            sb.append(prefix).append('.').append(childKey).append('=').append(childStr);
+            added++;
+        }
+        return added;
     }
 
     @Nullable

@@ -16,7 +16,8 @@ public record McpToolDefinition(
         @NonNull String description,
         @NonNull String inputSchemaJson,
         @NonNull ToolAnnotations annotations,
-        @Nullable String title) {
+        @Nullable String title,
+        @Nullable String outputSchemaJson) {
 
     public McpToolDefinition {
         Objects.requireNonNull(name, "name");
@@ -28,6 +29,19 @@ public record McpToolDefinition(
                 ? ToolSpec.EMPTY_OBJECT_SCHEMA
                 : inputSchemaJson;
         annotations = annotations == null ? ToolAnnotations.ACTION_OPEN_WORLD : annotations;
+        title = (title != null && !title.isBlank()) ? title.trim() : null;
+        outputSchemaJson = (outputSchemaJson != null && !outputSchemaJson.isBlank())
+                ? outputSchemaJson.trim()
+                : null;
+    }
+
+    public McpToolDefinition(
+            @NonNull String name,
+            @NonNull String description,
+            @NonNull String inputSchemaJson,
+            @NonNull ToolAnnotations annotations,
+            @Nullable String title) {
+        this(name, description, inputSchemaJson, annotations, title, null);
     }
 
     public McpToolDefinition(
@@ -35,6 +49,6 @@ public record McpToolDefinition(
             @NonNull String description,
             @NonNull String inputSchemaJson,
             @NonNull ToolAnnotations annotations) {
-        this(name, description, inputSchemaJson, annotations, null);
+        this(name, description, inputSchemaJson, annotations, null, null);
     }
 }

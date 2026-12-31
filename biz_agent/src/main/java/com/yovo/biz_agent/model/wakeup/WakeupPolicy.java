@@ -45,7 +45,7 @@ public record WakeupPolicy(
             DEFAULT_STANDBY_TIMEOUT_MS,
             true);
 
-    /** 单一模式：纯模型 VAD 自由对话（如手机/耳机全双工）。 */
+    /** 单一模式：纯模型 VAD 自由对话（如实时打断自由语音会话）。 */
     public static final WakeupPolicy MODEL_VAD_ONLY = new WakeupPolicy(
             Set.of(WakeupMode.EXPLICIT_SESSION, WakeupMode.HYBRID_VAD_WAKEUP),
             VadWakeupMode.MODEL_ONLY,

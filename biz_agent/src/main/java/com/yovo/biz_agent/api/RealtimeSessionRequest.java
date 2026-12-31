@@ -5,7 +5,7 @@ import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.model.media.AudioOutputProfile;
 import com.yovo.biz_agent.model.model.ModelRef;
-import com.yovo.biz_agent.model.session.AgentDuplex;
+import com.yovo.biz_agent.model.session.AgentTurnPolicy;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
 
 import java.util.List;
@@ -22,7 +22,7 @@ public record RealtimeSessionRequest(
         @NonNull List<MediaInputSource> mediaSources,
         @Nullable AudioOutputSink audioOutputSink,
         @NonNull AudioOutputProfile outputProfile,
-        @NonNull AgentDuplex initialDuplex,
+        @NonNull AgentTurnPolicy initialTurnPolicy,
         @Nullable ModelRef modelOverride,
         @NonNull RealtimeSessionMode mode,
         @Nullable byte[] initialPreRollPcm16,
@@ -32,7 +32,7 @@ public record RealtimeSessionRequest(
         Objects.requireNonNull(agentId, "agentId");
         mediaSources = List.copyOf(Objects.requireNonNull(mediaSources, "mediaSources"));
         Objects.requireNonNull(outputProfile, "outputProfile");
-        Objects.requireNonNull(initialDuplex, "initialDuplex");
+        Objects.requireNonNull(initialTurnPolicy, "initialTurnPolicy");
         Objects.requireNonNull(mode, "mode");
         initialPreRollPcm16 = initialPreRollPcm16 != null ? initialPreRollPcm16.clone() : null;
     }

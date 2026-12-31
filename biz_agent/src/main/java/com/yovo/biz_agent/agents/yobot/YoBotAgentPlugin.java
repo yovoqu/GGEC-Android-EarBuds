@@ -2,6 +2,7 @@ package com.yovo.biz_agent.agents.yobot;
 
 import androidx.annotation.NonNull;
 
+import com.yovo.biz_agent.api.EndpointContracts;
 import com.yovo.biz_agent.model.agent.AgentArchetype;
 import com.yovo.biz_agent.model.agent.AgentDescriptor;
 import com.yovo.biz_agent.model.agent.Modality;
@@ -127,7 +128,7 @@ public final class YoBotAgentPlugin implements AgentPlugin {
                         ModelRole.EMBEDDING, embeddingReq),
                 ToolPolicy.PERSONAL_AGENT_FULL,
                 List.of(new YoBotStaySilentTool(), new YoBotEscalateReasonerTool()),
-                List.of("resource://endpoint/skills"),
+                List.of(EndpointContracts.SKILLS_RESOURCE_URI),
                 MemoryPolicy.DEFAULT_CONVERSATIONAL,
                 List.of("guardrail.global_enable", "guardrail.network_online", "guardrail.secret_redactor"),
                 WakeupPolicy.PROACTIVE_FULL);

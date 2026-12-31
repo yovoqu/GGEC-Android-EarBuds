@@ -113,6 +113,13 @@ final class RealtimeDrainController {
         }
     }
 
+    /** 工具批次完成后即将触发续播 Response #2 时复位响应观测标记，防止 Response #1 结束误关单轮会话。 */
+    void resetResponseSeenForFollowup() {
+        if (awaitingDrainClose) {
+            sawResponseSinceDrainArmed = false;
+        }
+    }
+
     boolean shouldScheduleDrainOnResponseDone() {
         return awaitingDrainClose && sawResponseSinceDrainArmed;
     }

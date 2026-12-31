@@ -12,15 +12,31 @@ import java.util.Objects;
 /** 统一工具执行结果（支持普通回复、静默消费、同会话交接、大小脑异步升级与结构化失败）。 */
 public sealed interface ToolOutcome {
 
-    record Respond(@NonNull String resultJson, @NonNull List<ContentPart> attachments) implements ToolOutcome {
+    record Respond(
+            @NonNull String resultJson,
+            @NonNull List<ContentPart> attachments,
+            @Nullable String modelGuidance,
+            @Nullable String displaySummary) implements ToolOutcome {
+
+        public Respond(@NonNull String resultJson, @NonNull List<ContentPart> attachments) {
+            this(resultJson, attachments, null, null);
+        }
+
         public Respond {
             Objects.requireNonNull(resultJson, "resultJson");
             attachments = List.copyOf(Objects.requireNonNull(attachments, "attachments"));
+            modelGuidance = (modelGuidance != null && !modelGuidance.isBlank()) ? modelGuidance.trim() : null;
+            displaySummary = (displaySummary != null && !displaySummary.isBlank()) ? displaySummary.trim() : null;
         }
 
         @NonNull
         public static Respond json(@NonNull String resultJson) {
-            return new Respond(resultJson, List.of());
+            return new Respond(resultJson, List.of(), null, null);
+        }
+
+        @NonNull
+        public static Respond json(@NonNull String resultJson, @Nullable String modelGuidance) {
+            return new Respond(resultJson, List.of(), modelGuidance, null);
         }
     }
 
@@ -54,10 +70,36 @@ public sealed interface ToolOutcome {
         }
     }
 
-    record Failure(@NonNull String errorCode, @NonNull String message) implements ToolOutcome {
+    record Failure(@NonNull ToolError error) implements ToolOutcome {
         public Failure {
-            Objects.requireNonNull(errorCode, "errorCode");
-            Objects.requireNonNull(message, "message");
+            Objects.requireNonNull(error, "error");
+        }
+
+        public Failure(@NonNull String errorCode, @NonNull String message) {
+            this(ToolError.fromLegacy(errorCode, message));
+        }
+
+        @NonNull
+        public String errorCode() {
+            return error.code();
+        }
+
+        @NonNull
+        public String message() {
+            return error.message();
+        }
+
+        public boolean retryable() {
+            return error.retryable();
+        }
+
+        public boolean tripsCircuitBreaker() {
+            return error.tripsCircuitBreaker();
+        }
+
+        @Nullable
+        public String recoveryGuidance() {
+            return error.recoveryGuidance();
         }
     }
 }

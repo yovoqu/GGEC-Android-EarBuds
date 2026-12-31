@@ -102,11 +102,11 @@ import com.yovo.biz_agent.model.model.ModelTier;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
 import com.yovo.biz_agent.model.policy.PolicyAuditRecord;
 import com.yovo.biz_agent.model.policy.PolicyVerdict;
-import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentRuntimeSnapshot;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
+import com.yovo.biz_agent.model.session.AgentTurnPolicy;
 import com.yovo.biz_agent.model.session.AgentTurnState;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.AudioGateState;
@@ -532,7 +532,8 @@ public final class AgentRuntimeCore {
                 () -> new ReasoningLoop.RuntimeFlags(globalEnabled, networkAvailable),
                 SecretRedactor::redact,
                 this.policyEngine,
-                runCheckpointStore);
+                runCheckpointStore,
+                modelPool::userCustomInstructions);
         this.runCoordinator = new RunCoordinator(
                 reasoningLoop, this.toolEngine, clock, logger, executors.orchestrationExecutor());
 
@@ -660,7 +661,8 @@ public final class AgentRuntimeCore {
                             target = agentRegistry.findByCapability(targetCapabilityOrAgentId);
                         }
                         if (target != null) {
-                            handoffInternal(sessionId, target.spec().descriptor().id(), HandoffOptions.PRESERVE_STREAMS);
+                            // RealtimeToolExecutionHandler 已运行在 actorExecutor 线程上：内联执行热切换，杜绝排在 createResponse 之后
+                            applyHandoffOnActor(sessionId, target, HandoffOptions.PRESERVE_STREAMS);
                         }
                     }
 
@@ -670,7 +672,8 @@ public final class AgentRuntimeCore {
                             AgentRuntimeCore.this.wakeupEngine.clearOpeningSessionGuard();
                         }
                     }
-                });
+                },
+                modelPool::userCustomInstructions);
 
         // WakeupEngine 无锁读取 RealtimeRuntimeStateView
         this.wakeupEngine = new WakeupEngine(proactivityEngine, clock, logger, new WakeupEngine.Actions() {
@@ -1519,7 +1522,7 @@ public final class AgentRuntimeCore {
                 request.mediaSources(),
                 request.audioOutputSink(),
                 request.outputProfile(),
-                request.initialDuplex(),
+                request.initialTurnPolicy(),
                 request.modelOverride(),
                 request.mode(),
                 request.initialPreRollPcm16(),
@@ -1532,7 +1535,7 @@ public final class AgentRuntimeCore {
             AgentPlugin plugin = agentRegistry.find(normalized.agentId());
             if (plugin == null) {
                 logger.w(TAG, "Unknown realtime agentId=" + normalized.agentId());
-                emitRealtimeOpenFailure(preAllocatedId, normalized.agentId(), normalized.initialDuplex(),
+                emitRealtimeOpenFailure(preAllocatedId, normalized.agentId(), normalized.initialTurnPolicy(),
                         AgentError.of(AgentError.Kind.INTERNAL, "Unknown agent: " + normalized.agentId()));
                 return;
             }
@@ -1546,7 +1549,7 @@ public final class AgentRuntimeCore {
                         "NETWORK_OFFLINE".equals(deny.ruleId())
                                 ? AgentError.Kind.NETWORK_OFFLINE : AgentError.Kind.GUARDRAIL_BLOCKED,
                         deny.ruleId(), deny.reason(), false);
-                emitRealtimeOpenFailure(preAllocatedId, normalized.agentId(), normalized.initialDuplex(), err);
+                emitRealtimeOpenFailure(preAllocatedId, normalized.agentId(), normalized.initialTurnPolicy(), err);
                 return;
             }
             ChannelArbiter.ActiveOccupancy current = null;
@@ -1561,7 +1564,7 @@ public final class AgentRuntimeCore {
             ChannelArbiter.Decision decision = channelArbiter.arbitrate(plugin.spec().descriptor(), current);
             if (decision instanceof ChannelArbiter.Decision.HotSwapSameSession) {
                 realtimeRunner.hotSwapPlugin(plugin, new HandoffOptions(
-                        true, normalized.modelOverride(), normalized.initialDuplex(), null));
+                        true, normalized.modelOverride(), normalized.initialTurnPolicy(), null));
                 publishEvent(TopicId.AGENT, view.activeSessionId(), normalized.agentId(), "HOT_SWAP");
                 return;
             }
@@ -1574,7 +1577,7 @@ public final class AgentRuntimeCore {
                 publishEvent(TopicId.SESSION, preempt.suspendedSessionId(), suspendedRealtimeAgentId, "PREEMPTED_AND_SUSPENDED");
             } else if (decision instanceof ChannelArbiter.Decision.RejectBusy busy) {
                 logger.w(TAG, "Channel busy occupied by " + busy.occupyingAgentId());
-                emitRealtimeOpenFailure(preAllocatedId, normalized.agentId(), normalized.initialDuplex(),
+                emitRealtimeOpenFailure(preAllocatedId, normalized.agentId(), normalized.initialTurnPolicy(),
                         AgentError.of(AgentError.Kind.TURN_REJECTED, "Channel occupied by " + busy.occupyingAgentId()));
                 return;
             }
@@ -1597,7 +1600,7 @@ public final class AgentRuntimeCore {
     private void emitRealtimeOpenFailure(
             @NonNull String sessionId,
             @NonNull String agentId,
-            @NonNull AgentDuplex duplex,
+            @NonNull AgentTurnPolicy turnPolicy,
             @NonNull AgentError error) {
         wakeupEngine.clearOpeningSessionGuard();
         if (realtimeRunner.runtimeStateView().running()) {
@@ -1616,7 +1619,7 @@ public final class AgentRuntimeCore {
                 AudioGateState.MUTED,
                 null,
                 null,
-                duplex,
+                turnPolicy,
                 false,
                 MediaPerceptionSnapshot.EMPTY,
                 false,
@@ -1643,12 +1646,19 @@ public final class AgentRuntimeCore {
                 logger.w(TAG, "Handoff target agent not found: " + targetAgentId);
                 return;
             }
-            RealtimeRuntimeStateView view = realtimeRunner.runtimeStateView();
-            if (view.running() && sessionId.equals(view.activeSessionId())) {
-                realtimeRunner.hotSwapPlugin(target, options);
-                publishEvent(TopicId.AGENT, sessionId, targetAgentId, "HANDOFF_COMPLETED");
-            }
+            applyHandoffOnActor(sessionId, target, options);
         });
+    }
+
+    private void applyHandoffOnActor(
+            @NonNull String sessionId,
+            @NonNull AgentPlugin target,
+            @NonNull HandoffOptions options) {
+        RealtimeRuntimeStateView view = realtimeRunner.runtimeStateView();
+        if (view.running() && sessionId.equals(view.activeSessionId())) {
+            realtimeRunner.hotSwapPlugin(target, options);
+            publishEvent(TopicId.AGENT, sessionId, target.spec().descriptor().id(), "HANDOFF_COMPLETED");
+        }
     }
 
     @NonNull

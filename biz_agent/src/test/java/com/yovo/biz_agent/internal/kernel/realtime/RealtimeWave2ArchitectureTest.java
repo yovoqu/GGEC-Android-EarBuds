@@ -14,6 +14,7 @@ import com.yovo.biz_agent.api.AudioOutputSink;
 import com.yovo.biz_agent.api.MediaInputSource;
 import com.yovo.biz_agent.api.RealtimeSessionRequest;
 import com.yovo.biz_agent.api.SessionSignal;
+import com.yovo.biz_agent.internal.kernel.core.ReasoningLoop;
 import com.yovo.biz_agent.internal.kernel.perception.MediaPerceptionPort;
 import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
 import com.yovo.biz_agent.internal.kernel.telemetry.AgentTracer;
@@ -67,14 +68,15 @@ import com.yovo.biz_agent.model.model.ModelRole;
 import com.yovo.biz_agent.model.model.ModelTier;
 import com.yovo.biz_agent.model.model.ModelTransportKind;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
-import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
+import com.yovo.biz_agent.model.session.AgentTurnPolicy;
 import com.yovo.biz_agent.model.session.AgentTurnState;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.ExecutionChannel;
+import com.yovo.biz_agent.model.session.HandoffOptions;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
 import com.yovo.biz_agent.model.session.SessionPhase;
 import com.yovo.biz_agent.model.session.ToolTraceStatus;
@@ -93,6 +95,7 @@ import com.yovo.biz_agent.model.tool.ToolBatchDispatchResult;
 import com.yovo.biz_agent.model.tool.ToolCallOutput;
 import com.yovo.biz_agent.model.tool.ToolCallRequest;
 import com.yovo.biz_agent.model.tool.ToolCategory;
+import com.yovo.biz_agent.model.tool.ToolError;
 import com.yovo.biz_agent.model.tool.ToolExecutionClass;
 import com.yovo.biz_agent.model.tool.ToolHealthSnapshot;
 import com.yovo.biz_agent.model.tool.ToolInvocationState;
@@ -114,6 +117,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -457,20 +461,29 @@ public final class RealtimeWave2ArchitectureTest {
                 ToolOrigin.HOST_ENDPOINT,
                 ToolRiskTier.TIER_0_READ_ONLY,
                 10_000L,
-                Set.of());
+                Set.of(),
+                "拍摄照片",
+                null,
+                true);
         h.toolPort.visibleSpecs = List.of(photoSpec);
         h.toolPort.deferExecution = true;
         String sid = h.open(RealtimeSessionMode.INTERACTIVE_CALL);
 
-        // 1. 工具调用开始 -> 原地创建 PREPARING 轨迹
+        // 1. 工具调用开始 -> 成对创建 ASSISTANT(ToolInvocation) + TOOL(PREPARING) 轨迹
         h.listener.onToolCall("call_trace_1", "take_photo", "{\"flash\":false}");
         List<AgentMessage> runningMsgs = h.latestSnapshot().messages();
-        assertEquals(1, runningMsgs.size());
-        String msgId = runningMsgs.get(0).id();
-        assertEquals(AgentMessage.Role.TOOL, runningMsgs.get(0).role());
-        ContentPart.ToolTrace runningTrace = (ContentPart.ToolTrace) runningMsgs.get(0).parts().get(0);
+        assertEquals(2, runningMsgs.size());
+        assertEquals(AgentMessage.Role.ASSISTANT, runningMsgs.get(0).role());
+        assertEquals(AgentMessage.FinishReason.TOOL_CALLS, runningMsgs.get(0).finishReason());
+        ContentPart.ToolInvocation pairedInvocation = (ContentPart.ToolInvocation) runningMsgs.get(0).parts().get(0);
+        assertEquals("call_trace_1", pairedInvocation.callId());
+        assertEquals("ep__cam__take_photo", pairedInvocation.toolName());
+
+        String msgId = runningMsgs.get(1).id();
+        assertEquals(AgentMessage.Role.TOOL, runningMsgs.get(1).role());
+        ContentPart.ToolTrace runningTrace = (ContentPart.ToolTrace) runningMsgs.get(1).parts().get(0);
         assertEquals("call_trace_1", runningTrace.callId());
-        assertEquals("take_photo", runningTrace.displayName());
+        assertEquals("拍摄照片", runningTrace.displayName());
         assertEquals(ToolCategory.MEDIA_PERCEPTION, runningTrace.category());
         assertEquals(ToolTraceStatus.PREPARING, runningTrace.status());
 
@@ -479,19 +492,19 @@ public final class RealtimeWave2ArchitectureTest {
                 "ev1", "tr1", TopicId.TOOL, sid, "agent.rt", clockMs.get(),
                 new ToolExecutionEvent("call_trace_1", "ep__cam__take_photo",
                         ToolInvocationState.AWAITING_HUMAN, "ticket-42", null, null, 20L, 0)));
-        ContentPart.ToolTrace approvalTrace = (ContentPart.ToolTrace) h.latestSnapshot().messages().get(0).parts().get(0);
-        assertEquals(msgId, h.latestSnapshot().messages().get(0).id());
+        ContentPart.ToolTrace approvalTrace = (ContentPart.ToolTrace) h.latestSnapshot().messages().get(1).parts().get(0);
+        assertEquals(msgId, h.latestSnapshot().messages().get(1).id());
         assertEquals(ToolTraceStatus.AWAITING_APPROVAL, approvalTrace.status());
 
         h.bus.publish(new EventEnvelope<>(
                 "ev2", "tr1", TopicId.TOOL, sid, "agent.rt", clockMs.get(),
                 new ToolExecutionEvent("call_trace_1", "ep__cam__take_photo",
                         ToolInvocationState.RETRY_BACKOFF, null, null, null, 55L, 1)));
-        ContentPart.ToolTrace retryTrace = (ContentPart.ToolTrace) h.latestSnapshot().messages().get(0).parts().get(0);
+        ContentPart.ToolTrace retryTrace = (ContentPart.ToolTrace) h.latestSnapshot().messages().get(1).parts().get(0);
         assertEquals(ToolTraceStatus.RETRYING, retryTrace.status());
         assertEquals(1, retryTrace.metrics().retryCount());
 
-        // 3. 工具完成并返回照片 -> 仍为同一消息 ID，终态 COMPLETED + 照片附件
+        // 3. 工具完成并返回照片 -> 仍为同一消息 ID，终态 COMPLETED + 照片附件，且无任何悬空 tool_call_id
         byte[] toolJpeg = new byte[]{42, 43, 44, 45};
         h.toolPort.completeDeferred(new ToolCallOutput(
                 "call_trace_1",
@@ -506,20 +519,325 @@ public final class RealtimeWave2ArchitectureTest {
                 1));
 
         List<AgentMessage> finalMsgs = h.latestSnapshot().messages();
-        assertEquals(1, finalMsgs.size());
-        assertEquals(msgId, finalMsgs.get(0).id());
-        ContentPart.ToolTrace doneTrace = (ContentPart.ToolTrace) finalMsgs.get(0).parts().get(0);
+        assertEquals(2, finalMsgs.size());
+        assertEquals(msgId, finalMsgs.get(1).id());
+        ContentPart.ToolTrace doneTrace = (ContentPart.ToolTrace) finalMsgs.get(1).parts().get(0);
         assertEquals(ToolTraceStatus.COMPLETED, doneTrace.status());
         assertEquals(180L, doneTrace.metrics().durationMs());
         assertEquals("resolution=640x480", doneTrace.payload().summary());
-        assertTrue(finalMsgs.get(0).parts().stream().anyMatch(p -> p instanceof ContentPart.Image));
+        assertTrue(finalMsgs.get(1).parts().stream().anyMatch(p -> p instanceof ContentPart.Image));
+        assertTrue("Paired ASSISTANT(ToolInvocation) + TOOL must have zero dangling tool_call_ids",
+                ReasoningLoop.findDanglingToolCallIds(finalMsgs).isEmpty());
 
-        // 4. Silence 工具必须自动移除可见占位轨迹
+        // 4. Silence 工具必须同时移除可见占位轨迹及其配对 ASSISTANT(ToolInvocation)
         h.toolPort.deferExecution = false;
         h.toolPort.nextOutcome = new ToolOutcome.Silence("{\"silent\":true}");
         h.listener.onToolCall("call_silent_1", "stay_silent", "{}");
-        assertEquals(1, h.latestSnapshot().messages().size());
+        assertEquals(2, h.latestSnapshot().messages().size());
+        assertTrue(ReasoningLoop.findDanglingToolCallIds(h.latestSnapshot().messages()).isEmpty());
         h.runner.close();
+    }
+
+    @Test
+    public void fastToolFailureBeforeResponseDoneCoalescesContinuationWithoutPrematureDrainClose() throws Exception {
+        Harness h = new Harness(true, false, false,
+                RealtimeBehaviorHook.TurnDetectionPreference.MANUAL_COMMIT, null);
+        ToolSpec camSpec = new ToolSpec(
+                "ep__cam__take_photo",
+                "Capture photo",
+                ToolSpec.EMPTY_OBJECT_SCHEMA,
+                ToolCategory.MEDIA_PERCEPTION,
+                ToolExecutionClass.INTERACTIVE_TURN,
+                ToolAnnotations.READ_ONLY_LOCAL,
+                ToolOrigin.HOST_ENDPOINT,
+                ToolRiskTier.TIER_0_READ_ONLY,
+                10_000L,
+                Set.of(),
+                "拍摄照片",
+                null,
+                false);
+        h.toolPort.visibleSpecs = List.of(camSpec);
+        h.toolPort.deferExecution = false;
+        h.toolPort.nextOutcome = new ToolOutcome.Failure(ToolError.precondition(
+                "CAMERA_COVERED",
+                "Camera lens is covered",
+                "Politely ask the user to uncover the camera lens."));
+        h.toolPort.nextOutputJson = "{\"ok\":false,\"error\":{\"code\":\"CAMERA_COVERED\","
+                + "\"category\":\"PRECONDITION\",\"retryable\":false,"
+                + "\"message\":\"Camera lens is covered\","
+                + "\"recoveryGuidance\":\"Politely ask the user to uncover the camera lens.\"}}";
+
+        h.open(RealtimeSessionMode.SINGLE_TURN_QA);
+        h.runner.handleSignal(new SessionSignal.ActivityStart("btn", "tok_fast_fail", true));
+        h.listener.onInputCommitted("item_ff");
+        h.runner.handleSignal(new SessionSignal.ActivityEnd("btn", "tok_fast_fail", null, true));
+        assertEquals(1, h.channel.createResponseCalls.get());
+
+        // Response #1 starts and emits tool call that FAILS INSTANTLY BEFORE Response #1's response.done
+        h.listener.onResponseCreated("resp_1");
+        h.listener.onToolCall("call_covered", "take_photo", "{}");
+
+        // Verbatim canonical failure JSON (including recoveryGuidance) sent; createResponse NOT sent yet while resp_1 open
+        assertEquals(1, h.channel.toolOutputsSent.size());
+        assertTrue(h.channel.toolOutputsSent.get(0).contains("CAMERA_COVERED"));
+        assertTrue(h.channel.toolOutputsSent.get(0).contains("recoveryGuidance"));
+        assertEquals("Must wait for Response #1 response.done before firing coalesced createResponse",
+                1, h.channel.createResponseCalls.get());
+
+        // Response #1 response.done arrives -> MUST NOT close SINGLE_TURN_QA; MUST fire single coalesced createResponse(null)!
+        h.listener.onResponseDone(AgentUsage.EMPTY);
+        assertTrue("Single-turn session must stay alive for Response #2 after fast tool failure", h.runner.isRunning());
+        assertEquals(AgentTurnState.THINKING, h.latestSnapshot().turnState());
+        assertEquals("Response #1 done must trigger coalesced continuation createResponse",
+                2, h.channel.createResponseCalls.get());
+
+        // Response #2 delivers verbal explanation and completes -> session closes cleanly after drain poll
+        h.listener.onResponseCreated("resp_2");
+        h.listener.onAudioDelta("resp_2", "item_2", 0, audiblePcm16(960));
+        h.listener.onResponseDone(AgentUsage.EMPTY);
+        Thread.sleep(350L);
+        assertFalse("Single-turn session should close after Response #2 finishes", h.runner.isRunning());
+    }
+
+    @Test
+    public void realtimeContextBuilderForwardsUserCustomInstructionsForVoiceTextParity() {
+        Harness h = new Harness(true, false, false,
+                RealtimeBehaviorHook.TurnDetectionPreference.SERVER_VAD_BARGE_IN, null);
+        h.userCustomInstructions = "Always answer concisely in Mandarin.";
+        h.open(RealtimeSessionMode.INTERACTIVE_CALL);
+
+        assertNotNull(h.contextPort.lastAssemblyRequest);
+        assertEquals("Always answer concisely in Mandarin.", h.contextPort.lastAssemblyRequest.userCustomInstructions());
+        h.runner.close();
+    }
+
+    @Test
+    public void userInterruptDuringInFlightToolEmitsCancelledOutputAndLeavesZeroDanglingCalls() {
+        Harness h = new Harness(true, false, false,
+                RealtimeBehaviorHook.TurnDetectionPreference.SERVER_VAD_BARGE_IN, null);
+        ToolSpec slowSpec = new ToolSpec(
+                "ep__node__slow_op",
+                "Slow operation",
+                ToolSpec.EMPTY_OBJECT_SCHEMA,
+                ToolCategory.ENDPOINT_CONTROL,
+                ToolExecutionClass.INTERACTIVE_TURN,
+                ToolAnnotations.STATE_MUTATING_LOCAL,
+                ToolOrigin.HOST_ENDPOINT,
+                ToolRiskTier.TIER_1_STATE_MUTATING,
+                10_000L,
+                Set.of());
+        h.toolPort.visibleSpecs = List.of(slowSpec);
+        h.toolPort.deferExecution = true;
+        h.open(RealtimeSessionMode.INTERACTIVE_CALL);
+
+        h.listener.onResponseCreated("resp_in_flight");
+        h.listener.onToolCall("call_cancel_1", "slow_op", "{}");
+
+        // Transient ambient speech_started while tool in flight must NOT wipe pending tool turn
+        h.listener.onSpeechStarted();
+        assertEquals(0, h.channel.toolOutputsSent.size());
+
+        // Explicit user interrupt emits synthetic CANCELLED_BY_USER output and leaves zero dangling callIds
+        h.runner.handleSignal(new SessionSignal.Interrupt());
+        assertEquals(1, h.channel.toolOutputsSent.size());
+        assertTrue(h.channel.toolOutputsSent.get(0).contains("CANCELLED_BY_USER"));
+        assertTrue(ReasoningLoop.findDanglingToolCallIds(h.latestSnapshot().messages()).isEmpty());
+        h.runner.close();
+    }
+
+    @Test
+    public void silenceDispositionResetsAfterResponseDoneAndMixedBatchPreservesResponseFence() {
+        Harness h = new Harness(true, false, false,
+                RealtimeBehaviorHook.TurnDetectionPreference.SERVER_VAD_BARGE_IN, null);
+        ToolSpec silentSpec = new ToolSpec(
+                "stay_silent",
+                "Stay silent",
+                ToolSpec.EMPTY_OBJECT_SCHEMA,
+                ToolCategory.EXTERNAL_SERVICE,
+                ToolExecutionClass.REFLEX_INLINE,
+                ToolAnnotations.READ_ONLY_LOCAL,
+                ToolOrigin.BUILTIN_CORE,
+                ToolRiskTier.TIER_0_READ_ONLY,
+                5_000L,
+                Set.of());
+        ToolSpec actionSpec = new ToolSpec(
+                "query_status",
+                "Query status",
+                ToolSpec.EMPTY_OBJECT_SCHEMA,
+                ToolCategory.ENDPOINT_TELEMETRY,
+                ToolExecutionClass.INTERACTIVE_TURN,
+                ToolAnnotations.READ_ONLY_LOCAL,
+                ToolOrigin.HOST_ENDPOINT,
+                ToolRiskTier.TIER_0_READ_ONLY,
+                5_000L,
+                Set.of());
+        h.toolPort.visibleSpecs = List.of(silentSpec, actionSpec);
+        h.toolPort.deferExecution = true;
+        h.open(RealtimeSessionMode.INTERACTIVE_CALL);
+
+        // Part A: single tool returns Silence while Response #1 is open -> response.done must clear SILENCED_BY_TOOL
+        h.listener.onResponseCreated("resp_s1");
+        h.listener.onToolCall("call_s1", "stay_silent", "{}");
+        h.toolPort.completeDeferredFor("call_s1", new ToolCallOutput(
+                "call_s1", "stay_silent", ToolInvocationState.SUCCEEDED,
+                new ToolOutcome.Silence("{\"silent\":true}"), "{\"silent\":true}", null, 5L, 0));
+        // Trailing audio for silenced response is dropped
+        h.listener.onAudioDelta("resp_s1", "item_drop", 0, audiblePcm16(640));
+        assertEquals(0, h.sink.writtenBytes.get());
+        // Consuming response.done clears SILENCED_BY_TOOL back to NONE (even before a new response.created arrives)
+        h.listener.onResponseDone(AgentUsage.EMPTY);
+        assertEquals(AgentTurnState.IDLE, h.latestSnapshot().turnState());
+        h.listener.onAssistantTranscriptDelta(null, "Next turn unlocked");
+        assertEquals("SILENCED_BY_TOOL must be reset to NONE after response.done",
+                "Next turn unlocked", h.latestSnapshot().liveAssistantText());
+
+        // Subsequent turn plays normally without stuck SILENCED_BY_TOOL suppression
+        h.listener.onResponseCreated("resp_next");
+        h.listener.onAudioDelta("resp_next", "item_ok", 0, audiblePcm16(640));
+        assertTrue("Subsequent turn audio must not be blocked by stale SILENCED_BY_TOOL",
+                h.sink.writtenBytes.get() > 0);
+        h.listener.onResponseDone(AgentUsage.EMPTY);
+
+        // Direct ledger contract check for clearAfterResponseDone across silenced/suppressed/cancelled dispositions
+        ActiveResponseLedger ledger = new ActiveResponseLedger();
+        for (ActiveResponseLedger.ResponseDisposition d : List.of(
+                ActiveResponseLedger.ResponseDisposition.SILENCED_BY_TOOL,
+                ActiveResponseLedger.ResponseDisposition.SUPPRESSED_AMBIENT,
+                ActiveResponseLedger.ResponseDisposition.CANCELLED_BY_USER,
+                ActiveResponseLedger.ResponseDisposition.EXPIRED_WATCHDOG)) {
+            ledger.beginActive(1L, "r_" + d.name());
+            ledger.markDisposed(d);
+            assertTrue(ledger.isSuppressedOrSilenced());
+            ledger.clearAfterResponseDone();
+            assertEquals(ActiveResponseLedger.ResponseDisposition.NONE, ledger.disposition());
+            assertFalse(ledger.isSuppressedOrSilenced());
+        }
+
+        // Part B: mixed batch {Silence, Respond} — Tool 1 returns Silence while Tool 2 is still in-flight
+        int createBeforeMixed = h.channel.createResponseCalls.get();
+        h.listener.onResponseCreated("resp_mix");
+        h.listener.onToolCall("call_mix_1", "stay_silent", "{}");
+        h.listener.onToolCall("call_mix_2", "query_status", "{}");
+        h.toolPort.completeDeferredFor("call_mix_1", new ToolCallOutput(
+                "call_mix_1", "stay_silent", ToolInvocationState.SUCCEEDED,
+                new ToolOutcome.Silence("{\"silent\":true}"), "{\"silent\":true}", null, 5L, 0));
+        // Tool 2 still running: turn must remain THINKING and Response #1 fence must remain intact
+        assertEquals(AgentTurnState.THINKING, h.latestSnapshot().turnState());
+        h.toolPort.completeDeferredFor("call_mix_2", new ToolCallOutput(
+                "call_mix_2", "query_status", ToolInvocationState.SUCCEEDED,
+                ToolOutcome.Respond.json("{\"battery\":85}"), "{\"battery\":85}", null, 10L, 0));
+        // Still waiting for resp_mix response.done before firing coalesced createResponse
+        assertEquals(createBeforeMixed, h.channel.createResponseCalls.get());
+        h.listener.onResponseDone(AgentUsage.EMPTY);
+        assertEquals("Mixed batch with Respond tool must fire coalesced createResponse after response.done",
+                createBeforeMixed + 1, h.channel.createResponseCalls.get());
+        h.runner.close();
+    }
+
+    @Test
+    public void setTurnPolicyNoOpGuardSkipsDuplicateSessionUpdate() {
+        Harness h = new Harness(true, false, false,
+                RealtimeBehaviorHook.TurnDetectionPreference.SERVER_VAD_BARGE_IN, null);
+        h.open(RealtimeSessionMode.INTERACTIVE_CALL);
+
+        // Initial turnPolicy is BARGE_IN: sending BARGE_IN again must be an idempotent no-op
+        h.runner.handleSignal(new SessionSignal.SetTurnPolicy(AgentTurnPolicy.BARGE_IN));
+        assertEquals(0, h.channel.updateSessionCalls.get());
+
+        // Changing to TURN_BY_TURN issues exactly 1 updateSession
+        h.runner.handleSignal(new SessionSignal.SetTurnPolicy(AgentTurnPolicy.TURN_BY_TURN));
+        assertEquals(1, h.channel.updateSessionCalls.get());
+
+        // Repeating TURN_BY_TURN is again a no-op
+        h.runner.handleSignal(new SessionSignal.SetTurnPolicy(AgentTurnPolicy.TURN_BY_TURN));
+        assertEquals(1, h.channel.updateSessionCalls.get());
+        h.runner.close();
+    }
+
+    @Test
+    public void handoffReconnectingDefersFollowupCreateResponseUntilNewChannelOpens() {
+        Harness h = new Harness(true, false, false,
+                RealtimeBehaviorHook.TurnDetectionPreference.SERVER_VAD_BARGE_IN, null);
+        h.deferNextOpen = false;
+        h.open(RealtimeSessionMode.INTERACTIVE_CALL);
+
+        // Configure handoff callback to hotSwapPlugin with a different modelOverride forcing reconnect
+        ModelRef targetModel = new ModelRef("openai", "gpt-realtime-next");
+        h.onHandoffCallback = (sid, target) -> {
+            h.deferNextOpen = true;
+            boolean kept = h.runner.hotSwapPlugin(
+                    h.plugin, new HandoffOptions(true, targetModel, null, null));
+            assertFalse("Model override hotSwapPlugin must report reconnect (keptLiveChannel=false)", kept);
+        };
+
+        ToolSpec handoffSpec = new ToolSpec(
+                "handoff_specialist",
+                "Handoff to specialist",
+                ToolSpec.EMPTY_OBJECT_SCHEMA,
+                ToolCategory.EXTERNAL_SERVICE,
+                ToolExecutionClass.REFLEX_INLINE,
+                ToolAnnotations.READ_ONLY_LOCAL,
+                ToolOrigin.BUILTIN_CORE,
+                ToolRiskTier.TIER_0_READ_ONLY,
+                5_000L,
+                Set.of());
+        h.toolPort.visibleSpecs = List.of(handoffSpec);
+        h.toolPort.deferExecution = false;
+        h.toolPort.nextOutcome = new ToolOutcome.Handoff("agent.rt", "Switching specialist", Map.of());
+        h.toolPort.nextOutputJson = "{\"handoff\":true}";
+
+        h.listener.onResponseCreated("resp_ho");
+        int opensBefore = h.openCalls.get();
+        int createsBefore = h.channel.createResponseCalls.get();
+
+        h.listener.onToolCall("call_ho", "handoff_specialist", "{}");
+        assertEquals("Handoff must have initiated transport reconnect", opensBefore + 1, h.openCalls.get());
+        assertEquals("Must NOT fire createResponse against old/closing channel while reconnecting",
+                createsBefore, h.channel.createResponseCalls.get());
+
+        // Once new channel opens, deferred followup createResponse(null) fires on the new channel
+        h.listener.onOpened(24_000, 24_000, false);
+        assertEquals("Deferred followup createResponse must fire once new transport opens",
+                createsBefore + 1, h.channel.createResponseCalls.get());
+        h.runner.close();
+    }
+
+    @Test
+    public void compactReplaySummaryIncludesToolTraceSummariesAndBridgeClearsMeta() {
+        ContentPart.ToolTrace trace = new ContentPart.ToolTrace(
+                "call_r1",
+                "ep__dev__get_battery",
+                "查询电量",
+                ToolCategory.ENDPOINT_TELEMETRY,
+                ToolOrigin.HOST_ENDPOINT,
+                ToolTraceStatus.COMPLETED,
+                new ContentPart.ToolTrace.Payload("{}", "{\"level\":88}", "当前电量 88%"),
+                null,
+                new ContentPart.ToolTrace.Metrics(1_000L, 45L, 0));
+        AgentMessage userMsg = new AgentMessage(
+                "m1", AgentMessage.Role.USER, List.of(new ContentPart.Text("电量还有多少")),
+                AgentMessage.Status.COMPLETE, "agent.rt", null, AgentUsage.EMPTY, null, null, 1_000L, 1_000L);
+        AgentMessage toolMsg = new AgentMessage(
+                "m2", AgentMessage.Role.TOOL, List.of(trace),
+                AgentMessage.Status.COMPLETE, "agent.rt", null, AgentUsage.EMPTY, null, null, 1_050L, 1_050L);
+        AgentMessage assistantMsg = new AgentMessage(
+                "m3", AgentMessage.Role.ASSISTANT, List.of(new ContentPart.Text("还有 88%。")),
+                AgentMessage.Status.COMPLETE, "agent.rt", null, AgentUsage.EMPTY, null, null, 1_100L, 1_100L);
+
+        String summary = RealtimeContextBuilder.buildCompactReplaySummary(List.of(userMsg, toolMsg, assistantMsg));
+        assertTrue(summary.contains("User: 电量还有多少"));
+        assertTrue(summary.contains("[Tool 查询电量: 当前电量 88%]"));
+        assertTrue(summary.contains("Assistant: 还有 88%。"));
+
+        // RealtimeToolBridge: unmatched tool defaults to HOST_ENDPOINT and clear() wipes activeTraceMeta
+        RealtimeToolBridge bridge = new RealtimeToolBridge();
+        var started = bridge.onToolStarted("call_u1", "unknown_tool", null, 1_000L);
+        assertEquals(ToolOrigin.HOST_ENDPOINT, started.origin());
+        bridge.putTraceMeta("call_u1", new RealtimeToolBridge.ToolTraceMeta(
+                "unknown_tool", ToolCategory.EXTERNAL_SERVICE, ToolOrigin.HOST_ENDPOINT, "{}", 1_000L));
+        assertEquals(1, bridge.activeTraceMetaCount());
+        bridge.clear();
+        assertEquals(0, bridge.activeTraceMetaCount());
     }
 
     private static byte[] audiblePcm16(int bytes) {
@@ -544,9 +862,15 @@ public final class RealtimeWave2ArchitectureTest {
         final List<Consumer<EventEnvelope<?>>> toolBusSubscribers = new CopyOnWriteArrayList<>();
         final AgentEventBus bus;
         final AtomicInteger sessionFailedCount = new AtomicInteger(0);
+        final AtomicInteger openCalls = new AtomicInteger(0);
         final AtomicReference<AgentSessionSnapshot> latestSnapshotRef = new AtomicReference<>();
         final RealtimeRunner runner;
         final AgentPlugin plugin;
+        @Nullable
+        volatile String userCustomInstructions;
+        volatile boolean deferNextOpen;
+        @Nullable
+        volatile java.util.function.BiConsumer<String, String> onHandoffCallback;
         ModelGatewayPort.RealtimeListener listener;
 
         Harness(
@@ -646,8 +970,11 @@ public final class RealtimeWave2ArchitectureTest {
                         @NonNull ResolvedModelEndpoint ep,
                         @NonNull RealtimeOpenRequest req,
                         @NonNull RealtimeListener l) {
+                    openCalls.incrementAndGet();
                     Harness.this.listener = l;
-                    l.onOpened(24_000, 24_000, nativeFullDuplex);
+                    if (!deferNextOpen) {
+                        l.onOpened(24_000, 24_000, nativeFullDuplex);
+                    }
                     return channel;
                 }
             };
@@ -744,13 +1071,18 @@ public final class RealtimeWave2ArchitectureTest {
 
                         @Override
                         public void onHandoffRequested(@NonNull String sessionId, @NonNull String target) {
+                            java.util.function.BiConsumer<String, String> cb = onHandoffCallback;
+                            if (cb != null) {
+                                cb.accept(sessionId, target);
+                            }
                         }
 
                         @Override
                         public void onSessionFailed(@NonNull String sessionId, @NonNull AgentError error) {
                             sessionFailedCount.incrementAndGet();
                         }
-                    });
+                    },
+                    () -> userCustomInstructions);
             this.plugin = new AgentPlugin() {
                 private final AgentSpec spec = new AgentSpec(
                         new AgentDescriptor(
@@ -775,7 +1107,7 @@ public final class RealtimeWave2ArchitectureTest {
                     @Override
                     public TurnDetectionPreference turnDetectionPreference(
                             @NonNull RealtimeSessionMode mode,
-                            @NonNull AgentDuplex duplex,
+                            @NonNull AgentTurnPolicy turnPolicy,
                             @NonNull Set<ModelCapability> caps) {
                         return tdPref;
                     }
@@ -798,7 +1130,7 @@ public final class RealtimeWave2ArchitectureTest {
         String open(RealtimeSessionMode mode) {
             RealtimeSessionRequest req = new RealtimeSessionRequest(
                     "agent.rt", null, null, List.of(), sink,
-                    AudioOutputProfile.VOICE_COMMUNICATION, AgentDuplex.FULL_DUPLEX,
+                    AudioOutputProfile.VOICE_COMMUNICATION, AgentTurnPolicy.BARGE_IN,
                     null, mode, null, 0);
             return runner.open(plugin, req, List.of());
         }
@@ -815,9 +1147,11 @@ public final class RealtimeWave2ArchitectureTest {
         final AtomicInteger clearAudioCalls = new AtomicInteger();
         final AtomicInteger commitAudioCalls = new AtomicInteger();
         final AtomicInteger createResponseCalls = new AtomicInteger();
+        final AtomicInteger updateSessionCalls = new AtomicInteger();
         final AtomicInteger audioChunksSent = new AtomicInteger();
         final AtomicInteger imagesSent = new AtomicInteger();
         final List<String> commentaries = new CopyOnWriteArrayList<>();
+        final List<String> toolOutputsSent = new CopyOnWriteArrayList<>();
 
         FakeChannel(boolean manualTurn, boolean nativeFullDuplex, boolean requiresPrimer) {
             this.manualTurn = manualTurn;
@@ -889,6 +1223,7 @@ public final class RealtimeWave2ArchitectureTest {
 
         @Override
         public void sendToolOutput(@NonNull String callId, @NonNull String outputJson) {
+            toolOutputsSent.add(outputJson);
         }
 
         @Override
@@ -896,6 +1231,7 @@ public final class RealtimeWave2ArchitectureTest {
                 @Nullable RealtimeBehaviorHook.TurnDetectionPreference td,
                 @Nullable String instructions,
                 @Nullable List<ToolSpec> tools) {
+            updateSessionCalls.incrementAndGet();
         }
 
         @Override
@@ -1012,13 +1348,26 @@ public final class RealtimeWave2ArchitectureTest {
         List<ToolSpec> visibleSpecs = List.of();
         @Nullable
         ToolOutcome nextOutcome;
+        @Nullable
+        String nextOutputJson;
         boolean deferExecution;
         @Nullable
         Consumer<ToolCallOutput> deferredCallback;
+        final Map<String, Consumer<ToolCallOutput>> deferredCallbacksByCallId = new LinkedHashMap<>();
 
         void completeDeferred(@NonNull ToolCallOutput output) {
-            Consumer<ToolCallOutput> cb = deferredCallback;
+            Consumer<ToolCallOutput> cb = deferredCallbacksByCallId.remove(output.callId());
+            if (cb == null) {
+                cb = deferredCallback;
+            }
             deferredCallback = null;
+            if (cb != null) {
+                cb.accept(output);
+            }
+        }
+
+        void completeDeferredFor(@NonNull String callId, @NonNull ToolCallOutput output) {
+            Consumer<ToolCallOutput> cb = deferredCallbacksByCallId.remove(callId);
             if (cb != null) {
                 cb.accept(output);
             }
@@ -1062,15 +1411,20 @@ public final class RealtimeWave2ArchitectureTest {
         public void executeSingle(@NonNull ToolCallRequest req, @NonNull ExecutionContext ctx, @NonNull Consumer<ToolCallOutput> cb) {
             if (deferExecution) {
                 deferredCallback = cb;
+                deferredCallbacksByCallId.put(req.callId(), cb);
                 return;
             }
             if (nextOutcome != null) {
+                ToolInvocationState state = (nextOutcome instanceof ToolOutcome.Failure)
+                        ? ToolInvocationState.EXEC_FAILED
+                        : ToolInvocationState.SUCCEEDED;
+                String outputJson = nextOutputJson != null ? nextOutputJson : "{\"ok\":true}";
                 cb.accept(new ToolCallOutput(
                         req.callId(),
                         req.toolName(),
-                        ToolInvocationState.SUCCEEDED,
+                        state,
                         nextOutcome,
-                        "{\"ok\":true}",
+                        outputJson,
                         null,
                         10L,
                         0));
@@ -1113,10 +1467,13 @@ public final class RealtimeWave2ArchitectureTest {
 
     private static final class FakeContextPort implements ContextPort {
         final List<String> clearedSessions = new ArrayList<>();
+        @Nullable
+        volatile AssemblyRequest lastAssemblyRequest;
 
         @NonNull
         @Override
         public AssembledPrompt assemble(@NonNull AssemblyRequest request) {
+            lastAssemblyRequest = request;
             return new AssembledPrompt(
                     List.of(new PromptBlock("sys", PromptZone.ZONE_A_STATIC, true, "system")),
                     request.fullHistory(),

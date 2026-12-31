@@ -275,6 +275,8 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                     + " flushedBytes=" + state.audioBytesSinceLastCommit
                     + " turnState=" + state.turnEngine.turnState());
 
+            boolean triggerFollowupOnOpen = state.pendingFollowupResponseOnOpen;
+            state.pendingFollowupResponseOnOpen = false;
             if (state.turnEngine.isCommitQueuedPreConnect() && state.channel != null
                     && state.logicalSession.isRunning()) {
                 String instr = state.pendingCommitInstructions;
@@ -283,6 +285,18 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             } else if (state.logicalSession.isRunning()
                     && !state.pendingSendContents.isEmpty()) {
                 actions.flushPendingSendContents();
+            } else if (triggerFollowupOnOpen && state.channel != null
+                    && state.logicalSession.isRunning()) {
+                if (state.supportsManualTurnControl()) {
+                    state.responseLedger.transitionToAwaitingToolFollowup(state.currentTurnEpoch());
+                    drainController.resetResponseSeenForFollowup();
+                    state.turnEngine.onGenerating(
+                            "tool_handoff_reconnected",
+                            "target=" + state.activePlugin.spec().descriptor().id(),
+                            TurnActivityStage.THINKING_FAST);
+                    state.turnEngine.armGenerationWatchdog(actions::onGenerationWatchdogTimeout);
+                    state.channel.createResponse(null);
+                }
             }
             actions.publishSnapshot();
         });
@@ -352,13 +366,18 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             if (!reconnectPolicy.isCurrent(gen) || state.logicalSession.isPaused()) {
                 return;
             }
+            if (state.toolBridge.hasInFlightTools() || state.hasActiveDelegations()) {
+                logger.i(TAG, "Ignoring transient speech_started while tools/delegations in flight tools="
+                        + state.toolBridge.inFlightCount() + " delegations=" + state.activeDelegations.size());
+                return;
+            }
             boolean playbackActive = state.turnEngine.isResponseActive()
                     || state.turnEngine.isDrainingPlayback()
                     || (state.audioSink != null && state.audioSink.isPlaying());
             boolean hasTrueAec = state.hasTrueHardwareAec();
             if (playbackActive && !hasTrueAec) {
                 logger.i(TAG, "Ignoring speech_started during playback (turn=" + state.turnEngine.turnState()
-                        + " duplex=" + state.duplex + " profile=" + state.outputProfile + ")");
+                        + " turnPolicy=" + state.turnPolicy + " profile=" + state.outputProfile + ")");
                 return;
             }
             if (state.turnEngine.isExplicitHoldActive()) {
@@ -775,9 +794,24 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             }
             actions.recordActualUsage(usage);
             if (state.toolBridge.hasInFlightTools() || state.hasActiveDelegations()) {
-                state.responseLedger.clearResponseIdOnly();
+                state.responseLedger.markToolBatchResponseDone();
+                drainController.resetResponseSeenForFollowup();
                 logger.i(TAG, "Response done with in-flight tools=" + state.toolBridge.inFlightCount()
                         + " delegations=" + state.activeDelegations.size() + ", keeping turn in THINKING");
+                return;
+            }
+            if (state.responseLedger.consumePendingToolContinuationAfterResponseDone()) {
+                drainController.resetResponseSeenForFollowup();
+                state.turnEngine.onGenerating(
+                        "tool_continuation_after_response_done",
+                        "epoch=" + state.currentTurnEpoch(),
+                        TurnActivityStage.THINKING_FAST);
+                state.turnEngine.armGenerationWatchdog(actions::onGenerationWatchdogTimeout);
+                if (state.channel != null && state.supportsManualTurnControl()) {
+                    state.channel.createResponse(null);
+                }
+                logger.i(TAG, "Response #1 done after fast tool completion -> triggered coalesced followup response.create");
+                actions.publishSnapshot();
                 return;
             }
             boolean matchedActiveResponse = state.responseLedger.matchesEpoch(state.currentTurnEpoch());
@@ -801,8 +835,8 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
     private void finishModelResponseOutput(@NonNull String event) {
         state.turnEngine.cancelAllWatchdogs();
         boolean wasSilenced = state.responseLedger.isSuppressedOrSilenced();
-        state.responseLedger.clearActive();
         if (wasSilenced) {
+            state.responseLedger.clearAfterResponseDone();
             state.ambientController.settleTurn();
             mediaPerception.onAssistantSpeakingChanged(false);
             if (drainController.shouldScheduleDrainOnResponseDone()) {
@@ -816,6 +850,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             actions.publishSnapshot();
             return;
         }
+        state.responseLedger.clearActive();
         if (state.turnEngine.isExplicitHoldActive()) {
             mediaPerception.onAssistantSpeakingChanged(false);
             actions.publishSnapshot();

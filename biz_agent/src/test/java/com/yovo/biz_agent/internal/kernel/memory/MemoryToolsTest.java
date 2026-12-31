@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.MemoryService;
 import com.yovo.biz_agent.model.memory.CoreMemoryBlock;
+import com.yovo.biz_agent.model.tool.ToolError;
 import com.yovo.biz_agent.model.tool.ToolInvocationContext;
 import com.yovo.biz_agent.model.tool.ToolOutcome;
 import com.yovo.biz_agent.spi.ToolExecutor;
@@ -48,27 +49,35 @@ public final class MemoryToolsTest {
             ToolInvocationContext ctx = new ToolInvocationContext(
                     "trace_1", "sess_tools", "agent.chat", "call_1", "openai:gpt-4o");
 
-            // 1. save_memory (non-triple) rejects privacy secret and returns saved=false + reason=rejected_by_policy
-            JSONObject secretRes = invokeJson(tools.get(MemoryTools.TOOL_SAVE), ctx, new JSONObject()
+            for (ToolExecutor exec : tools.values()) {
+                assertNotNull("Every memory tool must declare displayName", exec.spec().displayName());
+                assertNotNull("Every memory tool must declare outputSchemaJson", exec.spec().outputSchemaJson());
+                assertTrue("Every memory tool input schema must forbid additionalProperties",
+                        exec.spec().parametersJsonSchema().contains("\"additionalProperties\":false"));
+            }
+
+            // 1. save_memory (non-triple) rejects privacy secret via structured POLICY Failure (never fake ok)
+            ToolOutcome.Failure secretFail = invokeFailure(tools.get(MemoryTools.TOOL_SAVE), ctx, new JSONObject()
                     .put("title", "Bank Password")
                     .put("content", "My password is SuperSecret9988")
                     .put("category", "FACT")
                     .toString());
-            assertFalse("Privacy blacklisted fact must report saved=false", secretRes.getBoolean("saved"));
-            assertEquals("rejected_by_policy", secretRes.getString("reason"));
-            assertEquals("REJECTED", secretRes.getString("outcome"));
+            assertEquals("MEMORY_POLICY_REJECTED", secretFail.errorCode());
+            assertEquals(ToolError.Category.POLICY, secretFail.error().category());
+            assertFalse(secretFail.retryable());
+            assertFalse(secretFail.tripsCircuitBreaker());
             assertTrue("Rejected secret must never persist", memory.listActiveFacts(null).isEmpty());
 
-            // 2. save_memory (triple) rejects forbidden predicate
-            JSONObject forbiddenPredRes = invokeJson(tools.get(MemoryTools.TOOL_SAVE), ctx, new JSONObject()
+            // 2. save_memory (triple) rejects forbidden predicate via structured POLICY Failure
+            ToolOutcome.Failure forbiddenPredFail = invokeFailure(tools.get(MemoryTools.TOOL_SAVE), ctx, new JSONObject()
                     .put("title", "API Key")
                     .put("content", "User credential")
                     .put("subject", "user")
                     .put("predicate", "password")
                     .put("object_value", "12345678")
                     .toString());
-            assertFalse(forbiddenPredRes.getBoolean("saved"));
-            assertEquals("rejected_by_policy", forbiddenPredRes.getString("reason"));
+            assertEquals("MEMORY_POLICY_REJECTED", forbiddenPredFail.errorCode());
+            assertEquals(ToolError.Category.POLICY, forbiddenPredFail.error().category());
 
             // 3. save_memory accepts valid triple & non-triple facts
             JSONObject savedCity1 = invokeJson(tools.get(MemoryTools.TOOL_SAVE), ctx, new JSONObject()
@@ -143,28 +152,48 @@ public final class MemoryToolsTest {
             assertTrue(userBlock.content().contains("Senior systems architect"));
             assertTrue(userBlock.content().contains("Prefers concise replies"));
 
-            // 6. forget_memory by fact_id and by topic
+            // 6. forget_memory by fact_id (truthful deleted flag) and by topic
             JSONObject forgetById = invokeJson(tools.get(MemoryTools.TOOL_FORGET), ctx, new JSONObject()
                     .put("fact_id", coffeeFactId)
                     .toString());
+            assertTrue(forgetById.getBoolean("deleted"));
             assertTrue(forgetById.getBoolean("forgotten"));
             assertEquals(coffeeFactId, forgetById.getString("fact_id"));
+
+            JSONObject forgetMissing = invokeJson(tools.get(MemoryTools.TOOL_FORGET), ctx, new JSONObject()
+                    .put("fact_id", "non_existent_fact_id")
+                    .toString());
+            assertFalse("Missing fact_id must truthfully report deleted=false", forgetMissing.getBoolean("deleted"));
+            assertFalse(forgetMissing.getBoolean("forgotten"));
 
             JSONObject forgetByTopic = invokeJson(tools.get(MemoryTools.TOOL_FORGET), ctx, new JSONObject()
                     .put("topic", "Shanghai")
                     .toString());
+            assertTrue(forgetByTopic.getBoolean("deleted"));
             assertTrue(forgetByTopic.getBoolean("forgotten"));
             assertTrue(forgetByTopic.getInt("forgotten_fact_count") >= 1);
 
-            // 7. save_memory when memory disabled returns saved=false + rejected_by_policy
+            // 7. save_memory when memory disabled returns POLICY Failure
             memory.setEnabled(false);
-            JSONObject disabledRes = invokeJson(tools.get(MemoryTools.TOOL_SAVE), ctx, new JSONObject()
+            ToolOutcome.Failure disabledFail = invokeFailure(tools.get(MemoryTools.TOOL_SAVE), ctx, new JSONObject()
                     .put("title", "Should Not Save")
-                    .put("content", "Disabled memory must report rejected_by_policy")
+                    .put("content", "Disabled memory must report policy rejection")
                     .toString());
-            assertFalse(disabledRes.getBoolean("saved"));
-            assertEquals("rejected_by_policy", disabledRes.getString("reason"));
+            assertEquals("MEMORY_POLICY_REJECTED", disabledFail.errorCode());
+            assertEquals(ToolError.Category.POLICY, disabledFail.error().category());
         }
+    }
+
+    private static ToolOutcome.Failure invokeFailure(
+            ToolExecutor tool,
+            ToolInvocationContext ctx,
+            String argsJson) {
+        AtomicReference<ToolOutcome> ref = new AtomicReference<>();
+        tool.execute(ctx, argsJson, ref::set);
+        ToolOutcome outcome = ref.get();
+        assertNotNull("Tool must invoke callback", outcome);
+        assertTrue("Expected Failure outcome, got " + outcome, outcome instanceof ToolOutcome.Failure);
+        return (ToolOutcome.Failure) outcome;
     }
 
     private static Map<String, ToolExecutor> indexByName(List<ToolExecutor> tools) {

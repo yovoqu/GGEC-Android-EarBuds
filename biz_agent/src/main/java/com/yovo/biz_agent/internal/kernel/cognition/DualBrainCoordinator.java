@@ -40,6 +40,9 @@ import com.yovo.biz_agent.model.tool.ToolOutcome;
 import com.yovo.biz_agent.model.tool.ToolPolicy;
 import com.yovo.biz_agent.model.tool.ToolSpec;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -496,14 +499,18 @@ public final class DualBrainCoordinator {
                 beliefState.upsertTask(
                         taskId, sessionId, goal, SlowBrainTaskStatus.EXECUTING_TOOL,
                         call.toolName(), "调用工具: " + call.toolName(), step);
-                String toolResultJson = executeReadOnlyTool(
+                ReadOnlyToolExecution toolExec = executeReadOnlyTool(
                         taskId, sessionId != null ? sessionId : "s2_session",
                         agentId, usedEndpoint, call, cancelHandle);
                 long toolTs = clock.nowMs();
+                List<ContentPart> toolParts = new ArrayList<>(1 + toolExec.images().size());
+                toolParts.add(new ContentPart.ToolOutput(
+                        call.callId(), call.toolName(), toolExec.resultJson(), toolExec.isError()));
+                toolParts.addAll(toolExec.images());
                 history.add(new AgentMessage(
                         "s2_t_" + call.callId(),
                         AgentMessage.Role.TOOL,
-                        List.of(new ContentPart.ToolOutput(call.callId(), call.toolName(), toolResultJson, false)),
+                        toolParts,
                         AgentMessage.Status.COMPLETE,
                         agentId,
                         null,
@@ -700,8 +707,14 @@ public final class DualBrainCoordinator {
         return policyPort != null ? policyPort.redactText(raw) : SecretRedactor.redact(raw);
     }
 
+    private record ReadOnlyToolExecution(
+            @NonNull String resultJson,
+            @NonNull List<ContentPart.Image> images,
+            boolean isError) {
+    }
+
     @NonNull
-    private String executeReadOnlyTool(
+    private ReadOnlyToolExecution executeReadOnlyTool(
             @NonNull String taskId,
             @NonNull String sessionId,
             @NonNull String agentId,
@@ -709,10 +722,19 @@ public final class DualBrainCoordinator {
             @NonNull ToolCallRequest call,
             @NonNull TaskCancellationHandle cancelHandle) {
         if (toolPort == null) {
-            return "{\"ok\":false,\"error\":\"TOOL_PORT_UNAVAILABLE\"}";
+            return new ReadOnlyToolExecution(
+                    "{\"ok\":false,\"error\":{\"code\":\"TOOL_PORT_UNAVAILABLE\",\"category\":\"INTERNAL\","
+                            + "\"retryable\":false,\"message\":\"Tool port is unavailable\"}}",
+                    List.of(),
+                    true);
         }
         CountDownLatch latch = new CountDownLatch(1);
-        AtomicReference<String> resultRef = new AtomicReference<>("{\"ok\":false,\"error\":\"TOOL_TIMEOUT\"}");
+        AtomicReference<ReadOnlyToolExecution> resultRef = new AtomicReference<>(new ReadOnlyToolExecution(
+                "{\"ok\":false,\"error\":{\"code\":\"TOOL_TIMEOUT\",\"category\":\"TRANSIENT\","
+                        + "\"retryable\":true,\"message\":\"Tool execution timed out\"}}",
+                List.of(),
+                true));
+        boolean supportsVision = endpoint.descriptor().supports(ModelCapability.VISION_IMAGE);
         ToolPort.ExecutionContext ctx = new ToolPort.ExecutionContext(
                 "s2_trace_" + taskId,
                 "s2_run_" + taskId,
@@ -728,13 +750,32 @@ public final class DualBrainCoordinator {
         toolPort.executeSingle(call, ctx, (ToolCallOutput output) -> {
             ToolOutcome outcome = output.outcome();
             if (outcome instanceof ToolOutcome.Respond respond) {
-                resultRef.set(respond.resultJson());
+                List<ContentPart.Image> images = new ArrayList<>();
+                for (ContentPart part : respond.attachments()) {
+                    if (part instanceof ContentPart.Image img && img.data().length > 0) {
+                        images.add(img);
+                    }
+                }
+                String payloadJson = !output.outputJson().isBlank() ? output.outputJson() : respond.resultJson();
+                if (!images.isEmpty() && !supportsVision) {
+                    payloadJson = annotateSystem2ImagesNotDelivered(payloadJson);
+                    resultRef.set(new ReadOnlyToolExecution(payloadJson, List.of(), false));
+                } else {
+                    resultRef.set(new ReadOnlyToolExecution(payloadJson, List.copyOf(images), false));
+                }
             } else if (outcome instanceof ToolOutcome.Failure failure) {
-                resultRef.set("{\"ok\":false,\"error\":\"" + failure.errorCode() + "\"}");
+                String failJson = !output.outputJson().isBlank()
+                        ? output.outputJson()
+                        : encodeFallbackErrorJson(failure.errorCode(), failure.message());
+                resultRef.set(new ReadOnlyToolExecution(failJson, List.of(), true));
             } else if (outcome instanceof ToolOutcome.Silence silence) {
-                resultRef.set(silence.resultJson());
+                String silenceJson = !output.outputJson().isBlank() ? output.outputJson() : silence.resultJson();
+                resultRef.set(new ReadOnlyToolExecution(silenceJson, List.of(), false));
             } else {
-                resultRef.set("{\"ok\":false,\"error\":\"UNSUPPORTED_OUTCOME\"}");
+                resultRef.set(new ReadOnlyToolExecution(
+                        encodeFallbackErrorJson("UNSUPPORTED_OUTCOME", "Unsupported tool outcome in System 2"),
+                        List.of(),
+                        true));
             }
             latch.countDown();
         });
@@ -744,5 +785,38 @@ public final class DualBrainCoordinator {
             Thread.currentThread().interrupt();
         }
         return resultRef.get();
+    }
+
+    @NonNull
+    private static String annotateSystem2ImagesNotDelivered(@NonNull String rawJson) {
+        String trimmed = rawJson.trim();
+        if (!trimmed.startsWith("{")) {
+            return rawJson;
+        }
+        try {
+            JSONObject obj = new JSONObject(trimmed);
+            obj.put("imagesDeliveredToModel", false);
+            obj.put("imageDeliveryWarning",
+                    "Image attachments returned by this tool cannot be inspected by the current System 2 model; do not fabricate visual observations.");
+            return obj.toString();
+        } catch (JSONException ignored) {
+            return rawJson;
+        }
+    }
+
+    @NonNull
+    private static String encodeFallbackErrorJson(@NonNull String code, @NonNull String message) {
+        try {
+            return new JSONObject()
+                    .put("ok", false)
+                    .put("error", new JSONObject()
+                            .put("code", code)
+                            .put("category", "INTERNAL")
+                            .put("retryable", false)
+                            .put("message", message))
+                    .toString();
+        } catch (JSONException ignored) {
+            return "{\"ok\":false,\"error\":{\"code\":\"INTERNAL\",\"category\":\"INTERNAL\",\"retryable\":false,\"message\":\"Tool failed\"}}";
+        }
     }
 }

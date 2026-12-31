@@ -4,9 +4,11 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 /**
- * 实时通道活跃响应账本与过期围栏（取代散落的 {@code activeResponse*}、{@code turnSilenced} 与盲目计数 {@code pendingOrphanedResponses}）：
+ * 实时通道活跃响应账本、工具续播围栏与过期围栏：
  * <ul>
- *   <li>以显式 {@link ResponseDisposition} 区分正常活跃、环境静默、工具静默、用户打断、暂停取消与看门狗过期；</li>
+ *   <li>以显式 {@link ResponseDisposition} 区分正常活跃、等待工具续播、环境静默、工具静默、用户打断、暂停取消与看门狗过期；</li>
+ *   <li>精确跟踪 Response #1 的 {@code serverResponseOpen} / {@code responseDoneForToolBatch} /
+ *       {@code pendingToolContinuationAfterResponseDone}，消除工具快速失败先于 {@code response.done} 到达的续播丢失竞态；</li>
  *   <li>看门狗超时后仅建立有界时间与回合围栏（默认 15s），一旦新用户输入或新回合开始立即清除围栏，彻底杜绝误杀下一轮正常 Server-VAD 响应。</li>
  * </ul>
  */
@@ -21,6 +23,7 @@ final class ActiveResponseLedger {
     enum ResponseDisposition {
         NONE,
         ACTIVE,
+        AWAITING_TOOL_FOLLOWUP,
         SUPPRESSED_AMBIENT,
         SILENCED_BY_TOOL,
         CANCELLED_BY_USER,
@@ -36,6 +39,11 @@ final class ActiveResponseLedger {
     private int contentIndex;
     @NonNull
     private ResponseDisposition disposition = ResponseDisposition.NONE;
+
+    private boolean serverResponseOpen;
+    private boolean toolCallEmitted;
+    private boolean responseDoneForToolBatch;
+    private boolean pendingToolContinuationAfterResponseDone;
 
     private long orphanFenceUntilMs;
     private long orphanFenceTurnSeq = -1L;
@@ -74,7 +82,25 @@ final class ActiveResponseLedger {
     }
 
     boolean hasActiveResponse() {
-        return disposition == ResponseDisposition.ACTIVE && responseEpoch >= 0L;
+        return (disposition == ResponseDisposition.ACTIVE
+                || disposition == ResponseDisposition.AWAITING_TOOL_FOLLOWUP)
+                && responseEpoch >= 0L;
+    }
+
+    boolean hasOpenServerResponse() {
+        return serverResponseOpen;
+    }
+
+    boolean isToolCallEmitted() {
+        return toolCallEmitted;
+    }
+
+    boolean isResponseDoneForToolBatch() {
+        return responseDoneForToolBatch || !serverResponseOpen;
+    }
+
+    boolean hasPendingToolContinuationAfterResponseDone() {
+        return pendingToolContinuationAfterResponseDone;
     }
 
     void beginActive(long epoch, @Nullable String responseId) {
@@ -83,6 +109,10 @@ final class ActiveResponseLedger {
         this.itemId = null;
         this.contentIndex = 0;
         this.disposition = ResponseDisposition.ACTIVE;
+        this.serverResponseOpen = true;
+        this.toolCallEmitted = false;
+        this.responseDoneForToolBatch = false;
+        this.pendingToolContinuationAfterResponseDone = false;
         clearExpirationFence();
     }
 
@@ -92,6 +122,42 @@ final class ActiveResponseLedger {
             this.disposition = ResponseDisposition.ACTIVE;
             clearExpirationFence();
         }
+    }
+
+    void markToolCallEmitted(long epoch) {
+        adoptLiveStreamIfUnbound(epoch);
+        this.toolCallEmitted = true;
+    }
+
+    void markToolBatchResponseDone() {
+        this.serverResponseOpen = false;
+        this.responseDoneForToolBatch = true;
+        this.responseId = null;
+    }
+
+    void markPendingToolContinuationAfterResponseDone() {
+        this.pendingToolContinuationAfterResponseDone = true;
+    }
+
+    boolean consumePendingToolContinuationAfterResponseDone() {
+        if (!this.pendingToolContinuationAfterResponseDone) {
+            return false;
+        }
+        this.pendingToolContinuationAfterResponseDone = false;
+        this.serverResponseOpen = false;
+        this.responseDoneForToolBatch = true;
+        this.responseId = null;
+        this.disposition = ResponseDisposition.AWAITING_TOOL_FOLLOWUP;
+        return true;
+    }
+
+    void transitionToAwaitingToolFollowup(long epoch) {
+        this.responseEpoch = epoch;
+        this.responseId = null;
+        this.serverResponseOpen = false;
+        this.pendingToolContinuationAfterResponseDone = false;
+        this.disposition = ResponseDisposition.AWAITING_TOOL_FOLLOWUP;
+        clearExpirationFence();
     }
 
     void attachAudioItem(@NonNull String itemId, int contentIndex) {
@@ -107,6 +173,7 @@ final class ActiveResponseLedger {
         this.disposition = nextDisposition;
         this.responseId = null;
         this.responseEpoch = -1L;
+        clearToolBatchFlags();
     }
 
     void clearActive() {
@@ -114,13 +181,34 @@ final class ActiveResponseLedger {
         this.itemId = null;
         this.contentIndex = 0;
         this.responseEpoch = -1L;
-        if (this.disposition == ResponseDisposition.ACTIVE) {
+        clearToolBatchFlags();
+        if (this.disposition == ResponseDisposition.ACTIVE
+                || this.disposition == ResponseDisposition.AWAITING_TOOL_FOLLOWUP) {
+            this.disposition = ResponseDisposition.NONE;
+        }
+    }
+
+    /** 消费完被静默/抑制/取消响应的 {@code response.done} 后复位一次性处置态，避免陈旧抑制残留到后续回合。 */
+    void clearAfterResponseDone() {
+        this.responseId = null;
+        this.itemId = null;
+        this.contentIndex = 0;
+        this.responseEpoch = -1L;
+        clearToolBatchFlags();
+        if (this.disposition == ResponseDisposition.ACTIVE
+                || this.disposition == ResponseDisposition.AWAITING_TOOL_FOLLOWUP
+                || this.disposition == ResponseDisposition.SILENCED_BY_TOOL
+                || this.disposition == ResponseDisposition.SUPPRESSED_AMBIENT
+                || this.disposition == ResponseDisposition.CANCELLED_BY_USER
+                || this.disposition == ResponseDisposition.EXPIRED_WATCHDOG) {
             this.disposition = ResponseDisposition.NONE;
         }
     }
 
     boolean matchesEpoch(long currentEpoch) {
-        return this.responseEpoch == currentEpoch && this.disposition == ResponseDisposition.ACTIVE;
+        return this.responseEpoch == currentEpoch
+                && (this.disposition == ResponseDisposition.ACTIVE
+                || this.disposition == ResponseDisposition.AWAITING_TOOL_FOLLOWUP);
     }
 
     boolean isStaleFrame(@Nullable String frameResponseId) {
@@ -164,6 +252,7 @@ final class ActiveResponseLedger {
         this.contentIndex = 0;
         this.responseEpoch = -1L;
         this.liveAmbientSuppressUntilMs = 0L;
+        clearToolBatchFlags();
     }
 
     void armLiveInterruptSuppression(long nowMs, long windowMs) {
@@ -192,6 +281,7 @@ final class ActiveResponseLedger {
         this.liveAmbientSuppressUntilMs = nowMs + Math.max(200L, windowMs);
         this.responseId = null;
         this.responseEpoch = -1L;
+        clearToolBatchFlags();
     }
 
     void clearLiveAmbientSuppression() {
@@ -217,5 +307,12 @@ final class ActiveResponseLedger {
         clearExpirationFence();
         clearLiveInterruptSuppression();
         clearLiveAmbientSuppression();
+    }
+
+    private void clearToolBatchFlags() {
+        this.serverResponseOpen = false;
+        this.toolCallEmitted = false;
+        this.responseDoneForToolBatch = false;
+        this.pendingToolContinuationAfterResponseDone = false;
     }
 }

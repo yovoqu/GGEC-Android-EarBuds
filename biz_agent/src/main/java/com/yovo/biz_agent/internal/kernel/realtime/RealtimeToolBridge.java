@@ -27,8 +27,17 @@ import java.util.Map;
  */
 final class RealtimeToolBridge {
 
+    record ToolTraceMeta(
+            @NonNull String displayName,
+            @NonNull ToolCategory category,
+            @NonNull ToolOrigin origin,
+            @NonNull String argumentsJson,
+            long startedAtMs) {
+    }
+
     private final Map<String, ActiveToolExecution> inFlightTools = new LinkedHashMap<>();
     private final Map<String, PendingApproval> delegatedApprovals = new LinkedHashMap<>();
+    private final Map<String, ToolTraceMeta> activeTraceMeta = new LinkedHashMap<>();
 
     boolean hasInFlightTools() {
         return !inFlightTools.isEmpty();
@@ -36,6 +45,11 @@ final class RealtimeToolBridge {
 
     int inFlightCount() {
         return inFlightTools.size();
+    }
+
+    @NonNull
+    List<String> inFlightCallIds() {
+        return inFlightTools.isEmpty() ? List.of() : List.copyOf(inFlightTools.keySet());
     }
 
     @NonNull
@@ -49,7 +63,7 @@ final class RealtimeToolBridge {
                 toolName,
                 spec != null ? spec.category() : ToolCategory.EXTERNAL_SERVICE,
                 spec != null ? spec.executionClass() : ToolExecutionClass.INTERACTIVE_TURN,
-                spec != null ? spec.origin() : ToolOrigin.BUILTIN_CORE,
+                spec != null ? spec.origin() : ToolOrigin.HOST_ENDPOINT,
                 ToolInvocationState.EXECUTING,
                 spec == null || spec.annotations().readOnly(),
                 spec != null && spec.asyncBackground(),
@@ -62,6 +76,23 @@ final class RealtimeToolBridge {
 
     void onToolFinished(@NonNull String callId) {
         inFlightTools.remove(callId);
+    }
+
+    void putTraceMeta(@NonNull String callId, @NonNull ToolTraceMeta meta) {
+        activeTraceMeta.put(callId, meta);
+    }
+
+    @Nullable
+    ToolTraceMeta removeTraceMeta(@NonNull String callId) {
+        return activeTraceMeta.remove(callId);
+    }
+
+    int activeTraceMetaCount() {
+        return activeTraceMeta.size();
+    }
+
+    void clearActiveMeta() {
+        activeTraceMeta.clear();
     }
 
     void trackDelegatedApproval(@NonNull String delegationId, @NonNull PendingApproval approval) {
@@ -136,5 +167,6 @@ final class RealtimeToolBridge {
     void clear() {
         inFlightTools.clear();
         delegatedApprovals.clear();
+        activeTraceMeta.clear();
     }
 }

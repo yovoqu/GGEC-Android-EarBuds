@@ -60,8 +60,11 @@ import com.yovo.lib_ai.platform.deepseek.DeepSeekPlatform;
 import com.yovo.lib_ai.platform.gemini.GeminiPlatform;
 import com.yovo.lib_ai.platform.openai.OpenAiPlatform;
 import com.yovo.lib_ai.platform.qwen.QwenPlatform;
+import com.yovo.lib_ai.realtime.YoRealtime;
+import com.yovo.lib_ai.realtime.YoRealtimeCapabilities;
 import com.yovo.lib_ai.realtime.YoRealtimeConfig;
 import com.yovo.lib_ai.realtime.YoRealtimeDialect;
+import com.yovo.lib_ai.realtime.YoRealtimeInput;
 import com.yovo.lib_ai.realtime.YoRealtimeOutput;
 import com.yovo.lib_ai.realtime.YoRealtimeUsage;
 import com.yovo.lib_ai.responses.YoResponseInput;
@@ -73,6 +76,7 @@ import org.json.JSONObject;
 import org.junit.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -1306,6 +1310,50 @@ public final class LibAiModelGatewayBridgeTest {
         assertEquals("item_del_88", delegationDone.get());
         assertEquals("Live transcriptDone and usageUpdated must not prematurely fire onResponseDone",
                 0, responseDoneCount.get());
+    }
+
+    @Test
+    public void qwenManualTurnToolOutputWithImagesCommitsBeforeToolOutput() {
+        List<YoRealtimeInput> sentManual = new ArrayList<>();
+        YoRealtime.Connection manualConn = new YoRealtime.Connection() {
+            @Override
+            public void send(@NonNull YoRealtimeInput input) {
+                sentManual.add(input);
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        YoRealtimeCapabilities qwenCaps = YoRealtimeCapabilities.forDialectAndModel(
+                YoRealtimeDialect.QWEN, "qwen3.8-omni-flash-realtime");
+        List<ContentPart.Image> imgs = List.of(
+                new ContentPart.Image(new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xD9}, "image/jpeg", 1L));
+
+        int delivered = LibAiModelGateway.deliverRealtimeToolOutputWithImages(
+                manualConn, YoRealtimeDialect.QWEN, qwenCaps, "call_1", "{\"ok\":true}", imgs, true);
+        assertEquals(1, delivered);
+        assertEquals(3, sentManual.size());
+        assertTrue(sentManual.get(0) instanceof YoRealtimeInput.Image);
+        assertTrue(sentManual.get(1) instanceof YoRealtimeInput.Commit);
+        assertTrue(sentManual.get(2) instanceof YoRealtimeInput.ToolOutput);
+
+        List<YoRealtimeInput> sentVad = new ArrayList<>();
+        YoRealtime.Connection vadConn = new YoRealtime.Connection() {
+            @Override
+            public void send(@NonNull YoRealtimeInput input) {
+                sentVad.add(input);
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        LibAiModelGateway.deliverRealtimeToolOutputWithImages(
+                vadConn, YoRealtimeDialect.QWEN, qwenCaps, "call_2", "{\"ok\":true}", imgs, false);
+        assertEquals(2, sentVad.size());
+        assertTrue(sentVad.get(0) instanceof YoRealtimeInput.Image);
+        assertTrue(sentVad.get(1) instanceof YoRealtimeInput.ToolOutput);
     }
 
     private abstract static class StubRealtimeListener implements ModelGatewayPort.RealtimeListener {

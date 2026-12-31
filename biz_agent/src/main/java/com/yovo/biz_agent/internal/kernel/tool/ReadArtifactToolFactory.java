@@ -4,8 +4,10 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.internal.port.ArtifactSpillPort;
+import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.tool.ToolAnnotations;
 import com.yovo.biz_agent.model.tool.ToolCategory;
+import com.yovo.biz_agent.model.tool.ToolError;
 import com.yovo.biz_agent.model.tool.ToolExecutionClass;
 import com.yovo.biz_agent.model.tool.ToolInvocationContext;
 import com.yovo.biz_agent.model.tool.ToolOrigin;
@@ -43,6 +45,21 @@ public final class ReadArtifactToolFactory {
             + "\"additionalProperties\":false"
             + "}";
 
+    private static final String OUTPUT_SCHEMA_JSON = "{"
+            + "\"type\":\"object\","
+            + "\"properties\":{"
+            + "\"ok\":{\"type\":\"boolean\"},"
+            + "\"uri\":{\"type\":\"string\"},"
+            + "\"offset\":{\"type\":\"integer\"},"
+            + "\"returned_chars\":{\"type\":\"integer\"},"
+            + "\"total_chars\":{\"type\":\"integer\"},"
+            + "\"has_more\":{\"type\":\"boolean\"},"
+            + "\"next_offset\":{\"type\":\"integer\"},"
+            + "\"content\":{\"type\":\"string\"}"
+            + "},"
+            + "\"required\":[\"ok\",\"uri\",\"offset\",\"returned_chars\",\"total_chars\",\"has_more\",\"next_offset\",\"content\"]"
+            + "}";
+
     private ReadArtifactToolFactory() {
     }
 
@@ -59,7 +76,10 @@ public final class ReadArtifactToolFactory {
                 ToolOrigin.BUILTIN_CORE,
                 ToolRiskTier.TIER_0_READ_ONLY,
                 5_000L,
-                Set.of());
+                Set.of(ModelCapability.TOOL_CALLING),
+                "读取上下文归档",
+                OUTPUT_SCHEMA_JSON,
+                true);
 
         return new ToolExecutor() {
             @NonNull
@@ -82,17 +102,17 @@ public final class ReadArtifactToolFactory {
                     String uriSession = extractSessionSegment(uri);
                     String expectedSession = ToolNamespaceResolver.sanitizeSegment(context.sessionId());
                     if (uriSession == null || !expectedSession.equals(uriSession)) {
-                        callback.accept(new ToolOutcome.Failure(
+                        callback.accept(new ToolOutcome.Failure(ToolError.policyDenied(
                                 "ARTIFACT_ACCESS_DENIED",
-                                "Cross-session or invalid artifact URI is not permitted"));
+                                "Cross-session or invalid artifact URI is not permitted")));
                         return;
                     }
 
                     ArtifactSpillPort.ArtifactSlice slice = spillPort.readSliceDetailed(uri, offset, maxChars);
                     if (slice == null) {
-                        callback.accept(new ToolOutcome.Failure(
+                        callback.accept(new ToolOutcome.Failure(ToolError.precondition(
                                 "ARTIFACT_NOT_FOUND",
-                                "Artifact not found for uri: " + uri));
+                                "Artifact not found for uri: " + uri)));
                         return;
                     }
                     JSONObject out = new JSONObject();
@@ -106,9 +126,9 @@ public final class ReadArtifactToolFactory {
                     out.put("content", slice.content());
                     callback.accept(ToolOutcome.Respond.json(out.toString()));
                 } catch (JSONException ex) {
-                    callback.accept(new ToolOutcome.Failure(
+                    callback.accept(new ToolOutcome.Failure(ToolError.validation(
                             "INVALID_ARGUMENTS",
-                            "Failed to parse read_artifact arguments: " + ex.getMessage()));
+                            "Failed to parse read_artifact arguments: " + ex.getMessage())));
                 }
             }
         };

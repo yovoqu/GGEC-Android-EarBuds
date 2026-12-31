@@ -5,12 +5,15 @@ import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.internal.port.ContextPort;
 import com.yovo.biz_agent.internal.port.ToolPort;
+import com.yovo.biz_agent.internal.port.ToolTraceSummarizer;
 import com.yovo.biz_agent.model.agent.HostPersonaOverride;
 import com.yovo.biz_agent.model.context.AssembledPrompt;
 import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
 import com.yovo.biz_agent.model.session.AgentMessage;
+import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
+import com.yovo.biz_agent.model.session.ToolTraceStatus;
 import com.yovo.biz_agent.model.tool.ToolSpec;
 import com.yovo.biz_agent.spi.AgentPlugin;
 import com.yovo.biz_agent.spi.AgentSpec;
@@ -20,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * 实时通道提示词、工具清单、模式指令与重连摘要装配器（包内高内聚协作者）。
@@ -32,14 +36,25 @@ final class RealtimeContextBuilder {
     private final ContextPort contextPort;
     private final ToolPort toolPort;
     private final HostPersonaOverride hostPersona;
+    @Nullable
+    private final Supplier<String> userCustomInstructionsSupplier;
 
     RealtimeContextBuilder(
             @NonNull ContextPort contextPort,
             @NonNull ToolPort toolPort,
             @NonNull HostPersonaOverride hostPersona) {
+        this(contextPort, toolPort, hostPersona, null);
+    }
+
+    RealtimeContextBuilder(
+            @NonNull ContextPort contextPort,
+            @NonNull ToolPort toolPort,
+            @NonNull HostPersonaOverride hostPersona,
+            @Nullable Supplier<String> userCustomInstructionsSupplier) {
         this.contextPort = Objects.requireNonNull(contextPort, "contextPort");
         this.toolPort = Objects.requireNonNull(toolPort, "toolPort");
         this.hostPersona = Objects.requireNonNull(hostPersona, "hostPersona");
+        this.userCustomInstructionsSupplier = userCustomInstructionsSupplier;
     }
 
     @NonNull
@@ -59,6 +74,9 @@ final class RealtimeContextBuilder {
         ContextPort.ChannelType channelType = state.mode == RealtimeSessionMode.AMBIENT_COMPANION
                 ? ContextPort.ChannelType.AMBIENT_COMPANION
                 : ContextPort.ChannelType.VOICE_REALTIME;
+        String customInstructions = userCustomInstructionsSupplier != null
+                ? userCustomInstructionsSupplier.get()
+                : null;
         AssembledPrompt assembled = contextPort.assemble(new ContextPort.AssemblyRequest(
                 spec,
                 hostPersona,
@@ -68,7 +86,7 @@ final class RealtimeContextBuilder {
                 endpoint,
                 latestUserText,
                 null,
-                null,
+                customInstructions,
                 null,
                 channelType,
                 ctxWindow,
@@ -169,7 +187,7 @@ final class RealtimeContextBuilder {
                 || state.mode == RealtimeSessionMode.TOUCH_TO_TALK) {
             return RealtimeBehaviorHook.TurnDetectionPreference.MANUAL_COMMIT;
         }
-        return plugin.realtimeBehavior().turnDetectionPreference(state.mode, state.duplex, capabilities);
+        return plugin.realtimeBehavior().turnDetectionPreference(state.mode, state.turnPolicy, capabilities);
     }
 
     @NonNull
@@ -183,10 +201,29 @@ final class RealtimeContextBuilder {
     static String buildCompactReplaySummary(@NonNull List<AgentMessage> turns) {
         StringBuilder sb = new StringBuilder(
                 "Silent background context from earlier in this conversation (do NOT read aloud):\n");
-        int start = Math.max(0, turns.size() - 6);
+        int start = Math.max(0, turns.size() - 8);
         boolean any = false;
         for (int i = start; i < turns.size(); i++) {
             AgentMessage m = turns.get(i);
+            if (m.role() == AgentMessage.Role.TOOL) {
+                for (ContentPart part : m.parts()) {
+                    if (part instanceof ContentPart.ToolTrace trace) {
+                        String displayName = !trace.displayName().isBlank()
+                                ? trace.displayName().trim()
+                                : trace.toolName();
+                        String summary = resolveToolTraceReplaySummary(trace);
+                        if (!summary.isEmpty()) {
+                            if (summary.length() > 140) {
+                                summary = summary.substring(0, 140).trim() + "...";
+                            }
+                            sb.append("[Tool ").append(displayName).append(": ")
+                                    .append(summary).append("]\n");
+                            any = true;
+                        }
+                    }
+                }
+                continue;
+            }
             if (m.role() != AgentMessage.Role.USER && m.role() != AgentMessage.Role.ASSISTANT) {
                 continue;
             }
@@ -202,6 +239,28 @@ final class RealtimeContextBuilder {
             any = true;
         }
         return any ? sb.toString().trim() : "";
+    }
+
+    @NonNull
+    private static String resolveToolTraceReplaySummary(@NonNull ContentPart.ToolTrace trace) {
+        if (trace.payload().summary() != null && !trace.payload().summary().isBlank()) {
+            return trace.payload().summary().trim();
+        }
+        if (trace.failure() != null) {
+            if (trace.failure().message() != null && !trace.failure().message().isBlank()) {
+                return trace.failure().message().trim();
+            }
+            if (trace.failure().code() != null && !trace.failure().code().isBlank()) {
+                return trace.failure().code().trim();
+            }
+        }
+        String summarized = ToolTraceSummarizer.summarizeResult(
+                trace.payload().resultJson(),
+                trace.status() == ToolTraceStatus.FAILED || trace.status() == ToolTraceStatus.CANCELLED);
+        if (summarized != null && !summarized.isBlank()) {
+            return summarized.trim();
+        }
+        return trace.status().name();
     }
 
     @NonNull

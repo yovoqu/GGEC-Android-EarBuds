@@ -31,11 +31,11 @@ import com.yovo.biz_agent.model.run.RunEvent;
 import com.yovo.biz_agent.model.run.RunRequest;
 import com.yovo.biz_agent.model.run.RunResult;
 import com.yovo.biz_agent.model.session.ActiveToolExecution;
-import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
 import com.yovo.biz_agent.model.session.AgentSessionSummary;
+import com.yovo.biz_agent.model.session.AgentTurnPolicy;
 import com.yovo.biz_agent.model.session.AgentTurnState;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.AudioGateState;
@@ -612,7 +612,7 @@ final class RuntimeConversationService implements ConversationApi {
                 cur.audioGate(),
                 cur.activeModelLabel(),
                 cur.activeModelRef(),
-                cur.duplex(),
+                cur.turnPolicy(),
                 cur.muted(),
                 cur.mediaPerception(),
                 false,
@@ -736,7 +736,7 @@ final class RuntimeConversationService implements ConversationApi {
                 AudioGateState.MUTED,
                 null,
                 null,
-                AgentDuplex.HALF_DUPLEX,
+                AgentTurnPolicy.TURN_BY_TURN,
                 false,
                 MediaPerceptionSnapshot.EMPTY,
                 false,

@@ -11,13 +11,13 @@ import java.util.Objects;
 public record HandoffOptions(
         boolean preserveMediaStreams,
         @Nullable ModelRef modelOverride,
-        @Nullable AgentDuplex duplexOverride,
+        @Nullable AgentTurnPolicy turnPolicyOverride,
         @Nullable String handoffNote) {
 
     public static final HandoffOptions PRESERVE_STREAMS = new HandoffOptions(true, null, null, null);
 
     @NonNull
-    public static HandoffOptions preserveWithDuplex(@NonNull AgentDuplex duplex) {
-        return new HandoffOptions(true, null, Objects.requireNonNull(duplex, "duplex"), null);
+    public static HandoffOptions preserveWithTurnPolicy(@NonNull AgentTurnPolicy turnPolicy) {
+        return new HandoffOptions(true, null, Objects.requireNonNull(turnPolicy, "turnPolicy"), null);
     }
 }

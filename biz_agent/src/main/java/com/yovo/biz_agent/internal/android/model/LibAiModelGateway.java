@@ -104,6 +104,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -972,6 +973,8 @@ public final class LibAiModelGateway implements ModelGatewayPort {
         YoRealtimeCapabilities effectiveCaps = YoRealtimeCapabilities.forDialectAndModel(
                 config.dialect(), effectiveModel);
         YoRealtimeDialect dialect = config.dialect();
+        AtomicReference<YoRealtimeTurnDetection> activeTurnDetection =
+                new AtomicReference<>(config.turnDetection());
 
         StringBuilder assistantBuf = new StringBuilder();
         YoRealtime.Connection conn = YoRealtime.open(config, output -> dispatchRealtimeOutput(
@@ -1037,21 +1040,13 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             @Override
             public void sendImage(@NonNull byte[] data, @NonNull String mimeType) {
                 int maxBytes = effectiveCaps.maxImagePayloadBytes();
-                if (maxBytes <= 0 || data.length == 0) {
+                if (!effectiveCaps.visionInput() || maxBytes <= 0 || data.length == 0) {
                     return;
                 }
-                if (data.length <= maxBytes) {
-                    conn.send(new YoRealtimeInput.Image(data, mimeType));
-                    return;
+                YoRealtimeInput.Image prepared = prepareRealtimeImageSync(data, mimeType, maxBytes);
+                if (prepared != null) {
+                    conn.send(prepared);
                 }
-                byte[] copy = data.clone();
-                ioExecutor.execute(() -> {
-                    byte[] compressed = compressImageToBudget(copy, maxBytes);
-                    if (compressed == null || compressed.length > maxBytes) {
-                        return;
-                    }
-                    conn.send(new YoRealtimeInput.Image(compressed, "image/jpeg"));
-                });
             }
 
             @Override
@@ -1099,6 +1094,16 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             }
 
             @Override
+            public int sendToolOutputWithImages(
+                    @NonNull String callId,
+                    @NonNull String outputJson,
+                    @NonNull List<ContentPart.Image> images) {
+                boolean manualTurn = activeTurnDetection.get() instanceof YoRealtimeTurnDetection.Disabled;
+                return deliverRealtimeToolOutputWithImages(
+                        conn, dialect, effectiveCaps, callId, outputJson, images, manualTurn);
+            }
+
+            @Override
             public void updateSession(
                     @Nullable RealtimeBehaviorHook.TurnDetectionPreference turnDetection,
                     @Nullable String instructions,
@@ -1122,6 +1127,9 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                 if (!conn.supportsLiveUpdate(patch)) {
                     return false;
                 }
+                if (tdNext != null) {
+                    activeTurnDetection.set(tdNext);
+                }
                 conn.send(patch);
                 return true;
             }
@@ -1136,6 +1144,106 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                 conn.close();
             }
         };
+    }
+
+    static int deliverRealtimeToolOutputWithImages(
+            @NonNull YoRealtime.Connection conn,
+            @NonNull YoRealtimeDialect dialect,
+            @NonNull YoRealtimeCapabilities effectiveCaps,
+            @NonNull String callId,
+            @NonNull String outputJson,
+            @NonNull List<ContentPart.Image> images) {
+        return deliverRealtimeToolOutputWithImages(
+                conn, dialect, effectiveCaps, callId, outputJson, images, false);
+    }
+
+    static int deliverRealtimeToolOutputWithImages(
+            @NonNull YoRealtime.Connection conn,
+            @NonNull YoRealtimeDialect dialect,
+            @NonNull YoRealtimeCapabilities effectiveCaps,
+            @NonNull String callId,
+            @NonNull String outputJson,
+            @NonNull List<ContentPart.Image> images,
+            boolean manualTurn) {
+        if (images.isEmpty()) {
+            conn.send(new YoRealtimeInput.ToolOutput(callId, outputJson));
+            return 0;
+        }
+        int maxBytes = effectiveCaps.maxImagePayloadBytes();
+        boolean visionCapable = effectiveCaps.visionInput() && maxBytes > 0;
+        List<YoRealtimeInput.Image> prepared = new ArrayList<>(images.size());
+        if (visionCapable) {
+            for (ContentPart.Image img : images) {
+                if (img == null || img.data().length == 0) {
+                    continue;
+                }
+                YoRealtimeInput.Image ready = prepareRealtimeImageSync(img.data(), img.mimeType(), maxBytes);
+                if (ready != null) {
+                    prepared.add(ready);
+                }
+            }
+        }
+
+        String effectiveOutputJson = outputJson;
+        if (prepared.isEmpty()) {
+            String reason = !visionCapable
+                    ? "Active realtime model does not support vision input; images were NOT delivered to the model. Do NOT claim you can see them."
+                    : "Tool image attachment failed compression to the model payload budget (" + maxBytes
+                            + " bytes) and was NOT delivered to the model. Do NOT claim you can see it.";
+            effectiveOutputJson = injectImageDeliveryWarning(outputJson, reason);
+        }
+
+        if (dialect == YoRealtimeDialect.QWEN) {
+            // 通义 Omni-Realtime：先同步入队压缩后的图像帧；手动提交模式下显式 commit 物化图像缓冲，再提交 function_call_output
+            for (YoRealtimeInput.Image img : prepared) {
+                conn.send(img);
+            }
+            if (!prepared.isEmpty() && manualTurn) {
+                conn.send(new YoRealtimeInput.Commit());
+            }
+            conn.send(new YoRealtimeInput.ToolOutput(callId, effectiveOutputJson));
+        } else {
+            // OpenAI Realtime / Gemini Live：function_call_output 严格紧邻 function_call 发送，再追加 input_image
+            conn.send(new YoRealtimeInput.ToolOutput(callId, effectiveOutputJson));
+            for (YoRealtimeInput.Image img : prepared) {
+                conn.send(img);
+            }
+        }
+        return prepared.size();
+    }
+
+    @Nullable
+    private static YoRealtimeInput.Image prepareRealtimeImageSync(
+            @NonNull byte[] data,
+            @NonNull String mimeType,
+            int maxBytes) {
+        if (maxBytes <= 0 || data.length == 0) {
+            return null;
+        }
+        if (data.length <= maxBytes) {
+            return new YoRealtimeInput.Image(data, normalizeImageMime(mimeType));
+        }
+        byte[] compressed = compressImageToBudget(data, maxBytes);
+        if (compressed == null || compressed.length == 0 || compressed.length > maxBytes) {
+            return null;
+        }
+        return new YoRealtimeInput.Image(compressed, "image/jpeg");
+    }
+
+    @NonNull
+    private static String injectImageDeliveryWarning(@NonNull String rawJson, @NonNull String warning) {
+        String trimmed = rawJson.trim();
+        if (!trimmed.startsWith("{")) {
+            return rawJson;
+        }
+        try {
+            JSONObject obj = new JSONObject(trimmed);
+            obj.put("imagesDeliveredToModel", false);
+            obj.put("imageDeliveryWarning", warning);
+            return obj.toString();
+        } catch (JSONException ignored) {
+            return rawJson;
+        }
     }
 
     @NonNull
@@ -1477,32 +1585,31 @@ public final class LibAiModelGateway implements ModelGatewayPort {
         return null;
     }
 
+    private record AttributedToolImage(@NonNull String toolName, @NonNull String dataUrl) {
+    }
+
     @NonNull
     private static List<YoResponseInput> toResponsesInputs(@NonNull List<AgentMessage> messages) {
         List<YoResponseInput> items = new ArrayList<>();
-        List<YoResponseContentPart> pendingToolImages = new ArrayList<>();
-        String pendingToolName = null;
+        List<AttributedToolImage> pendingToolImages = new ArrayList<>();
         for (AgentMessage msg : messages) {
             if (msg.role() == AgentMessage.Role.TOOL) {
+                String msgToolName = resolveToolMessageName(msg);
                 for (ContentPart part : msg.parts()) {
                     if (part instanceof ContentPart.ToolOutput out) {
-                        if (pendingToolName == null) {
-                            pendingToolName = out.toolName();
-                        }
                         items.add(YoResponseInput.functionCallOutput(out.callId(), out.resultJson()));
                     } else if (part instanceof ContentPart.Image img && img.data().length > 0) {
                         String mime = normalizeImageMime(img.mimeType());
                         String b64 = Base64.getEncoder().encodeToString(img.data());
-                        pendingToolImages.add(YoResponseContentPart.imageUrl("data:" + mime + ";base64," + b64));
+                        pendingToolImages.add(new AttributedToolImage(msgToolName, "data:" + mime + ";base64," + b64));
                     }
                 }
                 continue;
             }
             // 在连续 Role.TOOL 组完全结束后再统一发射多模态 user 附件帧，避免在并行 function_call_output 之间插队
             if (!pendingToolImages.isEmpty()) {
-                items.add(buildResponsesToolImageMessage(pendingToolName, pendingToolImages));
+                items.add(buildResponsesToolImageMessage(pendingToolImages));
                 pendingToolImages.clear();
-                pendingToolName = null;
             }
             if (msg.role() == AgentMessage.Role.ASSISTANT) {
                 String text = msg.plainText();
@@ -1540,19 +1647,24 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             }
         }
         if (!pendingToolImages.isEmpty()) {
-            items.add(buildResponsesToolImageMessage(pendingToolName, pendingToolImages));
+            items.add(buildResponsesToolImageMessage(pendingToolImages));
         }
         return items;
     }
 
     @NonNull
     private static YoResponseInput buildResponsesToolImageMessage(
-            @Nullable String toolName,
-            @NonNull List<YoResponseContentPart> imageParts) {
-        List<YoResponseContentPart> attachment = new ArrayList<>(imageParts.size() + 1);
-        attachment.add(YoResponseContentPart.text(
-                "Visual attachment returned by tool " + (toolName != null ? toolName : "external") + ":"));
-        attachment.addAll(imageParts);
+            @NonNull List<AttributedToolImage> images) {
+        List<YoResponseContentPart> attachment = new ArrayList<>(images.size() * 2);
+        String lastTool = null;
+        for (AttributedToolImage img : images) {
+            if (!img.toolName().equals(lastTool)) {
+                attachment.add(YoResponseContentPart.text(
+                        "Visual attachment returned by tool " + img.toolName() + ":"));
+                lastTool = img.toolName();
+            }
+            attachment.add(YoResponseContentPart.imageUrl(img.dataUrl()));
+        }
         return YoResponseInput.message("user", attachment.toArray(new YoResponseContentPart[0]));
     }
 
@@ -1561,29 +1673,25 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             @NonNull List<AgentMessage> messages,
             boolean includeReasoningContent) {
         List<YoChatMessage> result = new ArrayList<>();
-        List<YoChatContentPart> pendingToolImages = new ArrayList<>();
-        String pendingToolName = null;
+        List<AttributedToolImage> pendingToolImages = new ArrayList<>();
         for (AgentMessage msg : messages) {
             if (msg.role() == AgentMessage.Role.TOOL) {
+                String msgToolName = resolveToolMessageName(msg);
                 for (ContentPart part : msg.parts()) {
                     if (part instanceof ContentPart.ToolOutput out) {
-                        if (pendingToolName == null) {
-                            pendingToolName = out.toolName();
-                        }
                         result.add(YoChatMessage.tool(out.callId(), out.resultJson()));
                     } else if (part instanceof ContentPart.Image img && img.data().length > 0) {
                         String mime = normalizeImageMime(img.mimeType());
                         String b64 = Base64.getEncoder().encodeToString(img.data());
-                        pendingToolImages.add(YoChatContentPart.imageUrl("data:" + mime + ";base64," + b64));
+                        pendingToolImages.add(new AttributedToolImage(msgToolName, "data:" + mime + ";base64," + b64));
                     }
                 }
                 continue;
             }
             // OpenAI Chat Completions 严禁在连续 role=tool 之间插入 role=user；缓冲图像待整组工具结果结束后统一附带
             if (!pendingToolImages.isEmpty()) {
-                result.add(buildChatToolImageMessage(pendingToolName, pendingToolImages));
+                result.add(buildChatToolImageMessage(pendingToolImages));
                 pendingToolImages.clear();
-                pendingToolName = null;
             }
             YoChatMessage single = toChatMessage(msg, includeReasoningContent);
             if (single != null) {
@@ -1591,23 +1699,43 @@ public final class LibAiModelGateway implements ModelGatewayPort {
             }
         }
         if (!pendingToolImages.isEmpty()) {
-            result.add(buildChatToolImageMessage(pendingToolName, pendingToolImages));
+            result.add(buildChatToolImageMessage(pendingToolImages));
         }
         return result;
     }
 
     @NonNull
     private static YoChatMessage buildChatToolImageMessage(
-            @Nullable String toolName,
-            @NonNull List<YoChatContentPart> imageParts) {
-        List<YoChatContentPart> attachmentParts = new ArrayList<>(imageParts.size() + 1);
-        attachmentParts.add(YoChatContentPart.text(
-                "Visual attachment returned by tool " + (toolName != null ? toolName : "external") + ":"));
-        attachmentParts.addAll(imageParts);
+            @NonNull List<AttributedToolImage> images) {
+        List<YoChatContentPart> attachmentParts = new ArrayList<>(images.size() * 2);
+        String lastTool = null;
+        for (AttributedToolImage img : images) {
+            if (!img.toolName().equals(lastTool)) {
+                attachmentParts.add(YoChatContentPart.text(
+                        "Visual attachment returned by tool " + img.toolName() + ":"));
+                lastTool = img.toolName();
+            }
+            attachmentParts.add(YoChatContentPart.imageUrl(img.dataUrl()));
+        }
         return YoChatMessage.builder()
                 .role("user")
                 .parts(attachmentParts.toArray(new YoChatContentPart[0]))
                 .build();
+    }
+
+    @NonNull
+    private static String resolveToolMessageName(@NonNull AgentMessage msg) {
+        for (ContentPart part : msg.parts()) {
+            if (part instanceof ContentPart.ToolOutput out && !out.toolName().isBlank()) {
+                return out.toolName();
+            }
+        }
+        for (ContentPart part : msg.parts()) {
+            if (part instanceof ContentPart.ToolTrace trace && !trace.toolName().isBlank()) {
+                return trace.toolName();
+            }
+        }
+        return "external";
     }
 
     @Nullable

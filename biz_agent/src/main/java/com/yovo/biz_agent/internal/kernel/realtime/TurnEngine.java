@@ -225,7 +225,7 @@ final class TurnEngine {
             @NonNull SessionPhase sessionPhase,
             boolean userMuted,
             boolean manualHoldOnlyMode,
-            boolean halfDuplexOrNoAec,
+            boolean gateUplinkDuringPlayback,
             boolean sinkPlaying) {
         if (sessionPhase != SessionPhase.RUNNING || userMuted || audioFocusLost) {
             return AudioGateState.MUTED;
@@ -240,7 +240,7 @@ final class TurnEngine {
                 || turnState == AgentTurnState.SPEAKING
                 || drainingPlayback
                 || sinkPlaying;
-        if (playbackOrGenerating && halfDuplexOrNoAec) {
+        if (playbackOrGenerating && gateUplinkDuringPlayback) {
             return AudioGateState.GATED;
         }
         return AudioGateState.OPEN;
@@ -408,7 +408,7 @@ final class TurnEngine {
         cancelAllWatchdogs();
         this.drainingPlayback = true;
         setActivityStage(TurnActivityStage.DRAINING_PLAYBACK, null);
-        // 排空阶段对外仍保持 SPEAKING，确保半双工/无AEC不提前开麦，且前端不提前切离播报态。
+        // 排空阶段对外仍保持 SPEAKING，确保一问一答/无AEC不提前开麦，且前端不提前切离播报态。
         transitionTurn(AgentTurnState.SPEAKING, "draining_playback", detail);
     }
 

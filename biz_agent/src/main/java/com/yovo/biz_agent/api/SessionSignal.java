@@ -5,7 +5,7 @@ import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.model.media.AudioOutputProfile;
 import com.yovo.biz_agent.model.model.ModelRef;
-import com.yovo.biz_agent.model.session.AgentDuplex;
+import com.yovo.biz_agent.model.session.AgentTurnPolicy;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
 
 import java.util.Objects;
@@ -16,7 +16,7 @@ import java.util.Objects;
  *   <li><b>Plane A 媒体流</b>：{@link AttachAudioStream} / {@link DetachAudioStream} / {@link AttachMediaSource} / {@link DetachMediaSource} / {@link SwitchAudioOutput}；</li>
  *   <li><b>Plane B 用户活动与内容</b>：{@link ActivityStart} / {@link ActivityEnd} / {@link ActivityCancel} / {@link SendContent}；</li>
  *   <li><b>Plane C 抢占与挂起控制</b>：{@link Interrupt} / {@link SetMuted} / {@link SetPaused}；</li>
- *   <li><b>Plane D 运行期热配置</b>：{@link SwitchMode} / {@link SetDuplex} / {@link SwitchModel} / {@link AudioFocusChanged} / {@link PowerModeChanged}。</li>
+ *   <li><b>Plane D 运行期热配置</b>：{@link SwitchMode} / {@link SetTurnPolicy} / {@link SwitchModel} / {@link AudioFocusChanged} / {@link PowerModeChanged}。</li>
  * </ul>
  */
 public sealed interface SessionSignal {
@@ -165,15 +165,15 @@ public sealed interface SessionSignal {
     /** 原地无缝切换实时会话模式（如 AMBIENT_COMPANION <-> INTERACTIVE_CALL），零断连更新 VAD/指令/工具集。 */
     record SwitchMode(
             @NonNull RealtimeSessionMode mode,
-            @Nullable AgentDuplex duplexOverride) implements SessionSignal {
+            @Nullable AgentTurnPolicy turnPolicyOverride) implements SessionSignal {
         public SwitchMode {
             Objects.requireNonNull(mode, "mode");
         }
     }
 
-    record SetDuplex(@NonNull AgentDuplex duplex) implements SessionSignal {
-        public SetDuplex {
-            Objects.requireNonNull(duplex, "duplex");
+    record SetTurnPolicy(@NonNull AgentTurnPolicy turnPolicy) implements SessionSignal {
+        public SetTurnPolicy {
+            Objects.requireNonNull(turnPolicy, "turnPolicy");
         }
     }
 

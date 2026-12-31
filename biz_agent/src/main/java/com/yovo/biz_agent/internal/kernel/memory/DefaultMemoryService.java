@@ -482,14 +482,20 @@ public final class DefaultMemoryService implements MemoryService, AutoCloseable 
 
     @Override
     public void deleteFact(@NonNull String factId) {
+        deleteFactChecked(factId);
+    }
+
+    /** 显式返回目标事实是否存在并被成功删除，供工具向模型如实回报。 */
+    public boolean deleteFactChecked(@NonNull String factId) {
         if (!isEnabled()) {
-            return;
+            return false;
         }
-        conflictResolver.forgetFact(factId);
+        boolean deleted = conflictResolver.forgetFact(factId);
         AsyncEmbeddingWorker worker = this.embeddingWorker;
-        if (worker != null) {
+        if (deleted && worker != null) {
             worker.forgetFactState(factId);
         }
+        return deleted;
     }
 
     @Override

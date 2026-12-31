@@ -12,11 +12,13 @@ import com.yovo.biz_agent.internal.port.AgentEventBus;
 import com.yovo.biz_agent.internal.port.AgentLogger;
 import com.yovo.biz_agent.internal.port.ArtifactSpillPort;
 import com.yovo.biz_agent.internal.port.PolicyPort;
+import com.yovo.biz_agent.internal.port.ToolErrorJson;
 import com.yovo.biz_agent.internal.port.ToolPort;
 import com.yovo.biz_agent.internal.port.ToolRegistry;
 import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.policy.PolicyPhase;
 import com.yovo.biz_agent.model.policy.PolicyVerdict;
+import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.telemetry.EventEnvelope;
 import com.yovo.biz_agent.model.telemetry.TopicId;
 import com.yovo.biz_agent.model.tool.ApprovalDecisionKind;
@@ -26,6 +28,7 @@ import com.yovo.biz_agent.model.tool.ToolBatchDispatchResult;
 import com.yovo.biz_agent.model.tool.ToolCallOutput;
 import com.yovo.biz_agent.model.tool.ToolCallRequest;
 import com.yovo.biz_agent.model.tool.ToolCircuitState;
+import com.yovo.biz_agent.model.tool.ToolError;
 import com.yovo.biz_agent.model.tool.ToolHealthSnapshot;
 import com.yovo.biz_agent.model.tool.ToolInvocationContext;
 import com.yovo.biz_agent.model.tool.ToolInvocationState;
@@ -33,9 +36,11 @@ import com.yovo.biz_agent.model.tool.ToolOrigin;
 import com.yovo.biz_agent.model.tool.ToolOutcome;
 import com.yovo.biz_agent.model.tool.ToolPolicy;
 import com.yovo.biz_agent.model.tool.ToolRiskTier;
+import com.yovo.biz_agent.model.tool.ToolSchemaValidationError;
 import com.yovo.biz_agent.model.tool.ToolSpec;
 import com.yovo.biz_agent.spi.ToolExecutor;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -94,6 +99,9 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
     public static final long DEFAULT_BASE_RETRY_DELAY_MS = 200L;
     public static final int DEFAULT_MAX_GLOBAL_IN_FLIGHT_TOOLS = 16;
     public static final int DEFAULT_MAX_PER_TOOL_IN_FLIGHT = 4;
+    public static final int MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+    private static final Set<String> ALLOWED_IMAGE_MIMES = Set.of(
+            "image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif");
     private static final String BUILTIN_ARTIFACT_OWNER = "builtin.artifact";
     private static final String TAG = "ToolEngine";
 
@@ -592,12 +600,16 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                     ? "Tool denied by read-only sandbox: " + request.toolName()
                     : "Tool not allowed or not registered: " + request.toolName();
             policyPort.recordAudit(policyCtx, PolicyPhase.TOOL_INPUT, request.toolName(), "DENY", code, deniedRisk, msg);
-            String json = encodeFailureJson(code, msg);
+            ToolError err = ToolError.policyDenied(code, msg,
+                    blockedByReadOnly
+                            ? "Only read-only tools are permitted in this sandbox."
+                            : "Choose an available tool from the active tool list or inform the user.");
+            String json = encodeCanonicalFailureJson(err);
             ToolCallOutput denied = new ToolCallOutput(
                     request.callId(),
                     request.toolName(),
                     ToolInvocationState.POLICY_DENIED,
-                    new ToolOutcome.Failure(code, msg),
+                    new ToolOutcome.Failure(err),
                     json,
                     null,
                     elapsed(startMs),
@@ -621,16 +633,7 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
         JsonSchemaValidator.ValidationResult validation =
                 JsonSchemaValidator.validate(spec.parametersJsonSchema(), request.rawArgumentsJson());
         if (!validation.valid()) {
-            String errJson = validation.toSelfCorrectionJson(spec.name());
-            ToolCallOutput schemaErr = new ToolCallOutput(
-                    request.callId(),
-                    spec.name(),
-                    ToolInvocationState.SCHEMA_ERROR,
-                    new ToolOutcome.Failure("SCHEMA_VALIDATION_ERROR", errJson),
-                    errJson,
-                    null,
-                    elapsed(startMs),
-                    0);
+            ToolCallOutput schemaErr = buildSchemaErrorOutput(request.callId(), spec.name(), validation, startMs);
             deliverDone(context, schemaErr, null, "Schema validation failed", stepCallback, singleCallback);
             return;
         }
@@ -653,13 +656,17 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
         if (!rateLimiter.tryAcquire(spec.name())) {
             long retryAfter = rateLimiter.retryAfterMs(spec.name());
             String msg = "Tool rate limit exceeded; retry after " + retryAfter + "ms";
-            String json = encodeRateLimitJson(spec.name(), retryAfter, msg);
+            ToolError rateErr = ToolError.transientFailure(
+                    "TOOL_RATE_LIMITED",
+                    msg,
+                    "Wait " + retryAfter + "ms before calling this tool again.",
+                    encodeRateLimitDetailsJson(spec.name(), retryAfter));
             ToolCallOutput rateLimited = new ToolCallOutput(
                     request.callId(),
                     spec.name(),
                     ToolInvocationState.FAST_FAILED,
-                    new ToolOutcome.Failure("TOOL_RATE_LIMITED", msg),
-                    json,
+                    new ToolOutcome.Failure(rateErr),
+                    encodeCanonicalFailureJson(rateErr),
                     null,
                     elapsed(startMs),
                     0);
@@ -686,13 +693,14 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
 
         if (policyVerdict instanceof PolicyVerdict.Deny deny) {
             if ("HITL_POLICY_DENIED".equals(deny.ruleId())) {
-                String json = encodeFailureJson("HITL_POLICY_DENIED", deny.reason());
+                ToolError err = ToolError.policyDenied("HITL_POLICY_DENIED", deny.reason(),
+                        "This tool was previously denied by user policy.");
                 ToolCallOutput rejected = new ToolCallOutput(
                         request.callId(),
                         spec.name(),
                         ToolInvocationState.HUMAN_REJECTED,
-                        new ToolOutcome.Failure("HITL_POLICY_DENIED", deny.reason()),
-                        json,
+                        new ToolOutcome.Failure(err),
+                        encodeCanonicalFailureJson(err),
                         null,
                         elapsed(startMs),
                         0);
@@ -700,15 +708,13 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                 return;
             }
             String errCode = mapToolInputDenyCode(deny.ruleId());
-            String json = "TOOL_GUARDRAIL_BLOCKED".equals(errCode)
-                    ? encodeGuardrailBlockJson("TOOL_GUARDRAIL_BLOCKED", deny.ruleId(), deny.reason())
-                    : encodeFailureJson(errCode, deny.reason());
+            ToolError err = buildPolicyDenyError(errCode, deny.ruleId(), deny.reason());
             ToolCallOutput denied = new ToolCallOutput(
                     request.callId(),
                     spec.name(),
                     ToolInvocationState.POLICY_DENIED,
-                    new ToolOutcome.Failure(errCode, deny.reason()),
-                    json,
+                    new ToolOutcome.Failure(err),
+                    encodeCanonicalFailureJson(err),
                     null,
                     elapsed(startMs),
                     0);
@@ -758,16 +764,8 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                 JsonSchemaValidator.ValidationResult sanitizedCheck =
                         JsonSchemaValidator.validate(spec.parametersJsonSchema(), finalArgs);
                 if (!sanitizedCheck.valid()) {
-                    String errJson = sanitizedCheck.toSelfCorrectionJson(spec.name());
-                    ToolCallOutput schemaErr = new ToolCallOutput(
-                            request.callId(),
-                            spec.name(),
-                            ToolInvocationState.SCHEMA_ERROR,
-                            new ToolOutcome.Failure("SCHEMA_VALIDATION_ERROR", errJson),
-                            errJson,
-                            null,
-                            elapsed(startMs),
-                            0);
+                    ToolCallOutput schemaErr = buildSchemaErrorOutput(
+                            request.callId(), spec.name(), sanitizedCheck, startMs);
                     deliverDone(context, schemaErr, null,
                             "Sanitized tool arguments failed JSON Schema validation",
                             stepCallback, singleCallback);
@@ -831,13 +829,14 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                     : (resolution.decision() == ApprovalDecisionKind.TIMED_OUT
                     ? "Approval timed out; safely rejected"
                     : "Tool execution rejected by human");
-            String json = encodeFailureJson(errorCode, reason);
+            ToolError rejectErr = ToolError.policyDenied(errorCode, reason,
+                    "Do not retry without explicit user confirmation.");
             ToolCallOutput rejected = new ToolCallOutput(
                     suspended.request().callId(),
                     suspended.executor().spec().name(),
                     ToolInvocationState.HUMAN_REJECTED,
-                    new ToolOutcome.Failure(errorCode, reason),
-                    json,
+                    new ToolOutcome.Failure(rejectErr),
+                    encodeCanonicalFailureJson(rejectErr),
                     null,
                     elapsed(suspended.startMs()),
                     0);
@@ -855,16 +854,11 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                     suspended.executor().spec().parametersJsonSchema(),
                     finalArgs);
             if (!recheck.valid()) {
-                String errJson = recheck.toSelfCorrectionJson(suspended.executor().spec().name());
-                ToolCallOutput schemaErr = new ToolCallOutput(
+                ToolCallOutput schemaErr = buildSchemaErrorOutput(
                         suspended.request().callId(),
                         suspended.executor().spec().name(),
-                        ToolInvocationState.SCHEMA_ERROR,
-                        new ToolOutcome.Failure("SCHEMA_VALIDATION_ERROR", errJson),
-                        errJson,
-                        null,
-                        elapsed(suspended.startMs()),
-                        0);
+                        recheck,
+                        suspended.startMs());
                 publishEvent(suspended.context(), schemaErr, approval.approvalId(),
                         "Edited approval arguments failed JSON Schema validation");
                 combinedCallback.accept(schemaErr);
@@ -877,15 +871,13 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                     suspended.context().outputGuardrailIds());
             if (argVerdict instanceof PolicyVerdict.Deny deny) {
                 String errCode = mapToolInputDenyCode(deny.ruleId());
-                String blockedJson = "TOOL_GUARDRAIL_BLOCKED".equals(errCode)
-                        ? encodeGuardrailBlockJson("TOOL_GUARDRAIL_BLOCKED", deny.ruleId(), deny.reason())
-                        : encodeFailureJson(errCode, deny.reason());
+                ToolError denyErr = buildPolicyDenyError(errCode, deny.ruleId(), deny.reason());
                 ToolCallOutput blockedOut = new ToolCallOutput(
                         suspended.request().callId(),
                         suspended.executor().spec().name(),
                         ToolInvocationState.POLICY_DENIED,
-                        new ToolOutcome.Failure(errCode, deny.reason()),
-                        blockedJson,
+                        new ToolOutcome.Failure(denyErr),
+                        encodeCanonicalFailureJson(denyErr),
                         null,
                         elapsed(suspended.startMs()),
                         0);
@@ -900,16 +892,11 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                         suspended.executor().spec().parametersJsonSchema(),
                         finalArgs);
                 if (!postGuardCheck.valid()) {
-                    String errJson = postGuardCheck.toSelfCorrectionJson(suspended.executor().spec().name());
-                    ToolCallOutput schemaErr = new ToolCallOutput(
+                    ToolCallOutput schemaErr = buildSchemaErrorOutput(
                             suspended.request().callId(),
                             suspended.executor().spec().name(),
-                            ToolInvocationState.SCHEMA_ERROR,
-                            new ToolOutcome.Failure("SCHEMA_VALIDATION_ERROR", errJson),
-                            errJson,
-                            null,
-                            elapsed(suspended.startMs()),
-                            0);
+                            postGuardCheck,
+                            suspended.startMs());
                     publishEvent(suspended.context(), schemaErr, approval.approvalId(),
                             "Sanitized approval arguments failed JSON Schema validation");
                     combinedCallback.accept(schemaErr);
@@ -925,12 +912,13 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                     List.of());
             if (resumeCheck instanceof PolicyVerdict.Deny deny) {
                 String errCode = mapToolInputDenyCode(deny.ruleId());
+                ToolError denyErr = buildPolicyDenyError(errCode, deny.ruleId(), deny.reason());
                 ToolCallOutput blockedOut = new ToolCallOutput(
                         suspended.request().callId(),
                         suspended.executor().spec().name(),
                         ToolInvocationState.POLICY_DENIED,
-                        new ToolOutcome.Failure(errCode, deny.reason()),
-                        encodeFailureJson(errCode, deny.reason()),
+                        new ToolOutcome.Failure(denyErr),
+                        encodeCanonicalFailureJson(denyErr),
                         null,
                         elapsed(suspended.startMs()),
                         0);
@@ -1005,12 +993,14 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                 () -> {
                     circuitBreaker.releaseProbeIfCancelled(spec.name());
                     String msg = "Tool concurrency bulkhead overloaded: " + spec.name();
+                    ToolError bhErr = ToolError.transientFailure("TOOL_BULKHEAD_REJECTED", msg,
+                            "System is temporarily busy; retry shortly.");
                     ToolCallOutput overloaded = new ToolCallOutput(
                             request.callId(),
                             spec.name(),
                             ToolInvocationState.FAST_FAILED,
-                            new ToolOutcome.Failure("TOOL_BULKHEAD_REJECTED", msg),
-                            encodeFailureJson("TOOL_BULKHEAD_REJECTED", msg),
+                            new ToolOutcome.Failure(bhErr),
+                            encodeCanonicalFailureJson(bhErr),
                             null,
                             elapsed(startMs),
                             attempt);
@@ -1081,9 +1071,9 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                 return;
             }
             if (outcome instanceof ToolOutcome.Failure failure) {
-                boolean canRetry = spec.annotations().idempotent()
+                boolean canRetry = spec.retryableOnTransient()
                         && attempt < config.maxIdempotentRetries()
-                        && isTransientFailure(failure.errorCode())
+                        && failure.retryable()
                         && circuitBreaker.getState(spec.name()) != ToolCircuitState.OPEN;
                 if (canRetry) {
                     long baseDelayMs = config.baseRetryDelayMs() * (1L << Math.min(attempt, 10));
@@ -1113,13 +1103,14 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                         logger.w(TAG, "Retry scheduling rejected for tool=" + spec.name()
                                 + ": " + rejectedEx.getMessage());
                         String msg = "Retry scheduler rejected execution: " + spec.name();
-                        ToolOutcome.Failure rejFailure = new ToolOutcome.Failure("SCHEDULER_REJECTED", msg);
+                        ToolError rejErr = ToolError.internal("SCHEDULER_REJECTED", msg);
+                        ToolOutcome.Failure rejFailure = new ToolOutcome.Failure(rejErr);
                         ToolCallOutput failedOut = new ToolCallOutput(
                                 request.callId(),
                                 spec.name(),
                                 ToolInvocationState.EXEC_FAILED,
                                 rejFailure,
-                                encodeFailureJson(rejFailure.errorCode(), rejFailure.message()),
+                                encodeCanonicalFailureJson(rejErr),
                                 null,
                                 elapsed(startMs),
                                 attempt);
@@ -1127,10 +1118,14 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                         return;
                     }
                 }
-                circuitBreaker.recordFailure(spec.name());
-                String redactedMsg = policyPort.redactText(failure.message());
-                ToolOutcome.Failure cleanFailure = new ToolOutcome.Failure(failure.errorCode(), redactedMsg);
-                String json = encodeFailureJson(cleanFailure.errorCode(), cleanFailure.message());
+                if (failure.tripsCircuitBreaker()) {
+                    circuitBreaker.recordFailure(spec.name());
+                } else {
+                    circuitBreaker.releaseProbeIfCancelled(spec.name());
+                }
+                ToolError cleanErr = redactToolError(failure.error());
+                ToolOutcome.Failure cleanFailure = new ToolOutcome.Failure(cleanErr);
+                String json = encodeCanonicalFailureJson(cleanErr);
                 ToolCallOutput failedOut = new ToolCallOutput(
                         request.callId(),
                         spec.name(),
@@ -1144,15 +1139,14 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                 return;
             }
 
-            // 先进入后处理（脱敏 + TOOL_OUTPUT 护栏 + >8KB 自动 Spill），仅后处理全部放行后方记录熔断器成功
+            // 先进入后处理（脱敏 + TOOL_OUTPUT 护栏 + 附件校验 + >8KB 自动 Spill），仅后处理全部放行后方记录熔断器成功
             publishRawEvent(context, new ToolExecutionEvent(
                     request.callId(), spec.name(), ToolInvocationState.POST_PROCESSING,
                     null, null, "Post-processing tool output", elapsed(startMs), attempt));
             ToolCallOutput processed = postProcessSuccess(request, spec, context, outcome, startMs, attempt);
             if (processed.state().isSuccess()) {
                 circuitBreaker.recordSuccess(spec.name());
-            } else if (processed.outcome() instanceof ToolOutcome.Failure fail
-                    && ("GLOBAL_DISABLED".equals(fail.errorCode()) || "NETWORK_OFFLINE".equals(fail.errorCode()))) {
+            } else if (processed.outcome() instanceof ToolOutcome.Failure fail && !fail.tripsCircuitBreaker()) {
                 circuitBreaker.releaseProbeIfCancelled(spec.name());
             } else {
                 circuitBreaker.recordFailure(spec.name());
@@ -1167,7 +1161,10 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                     cancelTimers.run();
                     interruptWorker.run();
                     logger.w(TAG, "Tool execution timed out: " + spec.name());
-                    onAttemptOutcome.accept(new ToolOutcome.Failure("TOOL_TIMEOUT", "Tool execution timed out"));
+                    onAttemptOutcome.accept(new ToolOutcome.Failure(ToolError.transientFailure(
+                            "TOOL_TIMEOUT",
+                            "Tool execution timed out",
+                            "The tool call exceeded its timeout budget; inform the user or retry if appropriate.")));
                 }
             }, spec.timeoutMs(), TimeUnit.MILLISECONDS);
             timeoutTaskRef.set(timeoutTask);
@@ -1175,13 +1172,14 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
             releaseBulkheadPermit.run();
             circuitBreaker.releaseProbeIfCancelled(spec.name());
             String msg = "Timer scheduler rejected timeout task for tool: " + spec.name();
-            ToolOutcome.Failure rejFailure = new ToolOutcome.Failure("SCHEDULER_REJECTED", msg);
+            ToolError rejErr = ToolError.internal("SCHEDULER_REJECTED", msg);
+            ToolOutcome.Failure rejFailure = new ToolOutcome.Failure(rejErr);
             ToolCallOutput failedOut = new ToolCallOutput(
                     request.callId(),
                     spec.name(),
                     ToolInvocationState.EXEC_FAILED,
                     rejFailure,
-                    encodeFailureJson(rejFailure.errorCode(), rejFailure.message()),
+                    encodeCanonicalFailureJson(rejErr),
                     null,
                     elapsed(startMs),
                     attempt);
@@ -1254,7 +1252,7 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                     cancelTimers.run();
                     logger.e(TAG, "Tool execution crashed: " + spec.name(), ex);
                     String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
-                    onAttemptOutcome.accept(new ToolOutcome.Failure("TOOL_EXCEPTION", msg));
+                    onAttemptOutcome.accept(new ToolOutcome.Failure(ToolError.internal("TOOL_EXCEPTION", msg)));
                 }
             } finally {
                 workerThreadRef.set(null);
@@ -1278,13 +1276,14 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                 releaseBulkheadPermit.run();
                 circuitBreaker.releaseProbeIfCancelled(spec.name());
                 String msg = "IO executor rejected tool execution: " + spec.name();
-                ToolOutcome.Failure rejFailure = new ToolOutcome.Failure("EXECUTOR_REJECTED", msg);
+                ToolError rejErr = ToolError.internal("EXECUTOR_REJECTED", msg);
+                ToolOutcome.Failure rejFailure = new ToolOutcome.Failure(rejErr);
                 ToolCallOutput failedOut = new ToolCallOutput(
                         request.callId(),
                         spec.name(),
                         ToolInvocationState.EXEC_FAILED,
                         rejFailure,
-                        encodeFailureJson(rejFailure.errorCode(), rejFailure.message()),
+                        encodeCanonicalFailureJson(rejErr),
                         null,
                         elapsed(startMs),
                         attempt);
@@ -1301,7 +1300,8 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
             @NonNull ToolOutcome rawOutcome,
             long startMs,
             int retryCount) {
-        String rawJson = extractOutcomeJson(rawOutcome);
+        ToolOutcome validatedOutcome = validateAttachments(spec.name(), rawOutcome);
+        String rawJson = extractOutcomeJson(validatedOutcome);
         PolicyVerdict outputVerdict = policyPort.evaluateToolOutput(
                 toPolicyContext(context),
                 spec,
@@ -1309,18 +1309,28 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                 context.outputGuardrailIds());
 
         if (outputVerdict instanceof PolicyVerdict.Deny deny) {
-            String errCode = ("GLOBAL_DISABLED".equals(deny.ruleId()) || "NETWORK_OFFLINE".equals(deny.ruleId()))
-                    ? deny.ruleId()
-                    : "OUTPUT_GUARDRAIL_BLOCKED";
-            String blockedJson = "OUTPUT_GUARDRAIL_BLOCKED".equals(errCode)
-                    ? encodeGuardrailBlockJson("OUTPUT_GUARDRAIL_BLOCKED", deny.ruleId(), deny.reason())
-                    : encodeFailureJson(errCode, deny.reason());
+            ToolError outErr;
+            if ("GLOBAL_DISABLED".equals(deny.ruleId())) {
+                outErr = ToolError.policyDenied("GLOBAL_DISABLED", deny.reason());
+            } else if ("NETWORK_OFFLINE".equals(deny.ruleId())) {
+                outErr = ToolError.disconnected("NETWORK_OFFLINE", deny.reason());
+            } else {
+                String details = encodeRuleDetailsJson(deny.ruleId());
+                outErr = new ToolError(
+                        "OUTPUT_GUARDRAIL_BLOCKED",
+                        ToolError.Category.INTERNAL,
+                        false,
+                        true,
+                        deny.reason(),
+                        "Tool output was blocked by output guardrails.",
+                        details);
+            }
             return new ToolCallOutput(
                     request.callId(),
                     spec.name(),
                     ToolInvocationState.EXEC_FAILED,
-                    new ToolOutcome.Failure(errCode, deny.reason()),
-                    blockedJson,
+                    new ToolOutcome.Failure(outErr),
+                    encodeCanonicalFailureJson(outErr),
                     null,
                     elapsed(startMs),
                     retryCount);
@@ -1328,7 +1338,14 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
 
         String processedJson = outputVerdict instanceof PolicyVerdict.Allow allow && allow.sanitizedPayload() != null
                 ? allow.sanitizedPayload()
-                : policyPort.redactText(rawJson);
+                : redactText(rawJson);
+
+        if (validatedOutcome instanceof ToolOutcome.Respond r
+                && r.modelGuidance() != null
+                && !r.modelGuidance().isBlank()) {
+            processedJson = injectModelGuidanceIfJsonObject(
+                    processedJson, redactText(r.modelGuidance()));
+        }
 
         byte[] utf8 = processedJson.getBytes(StandardCharsets.UTF_8);
         if (utf8.length > config.spillThresholdBytes() && artifactSpillPort != null) {
@@ -1339,7 +1356,7 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                     "application/json",
                     utf8);
             String spilledEnvelope = encodeSpilledEnvelopeJson(spilled);
-            ToolOutcome updatedOutcome = rebuildOutcome(rawOutcome, spilledEnvelope);
+            ToolOutcome updatedOutcome = rebuildOutcome(validatedOutcome, spilledEnvelope);
             return new ToolCallOutput(
                     request.callId(),
                     spec.name(),
@@ -1351,9 +1368,7 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                     retryCount);
         }
 
-        ToolOutcome finalOutcome = processedJson.equals(rawJson)
-                ? rawOutcome
-                : rebuildOutcome(rawOutcome, processedJson);
+        ToolOutcome finalOutcome = rebuildOutcome(validatedOutcome, processedJson);
         return new ToolCallOutput(
                 request.callId(),
                 spec.name(),
@@ -1363,6 +1378,61 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                 null,
                 elapsed(startMs),
                 retryCount);
+    }
+
+    @NonNull
+    private ToolOutcome validateAttachments(@NonNull String toolName, @NonNull ToolOutcome outcome) {
+        if (!(outcome instanceof ToolOutcome.Respond respond) || respond.attachments().isEmpty()) {
+            return outcome;
+        }
+        List<ContentPart> valid = null;
+        for (int i = 0; i < respond.attachments().size(); i++) {
+            ContentPart part = respond.attachments().get(i);
+            boolean keep = true;
+            if (part instanceof ContentPart.Image img) {
+                String mime = img.mimeType().trim().toLowerCase(Locale.ROOT);
+                if (img.data().length == 0
+                        || img.data().length > MAX_IMAGE_ATTACHMENT_BYTES
+                        || !ALLOWED_IMAGE_MIMES.contains(mime)) {
+                    keep = false;
+                    logger.w(TAG, "Dropped invalid image attachment from tool=" + toolName
+                            + " mime=" + img.mimeType() + " bytes=" + img.data().length);
+                }
+            }
+            if (!keep && valid == null) {
+                valid = new ArrayList<>(respond.attachments().subList(0, i));
+            } else if (keep && valid != null) {
+                valid.add(part);
+            }
+        }
+        if (valid == null) {
+            return outcome;
+        }
+        return new ToolOutcome.Respond(
+                respond.resultJson(),
+                valid,
+                respond.modelGuidance(),
+                respond.displaySummary());
+    }
+
+    @NonNull
+    private static String injectModelGuidanceIfJsonObject(
+            @NonNull String json,
+            @NonNull String guidance) {
+        String trimmed = json.trim();
+        if (!trimmed.startsWith("{") || guidance.isBlank()) {
+            return json;
+        }
+        try {
+            JSONObject obj = new JSONObject(trimmed);
+            if (!obj.has("modelGuidance")) {
+                obj.put("modelGuidance", guidance);
+                return obj.toString();
+            }
+            return json;
+        } catch (JSONException ignored) {
+            return json;
+        }
     }
 
     private boolean isReadOnlyCall(@NonNull ToolCallRequest request, @NonNull ExecutionContext context) {
@@ -1562,13 +1632,17 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
         long retryAfter = circuitBreaker.remainingCooldownMs(toolName);
         ToolCircuitState state = circuitBreaker.getState(toolName);
         String msg = "Tool circuit breaker is " + state + "; retry after " + retryAfter + "ms";
-        String json = encodeCircuitOpenJson(toolName, state, retryAfter, msg);
+        ToolError err = ToolError.transientFailure(
+                "TOOL_CIRCUIT_OPEN",
+                msg,
+                "Wait " + retryAfter + "ms for cooldown before retrying this tool.",
+                encodeCircuitOpenDetailsJson(toolName, state, retryAfter));
         return new ToolCallOutput(
                 request.callId(),
                 toolName,
                 ToolInvocationState.FAST_FAILED,
-                new ToolOutcome.Failure("TOOL_CIRCUIT_OPEN", msg),
-                json,
+                new ToolOutcome.Failure(err),
+                encodeCanonicalFailureJson(err),
                 null,
                 elapsed(startMs),
                 0);
@@ -1577,30 +1651,73 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
     @NonNull
     private ToolCallOutput cancelledOutput(@NonNull ToolCallRequest request, long startMs) {
         String msg = "Tool invocation cancelled";
+        ToolError err = ToolError.precondition("TOOL_CANCELLED", msg);
         return new ToolCallOutput(
                 request.callId(),
                 request.toolName(),
                 ToolInvocationState.CANCELLED,
-                new ToolOutcome.Failure("TOOL_CANCELLED", msg),
-                encodeFailureJson("TOOL_CANCELLED", msg),
+                new ToolOutcome.Failure(err),
+                encodeCanonicalFailureJson(err),
                 null,
                 elapsed(startMs),
                 0);
     }
 
-    private long elapsed(long startMs) {
-        return Math.max(0L, clock.nowMs() - startMs);
+    @NonNull
+    private ToolCallOutput buildSchemaErrorOutput(
+            @NonNull String callId,
+            @NonNull String toolName,
+            @NonNull JsonSchemaValidator.ValidationResult validation,
+            long startMs) {
+        String message = "Arguments for tool '" + toolName
+                + "' failed JSON Schema validation (" + validation.errors().size() + " issue(s)).";
+        String guidance = "Fix the invalid argument fields listed in details.validationErrors and retry.";
+        String detailsJson = encodeValidationDetailsJson(toolName, validation.errors());
+        ToolError err = ToolError.validation("SCHEMA_VALIDATION_ERROR", message, guidance, detailsJson);
+        return new ToolCallOutput(
+                callId,
+                toolName,
+                ToolInvocationState.SCHEMA_ERROR,
+                new ToolOutcome.Failure(err),
+                encodeCanonicalFailureJson(err),
+                null,
+                elapsed(startMs),
+                0);
     }
 
-    private static boolean isTransientFailure(@NonNull String errorCode) {
-        String upper = errorCode.toUpperCase(Locale.ROOT);
-        return upper.contains("TIMEOUT")
-                || upper.contains("BUSY")
-                || upper.contains("TRANSIENT")
-                || upper.contains("NETWORK")
-                || upper.contains("RETRY")
-                || upper.contains("UNAVAILABLE")
-                || upper.contains("RATE_LIMIT");
+    @NonNull
+    private ToolError buildPolicyDenyError(
+            @NonNull String errCode,
+            @NonNull String ruleId,
+            @NonNull String reason) {
+        if ("NETWORK_OFFLINE".equals(errCode)) {
+            return ToolError.disconnected(errCode, reason, "Network is currently offline.");
+        }
+        String details = "TOOL_GUARDRAIL_BLOCKED".equals(errCode) ? encodeRuleDetailsJson(ruleId) : null;
+        return ToolError.policyDenied(errCode, reason, null, details);
+    }
+
+    @NonNull
+    private ToolError redactToolError(@NonNull ToolError error) {
+        String redactedMsg = policyPort.redactText(error.message());
+        String redactedGuidance = error.recoveryGuidance() != null
+                ? policyPort.redactText(error.recoveryGuidance())
+                : null;
+        String redactedDetails = error.detailsJson() != null
+                ? policyPort.redactText(error.detailsJson())
+                : null;
+        return new ToolError(
+                error.code(),
+                error.category(),
+                error.retryable(),
+                error.tripsCircuitBreaker(),
+                redactedMsg,
+                redactedGuidance,
+                redactedDetails);
+    }
+
+    private long elapsed(long startMs) {
+        return Math.max(0L, clock.nowMs() - startMs);
     }
 
     @NonNull
@@ -1632,22 +1749,38 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
             }
         }
         if (outcome instanceof ToolOutcome.Failure f) {
-            return encodeFailureJson(f.errorCode(), f.message());
+            return encodeCanonicalFailureJson(f.error());
         }
         return "{}";
     }
 
     @NonNull
-    private static ToolOutcome rebuildOutcome(@NonNull ToolOutcome rawOutcome, @NonNull String updatedJson) {
+    private String redactText(@NonNull String raw) {
+        return policyPort != null ? policyPort.redactText(raw) : SecretRedactor.redact(raw);
+    }
+
+    @NonNull
+    private ToolOutcome rebuildOutcome(@NonNull ToolOutcome rawOutcome, @NonNull String updatedJson) {
         if (rawOutcome instanceof ToolOutcome.Respond r) {
-            return new ToolOutcome.Respond(updatedJson, r.attachments());
+            String redactedGuidance = r.modelGuidance() != null ? redactText(r.modelGuidance()) : null;
+            String redactedSummary = r.displaySummary() != null ? redactText(r.displaySummary()) : null;
+            if (updatedJson.equals(r.resultJson())
+                    && Objects.equals(redactedGuidance, r.modelGuidance())
+                    && Objects.equals(redactedSummary, r.displaySummary())) {
+                return r;
+            }
+            return new ToolOutcome.Respond(
+                    updatedJson,
+                    r.attachments(),
+                    redactedGuidance,
+                    redactedSummary);
         }
-        if (rawOutcome instanceof ToolOutcome.Silence) {
-            return new ToolOutcome.Silence(updatedJson);
+        if (rawOutcome instanceof ToolOutcome.Silence s) {
+            return updatedJson.equals(s.resultJson()) ? s : new ToolOutcome.Silence(updatedJson);
         }
         if (rawOutcome instanceof ToolOutcome.Handoff h) {
             String target = h.targetCapabilityOrAgentId();
-            String summary = SecretRedactor.redact(h.summary());
+            String summary = redactText(h.summary());
             try {
                 JSONObject parsed = new JSONObject(updatedJson);
                 if (parsed.optBoolean("spilled", false)) {
@@ -1657,7 +1790,7 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                         target = parsed.optString("handoff", target);
                     }
                     if (parsed.has("summary")) {
-                        summary = parsed.optString("summary", summary);
+                        summary = redactText(parsed.optString("summary", summary));
                     }
                 }
             } catch (JSONException ignored) {
@@ -1665,13 +1798,13 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
             }
             Map<String, String> cleanDelta = new LinkedHashMap<>(h.stateDelta().size());
             for (Map.Entry<String, String> entry : h.stateDelta().entrySet()) {
-                cleanDelta.put(entry.getKey(), SecretRedactor.redact(entry.getValue()));
+                cleanDelta.put(entry.getKey(), redactText(entry.getValue()));
             }
             return new ToolOutcome.Handoff(target, summary, cleanDelta);
         }
         if (rawOutcome instanceof ToolOutcome.EscalateToReasoner esc) {
-            String goal = SecretRedactor.redact(esc.goal());
-            String extra = esc.extraContext() != null ? SecretRedactor.redact(esc.extraContext()) : null;
+            String goal = redactText(esc.goal());
+            String extra = esc.extraContext() != null ? redactText(esc.extraContext()) : null;
             int urgency = esc.urgency();
             try {
                 JSONObject parsed = new JSONObject(updatedJson);
@@ -1679,7 +1812,7 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
                     extra = updatedJson;
                 } else {
                     if (parsed.has("escalated_goal")) {
-                        goal = parsed.optString("escalated_goal", goal);
+                        goal = redactText(parsed.optString("escalated_goal", goal));
                     }
                     if (parsed.has("urgency")) {
                         urgency = parsed.optInt("urgency", urgency);
@@ -1691,76 +1824,75 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
             return new ToolOutcome.EscalateToReasoner(goal, extra, urgency);
         }
         if (rawOutcome instanceof ToolOutcome.Failure f) {
-            return new ToolOutcome.Failure(f.errorCode(), SecretRedactor.redact(f.message()));
+            return new ToolOutcome.Failure(redactToolError(f.error()));
         }
         return rawOutcome;
     }
 
+    /** 统一标准 LLM 工具失败信封（零双重 JSON 转义，完整保留结构化错误类别、重试语义与恢复建议）。 */
     @NonNull
-    private static String encodeFailureJson(@NonNull String errorCode, @NonNull String message) {
+    public static String encodeCanonicalFailureJson(@NonNull ToolError error) {
+        return ToolErrorJson.encode(error);
+    }
+
+    @NonNull
+    private static String encodeValidationDetailsJson(
+            @NonNull String toolName,
+            @NonNull List<ToolSchemaValidationError> errors) {
         try {
+            JSONArray errArray = new JSONArray();
+            for (ToolSchemaValidationError err : errors) {
+                errArray.put(new JSONObject()
+                        .put("path", err.path())
+                        .put("expected", err.expected())
+                        .put("actual", err.actual())
+                        .put("message", err.message()));
+            }
             return new JSONObject()
-                    .put("ok", false)
-                    .put("error", errorCode)
-                    .put("message", message)
+                    .put("tool", toolName)
+                    .put("validationErrors", errArray)
                     .toString();
         } catch (JSONException ignored) {
-            return "{\"ok\":false,\"error\":\"TOOL_ERROR\"}";
+            return "{}";
         }
     }
 
     @NonNull
-    private static String encodeGuardrailBlockJson(
-            @NonNull String errorType,
-            @NonNull String code,
-            @NonNull String message) {
+    private static String encodeRuleDetailsJson(@NonNull String ruleId) {
         try {
-            return new JSONObject()
-                    .put("ok", false)
-                    .put("error", errorType)
-                    .put("code", code)
-                    .put("message", message)
-                    .toString();
+            return new JSONObject().put("ruleId", ruleId).toString();
         } catch (JSONException ignored) {
-            return "{\"ok\":false,\"error\":\"" + errorType + "\"}";
+            return "{}";
         }
     }
 
     @NonNull
-    private static String encodeCircuitOpenJson(
+    private static String encodeCircuitOpenDetailsJson(
             @NonNull String toolName,
             @NonNull ToolCircuitState state,
-            long retryAfterMs,
-            @NonNull String message) {
+            long retryAfterMs) {
         try {
             return new JSONObject()
-                    .put("ok", false)
-                    .put("error", "TOOL_CIRCUIT_OPEN")
                     .put("tool", toolName)
                     .put("circuit_state", state.name())
                     .put("retry_after_ms", retryAfterMs)
-                    .put("message", message)
                     .toString();
         } catch (JSONException ignored) {
-            return "{\"ok\":false,\"error\":\"TOOL_CIRCUIT_OPEN\"}";
+            return "{}";
         }
     }
 
     @NonNull
-    private static String encodeRateLimitJson(
+    private static String encodeRateLimitDetailsJson(
             @NonNull String toolName,
-            long retryAfterMs,
-            @NonNull String message) {
+            long retryAfterMs) {
         try {
             return new JSONObject()
-                    .put("ok", false)
-                    .put("error", "TOOL_RATE_LIMITED")
                     .put("tool", toolName)
                     .put("retry_after_ms", retryAfterMs)
-                    .put("message", message)
                     .toString();
         } catch (JSONException ignored) {
-            return "{\"ok\":false,\"error\":\"TOOL_RATE_LIMITED\"}";
+            return "{}";
         }
     }
 

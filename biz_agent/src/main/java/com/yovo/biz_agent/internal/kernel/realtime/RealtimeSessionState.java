@@ -16,10 +16,10 @@ import com.yovo.biz_agent.model.media.MediaPerceptionSnapshot;
 import com.yovo.biz_agent.model.model.ModelRef;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
 import com.yovo.biz_agent.model.session.ActiveToolExecution;
-import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
+import com.yovo.biz_agent.model.session.AgentTurnPolicy;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.AudioGateState;
 import com.yovo.biz_agent.model.session.ContentPart;
@@ -89,7 +89,7 @@ final class RealtimeSessionState {
     @Nullable
     AudioOutputSink audioSink;
     AudioOutputProfile outputProfile = AudioOutputProfile.MEDIA_STREAM;
-    AgentDuplex duplex = AgentDuplex.FULL_DUPLEX;
+    AgentTurnPolicy turnPolicy = AgentTurnPolicy.BARGE_IN;
     RealtimeSessionMode mode = RealtimeSessionMode.INTERACTIVE_CALL;
     RealtimeBehaviorHook.TurnDetectionPreference activeTurnDetection =
             RealtimeBehaviorHook.TurnDetectionPreference.SERVER_VAD_BARGE_IN;
@@ -97,6 +97,7 @@ final class RealtimeSessionState {
     boolean muted;
     boolean networkAvailable = true;
     boolean closeAfterSingleTurnOverride;
+    boolean pendingFollowupResponseOnOpen;
     @Nullable
     String pendingCommitInstructions;
     int inputSampleRateHz = 24_000;
@@ -274,6 +275,82 @@ final class RealtimeSessionState {
     }
 
     /**
+     * 在落盘或更新 {@link AgentMessage.Role#TOOL} 轨迹前，确保会话历史中存在成对的
+     * {@link AgentMessage.Role#ASSISTANT}（{@link ContentPart.ToolInvocation}）记录，
+     * 防止实时回合与文本回合共享历史时因孤立 {@code role=tool} 触发模型 400 拒签。
+     */
+    void recordAssistantToolInvocation(
+            @NonNull String callId,
+            @NonNull String toolName,
+            @NonNull String argumentsJson,
+            @NonNull String agentId,
+            @Nullable String modelLabel,
+            long nowMs) {
+        String safeArgs = argumentsJson == null || argumentsJson.isBlank() ? "{}" : argumentsJson;
+        // 幂等去重：若该 callId 已存在于历史 ASSISTANT(ToolInvocation) 中则不重复追加
+        for (int i = sessionMessages.size() - 1; i >= 0; i--) {
+            AgentMessage msg = sessionMessages.get(i);
+            if (msg.role() == AgentMessage.Role.ASSISTANT && hasToolInvocation(msg, callId)) {
+                return;
+            }
+        }
+        // 合并同批次并行工具调用：跳过尾部仍在执行的当前批次 TOOL 消息，检查其紧邻前驱是否为 ASSISTANT(TOOL_CALLS)
+        int candidateIdx = sessionMessages.size() - 1;
+        while (candidateIdx >= 0
+                && sessionMessages.get(candidateIdx).role() == AgentMessage.Role.TOOL
+                && sessionMessages.get(candidateIdx).status() == AgentMessage.Status.STREAMING) {
+            candidateIdx--;
+        }
+        ContentPart.ToolInvocation invocation = new ContentPart.ToolInvocation(callId, toolName, safeArgs);
+        if (candidateIdx >= 0) {
+            AgentMessage prev = sessionMessages.get(candidateIdx);
+            if (prev.role() == AgentMessage.Role.ASSISTANT
+                    && prev.finishReason() == AgentMessage.FinishReason.TOOL_CALLS) {
+                List<ContentPart> nextParts = new ArrayList<>(prev.parts().size() + 1);
+                nextParts.addAll(prev.parts());
+                nextParts.add(invocation);
+                sessionMessages.set(candidateIdx, new AgentMessage(
+                        prev.id(),
+                        prev.role(),
+                        nextParts,
+                        prev.status(),
+                        prev.agentId() != null ? prev.agentId() : agentId,
+                        prev.modelLabel() != null ? prev.modelLabel() : modelLabel,
+                        prev.usage(),
+                        prev.error(),
+                        AgentMessage.FinishReason.TOOL_CALLS,
+                        prev.createdAtMs(),
+                        nowMs));
+                sessionMessagesVersion++;
+                return;
+            }
+        }
+        String id = "rta_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        AgentMessage created = new AgentMessage(
+                id,
+                AgentMessage.Role.ASSISTANT,
+                List.of(invocation),
+                AgentMessage.Status.COMPLETE,
+                agentId,
+                modelLabel,
+                AgentUsage.EMPTY,
+                null,
+                AgentMessage.FinishReason.TOOL_CALLS,
+                nowMs,
+                nowMs);
+        appendSessionMessage(created);
+    }
+
+    private static boolean hasToolInvocation(@NonNull AgentMessage message, @NonNull String callId) {
+        for (ContentPart part : message.parts()) {
+            if (part instanceof ContentPart.ToolInvocation inv && callId.equals(inv.callId())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * 按 {@code callId} 原地创建或演化单条 {@link AgentMessage.Role#TOOL} 过程轨迹消息：
      * <ul>
      *   <li>保留同一 {@code id} 与 {@code createdAtMs}，避免“开始一条、完成又一条”的碎片；</li>
@@ -401,23 +478,49 @@ final class RealtimeSessionState {
         return false;
     }
 
-    /** 移除静默仲裁工具的临时轨迹，确保不污染可见对话时间线。 */
+    /** 移除静默仲裁工具的临时轨迹及其配对 {@code ASSISTANT(ToolInvocation)}，确保不污染可见对话时间线且零悬空调用。 */
     void removeToolTraceMessage(@NonNull String callId) {
+        boolean changed = false;
         for (int i = sessionMessages.size() - 1; i >= 0; i--) {
             AgentMessage existing = sessionMessages.get(i);
-            if (existing.role() != AgentMessage.Role.TOOL) {
-                continue;
+            if (existing.role() == AgentMessage.Role.TOOL) {
+                ContentPart.ToolTrace trace = findToolTrace(existing);
+                if (trace != null && callId.equals(trace.callId())) {
+                    sessionMessages.remove(i);
+                    changed = true;
+                }
+            } else if (existing.role() == AgentMessage.Role.ASSISTANT && hasToolInvocation(existing, callId)) {
+                List<ContentPart> remaining = new ArrayList<>(existing.parts().size());
+                for (ContentPart part : existing.parts()) {
+                    if (!(part instanceof ContentPart.ToolInvocation inv && callId.equals(inv.callId()))) {
+                        remaining.add(part);
+                    }
+                }
+                if (remaining.isEmpty()) {
+                    sessionMessages.remove(i);
+                } else {
+                    sessionMessages.set(i, new AgentMessage(
+                            existing.id(),
+                            existing.role(),
+                            remaining,
+                            existing.status(),
+                            existing.agentId(),
+                            existing.modelLabel(),
+                            existing.usage(),
+                            existing.error(),
+                            existing.finishReason(),
+                            existing.createdAtMs(),
+                            existing.updatedAtMs()));
+                }
+                changed = true;
             }
-            ContentPart.ToolTrace trace = findToolTrace(existing);
-            if (trace != null && callId.equals(trace.callId())) {
-                sessionMessages.remove(i);
-                sessionMessagesVersion++;
-                return;
-            }
+        }
+        if (changed) {
+            sessionMessagesVersion++;
         }
     }
 
-    /** 在用户打断或通道关闭时将所有仍在运行的工具轨迹收敛为 {@link ToolTraceStatus#CANCELLED}，杜绝 UI 永久转圈。 */
+    /** 在用户打断或通道关闭时将所有仍在运行的工具轨迹收敛为 {@link ToolTraceStatus#CANCELLED} 并补齐配对 {@link ContentPart.ToolOutput}，杜绝 UI 永久转圈或悬空调用。 */
     void cancelActiveToolTraces(long nowMs) {
         boolean changed = false;
         for (int i = sessionMessages.size() - 1; i >= 0; i--) {
@@ -434,12 +537,24 @@ final class RealtimeSessionState {
                     ToolTraceStatus.CANCELLED,
                     elapsed,
                     current.metrics().retryCount());
-            List<ContentPart> nextParts = new ArrayList<>(existing.parts().size());
+            List<ContentPart> nextParts = new ArrayList<>(existing.parts().size() + 1);
             nextParts.add(cancelled);
+            boolean hasToolOutput = false;
             for (ContentPart part : existing.parts()) {
                 if (!(part instanceof ContentPart.ToolTrace)) {
                     nextParts.add(part);
+                    if (part instanceof ContentPart.ToolOutput out && current.callId().equals(out.callId())) {
+                        hasToolOutput = true;
+                    }
                 }
+            }
+            if (!hasToolOutput) {
+                nextParts.add(new ContentPart.ToolOutput(
+                        current.callId(),
+                        current.toolName(),
+                        "{\"ok\":false,\"error\":{\"code\":\"CANCELLED_BY_USER\",\"category\":\"PRECONDITION\","
+                                + "\"retryable\":false,\"message\":\"User interrupted tool execution\"}}",
+                        true));
             }
             sessionMessages.set(i, new AgentMessage(
                     existing.id(),
@@ -480,17 +595,17 @@ final class RealtimeSessionState {
     }
 
     boolean hasTrueHardwareAec() {
-        return duplex == AgentDuplex.FULL_DUPLEX
+        return turnPolicy == AgentTurnPolicy.BARGE_IN
                 && outputProfile == AudioOutputProfile.VOICE_COMMUNICATION;
     }
 
-    boolean isHalfDuplexOrNoAec() {
-        return duplex == AgentDuplex.HALF_DUPLEX || !hasTrueHardwareAec();
+    boolean requiresPlaybackUplinkGate() {
+        return turnPolicy == AgentTurnPolicy.TURN_BY_TURN || !hasTrueHardwareAec();
     }
 
     boolean requiresManualHoldGate() {
         return activePlugin != null
-                && activePlugin.realtimeBehavior().requiresManualHoldUplinkGate(mode, duplex);
+                && activePlugin.realtimeBehavior().requiresManualHoldUplinkGate(mode, turnPolicy);
     }
 
     @NonNull
@@ -500,7 +615,7 @@ final class RealtimeSessionState {
                 logicalSession.phase(),
                 muted,
                 requiresManualHoldGate(),
-                isHalfDuplexOrNoAec(),
+                requiresPlaybackUplinkGate(),
                 sinkPlaying);
     }
 
@@ -570,6 +685,7 @@ final class RealtimeSessionState {
         muted = false;
         networkAvailable = true;
         closeAfterSingleTurnOverride = false;
+        pendingFollowupResponseOnOpen = false;
         pendingCommitInstructions = null;
         inputSampleRateHz = 24_000;
         outputSampleRateHz = 24_000;
@@ -626,7 +742,7 @@ final class RealtimeSessionState {
                 currentAudioGate(),
                 activeEndpoint != null ? activeEndpoint.descriptor().displayName() : null,
                 activeEndpoint != null ? activeEndpoint.descriptor().ref() : null,
-                duplex,
+                turnPolicy,
                 muted,
                 mediaPerception,
                 turnEngine.isUserSpeaking(),

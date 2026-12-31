@@ -44,10 +44,10 @@ import com.yovo.biz_agent.model.model.ModelRef;
 import com.yovo.biz_agent.model.model.ModelTier;
 import com.yovo.biz_agent.model.model.ModelTransportKind;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
-import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
+import com.yovo.biz_agent.model.session.AgentTurnPolicy;
 import com.yovo.biz_agent.model.session.AgentTurnState;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.AudioGateState;
@@ -79,9 +79,9 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * 三层正交状态机（LogicalSession × TransportChannelFsm × TurnEngine）核心契约单测：
  * 1) OpenAI Live（不支持手动 commit）物理按键活动边界：尾静音断句、音频静默回落；
- * 2) 半双工直接对话：自由开口、播报期 GATED 闭麦、播空自动恢复 OPEN；
+ * 2) 一问一答直接对话：自由开口、播报期 GATED 闭麦、播空自动恢复 OPEN；
  * 3) Commit Watchdog 超时自愈（绝不卡死在 THINKING）；
- * 4) 播报排空受保护，绝不被 SetMuted / SetDuplex 覆盖；
+ * 4) 播报排空受保护，绝不被 SetMuted / SetTurnPolicy 覆盖；
  * 5) 回合令牌（turnToken）校验 + 主动陪伴冷却期绝不误杀用户直问（含 Server-VAD 空缓冲成对容错）；
  * 6) 冷启动建连预缓冲 + 单轮播空自动回收；
  * 7) Pause 热保温秒级恢复 vs 超时休眠断开 + resumptionHandle 无感重连 + GoAway 无感换轨。
@@ -103,7 +103,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             h.audioStream, List.of(), h.audioSink,
-                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.HALF_DUPLEX,
+                            AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.TURN_BY_TURN,
                             null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000),
                     List.of());
             h.listener.get().onOpened(24_000, 24_000, true);
@@ -150,7 +150,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             h.audioStream, List.of(), h.audioSink,
-                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                            AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.BARGE_IN,
                             null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000),
                     List.of());
             h.listener.get().onOpened(24_000, 24_000, true);
@@ -193,7 +193,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             h.audioStream, List.of(), h.audioSink,
-                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                            AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.BARGE_IN,
                             null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000),
                     List.of());
             h.listener.get().onOpened(24_000, 24_000, true);
@@ -231,7 +231,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             h.audioStream, List.of(), h.audioSink,
-                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                            AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.BARGE_IN,
                             null, RealtimeSessionMode.TOUCH_TO_TALK, null, 16_000),
                     List.of());
             h.listener.get().onOpened(24_000, 24_000, false);
@@ -283,7 +283,7 @@ public final class RealtimeOrthogonalStateMachineTest {
     }
 
     @Test
-    public void halfDuplexInteractiveCall_allowsFreeSpeechAndGatesUplinkDuringPlaybackOnly() throws Exception {
+    public void turnByTurnInteractiveCall_allowsFreeSpeechAndGatesUplinkDuringPlaybackOnly() throws Exception {
         ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
         try {
             Harness h = createHarness(timer, true, false, false);
@@ -292,7 +292,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             h.audioStream, List.of(), h.audioSink,
-                            AudioOutputProfile.VOICE_COMMUNICATION, AgentDuplex.HALF_DUPLEX,
+                            AudioOutputProfile.VOICE_COMMUNICATION, AgentTurnPolicy.TURN_BY_TURN,
                             null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000),
                     List.of());
             h.listener.get().onOpened(16_000, 24_000, false);
@@ -300,7 +300,7 @@ public final class RealtimeOrthogonalStateMachineTest {
             assertEquals(AgentTurnState.IDLE, h.latestSnapshot.get().turnState());
             assertEquals(AudioGateState.OPEN, h.latestSnapshot.get().audioGate());
             h.audioStream.emit(new byte[3_200], 16_000, h.now.get());
-            assertEquals("Half-duplex listening must accept speech without hold", 1, h.sentAudio.size());
+            assertEquals("Turn-by-turn listening must accept speech without hold", 1, h.sentAudio.size());
 
             h.audioSink.playing.set(true);
             h.listener.get().onResponseCreated("resp_hd_1");
@@ -308,7 +308,7 @@ public final class RealtimeOrthogonalStateMachineTest {
             assertEquals(AgentTurnState.SPEAKING, h.latestSnapshot.get().turnState());
             assertEquals(AudioGateState.GATED, h.latestSnapshot.get().audioGate());
             h.audioStream.emit(new byte[3_200], 16_000, h.now.get());
-            assertEquals("Half-duplex must gate uplink while assistant is speaking", 1, h.sentAudio.size());
+            assertEquals("Turn-by-turn must gate uplink while assistant is speaking", 1, h.sentAudio.size());
 
             h.listener.get().onResponseDone(AgentUsage.EMPTY);
             h.audioSink.playing.set(false);
@@ -316,7 +316,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     && h.latestSnapshot.get().turnState() == AgentTurnState.IDLE
                     && h.latestSnapshot.get().audioGate() == AudioGateState.OPEN, 1_500L));
             h.audioStream.emit(new byte[3_200], 16_000, h.now.get());
-            assertEquals("Half-duplex must re-open uplink after playback drains", 2, h.sentAudio.size());
+            assertEquals("Turn-by-turn must re-open uplink after playback drains", 2, h.sentAudio.size());
         } finally {
             timer.shutdownNow();
         }
@@ -334,7 +334,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             h.audioStream, List.of(), h.audioSink,
-                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.HALF_DUPLEX,
+                            AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.TURN_BY_TURN,
                             null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000),
                     List.of());
             h.listener.get().onOpened(24_000, 24_000, true);
@@ -352,7 +352,7 @@ public final class RealtimeOrthogonalStateMachineTest {
     }
 
     @Test
-    public void drainingPlaybackIsProtectedFromConcurrentDuplexAndMuteSignals() throws Exception {
+    public void drainingPlaybackIsProtectedFromConcurrentTurnPolicyAndMuteSignals() throws Exception {
         ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
         try {
             Harness h = createHarness(timer, true, false, false);
@@ -361,7 +361,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             h.audioStream, List.of(), h.audioSink,
-                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.HALF_DUPLEX,
+                            AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.TURN_BY_TURN,
                             null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000),
                     List.of());
             h.listener.get().onOpened(16_000, 24_000, false);
@@ -373,8 +373,8 @@ public final class RealtimeOrthogonalStateMachineTest {
 
             assertEquals(AgentTurnState.SPEAKING, h.latestSnapshot.get().turnState());
 
-            // 排空期切双工或静音/取消静音绝不干扰 SPEAKING 回合态
-            h.runner.handleSignal(new SessionSignal.SetDuplex(AgentDuplex.FULL_DUPLEX));
+            // 排空期切轮次策略或静音/取消静音绝不干扰 SPEAKING 回合态
+            h.runner.handleSignal(new SessionSignal.SetTurnPolicy(AgentTurnPolicy.BARGE_IN));
             h.runner.handleSignal(new SessionSignal.SetMuted(true));
             assertEquals(AgentTurnState.SPEAKING, h.latestSnapshot.get().turnState());
             assertEquals(AudioGateState.MUTED, h.latestSnapshot.get().audioGate());
@@ -401,7 +401,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             h.audioStream, List.of(), h.audioSink,
-                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                            AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.BARGE_IN,
                             null, RealtimeSessionMode.AMBIENT_COMPANION, null, 16_000),
                     List.of());
             h.listener.get().onOpened(16_000, 24_000, false);
@@ -449,7 +449,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             h.audioStream, List.of(), h.audioSink,
-                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.HALF_DUPLEX,
+                            AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.TURN_BY_TURN,
                             null, RealtimeSessionMode.AMBIENT_COMPANION, null, 16_000),
                     List.of());
             h.listener.get().onOpened(16_000, 24_000, false);
@@ -494,7 +494,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             h.audioStream, List.of(), h.audioSink,
-                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.HALF_DUPLEX,
+                            AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.TURN_BY_TURN,
                             null, RealtimeSessionMode.SINGLE_TURN_QA, null, 16_000),
                     List.of());
             h.runner.handleSignal(new SessionSignal.ActivityStart("wearable", "tok:9", true));
@@ -531,7 +531,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             h.audioStream, List.of(), h.audioSink,
-                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                            AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.BARGE_IN,
                             null, RealtimeSessionMode.AMBIENT_COMPANION, null, 16_000),
                     List.of());
             h.listener.get().onOpened(16_000, 24_000, false);
@@ -590,7 +590,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             h.audioStream, List.of(), h.audioSink,
-                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                            AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.BARGE_IN,
                             null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000),
                     List.of());
             h.listener.get().onOpened(16_000, 24_000, false);
@@ -626,7 +626,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             h.audioStream, List.of(), h.audioSink,
-                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                            AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.BARGE_IN,
                             null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000),
                     List.of());
             h.listener.get().onOpened(16_000, 24_000, false);
@@ -660,7 +660,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             h.audioStream, List.of(), h.audioSink,
-                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                            AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.BARGE_IN,
                             null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000),
                     List.of());
             h.listener.get().onOpened(16_000, 24_000, false);
@@ -702,7 +702,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             h.audioStream, List.of(), h.audioSink,
-                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                            AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.BARGE_IN,
                             null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000),
                     List.of());
             assertTrue(Boolean.TRUE.equals(h.keepAliveAcquiredMic.get()));
@@ -728,7 +728,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             h.audioStream, List.of(imageSource), h.audioSink,
-                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.HALF_DUPLEX,
+                            AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.TURN_BY_TURN,
                             null, RealtimeSessionMode.TOUCH_TO_TALK, null, 16_000),
                     List.of());
             h.listener.get().onOpened(16_000, 24_000, false);
@@ -765,7 +765,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             h.audioStream, List.of(imageSource), h.audioSink,
-                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                            AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.BARGE_IN,
                             null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000),
                     List.of());
             h.listener.get().onOpened(16_000, 24_000, false);
@@ -791,7 +791,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             h.audioStream, List.of(), h.audioSink,
-                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                            AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.BARGE_IN,
                             null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000),
                     List.of());
             h.listener.get().onOpened(16_000, 24_000, false);
@@ -823,7 +823,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             h.audioStream, List.of(), h.audioSink,
-                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.HALF_DUPLEX,
+                            AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.TURN_BY_TURN,
                             null, RealtimeSessionMode.TOUCH_TO_TALK, null, 16_000),
                     List.of());
             h.listener.get().onOpened(24_000, 24_000, false);
@@ -865,7 +865,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             h.audioStream, List.of(), h.audioSink,
-                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.HALF_DUPLEX,
+                            AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.TURN_BY_TURN,
                             null, RealtimeSessionMode.TOUCH_TO_TALK, null, 16_000),
                     List.of());
             h.listener.get().onOpened(24_000, 24_000, false);

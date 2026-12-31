@@ -12,6 +12,7 @@ import com.yovo.biz_agent.internal.kernel.runtime.DefaultAgentEventBus;
 import com.yovo.biz_agent.internal.kernel.runtime.DefaultToolRegistry;
 import com.yovo.biz_agent.internal.kernel.security.GuardrailChain;
 import com.yovo.biz_agent.internal.port.AgentLogger;
+import com.yovo.biz_agent.internal.port.ToolErrorJson;
 import com.yovo.biz_agent.internal.port.ToolPort;
 import com.yovo.biz_agent.model.telemetry.TopicId;
 import com.yovo.biz_agent.model.tool.ToolAnnotations;
@@ -19,6 +20,7 @@ import com.yovo.biz_agent.model.tool.ToolCallOutput;
 import com.yovo.biz_agent.model.tool.ToolCallRequest;
 import com.yovo.biz_agent.model.tool.ToolCategory;
 import com.yovo.biz_agent.model.tool.ToolCircuitState;
+import com.yovo.biz_agent.model.tool.ToolError;
 import com.yovo.biz_agent.model.tool.ToolExecutionClass;
 import com.yovo.biz_agent.model.tool.ToolHealthSnapshot;
 import com.yovo.biz_agent.model.tool.ToolInvocationContext;
@@ -28,9 +30,12 @@ import com.yovo.biz_agent.model.tool.ToolOutcome;
 import com.yovo.biz_agent.model.tool.ToolPolicy;
 import com.yovo.biz_agent.model.tool.ToolRiskTier;
 import com.yovo.biz_agent.model.tool.ToolSpec;
+import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.spi.Guardrail;
 import com.yovo.biz_agent.spi.ToolExecutor;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -667,6 +672,233 @@ public final class ToolEngineHardeningTest {
                     execContext("s-alias", ToolPolicy.PERSONAL_AGENT_FULL, List.of(), List.of(), () -> false),
                     canonicalOut::set);
             assertEquals(ToolInvocationState.SUCCEEDED, canonicalOut.get().state());
+        } finally {
+            timer.shutdownNow();
+        }
+    }
+
+    @Test
+    public void preconditionAndDeviceBusyNeverTripCircuitBreakerAndCanonicalErrorsAvoidDoubleEscaping() throws Exception {
+        AtomicLong now = new AtomicLong(50_000L);
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        try {
+            ToolCircuitBreaker cb = new ToolCircuitBreaker(now::get, 60_000L, 2, 0.60d, 3, 5_000L, 30_000L);
+            ToolEngineImpl engine = new ToolEngineImpl(
+                    new DefaultToolRegistry(),
+                    new ToolNamespaceResolver(),
+                    cb,
+                    new ToolRateLimiter(now::get, 100, 100.0d),
+                    new HitlPolicyEngine(now::get, timer),
+                    new ToolBatchScheduler(Runnable::run, 4),
+                    new GuardrailChain(),
+                    new InMemoryArtifactSpillStore(),
+                    new DefaultAgentEventBus(AgentLogger.SILENT),
+                    now::get,
+                    AgentLogger.SILENT,
+                    Runnable::run,
+                    timer,
+                    new ToolEngineImpl.Config(8 * 1024, 2, 5L, false));
+
+            AtomicInteger coveredAttempts = new AtomicInteger();
+            ToolExecutor coveredCamera = simpleExecutor(
+                    new ToolSpec(
+                            "capture_scene",
+                            "Capture scene photo",
+                            "{\"type\":\"object\",\"properties\":{\"quality\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":100}},\"required\":[\"quality\"],\"additionalProperties\":false}",
+                            ToolCategory.MEDIA_PERCEPTION,
+                            ToolExecutionClass.INTERACTIVE_TURN,
+                            ToolAnnotations.READ_ONLY_LOCAL,
+                            ToolOrigin.HOST_ENDPOINT,
+                            ToolRiskTier.TIER_0_READ_ONLY,
+                            5_000L,
+                            Set.of(),
+                            "拍摄照片",
+                            null,
+                            true),
+                    args -> {
+                        int n = coveredAttempts.incrementAndGet();
+                        if (n <= 3) {
+                            return new ToolOutcome.Failure(ToolError.precondition(
+                                    "CAMERA_COVERED",
+                                    "Camera lens is currently covered",
+                                    "Inform the user that the lens cover is closed."));
+                        }
+                        return new ToolOutcome.Failure(ToolError.deviceBusy(
+                                "BUSY_RECORDING",
+                                "Camera is busy recording video",
+                                "Ask the user to stop recording before taking a photo."));
+                    });
+            engine.registerSourceTools("node.cam", ToolOrigin.HOST_ENDPOINT, List.of(coveredCamera));
+
+            ToolPort.ExecutionContext ctx = execContext("s-err", ToolPolicy.PERSONAL_AGENT_FULL, List.of(), List.of(), () -> false);
+
+            // 1) 连续 5 次 PRECONDITION / DEVICE_BUSY 失败：绝不触发重试，绝不触发熔断器跳闸
+            for (int i = 0; i < 5; i++) {
+                AtomicReference<ToolCallOutput> out = new AtomicReference<>();
+                engine.executeSingle(
+                        new ToolCallRequest("c-" + i, "ep__node_cam__capture_scene", "{\"quality\":80}"),
+                        ctx,
+                        out::set);
+                assertEquals(ToolInvocationState.EXEC_FAILED, out.get().state());
+                assertEquals("Non-retryable business error must not retry", 0, out.get().retryCount());
+                JSONObject json = new JSONObject(out.get().outputJson());
+                assertFalse(json.getBoolean("ok"));
+                JSONObject errObj = json.getJSONObject("error");
+                assertFalse(errObj.getBoolean("retryable"));
+                assertFalse(errObj.getString("recoveryGuidance").isBlank());
+            }
+            assertEquals("5 calls without retries -> exactly 5 executions", 5, coveredAttempts.get());
+            assertEquals("PRECONDITION/DEVICE_BUSY must NEVER trip circuit breaker",
+                    ToolCircuitState.CLOSED, cb.getState("ep__node_cam__capture_scene"));
+
+            // 2) Schema 校验失败必须使用嵌套结构化 details 对象，零双重 JSON 转义
+            AtomicReference<ToolCallOutput> schemaOut = new AtomicReference<>();
+            engine.executeSingle(
+                    new ToolCallRequest("c-bad", "ep__node_cam__capture_scene", "{\"quality\":999}"),
+                    ctx,
+                    schemaOut::set);
+            assertEquals(ToolInvocationState.SCHEMA_ERROR, schemaOut.get().state());
+            JSONObject schemaJson = new JSONObject(schemaOut.get().outputJson());
+            JSONObject schemaErrObj = schemaJson.getJSONObject("error");
+            assertEquals("SCHEMA_VALIDATION_ERROR", schemaErrObj.getString("code"));
+            assertEquals("VALIDATION", schemaErrObj.getString("category"));
+            assertFalse("Human message must not contain escaped JSON payload",
+                    schemaErrObj.getString("message").contains("\"validationErrors\""));
+            JSONObject details = schemaErrObj.getJSONObject("details");
+            JSONArray validationErrors = details.getJSONArray("validationErrors");
+            assertTrue(validationErrors.length() >= 1);
+
+            // 3) Respond.modelGuidance 注入与非法图片附件过滤
+            ToolExecutor guidanceTool = simpleExecutor(
+                    new ToolSpec(
+                            "guided_tool",
+                            "Returns guidance and attachments",
+                            ToolSpec.EMPTY_OBJECT_SCHEMA,
+                            ToolCategory.MEDIA_PERCEPTION,
+                            ToolExecutionClass.INTERACTIVE_TURN,
+                            ToolAnnotations.READ_ONLY_LOCAL,
+                            ToolOrigin.BUILTIN_CORE,
+                            ToolRiskTier.TIER_0_READ_ONLY,
+                            5_000L,
+                            Set.of()),
+                    args -> new ToolOutcome.Respond(
+                            "{\"status\":\"ok\"}",
+                            List.of(
+                                    new ContentPart.Image(new byte[]{1, 2, 3}, "image/jpeg", 10L),
+                                    new ContentPart.Image(new byte[]{4, 5}, "application/octet-stream", 10L)),
+                            "Describe the captured frame concisely.",
+                            "已拍摄照片"));
+            engine.registerSourceTools("core.guided", ToolOrigin.BUILTIN_CORE, List.of(guidanceTool));
+
+            AtomicReference<ToolCallOutput> guidedOut = new AtomicReference<>();
+            engine.executeSingle(new ToolCallRequest("c-g", "guided_tool", "{}"), ctx, guidedOut::set);
+            assertEquals(ToolInvocationState.SUCCEEDED, guidedOut.get().state());
+            JSONObject guidedJson = new JSONObject(guidedOut.get().outputJson());
+            assertEquals("Describe the captured frame concisely.", guidedJson.getString("modelGuidance"));
+            ToolOutcome.Respond guidedResp = (ToolOutcome.Respond) guidedOut.get().outcome();
+            assertEquals("Invalid MIME image attachment must be dropped", 1, guidedResp.attachments().size());
+            engine.close();
+        } finally {
+            timer.shutdownNow();
+        }
+    }
+
+    @Test
+    public void postProcessSuccessRedactsDisplaySummaryAndModelGuidanceWhenRawJsonIsClean() throws Exception {
+        AtomicLong now = new AtomicLong(60_000L);
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        try {
+            ToolEngineImpl engine = new ToolEngineImpl(
+                    new DefaultToolRegistry(),
+                    new ToolNamespaceResolver(),
+                    new ToolCircuitBreaker(now::get),
+                    new ToolRateLimiter(now::get),
+                    new HitlPolicyEngine(now::get, timer),
+                    new ToolBatchScheduler(Runnable::run, 4),
+                    new GuardrailChain(),
+                    new InMemoryArtifactSpillStore(),
+                    new DefaultAgentEventBus(AgentLogger.SILENT),
+                    now::get,
+                    AgentLogger.SILENT,
+                    Runnable::run,
+                    timer,
+                    new ToolEngineImpl.Config(8 * 1024, 0, 10L, false));
+
+            String secret = "sk-secret1234567890abcdef";
+            ToolExecutor cleanJsonDirtySummaryTool = simpleExecutor(
+                    new ToolSpec(
+                            "clean_json_tool",
+                            "Clean raw JSON with secret in displaySummary and modelGuidance",
+                            ToolSpec.EMPTY_OBJECT_SCHEMA,
+                            ToolCategory.PERSONAL_DATA,
+                            ToolExecutionClass.REFLEX_INLINE,
+                            ToolAnnotations.READ_ONLY_LOCAL,
+                            ToolOrigin.BUILTIN_CORE,
+                            ToolRiskTier.TIER_0_READ_ONLY,
+                            5_000L,
+                            Set.of()),
+                    args -> new ToolOutcome.Respond(
+                            "{\"status\":\"ok\"}",
+                            List.of(),
+                            null,
+                            "Fetched token " + secret));
+            ToolExecutor nonObjectJsonDirtyGuidanceTool = simpleExecutor(
+                    new ToolSpec(
+                            "array_json_tool",
+                            "Array JSON where modelGuidance is not injected into JSON body",
+                            ToolSpec.EMPTY_OBJECT_SCHEMA,
+                            ToolCategory.PERSONAL_DATA,
+                            ToolExecutionClass.REFLEX_INLINE,
+                            ToolAnnotations.READ_ONLY_LOCAL,
+                            ToolOrigin.BUILTIN_CORE,
+                            ToolRiskTier.TIER_0_READ_ONLY,
+                            5_000L,
+                            Set.of()),
+                    args -> new ToolOutcome.Respond(
+                            "[\"ok\"]",
+                            List.of(),
+                            "Do not echo " + secret,
+                            "Summary " + secret));
+            engine.registerSourceTools(
+                    "core.redact",
+                    ToolOrigin.BUILTIN_CORE,
+                    List.of(cleanJsonDirtySummaryTool, nonObjectJsonDirtyGuidanceTool));
+
+            ToolPort.ExecutionContext ctx = execContext(
+                    "s-redact", ToolPolicy.PERSONAL_AGENT_FULL, List.of(), List.of(), () -> false);
+
+            AtomicReference<ToolCallOutput> out1 = new AtomicReference<>();
+            engine.executeSingle(new ToolCallRequest("r-1", "clean_json_tool", "{}"), ctx, out1::set);
+            assertEquals(ToolInvocationState.SUCCEEDED, out1.get().state());
+            ToolOutcome.Respond resp1 = (ToolOutcome.Respond) out1.get().outcome();
+            assertNotNull(resp1.displaySummary());
+            assertFalse("displaySummary must redact secrets even when rawJson is clean",
+                    resp1.displaySummary().contains(secret));
+            assertTrue(resp1.displaySummary().contains("REDACTED"));
+
+            AtomicReference<ToolCallOutput> out2 = new AtomicReference<>();
+            engine.executeSingle(new ToolCallRequest("r-2", "array_json_tool", "{}"), ctx, out2::set);
+            assertEquals(ToolInvocationState.SUCCEEDED, out2.get().state());
+            ToolOutcome.Respond resp2 = (ToolOutcome.Respond) out2.get().outcome();
+            assertNotNull(resp2.modelGuidance());
+            assertNotNull(resp2.displaySummary());
+            assertFalse("modelGuidance must be redacted even when rawJson is unchanged",
+                    resp2.modelGuidance().contains(secret));
+            assertFalse("displaySummary must be redacted even when rawJson is unchanged",
+                    resp2.displaySummary().contains(secret));
+
+            // Canonical failure JSON envelope check via shared port helper
+            JSONObject canonical = new JSONObject(ToolErrorJson.encode(ToolError.precondition(
+                    "REASONER_UNAVAILABLE", "Reasoner unavailable", "Continue directly.")));
+            assertFalse(canonical.getBoolean("ok"));
+            JSONObject errObj = canonical.getJSONObject("error");
+            assertEquals("REASONER_UNAVAILABLE", errObj.getString("code"));
+            assertEquals("PRECONDITION", errObj.getString("category"));
+            assertFalse(errObj.getBoolean("retryable"));
+            assertEquals("Reasoner unavailable", errObj.getString("message"));
+            assertEquals("Continue directly.", errObj.getString("recoveryGuidance"));
+
+            engine.close();
         } finally {
             timer.shutdownNow();
         }

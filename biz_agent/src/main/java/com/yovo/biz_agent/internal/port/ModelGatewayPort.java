@@ -11,6 +11,7 @@ import androidx.annotation.Nullable;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentUsage;
+import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
 import com.yovo.biz_agent.model.tool.ToolSpec;
@@ -296,6 +297,26 @@ public interface ModelGatewayPort {
         }
 
         void sendToolOutput(@NonNull String callId, @NonNull String outputJson);
+
+        /**
+         * 原子按方言帧序同步投递工具输出与多模态图片附件（确保压缩与帧序在 {@link #createResponse} 前完成）。
+         *
+         * @return 实际成功投递至远端模型的图片数量
+         */
+        default int sendToolOutputWithImages(
+                @NonNull String callId,
+                @NonNull String outputJson,
+                @NonNull List<ContentPart.Image> images) {
+            int delivered = 0;
+            for (ContentPart.Image img : images) {
+                if (img != null && img.data().length > 0) {
+                    sendImage(img.data(), img.mimeType());
+                    delivered++;
+                }
+            }
+            sendToolOutput(callId, outputJson);
+            return delivered;
+        }
 
         void updateSession(
                 @Nullable RealtimeBehaviorHook.TurnDetectionPreference turnDetection,

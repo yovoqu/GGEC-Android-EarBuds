@@ -3,6 +3,7 @@ package com.yovo.biz_agent.internal.kernel.context;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.biz_agent.api.EndpointContracts;
 import com.yovo.biz_agent.model.cognition.WorkingBeliefSnapshot;
 import com.yovo.biz_agent.model.context.CompactionCheckpoint;
 import com.yovo.biz_agent.model.context.PromptBlock;
@@ -56,6 +57,7 @@ public final class PromptComposer {
     public static final String BLOCK_ZONE_C_RUNTIME_CONTEXT = "zone_c.runtime_context";
     public static final String BLOCK_ZONE_C_MEMORY_RECALL = "zone_c.memory_recall";
     public static final String BLOCK_ZONE_C_WORKING_BELIEF = "zone_c.working_belief";
+    public static final String BLOCK_ZONE_C_ENDPOINT_TOPOLOGY = "zone_c.endpoint_topology";
     public static final String BLOCK_ZONE_C_EXTERNAL_RESOURCES = "zone_c.external_resources";
 
     private static final String SAFETY_CONSTITUTION =
@@ -352,6 +354,17 @@ public final class PromptComposer {
                             + "\n</working_belief>"));
         }
 
+        String endpointTopologyPayload = input.resourcePayloads().get(EndpointContracts.SKILLS_RESOURCE_URI);
+        if (endpointTopologyPayload != null && !endpointTopologyPayload.isBlank()) {
+            zoneCBlocks.add(new PromptBlock(
+                    BLOCK_ZONE_C_ENDPOINT_TOPOLOGY,
+                    PromptZone.ZONE_C_DYNAMIC,
+                    false,
+                    "<endpoint_topology source=\"runtime_authority\">\n"
+                            + endpointTopologyPayload.trim()
+                            + "\n</endpoint_topology>"));
+        }
+
         String resourcesSection = renderExternalResources(input.resourcePayloads());
         if (!resourcesSection.isEmpty()) {
             zoneCBlocks.add(new PromptBlock(
@@ -597,6 +610,9 @@ public final class PromptComposer {
         }
         StringBuilder sb = new StringBuilder();
         for (Map.Entry<String, String> res : resourcePayloads.entrySet()) {
+            if (EndpointContracts.SKILLS_RESOURCE_URI.equals(res.getKey())) {
+                continue;
+            }
             if (res.getValue() == null || res.getValue().isBlank()) {
                 continue;
             }

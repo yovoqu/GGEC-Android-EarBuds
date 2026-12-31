@@ -212,7 +212,10 @@ public final class McpToolBridge {
                 ToolOrigin.EXTERNAL_MCP,
                 effectiveRisk,
                 config.requestTimeoutMs(),
-                Set.of());
+                Set.of(),
+                def.title(),
+                def.outputSchemaJson(),
+                def.annotations().idempotent());
     }
 
     private static final class ThinMcpToolExecutor implements ToolExecutor {
@@ -315,12 +318,26 @@ public final class McpToolBridge {
             payload.put("text", textSummary);
             if (!result.content().isEmpty()) {
                 JSONArray items = new JSONArray();
+                JSONArray refs = new JSONArray();
                 for (ContentPart part : result.content()) {
                     if (part instanceof ContentPart.Text t) {
                         items.put(t.text());
+                    } else if (part instanceof ContentPart.DataRef ref) {
+                        JSONObject refObj = new JSONObject()
+                                .put("uri", ref.uri())
+                                .put("mimeType", ref.mimeType());
+                        if (ref.label() != null && !ref.label().isBlank()) {
+                            refObj.put("label", ref.label());
+                        }
+                        refs.put(refObj);
                     }
                 }
-                payload.put("content", items);
+                if (items.length() > 0) {
+                    payload.put("content", items);
+                }
+                if (refs.length() > 0) {
+                    payload.put("resources", refs);
+                }
             }
             return new ToolOutcome.Respond(payload.toString(), attachments);
         } catch (JSONException ex) {

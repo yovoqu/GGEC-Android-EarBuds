@@ -11,6 +11,7 @@ import com.yovo.biz_agent.model.skill.SkillException;
 import com.yovo.biz_agent.model.skill.SkillResourcePayload;
 import com.yovo.biz_agent.model.tool.ToolAnnotations;
 import com.yovo.biz_agent.model.tool.ToolCategory;
+import com.yovo.biz_agent.model.tool.ToolError;
 import com.yovo.biz_agent.model.tool.ToolExecutionClass;
 import com.yovo.biz_agent.model.tool.ToolInvocationContext;
 import com.yovo.biz_agent.model.tool.ToolOrigin;
@@ -66,20 +67,63 @@ public final class SkillActivationTools {
         return toolRegistry.replaceOwnerTools(OWNER_ID, createAll(skillPort));
     }
 
+    private static final String ACTIVATE_OUTPUT_SCHEMA = "{"
+            + "\"type\":\"object\","
+            + "\"properties\":{"
+            + "\"activated\":{\"type\":\"boolean\"},"
+            + "\"status\":{\"type\":\"string\"},"
+            + "\"already_active\":{\"type\":\"boolean\"},"
+            + "\"skill_name\":{\"type\":\"string\"},"
+            + "\"version\":{\"type\":\"string\"},"
+            + "\"activated_at_ms\":{\"type\":\"integer\"},"
+            + "\"instructions_loaded_in_system_context\":{\"type\":\"boolean\"},"
+            + "\"references\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},"
+            + "\"resource_paths\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}"
+            + "},"
+            + "\"required\":[\"activated\",\"status\",\"skill_name\"]"
+            + "}";
+
+    private static final String READ_RESOURCE_OUTPUT_SCHEMA = "{"
+            + "\"type\":\"object\","
+            + "\"properties\":{"
+            + "\"status\":{\"type\":\"string\"},"
+            + "\"skill_name\":{\"type\":\"string\"},"
+            + "\"relative_path\":{\"type\":\"string\"},"
+            + "\"mime_type\":{\"type\":\"string\"},"
+            + "\"content_text\":{\"type\":\"string\"},"
+            + "\"byte_size\":{\"type\":\"integer\"},"
+            + "\"truncated\":{\"type\":\"boolean\"}"
+            + "},"
+            + "\"required\":[\"status\",\"skill_name\",\"relative_path\",\"content_text\"]"
+            + "}";
+
+    private static final String DEACTIVATE_OUTPUT_SCHEMA = "{"
+            + "\"type\":\"object\","
+            + "\"properties\":{"
+            + "\"status\":{\"type\":\"string\"},"
+            + "\"deactivated\":{\"type\":\"boolean\"},"
+            + "\"skill_name\":{\"type\":\"string\"}"
+            + "},"
+            + "\"required\":[\"status\",\"deactivated\",\"skill_name\"]"
+            + "}";
+
     @NonNull
     public static ToolExecutor activateSkillTool(@NonNull SkillPort skillPort) {
         Objects.requireNonNull(skillPort, "skillPort");
         ToolSpec spec = new ToolSpec(
                 TOOL_ACTIVATE_SKILL,
                 "Activate an available skill by name to load its Level 2 workflow instructions and list of reference/asset resources into the current session.",
-                "{\"type\":\"object\",\"properties\":{\"skill_name\":{\"type\":\"string\",\"description\":\"Exact kebab-case name of the skill from <available_skills>.\"}},\"required\":[\"skill_name\"],\"additionalProperties\":false}",
+                "{\"type\":\"object\",\"properties\":{\"skill_name\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Exact kebab-case name of the skill from <available_skills>.\"}},\"required\":[\"skill_name\"],\"additionalProperties\":false}",
                 ToolCategory.AGENT_ORCHESTRATION,
                 ToolExecutionClass.INTERACTIVE_TURN,
                 SESSION_STATE_BARRIER_ANNOTATIONS,
                 ToolOrigin.BUILTIN_CORE,
                 ToolRiskTier.TIER_0_READ_ONLY,
                 5_000L,
-                Set.of(ModelCapability.TOOL_CALLING));
+                Set.of(ModelCapability.TOOL_CALLING),
+                "启用专业技能",
+                ACTIVATE_OUTPUT_SCHEMA,
+                true);
 
         return new ToolExecutor() {
             @NonNull
@@ -97,7 +141,8 @@ public final class SkillActivationTools {
                     JSONObject args = new JSONObject(argumentsJson);
                     String skillName = args.optString("skill_name", "").trim();
                     if (skillName.isEmpty()) {
-                        callback.accept(new ToolOutcome.Failure("INVALID_ARGS", "skill_name is required"));
+                        callback.accept(new ToolOutcome.Failure(ToolError.validation(
+                                "INVALID_ARGUMENTS", "skill_name is required")));
                         return;
                     }
                     boolean alreadyActive = skillPort.isActivatedInSession(context.sessionId(), skillName);
@@ -128,11 +173,12 @@ public final class SkillActivationTools {
                     }
                     callback.accept(ToolOutcome.Respond.json(out.toString()));
                 } catch (SkillException ex) {
-                    callback.accept(new ToolOutcome.Failure(ex.errorCode().name(), ex.getMessage()));
+                    callback.accept(new ToolOutcome.Failure(ToolError.precondition(
+                            ex.errorCode().name(), ex.getMessage())));
                 } catch (JSONException ex) {
-                    callback.accept(new ToolOutcome.Failure(
-                            "INVALID_ARGS",
-                            ex.getMessage() != null ? ex.getMessage() : "Malformed JSON arguments"));
+                    callback.accept(new ToolOutcome.Failure(ToolError.validation(
+                            "INVALID_ARGUMENTS",
+                            ex.getMessage() != null ? ex.getMessage() : "Malformed JSON arguments")));
                 }
             }
         };
@@ -144,14 +190,17 @@ public final class SkillActivationTools {
         ToolSpec spec = new ToolSpec(
                 TOOL_READ_SKILL_RESOURCE,
                 "Read a Level 3 reference document or asset file belonging to an activated skill. Only relative paths under references/ or assets/ are allowed.",
-                "{\"type\":\"object\",\"properties\":{\"skill_name\":{\"type\":\"string\",\"description\":\"Exact kebab-case name of the activated skill.\"},\"relative_path\":{\"type\":\"string\",\"description\":\"Normalized relative path under references/ or assets/ (e.g. references/guide.md).\"}},\"required\":[\"skill_name\",\"relative_path\"],\"additionalProperties\":false}",
+                "{\"type\":\"object\",\"properties\":{\"skill_name\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Exact kebab-case name of the activated skill.\"},\"relative_path\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Normalized relative path under references/ or assets/ (e.g. references/guide.md).\"}},\"required\":[\"skill_name\",\"relative_path\"],\"additionalProperties\":false}",
                 ToolCategory.AGENT_ORCHESTRATION,
                 ToolExecutionClass.INTERACTIVE_TURN,
                 ToolAnnotations.READ_ONLY_LOCAL,
                 ToolOrigin.BUILTIN_CORE,
                 ToolRiskTier.TIER_0_READ_ONLY,
                 5_000L,
-                Set.of(ModelCapability.TOOL_CALLING));
+                Set.of(ModelCapability.TOOL_CALLING),
+                "读取技能资料",
+                READ_RESOURCE_OUTPUT_SCHEMA,
+                true);
 
         return new ToolExecutor() {
             @NonNull
@@ -170,9 +219,9 @@ public final class SkillActivationTools {
                     String skillName = args.optString("skill_name", "").trim();
                     String relativePath = args.optString("relative_path", "").trim();
                     if (skillName.isEmpty() || relativePath.isEmpty()) {
-                        callback.accept(new ToolOutcome.Failure(
-                                "INVALID_ARGS",
-                                "skill_name and relative_path are required"));
+                        callback.accept(new ToolOutcome.Failure(ToolError.validation(
+                                "INVALID_ARGUMENTS",
+                                "skill_name and relative_path are required")));
                         return;
                     }
                     SkillResourcePayload payload =
@@ -188,11 +237,12 @@ public final class SkillActivationTools {
                             .put("truncated", payload.truncated());
                     callback.accept(ToolOutcome.Respond.json(out.toString()));
                 } catch (SkillException ex) {
-                    callback.accept(new ToolOutcome.Failure(ex.errorCode().name(), ex.getMessage()));
+                    callback.accept(new ToolOutcome.Failure(ToolError.precondition(
+                            ex.errorCode().name(), ex.getMessage())));
                 } catch (JSONException ex) {
-                    callback.accept(new ToolOutcome.Failure(
-                            "INVALID_ARGS",
-                            ex.getMessage() != null ? ex.getMessage() : "Malformed JSON arguments"));
+                    callback.accept(new ToolOutcome.Failure(ToolError.validation(
+                            "INVALID_ARGUMENTS",
+                            ex.getMessage() != null ? ex.getMessage() : "Malformed JSON arguments")));
                 }
             }
         };
@@ -204,14 +254,17 @@ public final class SkillActivationTools {
         ToolSpec spec = new ToolSpec(
                 TOOL_DEACTIVATE_SKILL,
                 "Deactivate an active skill in the current session when its instructions are no longer needed.",
-                "{\"type\":\"object\",\"properties\":{\"skill_name\":{\"type\":\"string\",\"description\":\"Exact kebab-case name of the skill to deactivate.\"}},\"required\":[\"skill_name\"],\"additionalProperties\":false}",
+                "{\"type\":\"object\",\"properties\":{\"skill_name\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Exact kebab-case name of the skill to deactivate.\"}},\"required\":[\"skill_name\"],\"additionalProperties\":false}",
                 ToolCategory.AGENT_ORCHESTRATION,
                 ToolExecutionClass.INTERACTIVE_TURN,
                 SESSION_STATE_BARRIER_ANNOTATIONS,
                 ToolOrigin.BUILTIN_CORE,
                 ToolRiskTier.TIER_0_READ_ONLY,
                 5_000L,
-                Set.of(ModelCapability.TOOL_CALLING));
+                Set.of(ModelCapability.TOOL_CALLING),
+                "停用专业技能",
+                DEACTIVATE_OUTPUT_SCHEMA,
+                true);
 
         return new ToolExecutor() {
             @NonNull
@@ -229,7 +282,8 @@ public final class SkillActivationTools {
                     JSONObject args = new JSONObject(argumentsJson);
                     String skillName = args.optString("skill_name", "").trim();
                     if (skillName.isEmpty()) {
-                        callback.accept(new ToolOutcome.Failure("INVALID_ARGS", "skill_name is required"));
+                        callback.accept(new ToolOutcome.Failure(ToolError.validation(
+                                "INVALID_ARGUMENTS", "skill_name is required")));
                         return;
                     }
                     boolean deactivated = skillPort.deactivate(context.sessionId(), skillName);
@@ -239,11 +293,12 @@ public final class SkillActivationTools {
                             .put("skill_name", skillName);
                     callback.accept(ToolOutcome.Respond.json(out.toString()));
                 } catch (SkillException ex) {
-                    callback.accept(new ToolOutcome.Failure(ex.errorCode().name(), ex.getMessage()));
+                    callback.accept(new ToolOutcome.Failure(ToolError.precondition(
+                            ex.errorCode().name(), ex.getMessage())));
                 } catch (JSONException ex) {
-                    callback.accept(new ToolOutcome.Failure(
-                            "INVALID_ARGS",
-                            ex.getMessage() != null ? ex.getMessage() : "Malformed JSON arguments"));
+                    callback.accept(new ToolOutcome.Failure(ToolError.validation(
+                            "INVALID_ARGUMENTS",
+                            ex.getMessage() != null ? ex.getMessage() : "Malformed JSON arguments")));
                 }
             }
         };

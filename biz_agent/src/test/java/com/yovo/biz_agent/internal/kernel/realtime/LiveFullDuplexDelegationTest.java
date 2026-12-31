@@ -47,10 +47,10 @@ import com.yovo.biz_agent.model.model.ModelRole;
 import com.yovo.biz_agent.model.model.ModelTier;
 import com.yovo.biz_agent.model.model.ModelTransportKind;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
-import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
+import com.yovo.biz_agent.model.session.AgentTurnPolicy;
 import com.yovo.biz_agent.model.session.AgentTurnState;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.ContentPart;
@@ -231,7 +231,7 @@ public final class LiveFullDuplexDelegationTest {
                 List.of(cameraSource),
                 audioSink,
                 AudioOutputProfile.MEDIA_STREAM,
-                AgentDuplex.FULL_DUPLEX,
+                AgentTurnPolicy.BARGE_IN,
                 null,
                 RealtimeSessionMode.INTERACTIVE_CALL,
                 null,

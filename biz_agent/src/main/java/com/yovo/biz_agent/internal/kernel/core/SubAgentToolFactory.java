@@ -7,6 +7,7 @@ import com.yovo.biz_agent.internal.port.SubAgentPort;
 import com.yovo.biz_agent.model.run.RunBudget;
 import com.yovo.biz_agent.model.tool.ToolAnnotations;
 import com.yovo.biz_agent.model.tool.ToolCategory;
+import com.yovo.biz_agent.model.tool.ToolError;
 import com.yovo.biz_agent.model.tool.ToolExecutionClass;
 import com.yovo.biz_agent.model.tool.ToolInvocationContext;
 import com.yovo.biz_agent.model.tool.ToolOrigin;
@@ -38,6 +39,7 @@ public final class SubAgentToolFactory {
               "properties": {
                 "task_brief": {
                   "type": "string",
+                  "minLength": 1,
                   "description": "Concise task instructions for the sub-agent."
                 },
                 "context_excerpt": {
@@ -45,7 +47,24 @@ public final class SubAgentToolFactory {
                   "description": "Optional short excerpt of relevant context to pass to the sub-agent."
                 }
               },
-              "required": ["task_brief"]
+              "required": ["task_brief"],
+              "additionalProperties": false
+            }
+            """;
+
+    private static final String OUTPUT_SCHEMA = """
+            {
+              "type": "object",
+              "properties": {
+                "ok": { "type": "boolean" },
+                "child_run_id": { "type": "string" },
+                "sub_agent_id": { "type": "string" },
+                "target_agent_id": { "type": "string" },
+                "summary": { "type": "string" },
+                "total_tokens": { "type": "integer" },
+                "duration_ms": { "type": "integer" }
+              },
+              "required": ["ok", "child_run_id", "sub_agent_id", "target_agent_id", "summary"]
             }
             """;
 
@@ -75,7 +94,10 @@ public final class SubAgentToolFactory {
                 ToolOrigin.BUILTIN_CORE,
                 ToolRiskTier.TIER_0_READ_ONLY,
                 timeoutMs,
-                Set.of());
+                Set.of(),
+                "委派子代理: " + spec.subAgentId(),
+                OUTPUT_SCHEMA,
+                false);
 
         return new ToolExecutor() {
             @NonNull
@@ -98,11 +120,13 @@ public final class SubAgentToolFactory {
                         excerpt = obj.optString("context_excerpt", null);
                     }
                 } catch (JSONException ex) {
-                    callback.accept(new ToolOutcome.Failure("INVALID_ARGUMENTS", "Invalid JSON arguments"));
+                    callback.accept(new ToolOutcome.Failure(ToolError.validation(
+                            "INVALID_ARGUMENTS", "Invalid JSON arguments")));
                     return;
                 }
                 if (taskBrief.isEmpty()) {
-                    callback.accept(new ToolOutcome.Failure("INVALID_ARGUMENTS", "task_brief must not be blank"));
+                    callback.accept(new ToolOutcome.Failure(ToolError.validation(
+                            "INVALID_ARGUMENTS", "task_brief must not be blank")));
                     return;
                 }
 

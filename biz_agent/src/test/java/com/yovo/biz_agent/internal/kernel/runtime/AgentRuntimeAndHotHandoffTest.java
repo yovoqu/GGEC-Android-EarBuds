@@ -52,9 +52,9 @@ import com.yovo.biz_agent.model.model.ModelRole;
 import com.yovo.biz_agent.model.model.ModelTier;
 import com.yovo.biz_agent.model.model.ModelTransportKind;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
-import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
+import com.yovo.biz_agent.model.session.AgentTurnPolicy;
 import com.yovo.biz_agent.model.session.AgentTurnState;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.ContentPart;
@@ -171,7 +171,7 @@ public final class AgentRuntimeAndHotHandoffTest {
             String sid = core.realtime().open(new RealtimeSessionRequest(
                     YoBotAgentPlugin.AGENT_ID, null,
                     audioStream, List.of(), sink,
-                    AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX, null,
+                    AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.BARGE_IN, null,
                     RealtimeSessionMode.AMBIENT_COMPANION, null, 16_000));
             assertEquals(1, gateway.openCount.get());
             assertEquals(TransportState.CONNECTING, core.governance().snapshot().activeRealtimeSession().transportState());
@@ -193,7 +193,7 @@ public final class AgentRuntimeAndHotHandoffTest {
 
             // 3. Single-track zero-reconnect Mode Switch on YoBotAgentPlugin (AMBIENT_COMPANION -> INTERACTIVE_CALL)!
             core.realtime().sendSignal(sid, new SessionSignal.SwitchMode(
-                    RealtimeSessionMode.INTERACTIVE_CALL, AgentDuplex.FULL_DUPLEX));
+                    RealtimeSessionMode.INTERACTIVE_CALL, AgentTurnPolicy.BARGE_IN));
             assertEquals(1, gateway.openCount.get());
             assertEquals(1, gateway.updateSessionCount.get());
             assertEquals(YoBotAgentPlugin.AGENT_ID, core.governance().snapshot().activeRealtimeSession().activeAgentId());
@@ -373,7 +373,7 @@ public final class AgentRuntimeAndHotHandoffTest {
             String sid = core.realtime().open(new RealtimeSessionRequest(
                     YoBotAgentPlugin.AGENT_ID, null,
                     audioStream, List.of(), new FakeAudioSink(),
-                    AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX, null,
+                    AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.BARGE_IN, null,
                     RealtimeSessionMode.AMBIENT_COMPANION, null, 16_000));
             gateway.lastRealtimeListener.onOpened(24_000, 24_000, true);
             assertEquals(AgentTurnState.IDLE, core.governance().snapshot().activeRealtimeSession().turnState());
@@ -463,7 +463,7 @@ public final class AgentRuntimeAndHotHandoffTest {
             String idleSid = core.realtime().open(new RealtimeSessionRequest(
                     YoBotAgentPlugin.AGENT_ID, null,
                     idleAudio, List.of(), new FakeAudioSink(),
-                    AudioOutputProfile.MEDIA_STREAM, AgentDuplex.HALF_DUPLEX, null,
+                    AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.TURN_BY_TURN, null,
                     RealtimeSessionMode.SINGLE_TURN_QA, null, 16_000));
             idleAudio.emitPcm16(new byte[6400], 16_000, clock.get());
             core.realtime().sendSignal(idleSid, new SessionSignal.ActivityEnd("test", null, null, true));
@@ -479,7 +479,7 @@ public final class AgentRuntimeAndHotHandoffTest {
             String emptyIdleSid = core.realtime().open(new RealtimeSessionRequest(
                     YoBotAgentPlugin.AGENT_ID, null,
                     new ControllableAudioStream(), List.of(), new FakeAudioSink(),
-                    AudioOutputProfile.MEDIA_STREAM, AgentDuplex.HALF_DUPLEX, null,
+                    AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.TURN_BY_TURN, null,
                     RealtimeSessionMode.SINGLE_TURN_QA, null, 16_000));
             core.realtime().sendSignal(emptyIdleSid, new SessionSignal.ActivityEnd("test", null, null, true));
             gateway.lastRealtimeListener.onOpened(24_000, 24_000, true);

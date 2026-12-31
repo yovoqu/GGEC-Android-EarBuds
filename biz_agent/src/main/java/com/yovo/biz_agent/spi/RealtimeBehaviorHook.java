@@ -5,7 +5,7 @@ import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.model.media.AudioStreamDescriptor;
 import com.yovo.biz_agent.model.model.ModelCapability;
-import com.yovo.biz_agent.model.session.AgentDuplex;
+import com.yovo.biz_agent.model.session.AgentTurnPolicy;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
 import com.yovo.biz_agent.model.tool.ToolSpec;
 
@@ -21,11 +21,11 @@ public interface RealtimeBehaviorHook {
     };
 
     /**
-     * 当前模式与双工下，未处于显式 {@code ActivityStart} 按住采集期时是否默认闭合上行音频闸门（如触摸触发态与单轮短问答）。
+     * 当前模式与轮次策略下，未处于显式 {@code ActivityStart} 按住采集期时是否默认闭合上行音频闸门（如触摸触发态与单轮短问答）。
      */
     default boolean requiresManualHoldUplinkGate(
             @NonNull RealtimeSessionMode mode,
-            @NonNull AgentDuplex duplex) {
+            @NonNull AgentTurnPolicy turnPolicy) {
         return mode == RealtimeSessionMode.SINGLE_TURN_QA
                 || mode == RealtimeSessionMode.TOUCH_TO_TALK;
     }
@@ -38,16 +38,16 @@ public interface RealtimeBehaviorHook {
         return false;
     }
 
-    /** 按当前会话模式、双工制式与模型能力返回云端 TurnDetection 偏好。 */
+    /** 按当前会话模式、轮次打断策略与模型能力返回云端 TurnDetection 偏好。 */
     @NonNull
     default TurnDetectionPreference turnDetectionPreference(
             @NonNull RealtimeSessionMode mode,
-            @NonNull AgentDuplex duplex,
+            @NonNull AgentTurnPolicy turnPolicy,
             @NonNull Set<ModelCapability> modelCapabilities) {
         if (mode == RealtimeSessionMode.SINGLE_TURN_QA) {
             return TurnDetectionPreference.MANUAL_COMMIT;
         }
-        return duplex == AgentDuplex.HALF_DUPLEX
+        return turnPolicy == AgentTurnPolicy.TURN_BY_TURN
                 ? TurnDetectionPreference.SERVER_VAD_NO_BARGE_IN
                 : TurnDetectionPreference.SERVER_VAD_BARGE_IN;
     }

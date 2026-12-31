@@ -16,6 +16,7 @@ import com.yovo.biz_agent.internal.port.ModelRoutingPort;
 import com.yovo.biz_agent.internal.port.PolicyPort;
 import com.yovo.biz_agent.internal.port.SessionStore;
 import com.yovo.biz_agent.internal.port.SubAgentPort;
+import com.yovo.biz_agent.internal.port.ToolErrorJson;
 import com.yovo.biz_agent.internal.port.ToolPort;
 import com.yovo.biz_agent.internal.port.ToolTraceSummarizer;
 import com.yovo.biz_agent.model.agent.HostPersonaOverride;
@@ -46,6 +47,7 @@ import com.yovo.biz_agent.model.tool.ToolBatchDispatchResult;
 import com.yovo.biz_agent.model.tool.ToolCallOutput;
 import com.yovo.biz_agent.model.tool.ToolCallRequest;
 import com.yovo.biz_agent.model.tool.ToolCategory;
+import com.yovo.biz_agent.model.tool.ToolError;
 import com.yovo.biz_agent.model.tool.ToolInvocationState;
 import com.yovo.biz_agent.model.tool.ToolOrigin;
 import com.yovo.biz_agent.model.tool.ToolOutcome;
@@ -229,6 +231,8 @@ public final class ReasoningLoop {
     private final PolicyPort policyPort;
     @Nullable
     private final RunCheckpointStore checkpointStore;
+    @Nullable
+    private final Supplier<String> userCustomInstructionsSupplier;
 
     public ReasoningLoop(
             @NonNull ContextPort contextPort,
@@ -285,6 +289,29 @@ public final class ReasoningLoop {
             @NonNull UnaryOperator<String> textRedactor,
             @Nullable PolicyPort policyPort,
             @Nullable RunCheckpointStore checkpointStore) {
+        this(contextPort, toolPort, modelGateway, modelRouter, agentRegistry, sessionStore,
+                subAgentPort, clock, logger, guardrailEvaluator, reasonerEscalator, hostPersona,
+                runtimeFlagsSupplier, textRedactor, policyPort, checkpointStore, null);
+    }
+
+    public ReasoningLoop(
+            @NonNull ContextPort contextPort,
+            @NonNull ToolPort toolPort,
+            @NonNull ModelGatewayPort modelGateway,
+            @NonNull ModelRoutingPort modelRouter,
+            @NonNull AgentRegistry agentRegistry,
+            @NonNull SessionStore sessionStore,
+            @Nullable SubAgentPort subAgentPort,
+            @NonNull AgentClock clock,
+            @NonNull AgentLogger logger,
+            @NonNull GuardrailEvaluator guardrailEvaluator,
+            @Nullable ReasonerEscalator reasonerEscalator,
+            @NonNull HostPersonaOverride hostPersona,
+            @NonNull Supplier<RuntimeFlags> runtimeFlagsSupplier,
+            @NonNull UnaryOperator<String> textRedactor,
+            @Nullable PolicyPort policyPort,
+            @Nullable RunCheckpointStore checkpointStore,
+            @Nullable Supplier<String> userCustomInstructionsSupplier) {
         this.contextPort = Objects.requireNonNull(contextPort, "contextPort");
         this.toolPort = Objects.requireNonNull(toolPort, "toolPort");
         this.modelGateway = Objects.requireNonNull(modelGateway, "modelGateway");
@@ -301,6 +328,7 @@ public final class ReasoningLoop {
         this.textRedactor = Objects.requireNonNull(textRedactor, "textRedactor");
         this.policyPort = policyPort;
         this.checkpointStore = checkpointStore;
+        this.userCustomInstructionsSupplier = userCustomInstructionsSupplier;
     }
 
     @Nullable
@@ -998,11 +1026,15 @@ public final class ReasoningLoop {
                             switched.record().depth(),
                             clock.nowMs()));
                 } else if (decision instanceof HandoffRouter.HandoffDecision.Rejected rejected) {
-                    String errJson = encodeFailureJson(rejected.code(), rejected.reason());
+                    ToolError handoffErr = ToolError.precondition(
+                            rejected.code(),
+                            rejected.reason(),
+                            "Continue handling the request with the current agent.");
+                    String errJson = encodeFailureJson(handoffErr);
                     finalizedOutputs.put(
                             deferredHandoffCallId,
                             replaceOutputPayload(origHandoffOut, ToolInvocationState.EXEC_FAILED,
-                                    new ToolOutcome.Failure(rejected.code(), rejected.reason()), errJson));
+                                    new ToolOutcome.Failure(handoffErr), errJson));
                     if (HandoffRouter.CODE_MAX_DEPTH_EXCEEDED.equals(rejected.code())) {
                         handoffFatalError = AgentError.of(AgentError.Kind.BUDGET_EXCEEDED, rejected.reason());
                     }
@@ -1086,6 +1118,9 @@ public final class ReasoningLoop {
                 ? endpoint.descriptor().maxOutputTokens()
                 : DEFAULT_RESERVED_OUTPUT_TOKENS;
 
+        String customInstructions = userCustomInstructionsSupplier != null
+                ? userCustomInstructionsSupplier.get()
+                : null;
         AssembledPrompt assembled = contextPort.assemble(new ContextPort.AssemblyRequest(
                 spec,
                 hostPersona,
@@ -1095,7 +1130,7 @@ public final class ReasoningLoop {
                 endpoint,
                 latestUserText(history),
                 null,
-                null,
+                customInstructions,
                 dynamicContextNote,
                 toContextChannelType(spec.descriptor().channel()),
                 contextWindow,
@@ -1323,11 +1358,15 @@ public final class ReasoningLoop {
                 clock.nowMs()));
 
         if (reasonerEscalator == null) {
-            String errJson = encodeFailureJson("REASONER_UNAVAILABLE", "No ReasonerEscalator configured");
+            ToolError unavailableErr = ToolError.precondition(
+                    "REASONER_UNAVAILABLE",
+                    "No ReasonerEscalator configured",
+                    "Continue answering directly without waiting for deep reasoning.");
+            String errJson = encodeFailureJson(unavailableErr);
             return replaceOutputPayload(
                     originalOutput,
                     ToolInvocationState.EXEC_FAILED,
-                    new ToolOutcome.Failure("REASONER_UNAVAILABLE", "No ReasonerEscalator configured"),
+                    new ToolOutcome.Failure(unavailableErr),
                     errJson);
         }
 
@@ -1349,11 +1388,18 @@ public final class ReasoningLoop {
                         new ToolCallRequest(originalOutput.callId(), originalOutput.toolName(), "{}"),
                         parentScope.cancellationReason());
             } catch (WallTimeExceededException ex) {
-                String errJson = encodeFailureJson("REASONER_TIMEOUT", ex.getMessage());
+                String timeoutMsg = ex.getMessage() != null && !ex.getMessage().isBlank()
+                        ? ex.getMessage()
+                        : "Reasoner timed out";
+                ToolError timeoutErr = ToolError.transientFailure(
+                        "REASONER_TIMEOUT",
+                        timeoutMsg,
+                        "Summarize available context or ask the user whether to retry deep reasoning.");
+                String errJson = encodeFailureJson(timeoutErr);
                 return replaceOutputPayload(
                         originalOutput,
                         ToolInvocationState.EXEC_FAILED,
-                        new ToolOutcome.Failure("REASONER_TIMEOUT", ex.getMessage()),
+                        new ToolOutcome.Failure(timeoutErr),
                         errJson);
             }
 
@@ -1370,11 +1416,15 @@ public final class ReasoningLoop {
                         json);
             }
             String errMsg = result != null ? result.analysisText() : "Reasoner returned empty result";
-            String errJson = encodeFailureJson("REASONER_FAILED", errMsg);
+            ToolError failErr = ToolError.internal(
+                    "REASONER_FAILED",
+                    errMsg,
+                    "Continue answering directly or inform the user that deep reasoning failed.");
+            String errJson = encodeFailureJson(failErr);
             return replaceOutputPayload(
                     originalOutput,
                     ToolInvocationState.EXEC_FAILED,
-                    new ToolOutcome.Failure("REASONER_FAILED", errMsg),
+                    new ToolOutcome.Failure(failErr),
                     errJson);
         }
     }
@@ -1909,9 +1959,14 @@ public final class ReasoningLoop {
         } else {
             traceStatus = ToolTraceStatus.COMPLETED;
         }
+        String explicitDisplaySummary = output.outcome() instanceof ToolOutcome.Respond r
+                ? r.displaySummary()
+                : null;
         String summary = errorMessage != null && !errorMessage.isBlank()
                 ? errorMessage
-                : ToolTraceSummarizer.summarizeResult(output.outputJson(), isError);
+                : (explicitDisplaySummary != null && !explicitDisplaySummary.isBlank()
+                        ? explicitDisplaySummary
+                        : ToolTraceSummarizer.summarizeResult(output.outputJson(), isError));
         long startedAtMs = Math.max(0L, nowMs - output.durationMs());
         ContentPart.ToolTrace trace = new ContentPart.ToolTrace(
                 request.callId(),
@@ -1955,12 +2010,13 @@ public final class ReasoningLoop {
             @NonNull ToolCallRequest request,
             @Nullable String reason) {
         String msg = reason != null && !reason.isBlank() ? reason : "Run cancelled before tool completion";
-        String json = encodeFailureJson("TOOL_CANCELLED", msg);
+        ToolError cancelErr = ToolError.precondition("TOOL_CANCELLED", msg);
+        String json = encodeFailureJson(cancelErr);
         return new ToolCallOutput(
                 request.callId(),
                 request.toolName(),
                 ToolInvocationState.CANCELLED,
-                new ToolOutcome.Failure("TOOL_CANCELLED", msg),
+                new ToolOutcome.Failure(cancelErr),
                 json,
                 null,
                 0L,
@@ -2099,16 +2155,8 @@ public final class ReasoningLoop {
     }
 
     @NonNull
-    private static String encodeFailureJson(@NonNull String code, @NonNull String message) {
-        try {
-            return new JSONObject()
-                    .put("ok", false)
-                    .put("error", code)
-                    .put("message", message)
-                    .toString();
-        } catch (JSONException ignored) {
-            return "{\"ok\":false,\"error\":\"INTERNAL\"}";
-        }
+    private static String encodeFailureJson(@NonNull ToolError error) {
+        return ToolErrorJson.encode(error);
     }
 
     @NonNull

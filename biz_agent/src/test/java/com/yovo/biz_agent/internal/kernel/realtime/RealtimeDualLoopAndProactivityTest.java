@@ -47,10 +47,10 @@ import com.yovo.biz_agent.model.model.ModelRef;
 import com.yovo.biz_agent.model.model.ModelTier;
 import com.yovo.biz_agent.model.model.ModelTransportKind;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
-import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
+import com.yovo.biz_agent.model.session.AgentTurnPolicy;
 import com.yovo.biz_agent.model.session.AgentTurnState;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.AudioGateState;
@@ -349,7 +349,7 @@ public final class RealtimeDualLoopAndProactivityTest {
                             List.of(),
                             null,
                             AudioOutputProfile.MEDIA_STREAM,
-                            AgentDuplex.FULL_DUPLEX,
+                            AgentTurnPolicy.BARGE_IN,
                             null,
                             RealtimeSessionMode.AMBIENT_COMPANION,
                             preRoll16k,
@@ -383,18 +383,21 @@ public final class RealtimeDualLoopAndProactivityTest {
             assertEquals(1, cancelCount.get());
             capturedListener.get().onAudioDelta("resp_1", "item_1", 0, new byte[640]);
 
-            // 4. 命中 asyncBackground 慢工具 -> 立刻返回 accepted 并后台异步跑完
+            // 4. 命中 asyncBackground 慢工具 -> 立刻返回 accepted 并后台异步跑完；待 Response #1 response.done 后触发续播 Response #2
             capturedListener.get().onToolCall("call_slow", "deep_search", "{}");
             assertEquals(1, asyncToolRuns.get());
             assertEquals(1, toolOutputs.size());
             assertTrue(toolOutputs.get(0).contains("running_in_background"));
-            assertEquals(2, createResponseCount.get());
+            assertEquals(1, createResponseCount.get());
             assertEquals(BackgroundTask.Status.COMPLETED, completedBgTask.get().status());
 
-            // 5. 验证 OpenAI GA 通道发送视觉帧时不盲目注入静音 PCM16 primer（仅 Qwen 协议通道按 requiresAudioPrimerBeforeImage 按需注入）
+            // 5. Response #1 结束后自动触发唯一一次续播 createResponse，Response #2 结束后回到 IDLE 并验证视觉帧发送
             ProviderTemplate customTemplate = new ProviderTemplate(
                     "custom", "Custom", "", List.of("chat_completions"), true, "sk-...", null);
             assertEquals("custom", customTemplate.templateId());
+            capturedListener.get().onResponseDone(AgentUsage.EMPTY);
+            assertEquals(2, createResponseCount.get());
+            capturedListener.get().onResponseCreated("resp_2");
             capturedListener.get().onResponseDone(AgentUsage.EMPTY);
             capturedListener.get().onInputCommitted();
             int audioCountBeforeImg = sentAudio.size();
@@ -433,7 +436,7 @@ public final class RealtimeDualLoopAndProactivityTest {
     }
 
     @Test
-    public void halfDuplexVoiceCall_usesServerVadNoBargeIn_gatesEcho_andDoesNotAutoCloseAfterExplicitTurn()
+    public void turnByTurnVoiceCall_usesServerVadNoBargeIn_gatesEcho_andDoesNotAutoCloseAfterExplicitTurn()
             throws Exception {
         ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
         try {
@@ -618,7 +621,7 @@ public final class RealtimeDualLoopAndProactivityTest {
                 }
             };
 
-            // 1. 交互式半双工语音通话（一问一答、助手播报期不打断，绝不锁死成按住说话）-> SERVER_VAD_NO_BARGE_IN + LISTENING
+            // 1. 交互式一问一答语音通话（助手播报期不打断，绝不锁死成按住说话）-> SERVER_VAD_NO_BARGE_IN + LISTENING
             runner.open(
                     new YoBotAgentPlugin(),
                     new RealtimeSessionRequest(
@@ -628,7 +631,7 @@ public final class RealtimeDualLoopAndProactivityTest {
                             List.of(),
                             null,
                             AudioOutputProfile.MEDIA_STREAM,
-                            AgentDuplex.HALF_DUPLEX,
+                            AgentTurnPolicy.TURN_BY_TURN,
                             null,
                             RealtimeSessionMode.INTERACTIVE_CALL,
                             null,
@@ -640,11 +643,11 @@ public final class RealtimeDualLoopAndProactivityTest {
             assertEquals(AgentTurnState.IDLE, latestSnapshot.get().turnState());
             assertEquals(AudioGateState.OPEN, latestSnapshot.get().audioGate());
 
-            // 半双工空闲聆听态可直接说话，无需按住
+            // 一问一答空闲聆听态可直接说话，无需按住
             audioConsumer.get().onPcm16(new byte[3_840], 16_000, now.get());
             assertEquals(1, sentAudio.size());
 
-            // 助手回复期间半双工闭合上行闸门，防止打断
+            // 助手回复期间一问一答策略闭合上行闸门，防止打断
             capturedListener.get().onResponseCreated("resp_half_turn");
             audioConsumer.get().onPcm16(new byte[3_840], 16_000, now.get());
             assertEquals(1, sentAudio.size());
@@ -668,8 +671,8 @@ public final class RealtimeDualLoopAndProactivityTest {
             assertEquals(AgentTurnState.IDLE, latestSnapshot.get().turnState());
             assertEquals(AudioGateState.OPEN, latestSnapshot.get().audioGate());
 
-            // 2. 切换至全双工（FULL_DUPLEX）-> 放开自由流式上行；无 AEC 播报期间门控防回声，播报结束自动恢复
-            runner.handleSignal(new SessionSignal.SetDuplex(AgentDuplex.FULL_DUPLEX));
+            // 2. 切换至实时打断（BARGE_IN）-> 放开自由流式上行；无 AEC 播报期间门控防回声，播报结束自动恢复
+            runner.handleSignal(new SessionSignal.SetTurnPolicy(AgentTurnPolicy.BARGE_IN));
             assertEquals(AudioGateState.OPEN, latestSnapshot.get().audioGate());
             audioConsumer.get().onPcm16(new byte[3_840], 16_000, now.get());
             assertEquals(3, sentAudio.size());
@@ -692,7 +695,7 @@ public final class RealtimeDualLoopAndProactivityTest {
                             List.of(),
                             null,
                             AudioOutputProfile.MEDIA_STREAM,
-                            AgentDuplex.FULL_DUPLEX,
+                            AgentTurnPolicy.BARGE_IN,
                             null,
                             RealtimeSessionMode.SINGLE_TURN_QA,
                             null,

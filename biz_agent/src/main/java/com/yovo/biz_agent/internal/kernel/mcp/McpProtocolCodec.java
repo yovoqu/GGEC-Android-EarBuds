@@ -708,8 +708,10 @@ public final class McpProtocolCodec {
         String title = optNullableString(item, "title");
         JSONObject schemaObj = item.optJSONObject("inputSchema");
         String inputSchemaJson = schemaObj != null ? schemaObj.toString() : ToolSpec.EMPTY_OBJECT_SCHEMA;
+        JSONObject outputSchemaObj = item.optJSONObject("outputSchema");
+        String outputSchemaJson = outputSchemaObj != null ? outputSchemaObj.toString() : null;
         ToolAnnotations annotations = decodeToolAnnotations(item.optJSONObject("annotations"));
-        return new McpToolDefinition(name, description, inputSchemaJson, annotations, title);
+        return new McpToolDefinition(name, description, inputSchemaJson, annotations, title, outputSchemaJson);
     }
 
     @NonNull

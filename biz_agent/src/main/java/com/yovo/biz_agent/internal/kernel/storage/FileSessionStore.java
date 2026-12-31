@@ -22,6 +22,8 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.IOException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Iterator;
@@ -393,7 +395,7 @@ public final class FileSessionStore implements SessionStore {
             int partIndex,
             @NonNull byte[] data) {
         String name = sanitizeFileSegment(sessionId) + "_"
-                + sanitizeFileSegment(messageId) + "_" + partIndex + ".img";
+                + sanitizeFileSegment(messageId) + "_" + partIndex + "_" + shortSha256(data) + ".img";
         File target = new File(mediaDir, name);
         try {
             if (!target.exists() || target.length() != data.length) {
@@ -403,6 +405,21 @@ public final class FileSessionStore implements SessionStore {
         } catch (IOException ex) {
             logger.w(TAG, "Failed to persist media blob " + name + ": " + ex.getMessage());
             return null;
+        }
+    }
+
+    @NonNull
+    private static String shortSha256(@NonNull byte[] data) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(data);
+            StringBuilder sb = new StringBuilder(12);
+            for (int i = 0; i < 6 && i < hash.length; i++) {
+                sb.append(String.format("%02x", hash[i] & 0xFF));
+            }
+            return sb.toString();
+        } catch (NoSuchAlgorithmException ex) {
+            return Integer.toHexString(java.util.Arrays.hashCode(data));
         }
     }
 

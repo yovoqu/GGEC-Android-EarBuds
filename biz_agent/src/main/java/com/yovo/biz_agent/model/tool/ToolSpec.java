@@ -1,6 +1,7 @@
 package com.yovo.biz_agent.model.tool;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.model.model.ModelCapability;
 
@@ -26,9 +27,40 @@ public record ToolSpec(
         @NonNull ToolOrigin origin,
         @NonNull ToolRiskTier riskTier,
         long timeoutMs,
-        @NonNull Set<ModelCapability> requiredModelCapabilities) {
+        @NonNull Set<ModelCapability> requiredModelCapabilities,
+        @Nullable String displayName,
+        @Nullable String outputSchemaJson,
+        boolean retryableOnTransient) {
 
-    public static final String EMPTY_OBJECT_SCHEMA = "{\"type\":\"object\",\"properties\":{}}";
+    public static final String EMPTY_OBJECT_SCHEMA =
+            "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}";
+
+    public ToolSpec(
+            @NonNull String name,
+            @NonNull String description,
+            @NonNull String parametersJsonSchema,
+            @NonNull ToolCategory category,
+            @NonNull ToolExecutionClass executionClass,
+            @NonNull ToolAnnotations annotations,
+            @NonNull ToolOrigin origin,
+            @NonNull ToolRiskTier riskTier,
+            long timeoutMs,
+            @NonNull Set<ModelCapability> requiredModelCapabilities) {
+        this(
+                name,
+                description,
+                parametersJsonSchema,
+                category,
+                executionClass,
+                annotations,
+                origin,
+                riskTier,
+                timeoutMs,
+                requiredModelCapabilities,
+                null,
+                null,
+                annotations.idempotent());
+    }
 
     public ToolSpec {
         Objects.requireNonNull(name, "name");
@@ -45,6 +77,34 @@ public record ToolSpec(
         timeoutMs = timeoutMs <= 0L ? 15_000L : timeoutMs;
         requiredModelCapabilities = Set.copyOf(
                 Objects.requireNonNull(requiredModelCapabilities, "requiredModelCapabilities"));
+        displayName = (displayName != null && !displayName.isBlank()) ? displayName.trim() : null;
+        outputSchemaJson = (outputSchemaJson != null && !outputSchemaJson.isBlank())
+                ? outputSchemaJson.trim()
+                : null;
+    }
+
+    @NonNull
+    public ToolSpec withDisplayName(@Nullable String nextDisplayName) {
+        return new ToolSpec(
+                name, description, parametersJsonSchema, category, executionClass,
+                annotations, origin, riskTier, timeoutMs, requiredModelCapabilities,
+                nextDisplayName, outputSchemaJson, retryableOnTransient);
+    }
+
+    @NonNull
+    public ToolSpec withOutputSchemaJson(@Nullable String nextOutputSchemaJson) {
+        return new ToolSpec(
+                name, description, parametersJsonSchema, category, executionClass,
+                annotations, origin, riskTier, timeoutMs, requiredModelCapabilities,
+                displayName, nextOutputSchemaJson, retryableOnTransient);
+    }
+
+    @NonNull
+    public ToolSpec withRetryableOnTransient(boolean nextRetryableOnTransient) {
+        return new ToolSpec(
+                name, description, parametersJsonSchema, category, executionClass,
+                annotations, origin, riskTier, timeoutMs, requiredModelCapabilities,
+                displayName, outputSchemaJson, nextRetryableOnTransient);
     }
 
     public boolean asyncBackground() {

@@ -45,9 +45,9 @@ import com.yovo.biz_agent.model.model.ModelRef;
 import com.yovo.biz_agent.model.model.ModelTier;
 import com.yovo.biz_agent.model.model.ModelTransportKind;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
-import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
+import com.yovo.biz_agent.model.session.AgentTurnPolicy;
 import com.yovo.biz_agent.model.session.AgentTurnState;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.ContentPart;
@@ -322,7 +322,7 @@ public final class ToolArchitectureAndSingleTurnTest {
                     new RealtimeSessionRequest(
                             YoBotAgentPlugin.AGENT_ID, null,
                             audioStream, List.of(), audioSink,
-                            AudioOutputProfile.MEDIA_STREAM, AgentDuplex.HALF_DUPLEX,
+                            AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.TURN_BY_TURN,
                             null, RealtimeSessionMode.SINGLE_TURN_QA, null, 16_000),
                     List.of());
             listenerRef.get().onOpened(16_000, 24_000, false);

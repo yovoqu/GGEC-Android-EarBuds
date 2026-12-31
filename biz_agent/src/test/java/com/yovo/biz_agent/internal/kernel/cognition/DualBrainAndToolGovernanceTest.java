@@ -46,8 +46,8 @@ import com.yovo.biz_agent.model.model.ModelRef;
 import com.yovo.biz_agent.model.model.ModelTier;
 import com.yovo.biz_agent.model.model.ModelTransportKind;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
-import com.yovo.biz_agent.model.session.AgentDuplex;
 import com.yovo.biz_agent.model.session.AgentMessage;
+import com.yovo.biz_agent.model.session.AgentTurnPolicy;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
 import com.yovo.biz_agent.model.tool.ToolAnnotations;
@@ -255,7 +255,7 @@ public final class DualBrainAndToolGovernanceTest {
 
             String sid = core.realtime().open(new RealtimeSessionRequest(
                     YoBotAgentPlugin.AGENT_ID, null, null, List.of(), null,
-                    AudioOutputProfile.MEDIA_STREAM, AgentDuplex.FULL_DUPLEX,
+                    AudioOutputProfile.MEDIA_STREAM, AgentTurnPolicy.BARGE_IN,
                     null, RealtimeSessionMode.INTERACTIVE_CALL, null, 16_000));
             rtListenerRef.get().onOpened(24_000, 24_000, false);
 
@@ -340,7 +340,7 @@ public final class DualBrainAndToolGovernanceTest {
                         @NonNull String argumentsJson,
                         @NonNull Consumer<ToolOutcome> callback) {
                     if (attempts.incrementAndGet() == 1) {
-                        callback.accept(new ToolOutcome.Failure("DEVICE_BUSY", "temporary busy"));
+                        callback.accept(new ToolOutcome.Failure("NETWORK_TRANSIENT", "temporary network blip"));
                     } else {
                         callback.accept(ToolOutcome.Respond.json("{\"dump\":\"" + "a".repeat(15_000) + "\"}"));
                     }

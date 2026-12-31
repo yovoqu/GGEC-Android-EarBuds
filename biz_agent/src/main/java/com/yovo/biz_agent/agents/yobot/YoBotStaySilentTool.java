@@ -21,17 +21,26 @@ final class YoBotStaySilentTool implements ToolExecutor {
 
     static final String NAME = "stay_silent";
 
+    private static final String OUTPUT_SCHEMA = "{"
+            + "\"type\":\"object\","
+            + "\"properties\":{\"silent\":{\"type\":\"boolean\"}},"
+            + "\"required\":[\"silent\"]"
+            + "}";
+
     private static final ToolSpec SPEC = new ToolSpec(
             NAME,
             "Call this tool when ambient audio does not address you or require a spoken reply, so you remain quietly observant.",
-            "{\"type\":\"object\",\"properties\":{\"reason\":{\"type\":\"string\"}}}",
+            "{\"type\":\"object\",\"properties\":{\"reason\":{\"type\":\"string\",\"description\":\"Brief reason why no spoken reply is needed\"}},\"additionalProperties\":false}",
             ToolCategory.AGENT_ORCHESTRATION,
             ToolExecutionClass.REFLEX_INLINE,
             ToolAnnotations.READ_ONLY_LOCAL,
             ToolOrigin.AGENT_PRIVATE,
             ToolRiskTier.TIER_0_READ_ONLY,
             2_000L,
-            Set.of(ModelCapability.TOOL_CALLING));
+            Set.of(ModelCapability.TOOL_CALLING),
+            "保持静默观察",
+            OUTPUT_SCHEMA,
+            true);
 
     @NonNull
     @Override

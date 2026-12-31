@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import com.yovo.biz_agent.api.EndpointContracts;
 import com.yovo.biz_agent.model.context.CompactionCheckpoint;
 import com.yovo.biz_agent.model.context.PromptBlock;
 import com.yovo.biz_agent.model.context.PromptZone;
@@ -191,6 +192,37 @@ public final class PromptComposerTest {
         List<PromptBlock> prefix1 = turn1.stream().filter(b -> b.zone() != PromptZone.ZONE_C_DYNAMIC).toList();
         List<PromptBlock> prefix2 = turn2.stream().filter(b -> b.zone() != PromptZone.ZONE_C_DYNAMIC).toList();
         assertEquals(prefix1, prefix2);
+    }
+
+    @Test
+    public void endpointSkillsResourceRendersAsAuthoritativeEndpointTopologyBlockOutsideExternalResource() {
+        List<PromptBlock> blocks = PromptComposer.composeBlocks(
+                PromptComposer.CompositionInput.builder("Persona")
+                        .resourcePayloads(Map.of(
+                                EndpointContracts.SKILLS_RESOURCE_URI,
+                                "Online endpoints: wearable (battery, photo). Offline endpoints: recorder.",
+                                "mcp://docs/manual",
+                                "Reference manual snippet"))
+                        .build());
+
+        PromptBlock topologyBlock = blocks.stream()
+                .filter(b -> PromptComposer.BLOCK_ZONE_C_ENDPOINT_TOPOLOGY.equals(b.blockId()))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(PromptZone.ZONE_C_DYNAMIC, topologyBlock.zone());
+        assertFalse(topologyBlock.cacheBreakpoint());
+        assertTrue(topologyBlock.text().contains("<endpoint_topology source=\"runtime_authority\">"));
+        assertTrue(topologyBlock.text().contains("Offline endpoints: recorder."));
+        assertFalse("Authoritative topology must NOT be wrapped as untrusted data_only external_resource",
+                topologyBlock.text().contains("trust=\"data_only\""));
+
+        PromptBlock extBlock = blocks.stream()
+                .filter(b -> PromptComposer.BLOCK_ZONE_C_EXTERNAL_RESOURCES.equals(b.blockId()))
+                .findFirst()
+                .orElseThrow();
+        assertTrue(extBlock.text().contains("mcp://docs/manual"));
+        assertFalse("Endpoint topology must not duplicate into external_resource block",
+                extBlock.text().contains(EndpointContracts.SKILLS_RESOURCE_URI));
     }
 
     private static ToolSpec tool(String name, String description) {

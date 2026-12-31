@@ -76,6 +76,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * 实时双向流协调器（三层正交内核架构）：
@@ -269,6 +270,39 @@ public final class RealtimeRunner {
             @NonNull Executor actorExecutor,
             @NonNull ScheduledExecutorService timerExecutor,
             @NonNull Callback callback) {
+        this(modelRouter, modelGateway, toolPort, resourceRegistry, mediaPerception, contextPort,
+                skillPort, guardrailChain, policyPort, delegationPort, memoryService, keepAlivePort,
+                hostPersona, ambientPolicy, proactivityEngine, backgroundLoop, dualBrainCoordinator,
+                eventBus, faultPort, tracer, clock, logger, actorExecutor, timerExecutor, callback, null);
+    }
+
+    public RealtimeRunner(
+            @NonNull ModelRoutingPort modelRouter,
+            @NonNull ModelGatewayPort modelGateway,
+            @NonNull ToolPort toolPort,
+            @NonNull ResourceRegistry resourceRegistry,
+            @NonNull MediaPerceptionPort mediaPerception,
+            @NonNull ContextPort contextPort,
+            @Nullable SkillPort skillPort,
+            @NonNull GuardrailChain guardrailChain,
+            @Nullable PolicyPort policyPort,
+            @Nullable RealtimeDelegationPort delegationPort,
+            @NonNull MemoryService memoryService,
+            @NonNull KeepAlivePort keepAlivePort,
+            @NonNull HostPersonaOverride hostPersona,
+            @NonNull AmbientPolicySpi ambientPolicy,
+            @Nullable ProactivityEngine proactivityEngine,
+            @Nullable BackgroundLoopRunner backgroundLoop,
+            @Nullable DualBrainCoordinator dualBrainCoordinator,
+            @Nullable AgentEventBus eventBus,
+            @Nullable AgentFaultPort faultPort,
+            @NonNull AgentTracer tracer,
+            @NonNull AgentClock clock,
+            @NonNull AgentLogger logger,
+            @NonNull Executor actorExecutor,
+            @NonNull ScheduledExecutorService timerExecutor,
+            @NonNull Callback callback,
+            @Nullable Supplier<String> userCustomInstructionsSupplier) {
         this.modelRouter = Objects.requireNonNull(modelRouter, "modelRouter");
         this.modelGateway = Objects.requireNonNull(modelGateway, "modelGateway");
         this.toolPort = Objects.requireNonNull(toolPort, "toolPort");
@@ -296,7 +330,8 @@ public final class RealtimeRunner {
         this.callback = Objects.requireNonNull(callback, "callback");
         this.state = new RealtimeSessionState(logger, actorExecutor, timerExecutor);
         this.state.turnEngine.setClock(this.clock);
-        this.contextBuilder = new RealtimeContextBuilder(this.contextPort, this.toolPort, hostPersona);
+        this.contextBuilder = new RealtimeContextBuilder(
+                this.contextPort, this.toolPort, hostPersona, userCustomInstructionsSupplier);
         this.reconnectPolicy = new RealtimeReconnectPolicy(actorExecutor, timerExecutor);
         this.drainController = new RealtimeDrainController(actorExecutor, timerExecutor);
         this.audioPipeline = new AudioUplinkPipeline(clock);
@@ -381,7 +416,7 @@ public final class RealtimeRunner {
         state.activePlugin = plugin;
         state.audioSink = request.audioOutputSink();
         state.outputProfile = request.outputProfile();
-        state.duplex = request.initialDuplex();
+        state.turnPolicy = request.initialTurnPolicy();
         state.mode = request.ambientBackgroundStream()
                 ? RealtimeSessionMode.AMBIENT_COMPANION
                 : request.mode();
@@ -439,13 +474,18 @@ public final class RealtimeRunner {
         return state.sessionId;
     }
 
-    public void hotSwapPlugin(@NonNull AgentPlugin nextPlugin, @NonNull HandoffOptions options) {
+    /**
+     * 运行期热切换插件。
+     *
+     * @return {@code true} 表示沿用当前已打开的活连接并完成增量更新；{@code false} 表示触发了底层重建连接或未处于已打开状态
+     */
+    public boolean hotSwapPlugin(@NonNull AgentPlugin nextPlugin, @NonNull HandoffOptions options) {
         if (state.sessionId == null || state.activePlugin == null) {
-            return;
+            return false;
         }
         state.activePlugin = nextPlugin;
-        if (options.duplexOverride() != null) {
-            state.duplex = options.duplexOverride();
+        if (options.turnPolicyOverride() != null) {
+            state.turnPolicy = options.turnPolicyOverride();
         }
         state.closeAfterSingleTurnOverride = false;
         state.transportFsm.cancelDrainClose("hot_swap");
@@ -460,16 +500,22 @@ public final class RealtimeRunner {
         if (options.modelOverride() != null
                 && (state.activeEndpoint == null || !state.activeEndpoint.descriptor().ref().equals(options.modelOverride()))) {
             connectTransport(state.activeModelOverride, true, false);
-            return;
+            return false;
         }
         if (state.isTransportOpened() && state.activeEndpoint != null) {
-            applyCurrentPluginToLiveChannel();
+            boolean keptLiveChannel = applyCurrentPluginToLiveChannel();
+            if (!keptLiveChannel) {
+                return false;
+            }
             refreshLocalGatePolicy();
             publishSnapshot();
+            return true;
         } else if (state.logicalSession.isRunning() && state.networkAvailable) {
             connectTransport(options.modelOverride(), false, false);
+            return false;
         } else {
             refreshRuntimeStateView();
+            return false;
         }
     }
 
@@ -532,6 +578,7 @@ public final class RealtimeRunner {
         } else if (signal instanceof SessionSignal.DeliverSystem2Insight insight) {
             handleDeliverSystem2Insight(insight);
         } else if (signal instanceof SessionSignal.Interrupt) {
+            state.pendingFollowupResponseOnOpen = false;
             interruptPlaybackAndModel();
             state.responseLedger.markDisposed(ActiveResponseLedger.ResponseDisposition.CANCELLED_BY_USER);
             state.turnEngine.onAtomicInterrupt("user_interrupt", "");
@@ -547,29 +594,31 @@ public final class RealtimeRunner {
         } else if (signal instanceof SessionSignal.SetPaused setPaused) {
             handleSetPaused(setPaused.paused());
         } else if (signal instanceof SessionSignal.SwitchMode sw) {
-            var targetDuplex = sw.duplexOverride() != null ? sw.duplexOverride() : state.duplex;
+            var targetTurnPolicy = sw.turnPolicyOverride() != null ? sw.turnPolicyOverride() : state.turnPolicy;
             if (state.mode == sw.mode()
-                    && state.duplex == targetDuplex
+                    && state.turnPolicy == targetTurnPolicy
                     && !state.closeAfterSingleTurnOverride) {
                 logger.d(TAG, "SwitchMode no-op (already mode=" + state.mode
-                        + " duplex=" + state.duplex + ")");
+                        + " turnPolicy=" + state.turnPolicy + ")");
                 return;
             }
             state.ambientController.resetForNewTurn();
             state.responseLedger.clearLiveAmbientSuppression();
             purgePendingAmbientServerItems(null);
             state.mode = sw.mode();
-            state.duplex = targetDuplex;
+            state.turnPolicy = targetTurnPolicy;
             state.closeAfterSingleTurnOverride = false;
             if (!state.isAutoCloseSingleTurn()) {
                 state.transportFsm.cancelDrainClose("switch_mode");
                 drainController.reset();
             }
-            logger.i(TAG, "SwitchMode mode=" + state.mode + " duplex=" + state.duplex
+            logger.i(TAG, "SwitchMode mode=" + state.mode + " turnPolicy=" + state.turnPolicy
                     + " channelOpened=" + state.isTransportOpened());
             if (state.isTransportOpened() && state.activeEndpoint != null) {
-                applyCurrentPluginToLiveChannel();
                 refreshLocalGatePolicy();
+                if (!applyCurrentPluginToLiveChannel()) {
+                    return;
+                }
                 syncLiveMuteGateIfNeeded();
             } else if (state.transportFsm.isConnecting() && state.logicalSession.isRunning() && state.networkAvailable) {
                 logger.i(TAG, "SwitchMode during CONNECTING -> restarting handshake with mode=" + state.mode);
@@ -580,8 +629,12 @@ public final class RealtimeRunner {
                 refreshLocalGatePolicy();
             }
             publishSnapshot();
-        } else if (signal instanceof SessionSignal.SetDuplex setDuplex) {
-            state.duplex = setDuplex.duplex();
+        } else if (signal instanceof SessionSignal.SetTurnPolicy setTurnPolicy) {
+            if (state.turnPolicy == setTurnPolicy.turnPolicy()) {
+                logger.d(TAG, "SetTurnPolicy no-op (already turnPolicy=" + state.turnPolicy + ")");
+                return;
+            }
+            state.turnPolicy = setTurnPolicy.turnPolicy();
             refreshLocalGatePolicy();
             if (state.isTransportOpened() && state.activeEndpoint != null && state.channel != null) {
                 RealtimeBehaviorHook.TurnDetectionPreference pref = contextBuilder.resolveTurnDetectionPreference(
@@ -589,13 +642,13 @@ public final class RealtimeRunner {
                 state.activeTurnDetection = pref;
                 if (state.channel.supportsDynamicSessionUpdate()
                         && !state.channel.tryUpdateSession(pref, null, null)) {
-                    logger.i(TAG, "SetDuplex requires clean transport reconnect pref=" + pref);
+                    logger.i(TAG, "SetTurnPolicy requires clean transport reconnect pref=" + pref);
                     connectTransport(state.activeModelOverride, true, false);
                     return;
                 }
                 syncLiveMuteGateIfNeeded();
             } else if (state.transportFsm.isConnecting() && state.logicalSession.isRunning() && state.networkAvailable) {
-                logger.i(TAG, "SetDuplex during CONNECTING -> restarting handshake with duplex=" + state.duplex);
+                logger.i(TAG, "SetTurnPolicy during CONNECTING -> restarting handshake with turnPolicy=" + state.turnPolicy);
                 connectTransport(state.activeModelOverride, true, false);
                 return;
             }
@@ -660,6 +713,7 @@ public final class RealtimeRunner {
             if (state.logicalSession.isPaused()) {
                 return;
             }
+            state.pendingFollowupResponseOnOpen = false;
             interruptPlaybackAndModel();
             state.responseLedger.markDisposed(ActiveResponseLedger.ResponseDisposition.CANCELLED_BY_PAUSE);
             state.turnEngine.onAtomicInterrupt("session_paused", "");
@@ -1124,9 +1178,9 @@ public final class RealtimeRunner {
         }
     }
 
-    private void applyCurrentPluginToLiveChannel() {
+    private boolean applyCurrentPluginToLiveChannel() {
         if (state.activePlugin == null || state.activeEndpoint == null || state.channel == null) {
-            return;
+            return false;
         }
         Set<ModelCapability> caps = state.activeEndpoint.descriptor().capabilities();
         RealtimeBehaviorHook.TurnDetectionPreference tdPref = contextBuilder.resolveTurnDetectionPreference(
@@ -1142,7 +1196,7 @@ public final class RealtimeRunner {
                 logger.i(TAG, "SwitchMode requires clean transport reconnect mode=" + state.mode
                         + " td=" + tdPref);
                 connectTransport(state.activeModelOverride, true, false);
-                return;
+                return false;
             }
         } else if (state.channel.supportsLiveContextInjection()) {
             String modeDelta = state.activePlugin.realtimeBehavior().modeInstructionDirective(state.mode, caps);
@@ -1150,6 +1204,7 @@ public final class RealtimeRunner {
                 state.channel.appendInstructions(modeDelta.trim(), null);
             }
         }
+        return true;
     }
 
     private void syncLiveMuteGateIfNeeded() {
@@ -1392,6 +1447,7 @@ public final class RealtimeRunner {
         if (state.logicalSession.isPaused()) {
             handleSetPaused(false);
         }
+        state.pendingFollowupResponseOnOpen = false;
         drainController.reset();
         state.transportFsm.cancelDrainClose("activity_start");
         state.responseLedger.clearExpirationFence();
@@ -1896,10 +1952,20 @@ public final class RealtimeRunner {
         }
         String activeItemId = state.responseLedger.itemId();
         int activeContentIdx = state.responseLedger.contentIndex();
-        if (state.isTransportOpened() && state.channel != null && state.turnEngine.isResponseActive()) {
-            state.channel.cancelResponse();
-            if (activeItemId != null) {
-                state.channel.truncateItem(activeItemId, activeContentIdx, playedMs);
+        if (state.isTransportOpened() && state.channel != null) {
+            if (state.toolBridge.hasInFlightTools()) {
+                String cancelledJson = "{\"ok\":false,\"error\":{\"code\":\"CANCELLED_BY_USER\","
+                        + "\"category\":\"PRECONDITION\",\"retryable\":false,"
+                        + "\"message\":\"User interrupted tool execution\"}}";
+                for (String pendingCallId : state.toolBridge.inFlightCallIds()) {
+                    state.channel.sendToolOutput(pendingCallId, cancelledJson);
+                }
+            }
+            if (state.turnEngine.isResponseActive()) {
+                state.channel.cancelResponse();
+                if (activeItemId != null) {
+                    state.channel.truncateItem(activeItemId, activeContentIdx, playedMs);
+                }
             }
         }
         state.responseLedger.clearActive();
@@ -1980,6 +2046,7 @@ public final class RealtimeRunner {
 
     private void closeChannelOnly() {
         reconnectPolicy.nextGeneration();
+        state.pendingFollowupResponseOnOpen = false;
         state.audioBytesSinceLastCommit = 0L;
         state.turnEngine.clearUplinkCommitState();
         state.responseLedger.resetAll();

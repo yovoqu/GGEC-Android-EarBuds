@@ -33,7 +33,7 @@ public record AgentSessionSnapshot(
         @NonNull AudioGateState audioGate,
         @Nullable String activeModelLabel,
         @Nullable ModelRef activeModelRef,
-        @NonNull AgentDuplex duplex,
+        @NonNull AgentTurnPolicy turnPolicy,
         boolean muted,
         @NonNull MediaPerceptionSnapshot mediaPerception,
         boolean userSpeaking,
@@ -58,7 +58,7 @@ public record AgentSessionSnapshot(
         Objects.requireNonNull(transportState, "transportState");
         Objects.requireNonNull(turnState, "turnState");
         Objects.requireNonNull(audioGate, "audioGate");
-        Objects.requireNonNull(duplex, "duplex");
+        Objects.requireNonNull(turnPolicy, "turnPolicy");
         Objects.requireNonNull(mediaPerception, "mediaPerception");
         inputAudioLevel = Math.max(0f, Math.min(1f, inputAudioLevel));
         messages = List.copyOf(Objects.requireNonNull(messages, "messages"));
