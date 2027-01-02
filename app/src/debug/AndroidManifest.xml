@@ -8,5 +8,14 @@
             android:name=".record.ui.RecordMainActivity"
             android:exported="true"
             tools:replace="android:exported" />
+
+        <!-- Debug only：支持实机测试时直接将 16kHz PCM16 测试语音注入实时音频流，绝不打入 release。 -->
+        <receiver
+            android:name=".debug.DebugAudioInjectorReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.ggec.iot.debug.INJECT_AUDIO" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

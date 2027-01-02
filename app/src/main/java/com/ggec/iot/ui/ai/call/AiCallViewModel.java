@@ -181,7 +181,7 @@ public final class AiCallViewModel extends ViewModel {
         start();
     }
 
-    /** 启动或无缝接管当前活着的实时会话（统一 YoBot Personal Agent 原地切换模式，零断连）。 */
+    /** 启动或无缝接管当前活着的实时会话（统一智能体原地切换模式，零断连）。 */
     public void start() {
         if (isStarted()) {
             return;

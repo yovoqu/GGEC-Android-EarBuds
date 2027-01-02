@@ -4,6 +4,7 @@ import androidx.annotation.NonNull;
 
 import com.ggec.iot.domain.ai.agent.AgentToolTimelineProjector;
 import com.ggec.iot.domain.ai.agent.AgentTurnView;
+import com.ggec.iot.domain.ai.model.AiMessageOrigin;
 import com.ggec.iot.domain.ai.model.AiProcessDisplayMode;
 import com.ggec.iot.domain.ai.model.AiRole;
 
@@ -53,7 +54,8 @@ public final class AiSubtitleMapper {
                             turn.finalTranscript(),
                             turn.imageBytes(),
                             turn.imageMimeType(),
-                            turn.toolPresentation());
+                            turn.toolPresentation(),
+                            turn.origin());
                 },
                 (summaryId, summary) -> new AiSubtitleItem(
                         summaryId,
@@ -62,7 +64,8 @@ public final class AiSubtitleMapper {
                         !summary.isActive(),
                         null,
                         null,
-                        summary));
+                        summary,
+                        AiMessageOrigin.TOOL_EXECUTION));
     }
 
     @NonNull

@@ -5,6 +5,7 @@ import androidx.annotation.Nullable;
 import com.ggec.iot.data.json.JsonValues;
 import com.ggec.iot.data.store.DocumentFormatException;
 import com.ggec.iot.domain.ai.model.AiChatPreferences;
+import com.ggec.iot.domain.ai.model.AiCompanionPreferences;
 import com.ggec.iot.domain.ai.model.AiFailureKind;
 import com.ggec.iot.domain.ai.model.AiInteractionMode;
 import com.ggec.iot.domain.ai.model.AiMessageTiming;
@@ -53,6 +54,7 @@ public final class AiSettingsJson {
         JSONObject root = new JSONObject();
         JsonValues.put(root, "v", VERSION);
         JsonValues.put(root, "preferences", encodePreferences(settings.preferences()));
+        JsonValues.put(root, "companionPreferences", encodeCompanionPreferences(settings.companionPreferences()));
         putSelection(root, settings.textSelection());
         JsonValues.put(root, "voice", encodeVoice(settings.voice()));
         JSONArray platforms = new JSONArray();
@@ -78,7 +80,8 @@ public final class AiSettingsJson {
         return new AiSettings(platforms,
                 decodeSelection(root),
                 decodeVoice(requiredObject(root, "voice")),
-                decodePreferences(requiredObject(root, "preferences")));
+                decodePreferences(requiredObject(root, "preferences")),
+                decodeOptionalCompanionPreferences(root));
     }
 
     private void requireVersion(JSONObject root) {
@@ -298,6 +301,87 @@ public final class AiSettingsJson {
                 JsonValues.requiredBoolean(json, "showUserBubbleWithReply"),
                 mode,
                 processDisplayMode);
+    }
+
+    private static JSONObject encodeCompanionPreferences(AiCompanionPreferences prefs) {
+        JSONObject json = new JSONObject();
+        JsonValues.put(json, "sensitivity", prefs.sensitivity().name());
+        JsonValues.put(json, "quietHoursEnabled", prefs.quietHoursEnabled());
+        JsonValues.put(json, "quietStartHour", prefs.quietStartHour());
+        JsonValues.put(json, "quietEndHour", prefs.quietEndHour());
+        JSONArray domains = new JSONArray();
+        for (AiCompanionPreferences.HelpDomain domain : AiCompanionPreferences.HelpDomain.values()) {
+            if (prefs.enabledHelpDomains().contains(domain)) {
+                domains.put(domain.name());
+            }
+        }
+        JsonValues.put(json, "enabledHelpDomains", domains);
+        JSONArray channels = new JSONArray();
+        for (AiCompanionPreferences.DeliveryChannel channel : AiCompanionPreferences.DeliveryChannel.values()) {
+            if (prefs.enabledDeliveryChannels().contains(channel)) {
+                channels.put(channel.name());
+            }
+        }
+        JsonValues.put(json, "enabledDeliveryChannels", channels);
+        return json;
+    }
+
+    private static AiCompanionPreferences decodeOptionalCompanionPreferences(JSONObject root) {
+        if (!root.has("companionPreferences") || root.isNull("companionPreferences")) {
+            return AiCompanionPreferences.DEFAULT;
+        }
+        Object raw = root.opt("companionPreferences");
+        if (!(raw instanceof JSONObject json)) {
+            throw new DocumentFormatException("companionPreferences",
+                    "companionPreferences must be an object");
+        }
+        AiCompanionPreferences.Sensitivity sensitivity = AiCompanionPreferences.Sensitivity.fromName(
+                        JsonValues.requiredString(json, "sensitivity"))
+                .orElseThrow(() -> new DocumentFormatException("companionPreferences.sensitivity",
+                        "unknown companion sensitivity in the settings document"));
+        boolean quietHoursEnabled = JsonValues.requiredBoolean(json, "quietHoursEnabled");
+        int quietStartHour = JsonValues.requiredInt(json, "quietStartHour");
+        int quietEndHour = JsonValues.requiredInt(json, "quietEndHour");
+
+        JSONArray domainsArr = requiredArray(json, "enabledHelpDomains");
+        Set<AiCompanionPreferences.HelpDomain> domains =
+                EnumSet.noneOf(AiCompanionPreferences.HelpDomain.class);
+        for (int i = 0; i < domainsArr.length(); i++) {
+            Object entry = domainsArr.opt(i);
+            if (!(entry instanceof String name)) {
+                throw new DocumentFormatException("companionPreferences.enabledHelpDomains[" + i + "]",
+                        "enabledHelpDomains[" + i + "] is not a string");
+            }
+            AiCompanionPreferences.HelpDomain parsed = AiCompanionPreferences.HelpDomain.fromName(name)
+                    .orElseThrow(() -> new DocumentFormatException(
+                            "companionPreferences.enabledHelpDomains",
+                            "unknown help domain " + name + " in the settings document"));
+            domains.add(parsed);
+        }
+
+        JSONArray channelsArr = requiredArray(json, "enabledDeliveryChannels");
+        Set<AiCompanionPreferences.DeliveryChannel> channels =
+                EnumSet.noneOf(AiCompanionPreferences.DeliveryChannel.class);
+        for (int i = 0; i < channelsArr.length(); i++) {
+            Object entry = channelsArr.opt(i);
+            if (!(entry instanceof String name)) {
+                throw new DocumentFormatException("companionPreferences.enabledDeliveryChannels[" + i + "]",
+                        "enabledDeliveryChannels[" + i + "] is not a string");
+            }
+            AiCompanionPreferences.DeliveryChannel parsed = AiCompanionPreferences.DeliveryChannel.fromName(name)
+                    .orElseThrow(() -> new DocumentFormatException(
+                            "companionPreferences.enabledDeliveryChannels",
+                            "unknown delivery channel " + name + " in the settings document"));
+            channels.add(parsed);
+        }
+
+        return new AiCompanionPreferences(
+                sensitivity,
+                quietHoursEnabled,
+                quietStartHour,
+                quietEndHour,
+                domains,
+                channels);
     }
 
     private static JSONObject encodePlatform(AiPlatformConfig platform) {

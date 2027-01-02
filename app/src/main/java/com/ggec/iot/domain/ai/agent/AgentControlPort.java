@@ -120,6 +120,15 @@ public interface AgentControlPort {
     default void disconnectMcpServer(@NonNull String serverId) {
     }
 
+    // ---- 主动陪伴触达事件（WakeupApi 投影） ----
+
+    @NonNull
+    default Subscription observeProactiveNotifications(
+            @NonNull Consumer<AiProactiveNotification> listener) {
+        return () -> {
+        };
+    }
+
     // ---- Activity View 追踪（GovernanceApi.recentTraces 投影） ----
 
     @NonNull

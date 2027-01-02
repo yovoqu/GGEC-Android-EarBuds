@@ -192,6 +192,58 @@ public final class OrbBubbleStateMachineTest {
                 fsm.update(errorSnap, false, true, 2_100L, HINTS).phase());
     }
 
+    @Test
+    public void proactiveMicroBubbleDisplaysForEightSecondsWhenIdleAndSupportsDismissAndExpiry() {
+        OrbBubbleStateMachine fsm = new OrbBubbleStateMachine();
+        AgentRealtimeSnapshot idleNoSession = new AgentRealtimeSnapshot(
+                true, true, AgentUiActivity.IDLE, null, AgentDualBrainView.EMPTY, 1L);
+
+        fsm.pushProactiveBubble("evt-1", "前方台阶较高，注意脚下安全。", 1_000L);
+        OrbBubbleStateMachine.BubbleContent active =
+                fsm.update(idleNoSession, false, true, 1_000L, HINTS);
+        assertEquals(OrbBubbleStateMachine.Phase.PROACTIVE_MICRO_BUBBLE, active.phase());
+        assertTrue(active.showAssistant());
+        assertFalse(active.showUser());
+        assertEquals("前方台阶较高，注意脚下安全。", active.assistantText());
+        assertEquals(1_000L + OrbBubbleStateMachine.PROACTIVE_BUBBLE_TTL_MS, active.expiresAtMs());
+        assertEquals(OrbBubbleStateMachine.PROACTIVE_BUBBLE_TTL_MS, active.remainingDelayMs(1_000L));
+
+        // 7.99s 仍保持可见
+        OrbBubbleStateMachine.BubbleContent stillActive =
+                fsm.update(idleNoSession, false, true, 8_999L, HINTS);
+        assertEquals(OrbBubbleStateMachine.Phase.PROACTIVE_MICRO_BUBBLE, stillActive.phase());
+        assertTrue(stillActive.hasVisibleContent());
+
+        // 满 8s 自动收敛为 HIDDEN
+        OrbBubbleStateMachine.BubbleContent expired =
+                fsm.update(idleNoSession, false, true, 9_000L, HINTS);
+        assertEquals(OrbBubbleStateMachine.Phase.HIDDEN, expired.phase());
+        assertFalse(expired.hasVisibleContent());
+
+        // 侧滑立即关闭主动微气泡
+        fsm.pushProactiveBubble("evt-2", "门还没关严。", 10_000L);
+        assertEquals(OrbBubbleStateMachine.Phase.PROACTIVE_MICRO_BUBBLE,
+                fsm.update(idleNoSession, false, true, 10_500L, HINTS).phase());
+        fsm.onUserDismiss(idleNoSession);
+        assertEquals(OrbBubbleStateMachine.Phase.HIDDEN,
+                fsm.update(idleNoSession, false, true, 10_600L, HINTS).phase());
+
+        // 在静默聆听中推送主动微气泡，进入全屏页时清空
+        AgentRealtimeSnapshot silent = snap(
+                AgentRealtimeMode.AMBIENT_COMPANION, AgentUiActivity.SILENT_LISTENING,
+                false, false, null, null, List.of(), null);
+        fsm.pushProactiveBubble("evt-3", "咖啡杯快满了。", 20_000L);
+        OrbBubbleStateMachine.BubbleContent duringSilent =
+                fsm.update(silent, false, true, 20_100L, HINTS);
+        assertEquals(OrbBubbleStateMachine.Phase.PROACTIVE_MICRO_BUBBLE, duringSilent.phase());
+        assertEquals("咖啡杯快满了。", duringSilent.assistantText());
+
+        assertEquals(OrbBubbleStateMachine.Phase.HIDDEN,
+                fsm.update(silent, true, true, 20_200L, HINTS).phase());
+        assertEquals(OrbBubbleStateMachine.Phase.HIDDEN,
+                fsm.update(silent, false, true, 20_300L, HINTS).phase());
+    }
+
     private static AgentRealtimeSnapshot snap(
             AgentRealtimeMode mode,
             AgentUiActivity activity,
@@ -202,7 +254,7 @@ public final class OrbBubbleStateMachineTest {
             List<AgentTurnView> turns,
             AiFailureKind errorKind) {
         AgentRealtimeView view = new AgentRealtimeView(
-                "rt_1", "agent.yobot",
+                "rt_1", "agent.companion",
                 mode,
                 activity,
                 BotVisualState.LISTENING,

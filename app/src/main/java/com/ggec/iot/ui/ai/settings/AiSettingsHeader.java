@@ -23,14 +23,14 @@ import com.ggec.iot.ui.design.motion.ScrollEdgeController;
  * 设置类页面共用的页头：返回按键 + 页名 20sp + 滚动联动分隔发丝线。
  * <p>统一采用 {@link AppHeaderButton} 圆形微质感按键体系，自适应深浅色模式。</p>
  */
-final class AiSettingsHeader {
+public final class AiSettingsHeader {
 
     private final LinearLayout root;
     private final TextView title;
     private final TextView status;
     private final View hairline;
 
-    AiSettingsHeader(@NonNull AppCompatActivity activity, @NonNull AiTheme theme, @StringRes int titleRes,
+    public AiSettingsHeader(@NonNull AppCompatActivity activity, @NonNull AiTheme theme, @StringRes int titleRes,
                      @NonNull Runnable onBack) {
         root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -71,16 +71,16 @@ final class AiSettingsHeader {
     }
 
     @NonNull
-    View view() {
+    public View view() {
         return root;
     }
 
     @NonNull
-    View hairline() {
+    public View hairline() {
         return hairline;
     }
 
-    void setTitle(@NonNull CharSequence text) {
+    public void setTitle(@NonNull CharSequence text) {
         if (!text.equals(title.getText())) {
             title.setText(text);
         }
@@ -89,7 +89,7 @@ final class AiSettingsHeader {
     /**
      * 页头右侧状态：传 null 或空串即清空。文本高度小于 56dp 行高，显隐不改变页头尺寸。
      */
-    void setStatus(@Nullable CharSequence text, @ColorInt int color) {
+    public void setStatus(@Nullable CharSequence text, @ColorInt int color) {
         boolean animate = root.isAttachedToWindow() && root.isLaidOut();
         if (text == null || text.length() == 0) {
             status.setText("");

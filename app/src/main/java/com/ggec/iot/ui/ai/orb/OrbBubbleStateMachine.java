@@ -30,12 +30,14 @@ import java.util.Objects;
 public final class OrbBubbleStateMachine {
 
     public static final long HOLD_REPLY_TTL_MS = 6_000L;
+    public static final long PROACTIVE_BUBBLE_TTL_MS = 8_000L;
 
     public enum Phase {
         HIDDEN,
         TRANSIENT_STATUS,
         ACTIVE_TURN,
-        HOLDING_REPLY
+        HOLDING_REPLY,
+        PROACTIVE_MICRO_BUBBLE
     }
 
     /** 本地化状态提示文案包（由调用方从资源层注入，保持状态机纯 Java）。 */
@@ -97,12 +99,39 @@ public final class OrbBubbleStateMachine {
     @Nullable
     private String dismissedSlowTaskId;
 
+    @Nullable
+    private String proactiveEventId;
+    @Nullable
+    private String proactiveMessage;
+    private long proactiveExpiresAtMs;
+
     @NonNull
     public Phase phase() {
         return phase;
     }
 
+    /** 推入主动陪伴微气泡（默认展示 8 秒，支持用户侧滑立即关闭，且在语音空闲态也可独立唤起悬浮球）。 */
+    public void pushProactiveBubble(
+            @NonNull String eventId,
+            @NonNull String message,
+            long nowMs) {
+        Objects.requireNonNull(eventId, "eventId");
+        String cleaned = clean(message);
+        if (cleaned == null) {
+            return;
+        }
+        clearHold();
+        this.proactiveEventId = eventId;
+        this.proactiveMessage = cleaned;
+        this.proactiveExpiresAtMs = nowMs + PROACTIVE_BUBBLE_TTL_MS;
+    }
+
     public void reset() {
+        clearRealtimeSessionState();
+        clearProactiveBubble();
+    }
+
+    private void clearRealtimeSessionState() {
         phase = Phase.HIDDEN;
         trackedSessionId = null;
         seenUserTurnId = null;
@@ -118,10 +147,17 @@ public final class OrbBubbleStateMachine {
         dismissedSlowTaskId = null;
     }
 
+    private void clearProactiveBubble() {
+        proactiveEventId = null;
+        proactiveMessage = null;
+        proactiveExpiresAtMs = 0L;
+    }
+
     /** 用户手动侧滑收起当前气泡：确定性进入 HIDDEN，直到真正的新回合/新告警才再次唤起。 */
     public void onUserDismiss(@Nullable AgentRealtimeSnapshot latestSnapshot) {
         dismissedForCurrentTurn = true;
         clearHold();
+        clearProactiveBubble();
         phase = Phase.HIDDEN;
         if (latestSnapshot != null) {
             AgentRealtimeView rt = latestSnapshot.activeRealtime();
@@ -140,7 +176,7 @@ public final class OrbBubbleStateMachine {
 
     /**
      * 推进状态机并计算当前应展示的瞬态气泡内容。
-     * 无论是新快照到达、前后台切换、还是 6s 定时器到期，均统一经由此纯函数式入口收敛。
+     * 无论是新快照到达、前后台切换、主动微气泡到达、还是定时器到期，均统一经由此纯函数式入口收敛。
      */
     @NonNull
     public BubbleContent update(
@@ -158,8 +194,12 @@ public final class OrbBubbleStateMachine {
         }
         AgentRealtimeView rt = snapshot.activeRealtime();
         if (rt == null || (!rt.running() && rt.activity() != AgentUiActivity.ERROR)) {
-            reset();
-            return BubbleContent.EMPTY;
+            clearRealtimeSessionState();
+            if (surfaceHidden) {
+                clearProactiveBubble();
+                return BubbleContent.EMPTY;
+            }
+            return resolveProactiveBubble(nowMs);
         }
 
         boolean newSession = trackedSessionId == null || !trackedSessionId.equals(rt.sessionId());
@@ -185,6 +225,7 @@ public final class OrbBubbleStateMachine {
         if (surfaceHidden) {
             syncSeenTurnIds(rt);
             clearHold();
+            clearProactiveBubble();
             activeTurnInProgress = isTurnActiveNow(rt);
             if (!activeTurnInProgress) {
                 activeTurnUserText = null;
@@ -253,12 +294,13 @@ public final class OrbBubbleStateMachine {
 
         if (isActiveTurn) {
             if (!activeTurnInProgress) {
-                // 新回合上升沿：清除上一轮停留与侧滑抑制
+                // 新回合上升沿：清除上一轮停留、主动微气泡与侧滑抑制
                 activeTurnInProgress = true;
                 dismissedForCurrentTurn = false;
                 activeTurnUserText = null;
                 activeTurnAssistantText = null;
                 clearHold();
+                clearProactiveBubble();
             }
 
             // 仅采集当前活文本或本轮新落盘（未消费）的用户/助手文本，严禁翻找历史旧回合
@@ -356,6 +398,13 @@ public final class OrbBubbleStateMachine {
             }
         }
 
+        // 7.5 主动陪伴微气泡（8s 自动收敛，可侧滑立即关闭）
+        BubbleContent proactiveBubble = resolveProactiveBubble(nowMs);
+        if (proactiveBubble.hasVisibleContent()) {
+            syncSeenTurnIds(rt);
+            return proactiveBubble;
+        }
+
         // 8. 静默/空闲待机态下，仅在 System 2 慢脑存在活跃后台任务时展示紧凑进度（可侧滑关闭）
         AgentDualBrainView.TaskItem activeSlowTask = snapshot.dualBrain().primaryActiveTask();
         if (activeSlowTask != null && !activeSlowTask.taskId().equals(dismissedSlowTaskId)) {
@@ -373,6 +422,27 @@ public final class OrbBubbleStateMachine {
         syncSeenTurnIds(rt);
         phase = Phase.HIDDEN;
         return BubbleContent.EMPTY;
+    }
+
+    @NonNull
+    private BubbleContent resolveProactiveBubble(long nowMs) {
+        if (proactiveMessage == null) {
+            phase = Phase.HIDDEN;
+            return BubbleContent.EMPTY;
+        }
+        if (nowMs >= proactiveExpiresAtMs) {
+            clearProactiveBubble();
+            phase = Phase.HIDDEN;
+            return BubbleContent.EMPTY;
+        }
+        phase = Phase.PROACTIVE_MICRO_BUBBLE;
+        return new BubbleContent(
+                Phase.PROACTIVE_MICRO_BUBBLE,
+                null,
+                false,
+                proactiveMessage,
+                true,
+                proactiveExpiresAtMs);
     }
 
     private void clearHold() {

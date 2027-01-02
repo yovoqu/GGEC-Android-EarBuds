@@ -3,7 +3,9 @@ package com.ggec.iot.ui.ai.call.subtitle;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertTrue;
 
 import com.ggec.iot.domain.ai.agent.AgentToolCategory;
@@ -11,6 +13,7 @@ import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
 import com.ggec.iot.domain.ai.agent.AgentToolTraceView;
 import com.ggec.iot.domain.ai.agent.AgentTurnView;
 import com.ggec.iot.domain.ai.agent.ToolMediaAttachment;
+import com.ggec.iot.domain.ai.model.AiMessageOrigin;
 import com.ggec.iot.domain.ai.model.AiProcessDisplayMode;
 import com.ggec.iot.domain.ai.model.AiRole;
 
@@ -178,5 +181,40 @@ public final class AiSubtitleMapperTest {
         assertEquals(2, summary.stepCount());
         assertEquals(1, summary.failedCount());
         assertEquals(AgentToolTraceView.FailureKind.TIMEOUT, summary.primaryFailure().kind());
+    }
+
+    @Test
+    public void preservesMessageOriginAndDefensiveClonesImageBytes() {
+        byte[] triggerImg = new byte[]{12, 34, 56};
+        AgentTurnView proactive = new AgentTurnView(
+                "p1", AiRole.ASSISTANT, false, "注意前方门框", true,
+                triggerImg, "image/jpeg", null, AiMessageOrigin.PROACTIVE_COMPANION);
+        AgentTurnView insight = new AgentTurnView(
+                "s1", AiRole.ASSISTANT, false, "慢脑深度分析已完成", true,
+                null, null, null, AiMessageOrigin.SYSTEM2_INSIGHT);
+
+        List<AiSubtitleItem> items = AiSubtitleMapper.fromAgentTurns(
+                List.of(proactive, insight), AiProcessDisplayMode.DEFAULT);
+        assertEquals(2, items.size());
+
+        AiSubtitleItem proactiveItem = items.get(0);
+        assertEquals(AiSubtitleItem.Speaker.AI, proactiveItem.speaker());
+        assertEquals(AiMessageOrigin.PROACTIVE_COMPANION, proactiveItem.origin());
+        byte[] copy1 = proactiveItem.imageBytes();
+        assertArrayEquals(new byte[]{12, 34, 56}, copy1);
+        copy1[0] = 99;
+        byte[] copy2 = proactiveItem.imageBytes();
+        assertNotSame(copy1, copy2);
+        assertArrayEquals("Mutating returned imageBytes must not mutate AiSubtitleItem",
+                new byte[]{12, 34, 56}, copy2);
+
+        AiSubtitleItem conversationSame = new AiSubtitleItem(
+                "p1", AiSubtitleItem.Speaker.AI, "注意前方门框", true,
+                new byte[]{12, 34, 56}, "image/jpeg", null, AiMessageOrigin.CONVERSATION);
+        assertNotEquals("Origin must participate in AiSubtitleItem equality", proactiveItem, conversationSame);
+
+        AiSubtitleItem insightItem = items.get(1);
+        assertEquals(AiSubtitleItem.Speaker.AI, insightItem.speaker());
+        assertEquals(AiMessageOrigin.SYSTEM2_INSIGHT, insightItem.origin());
     }
 }

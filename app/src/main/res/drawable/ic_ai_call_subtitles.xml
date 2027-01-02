@@ -1,29 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  次世代通话设计系统：实时流字幕切换图标 (28dp 视口体系)。
+  统一圆润声学图标语言 (24dp 视口)：实时流式字幕开关。
+  饱满全圆角字幕卡片 + 阶梯式圆端字幕行（替代生硬 CC 线框）。
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="28dp"
-    android:height="28dp"
-    android:viewportWidth="28"
-    android:viewportHeight="28">
-    <!-- 外围圆角矩形外框 -->
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- 饱满圆角字幕卡片（evenOdd 镂空两行柔和字幕条） -->
     <path
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.2"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M6.5,6.5 L21.5,6.5 C23.16,6.5 24.5,7.84 24.5,9.5 L24.5,18.5 C24.5,20.16 23.16,21.5 21.5,21.5 L6.5,21.5 C4.84,21.5 3.5,20.16 3.5,18.5 L3.5,9.5 C3.5,7.84 4.84,6.5 6.5,6.5 Z" />
-    <!-- 左侧 C 字形字幕符号 -->
-    <path
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.2"
-        android:strokeLineCap="round"
-        android:pathData="M13,11.5 C12.2,10.6 10.8,10.6 9.8,11.5 C8.8,12.5 8.8,15.5 9.8,16.5 C10.8,17.4 12.2,17.4 13,16.5" />
-    <!-- 右侧 C 字形字幕符号 -->
-    <path
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.2"
-        android:strokeLineCap="round"
-        android:pathData="M19.5,11.5 C18.7,10.6 17.3,10.6 16.3,11.5 C15.3,12.5 15.3,15.5 16.3,16.5 C17.3,17.4 18.7,17.4 19.5,16.5" />
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M6.4,4.5 L17.6,4.5 C19.75,4.5 21.5,6.25 21.5,8.4 L21.5,15.6 C21.5,17.75 19.75,19.5 17.6,19.5 L6.4,19.5 C4.25,19.5 2.5,17.75 2.5,15.6 L2.5,8.4 C2.5,6.25 4.25,4.5 6.4,4.5 Z M7.2,9.2 C6.54,9.2 6,9.74 6,10.4 C6,11.06 6.54,11.6 7.2,11.6 L13.6,11.6 C14.26,11.6 14.8,11.06 14.8,10.4 C14.8,9.74 14.26,9.2 13.6,9.2 Z M16.8,9.2 C16.14,9.2 15.6,9.74 15.6,10.4 C15.6,11.06 16.14,11.6 16.8,11.6 L17.0,11.6 C17.66,11.6 18.2,11.06 18.2,10.4 C18.2,9.74 17.66,9.2 17.0,9.2 Z M7.2,13.2 C6.54,13.2 6,13.74 6,14.4 C6,15.06 6.54,15.6 7.2,15.6 L9.4,15.6 C10.06,15.6 10.6,15.06 10.6,14.4 C10.6,13.74 10.06,13.2 9.4,13.2 Z M12.6,13.2 C11.94,13.2 11.4,13.74 11.4,14.4 C11.4,15.06 11.94,15.6 12.6,15.6 L17.0,15.6 C17.66,15.6 18.2,15.06 18.2,14.4 C18.2,13.74 17.66,13.2 17.0,13.2 Z" />
 </vector>

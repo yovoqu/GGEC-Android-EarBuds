@@ -12,6 +12,7 @@ import com.ggec.iot.domain.device.model.DeviceInfoItem;
 import com.ggec.iot.domain.device.model.DeviceInfoKey;
 import com.ggec.iot.domain.device.model.DeviceInfoSnapshot;
 import com.ggec.iot.domain.device.model.DeviceLiveState;
+import com.ggec.iot.domain.device.model.DeviceProfileView;
 import com.ggec.iot.domain.device.model.DeviceRecord;
 import com.ggec.iot.domain.device.model.DeviceState;
 import com.ggec.iot.domain.device.model.RecordOrigin;
@@ -87,8 +88,32 @@ public final class AboutInfoRowsTest {
         assertEquals(DeviceFormats.UNKNOWN, ((DeviceSettingRow.Version) rows.get(3)).value());
     }
 
+    @Test
+    public void buildUsesBizProfileDisplayNameForModelRowAndFallsBackToModelId() {
+        DeviceFacts facts = DeviceFacts.unknown();
+        DeviceProfileView hs02Profile = new DeviceProfileView("HS02", "AIClip 1", List.of());
+        DeviceProfileView wy01Profile = new DeviceProfileView("WY01", "AIClip 2", List.of());
+
+        DeviceInfoSnapshot hs02WithProfile = infoSnapshot("HS02", "11:22:33:44:55:66", "HS02-BLE", facts, hs02Profile);
+        List<DeviceSettingRow> hs02Rows = AboutInfoRows.build(hs02WithProfile);
+        assertEquals("AIClip 1", ((DeviceSettingRow.Info) hs02Rows.get(0)).value());
+
+        DeviceInfoSnapshot wy01WithoutProfile = infoSnapshot("WY01", "AA:BB:CC:DD:EE:FF", "WY01-BLE", facts, null);
+        List<DeviceSettingRow> wy01RowsWithExplicitProfile = AboutInfoRows.build(wy01WithoutProfile, wy01Profile);
+        assertEquals("AIClip 2", ((DeviceSettingRow.Info) wy01RowsWithExplicitProfile.get(0)).value());
+
+        List<DeviceSettingRow> wy01RowsFallback = AboutInfoRows.build(wy01WithoutProfile);
+        assertEquals("WY01", ((DeviceSettingRow.Info) wy01RowsFallback.get(0)).value());
+    }
+
     private static DeviceInfoSnapshot infoSnapshot(String modelId, String bleAddress,
                                                    String bleName, DeviceFacts facts) {
+        return infoSnapshot(modelId, bleAddress, bleName, facts, null);
+    }
+
+    private static DeviceInfoSnapshot infoSnapshot(String modelId, String bleAddress,
+                                                   String bleName, DeviceFacts facts,
+                                                   DeviceProfileView profile) {
         DeviceId id = new DeviceId(modelId, bleAddress);
         DeviceRecord record = new DeviceRecord(id, new DeviceIdentity(bleName, "", ""), "", 0L);
         DeviceLiveState live = new DeviceLiveState(
@@ -98,6 +123,6 @@ public final class AboutInfoRowsTest {
                 new DeviceState(Map.of()),
                 Optional.empty(),
                 List.of());
-        return new DeviceInfoSnapshot(id, record, null, RecordOrigin.LIVE, live);
+        return new DeviceInfoSnapshot(id, record, profile, RecordOrigin.LIVE, live);
     }
 }

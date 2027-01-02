@@ -62,7 +62,8 @@ public final class AiSettingsUiMapper {
         // mapper 只把领域设置翻成界面状态，保持纯函数。
         return new AiSettingsUiState(loaded, false, mode, hint(mode), platforms(settings),
                 identity(settings), voice(settings.voice().withModel(editingProvider)),
-                style(settings), AiSettingsPersistenceStatus.SAVED, List.of());
+                style(settings),
+                AiSettingsPersistenceStatus.SAVED, List.of());
     }
 
     @NonNull

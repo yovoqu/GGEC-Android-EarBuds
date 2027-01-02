@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  统一圆润声学图标语言 (24dp 视口)：实时打断（全双工流式声波）。
+  五道圆端韵律声柱，直观传达随时插话的自由双工对话态。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.3"
+        android:strokeLineCap="round"
+        android:pathData="M4.5,10 L4.5,14 M8.25,6.8 L8.25,17.2 M12,4.5 L12,19.5 M15.75,7.8 L15.75,16.2 M19.5,10 L19.5,14" />
+</vector>

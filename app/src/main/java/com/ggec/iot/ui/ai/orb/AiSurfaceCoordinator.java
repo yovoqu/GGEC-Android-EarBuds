@@ -11,9 +11,13 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.ai.agent.AgentControlPort;
 import com.ggec.iot.domain.ai.agent.AgentRealtimePort;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeSnapshot;
 import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
+import com.ggec.iot.domain.ai.agent.AiProactiveNotification;
+import com.ggec.iot.domain.ai.model.AiCompanionPreferences;
+import com.ggec.iot.domain.ai.port.ProactiveNotificationPort;
 import com.ggec.iot.domain.ai.port.Subscription;
 import com.ggec.iot.domain.ai.usecase.ObserveAiSettings;
 import com.ggec.iot.ui.ai.call.AiCallActivity;
@@ -36,7 +40,9 @@ public final class AiSurfaceCoordinator {
 
     private final Application application;
     private final AgentRealtimePort realtimePort;
+    private final AgentControlPort controlPort;
     private final ObserveAiSettings observeSettings;
+    private final ProactiveNotificationPort proactiveNotificationPort;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AiOrbOverlayHost.DockPosition dockPosition = new AiOrbOverlayHost.DockPosition();
     private final OrbBubbleStateMachine bubbleStateMachine = new OrbBubbleStateMachine();
@@ -45,6 +51,8 @@ public final class AiSurfaceCoordinator {
     private Subscription hostSubscription;
     @Nullable
     private Subscription settingsSubscription;
+    @Nullable
+    private Subscription proactiveSubscription;
     @Nullable
     private Activity resumedActivity;
     @Nullable
@@ -108,10 +116,15 @@ public final class AiSurfaceCoordinator {
     public AiSurfaceCoordinator(
             @NonNull Application application,
             @NonNull AgentRealtimePort realtimePort,
-            @NonNull ObserveAiSettings observeSettings) {
+            @NonNull AgentControlPort controlPort,
+            @NonNull ObserveAiSettings observeSettings,
+            @NonNull ProactiveNotificationPort proactiveNotificationPort) {
         this.application = Objects.requireNonNull(application, "application");
         this.realtimePort = Objects.requireNonNull(realtimePort, "realtimePort");
+        this.controlPort = Objects.requireNonNull(controlPort, "controlPort");
         this.observeSettings = Objects.requireNonNull(observeSettings, "observeSettings");
+        this.proactiveNotificationPort = Objects.requireNonNull(
+                proactiveNotificationPort, "proactiveNotificationPort");
     }
 
     public void start() {
@@ -132,6 +145,8 @@ public final class AiSurfaceCoordinator {
             latestSnapshot = snapshot;
             renderNow();
         }));
+        proactiveSubscription = controlPort.observeProactiveNotifications(notification ->
+                mainHandler.post(() -> handleProactiveNotification(notification)));
     }
 
     public void release() {
@@ -149,9 +164,38 @@ public final class AiSurfaceCoordinator {
             settingsSubscription.cancel();
             settingsSubscription = null;
         }
+        if (proactiveSubscription != null) {
+            proactiveSubscription.cancel();
+            proactiveSubscription = null;
+        }
         bubbleStateMachine.reset();
         resumedActivity = null;
         detachOverlay();
+    }
+
+    private void handleProactiveNotification(@NonNull AiProactiveNotification notification) {
+        if (!started || !latestSnapshot.globalEnabled()) {
+            return;
+        }
+        Activity current = resumedActivity;
+        if (current == null) {
+            if (notification.channels().contains(AiCompanionPreferences.DeliveryChannel.SYSTEM_NOTIFICATION)) {
+                proactiveNotificationPort.showProactiveNotification(notification);
+            }
+            return;
+        }
+        boolean blockedForegroundScreen = current instanceof AiCallActivity
+                || current instanceof SplashActivity
+                || current.isFinishing()
+                || current.isDestroyed();
+        if (!blockedForegroundScreen
+                && notification.channels().contains(AiCompanionPreferences.DeliveryChannel.ORB_MICRO_BUBBLE)) {
+            bubbleStateMachine.pushProactiveBubble(
+                    notification.eventId(),
+                    notification.message(),
+                    SystemClock.elapsedRealtime());
+            renderNow();
+        }
     }
 
     private void renderNow() {

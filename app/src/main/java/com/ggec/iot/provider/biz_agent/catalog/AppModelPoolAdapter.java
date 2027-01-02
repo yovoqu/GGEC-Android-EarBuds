@@ -30,11 +30,13 @@ import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Pattern;
 
 /**
  * 模型池只读投影适配器：将宿主 {@link AiSettingsRepository} + {@link AiCredentialStore}
@@ -43,6 +45,11 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class AppModelPoolAdapter implements ModelPoolPort {
 
     private static final String REALTIME_PROVIDER_PREFIX = "voice_preset:";
+    private static final String VOICE_UTILITY_PROVIDER_PREFIX = "voice_utility:";
+    private static final String DEFAULT_QWEN_UTILITY_MODEL = "qwen3.5-flash";
+    private static final String DEFAULT_OPENAI_UTILITY_MODEL = "gpt-4o-mini";
+    private static final Pattern FAST_MODEL_TOKEN_PATTERN = Pattern.compile(
+            "(^|[^a-z0-9])(fast|mini|flash|nano|haiku|lite)([^a-z0-9]|$)");
 
     private final AiSettingsRepository settingsRepository;
     private final AiCredentialStore credentialStore;
@@ -100,10 +107,27 @@ public final class AppModelPoolAdapter implements ModelPoolPort {
             defaults.put(ModelCapabilitySlot.DEFAULT_CHAT, textRef);
         }
 
-        // 从已配置模型中自动匹配推理、高速轻量工具与向量嵌入槽位（不回写设置仓库）。
+        // 从已配置模型中自动匹配推理、高速轻量视觉工具与向量嵌入槽位（不回写设置仓库）。
         List<ModelDescriptor> all = listModels();
+        ModelRef fastVisionJson = null;
+        ModelRef balancedVisionJson = null;
+        ModelRef fastVisionOnly = null;
+        ModelRef balancedVisionOnly = null;
+        ModelRef fastJsonOnly = null;
+        ModelRef balancedJsonOnly = null;
+        ModelRef preferredVoiceUtility = null;
+        ModelRef fallbackVoiceUtility = null;
+        String selectedVoiceUtilityProvider = VOICE_UTILITY_PROVIDER_PREFIX + selectedVoice.id();
         for (ModelDescriptor d : all) {
             if (!d.configured()) {
+                continue;
+            }
+            if (d.ref().providerId().startsWith(VOICE_UTILITY_PROVIDER_PREFIX)) {
+                if (selectedVoiceUtilityProvider.equals(d.ref().providerId())) {
+                    preferredVoiceUtility = d.ref();
+                } else if (fallbackVoiceUtility == null) {
+                    fallbackVoiceUtility = d.ref();
+                }
                 continue;
             }
             if (!defaults.containsKey(ModelCapabilitySlot.DEFAULT_EMBEDDING)
@@ -115,12 +139,44 @@ public final class AppModelPoolAdapter implements ModelPoolPort {
                     && d.supports(ModelCapability.REASONING)) {
                 defaults.put(ModelCapabilitySlot.DEFAULT_REASONER, d.ref());
             }
-            if (!defaults.containsKey(ModelCapabilitySlot.DEFAULT_FAST_UTILITY)
-                    && d.transportKind() == ModelTransportKind.HTTP_CHAT
-                    && d.supports(ModelCapability.JSON_SCHEMA)
+            if (d.transportKind() == ModelTransportKind.HTTP_CHAT
                     && !d.supports(ModelCapability.REASONING)) {
-                defaults.put(ModelCapabilitySlot.DEFAULT_FAST_UTILITY, d.ref());
+                boolean isFast = d.tier() == ModelTier.FAST;
+                boolean hasVision = d.supports(ModelCapability.VISION_IMAGE);
+                boolean hasJson = d.supports(ModelCapability.JSON_SCHEMA);
+                if (hasVision && hasJson) {
+                    if (isFast && fastVisionJson == null) {
+                        fastVisionJson = d.ref();
+                    } else if (!isFast && balancedVisionJson == null) {
+                        balancedVisionJson = d.ref();
+                    }
+                } else if (hasVision) {
+                    if (isFast && fastVisionOnly == null) {
+                        fastVisionOnly = d.ref();
+                    } else if (!isFast && balancedVisionOnly == null) {
+                        balancedVisionOnly = d.ref();
+                    }
+                } else if (hasJson) {
+                    if (isFast && fastJsonOnly == null) {
+                        fastJsonOnly = d.ref();
+                    } else if (!isFast && balancedJsonOnly == null) {
+                        balancedJsonOnly = d.ref();
+                    }
+                }
             }
+        }
+        ModelRef chosenFastUtility = firstNonNull(
+                fastVisionJson,
+                balancedVisionJson,
+                fastVisionOnly,
+                balancedVisionOnly,
+                preferredVoiceUtility,
+                fallbackVoiceUtility,
+                fastJsonOnly,
+                balancedJsonOnly,
+                textRef);
+        if (chosenFastUtility != null) {
+            defaults.put(ModelCapabilitySlot.DEFAULT_FAST_UTILITY, chosenFastUtility);
         }
         if (textRef != null) {
             defaults.putIfAbsent(ModelCapabilitySlot.DEFAULT_REASONER, textRef);
@@ -170,6 +226,28 @@ public final class AppModelPoolAdapter implements ModelPoolPort {
                     settings.voice().withModel(preset).effectiveBaseUrl(),
                     apiKey,
                     "realtime|" + preset.id(),
+                    null);
+        }
+        if (ref.providerId().startsWith(VOICE_UTILITY_PROVIDER_PREFIX)) {
+            String presetId = ref.providerId().substring(VOICE_UTILITY_PROVIDER_PREFIX.length());
+            AiVoiceModel preset = AiVoiceModel.fromId(presetId).orElse(null);
+            if (preset == null) {
+                return null;
+            }
+            String apiKey = credentialStore.voiceKey(preset);
+            if (apiKey == null || apiKey.isBlank()) {
+                return null;
+            }
+            ModelDescriptor descriptor = findDescriptorCached(ref);
+            if (descriptor == null) {
+                return null;
+            }
+            String voiceBaseUrl = settings.voice().withModel(preset).effectiveBaseUrl();
+            return new ResolvedModelEndpoint(
+                    descriptor,
+                    resolveVoiceUtilityBaseUrl(preset, voiceBaseUrl),
+                    apiKey,
+                    resolveVoiceUtilityProtocolId(preset),
                     null);
         }
         AiPlatformConfig platform = settings.platform(ref.providerId()).orElse(null);
@@ -261,6 +339,12 @@ public final class AppModelPoolAdapter implements ModelPoolPort {
                     configured);
             out.add(descriptor);
             byRef.put(descriptor.ref(), descriptor);
+
+            // 为已配置语音服务商自动投影同凭据的轻量视觉辅助 HTTP 模型，
+            // 使纯语音配置设备也能驱动持续视觉观察、主动陪伴文案与后台记忆整合。
+            ModelDescriptor utilityDescriptor = buildVoiceUtilityDescriptor(preset, configured);
+            out.add(utilityDescriptor);
+            byRef.put(utilityDescriptor.ref(), utilityDescriptor);
         }
 
         for (AiPlatformConfig platform : settings.platforms()) {
@@ -284,8 +368,13 @@ public final class AppModelPoolAdapter implements ModelPoolPort {
                     if (model.features().contains(AiModelFeature.VISION)) {
                         caps.add(ModelCapability.VISION_IMAGE);
                     }
-                    tier = caps.contains(ModelCapability.REASONING)
-                            ? ModelTier.REASONING : ModelTier.BALANCED;
+                    if (caps.contains(ModelCapability.REASONING)) {
+                        tier = ModelTier.REASONING;
+                    } else if (isFastLightweightModel(model.id(), model.name())) {
+                        tier = ModelTier.FAST;
+                    } else {
+                        tier = ModelTier.BALANCED;
+                    }
                 }
                 ModelDescriptor descriptor = new ModelDescriptor(
                         new ModelRef(platform.id(), model.id()),
@@ -312,6 +401,56 @@ public final class AppModelPoolAdapter implements ModelPoolPort {
         return immutable;
     }
 
+    @NonNull
+    private static ModelDescriptor buildVoiceUtilityDescriptor(
+            @NonNull AiVoiceModel preset,
+            boolean configured) {
+        String utilityModelId = preset == AiVoiceModel.QWEN
+                ? DEFAULT_QWEN_UTILITY_MODEL
+                : DEFAULT_OPENAI_UTILITY_MODEL;
+        return new ModelDescriptor(
+                voiceUtilityRef(preset, utilityModelId),
+                preset.displayName() + " · " + utilityModelId,
+                utilityModelId,
+                ModelTransportKind.HTTP_CHAT,
+                ModelTier.FAST,
+                EnumSet.of(
+                        ModelCapability.TEXT_STREAM,
+                        ModelCapability.VISION_IMAGE,
+                        ModelCapability.JSON_SCHEMA,
+                        ModelCapability.TOOL_CALLING),
+                null,
+                null,
+                configured);
+    }
+
+    @NonNull
+    public static ModelRef voiceUtilityRef(@NonNull AiVoiceModel preset, @NonNull String modelId) {
+        return new ModelRef(VOICE_UTILITY_PROVIDER_PREFIX + preset.id(), modelId);
+    }
+
+    @NonNull
+    private static String resolveVoiceUtilityBaseUrl(
+            @NonNull AiVoiceModel preset,
+            @NonNull String voiceBaseUrl) {
+        String trimmed = voiceBaseUrl.trim();
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        if (preset == AiVoiceModel.QWEN) {
+            if (trimmed.toLowerCase(Locale.ROOT).contains("/compatible-mode")) {
+                return trimmed;
+            }
+            return trimmed + "/compatible-mode/v1";
+        }
+        return trimmed;
+    }
+
+    @NonNull
+    private static String resolveVoiceUtilityProtocolId(@NonNull AiVoiceModel preset) {
+        return preset == AiVoiceModel.QWEN ? "qwen|chat_completions" : "openai|chat_completions";
+    }
+
     @Nullable
     private ModelDescriptor findDescriptorCached(@NonNull ModelRef ref) {
         ModelDescriptor hit = cachedByRef.get(ref);
@@ -320,6 +459,27 @@ public final class AppModelPoolAdapter implements ModelPoolPort {
         }
         refreshDescriptorCache();
         return cachedByRef.get(ref);
+    }
+
+    @Nullable
+    private static ModelRef firstNonNull(@Nullable ModelRef... candidates) {
+        for (ModelRef candidate : candidates) {
+            if (candidate != null) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isFastLightweightModel(@NonNull String modelId, @Nullable String modelName) {
+        String lowerId = modelId.toLowerCase(Locale.ROOT);
+        if (FAST_MODEL_TOKEN_PATTERN.matcher(lowerId).find()) {
+            return true;
+        }
+        if (modelName != null && !modelName.isBlank()) {
+            return FAST_MODEL_TOKEN_PATTERN.matcher(modelName.toLowerCase(Locale.ROOT)).find();
+        }
+        return false;
     }
 
     @NonNull

@@ -22,15 +22,27 @@ public record AiSettings(
         List<AiPlatformConfig> platforms,
         @Nullable AiSelection textSelection,
         @NonNull AiVoiceConfig voice,
-        AiChatPreferences preferences) {
+        AiChatPreferences preferences,
+        @NonNull AiCompanionPreferences companionPreferences) {
 
     public static final AiSettings EMPTY = new AiSettings(List.of(),
-            null, AiVoiceConfig.DEFAULT, AiChatPreferences.DEFAULT);
+            null, AiVoiceConfig.DEFAULT, AiChatPreferences.DEFAULT, AiCompanionPreferences.DEFAULT);
+
+    public AiSettings(
+            List<AiPlatformConfig> platforms,
+            @Nullable AiSelection textSelection,
+            @NonNull AiVoiceConfig voice,
+            AiChatPreferences preferences) {
+        this(platforms, textSelection, voice, preferences, AiCompanionPreferences.DEFAULT);
+    }
 
     public AiSettings {
         platforms = List.copyOf(platforms);
         voice = voice == null ? AiVoiceConfig.DEFAULT : voice;
         Objects.requireNonNull(preferences, "preferences");
+        companionPreferences = companionPreferences == null
+                ? AiCompanionPreferences.DEFAULT
+                : companionPreferences;
     }
 
     public Optional<AiPlatformConfig> platform(String id) {
@@ -77,11 +89,11 @@ public record AiSettings(
         for (int i = 0; i < next.size(); i++) {
             if (next.get(i).id().equals(config.id())) {
                 next.set(i, config);
-                return new AiSettings(next, textSelection, voice, preferences);
+                return new AiSettings(next, textSelection, voice, preferences, companionPreferences);
             }
         }
         next.add(config);
-        return new AiSettings(next, textSelection, voice, preferences);
+        return new AiSettings(next, textSelection, voice, preferences, companionPreferences);
     }
 
     /**
@@ -92,15 +104,15 @@ public record AiSettings(
         next.removeIf(platform -> platform.id().equals(id));
         AiSelection keptText = textSelection != null && textSelection.platformId().equals(id)
                 ? null : textSelection;
-        return new AiSettings(next, keptText, voice, preferences);
+        return new AiSettings(next, keptText, voice, preferences, companionPreferences);
     }
 
     public AiSettings withTextSelection(@Nullable AiSelection selection) {
-        return new AiSettings(platforms, selection, voice, preferences);
+        return new AiSettings(platforms, selection, voice, preferences, companionPreferences);
     }
 
     public AiSettings withVoice(@NonNull AiVoiceConfig next) {
-        return new AiSettings(platforms, textSelection, next, preferences);
+        return new AiSettings(platforms, textSelection, next, preferences, companionPreferences);
     }
 
     /**
@@ -112,7 +124,7 @@ public record AiSettings(
         if (validText || textSelection == null) {
             return this;
         }
-        return new AiSettings(platforms, null, voice, preferences);
+        return new AiSettings(platforms, null, voice, preferences, companionPreferences);
     }
 
     private boolean valid(@Nullable AiSelection selection) {
@@ -124,6 +136,11 @@ public record AiSettings(
     }
 
     public AiSettings withPreferences(AiChatPreferences preferences) {
-        return new AiSettings(platforms, textSelection, voice, preferences);
+        return new AiSettings(platforms, textSelection, voice, preferences, companionPreferences);
+    }
+
+    @NonNull
+    public AiSettings withCompanionPreferences(@NonNull AiCompanionPreferences next) {
+        return new AiSettings(platforms, textSelection, voice, preferences, next);
     }
 }

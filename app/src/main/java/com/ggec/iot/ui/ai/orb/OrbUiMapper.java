@@ -29,8 +29,15 @@ public final class OrbUiMapper {
         if (hideForCurrentScreen || !snapshot.globalEnabled()) {
             return OrbUiState.HIDDEN;
         }
+        boolean hasProactiveBubble = bubble.phase() == OrbBubbleStateMachine.Phase.PROACTIVE_MICRO_BUBBLE
+                && bubble.hasVisibleContent();
         AgentRealtimeView rt = snapshot.activeRealtime();
         if (rt == null) {
+            if (hasProactiveBubble) {
+                return new OrbUiState(
+                        OrbVisualState.CONNECTED_READY, false, false, false, 0f,
+                        null, false, bubble.assistantText(), true);
+            }
             if (snapshot.wakeupActivity() == AgentUiActivity.WAKING) {
                 return new OrbUiState(
                         OrbVisualState.WAKING, false, false, false, 0f,
@@ -39,10 +46,18 @@ public final class OrbUiMapper {
             return OrbUiState.HIDDEN;
         }
         if (!rt.running() && rt.activity() != AgentUiActivity.ERROR) {
+            if (hasProactiveBubble) {
+                return new OrbUiState(
+                        OrbVisualState.CONNECTED_READY, false, false, false, 0f,
+                        null, false, bubble.assistantText(), true);
+            }
             return OrbUiState.HIDDEN;
         }
 
         OrbVisualState visual = projectVisualState(rt);
+        if (visual == OrbVisualState.HIDDEN && hasProactiveBubble) {
+            visual = OrbVisualState.CONNECTED_READY;
+        }
         return new OrbUiState(
                 visual,
                 rt.visualStreamActive(),

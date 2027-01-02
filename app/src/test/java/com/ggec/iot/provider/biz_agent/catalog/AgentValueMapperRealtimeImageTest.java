@@ -15,6 +15,7 @@ import com.ggec.iot.domain.ai.agent.AgentToolTraceView;
 import com.ggec.iot.domain.ai.agent.AgentTurnView;
 import com.ggec.iot.domain.ai.agent.ToolMediaAttachment;
 import com.ggec.iot.domain.ai.model.AiMessage;
+import com.ggec.iot.domain.ai.model.AiMessageOrigin;
 import com.ggec.iot.domain.ai.model.AiRole;
 import com.ggec.iot.testing.ai.AiFixtures;
 import com.yovo.biz_agent.model.agent.AgentArchetype;
@@ -63,17 +64,17 @@ public final class AgentValueMapperRealtimeImageTest {
                 new AgentMessage(
                         "m_u1", AgentMessage.Role.USER,
                         List.of(new ContentPart.Image(userImg, "image/jpeg", 100L)),
-                        AgentMessage.Status.COMPLETE, "yobot", null,
+                        AgentMessage.Status.COMPLETE, "agent.test", null,
                         AgentUsage.EMPTY, null, AgentMessage.FinishReason.STOP, 100L, 100L),
                 new AgentMessage(
                         "m_t_raw_json", AgentMessage.Role.TOOL,
                         List.of(new ContentPart.ToolOutput("c1", "get_battery", "{\"level\":90}", false)),
-                        AgentMessage.Status.COMPLETE, "yobot", null,
+                        AgentMessage.Status.COMPLETE, "agent.test", null,
                         AgentUsage.EMPTY, null, AgentMessage.FinishReason.STOP, 101L, 101L),
                 new AgentMessage(
                         "m_t_trace", AgentMessage.Role.TOOL,
                         List.of(batteryTrace, new ContentPart.ToolOutput("c_bat", "pendant_get_device_info", "{\"battery\":85}", false)),
-                        AgentMessage.Status.COMPLETE, "yobot", null,
+                        AgentMessage.Status.COMPLETE, "agent.test", null,
                         AgentUsage.EMPTY, null, AgentMessage.FinishReason.STOP, 101L, 102L),
                 new AgentMessage(
                         "m_t_photo", AgentMessage.Role.TOOL,
@@ -81,12 +82,12 @@ public final class AgentValueMapperRealtimeImageTest {
                                 photoTrace,
                                 new ContentPart.ToolOutput("c_photo", "pendant_take_photo", "{\"ok\":true}", false),
                                 new ContentPart.Image(toolImg, "image/jpeg", 102L)),
-                        AgentMessage.Status.COMPLETE, "yobot", null,
+                        AgentMessage.Status.COMPLETE, "agent.test", null,
                         AgentUsage.EMPTY, null, AgentMessage.FinishReason.STOP, 102L, 102L),
                 new AgentMessage(
                         "m_a1", AgentMessage.Role.ASSISTANT,
                         List.of(new ContentPart.AudioTranscript("这是一个水杯", true)),
-                        AgentMessage.Status.COMPLETE, "yobot", "Qwen",
+                        AgentMessage.Status.COMPLETE, "agent.test", "Qwen",
                         AgentUsage.EMPTY, null, AgentMessage.FinishReason.STOP, 103L, 103L)
         );
 
@@ -152,7 +153,7 @@ public final class AgentValueMapperRealtimeImageTest {
         AgentMessage runningMsg = new AgentMessage(
                 "m_t_photo_run", AgentMessage.Role.TOOL,
                 List.of(activePhoto),
-                AgentMessage.Status.STREAMING, "yobot", null,
+                AgentMessage.Status.STREAMING, "agent.test", null,
                 AgentUsage.EMPTY, null, null, 200L, 200L);
         AgentMessage historicalMsg = new AgentMessage(
                 "m_t_photo_hist", AgentMessage.Role.TOOL,
@@ -160,7 +161,7 @@ public final class AgentValueMapperRealtimeImageTest {
                         historicalPhoto,
                         new ContentPart.ToolOutput("c_photo_hist", "pendant_take_photo", "{\"ok\":true}", false),
                         new ContentPart.DataRef("inline://image/200", "image/jpeg", "image (111791 bytes, capturedAtMs=200)")),
-                AgentMessage.Status.COMPLETE, "yobot", null,
+                AgentMessage.Status.COMPLETE, "agent.test", null,
                 AgentUsage.EMPTY, null, AgentMessage.FinishReason.STOP, 200L, 252L);
 
         AgentRealtimeView view = AgentValueMapper.mapRealtime(snapshot(List.of(runningMsg, historicalMsg), null, null));
@@ -197,12 +198,12 @@ public final class AgentValueMapperRealtimeImageTest {
                 new AgentMessage(
                         "m_raw_tool", AgentMessage.Role.TOOL,
                         List.of(new ContentPart.ToolOutput("c0", "legacy_tool", "{\"raw\":\"json\"}", false)),
-                        AgentMessage.Status.COMPLETE, "yobot", null,
+                        AgentMessage.Status.COMPLETE, "agent.test", null,
                         AgentUsage.EMPTY, null, AgentMessage.FinishReason.STOP, 90L, 90L),
                 new AgentMessage(
                         "m_photo_tool", AgentMessage.Role.TOOL,
                         List.of(photoTrace, new ContentPart.Image(toolImg, "image/jpeg", 100L)),
-                        AgentMessage.Status.COMPLETE, "yobot", null,
+                        AgentMessage.Status.COMPLETE, "agent.test", null,
                         AgentUsage.EMPTY, null, AgentMessage.FinishReason.STOP, 100L, 180L));
 
         AgentTextView textView = AgentValueMapper.mapText(
@@ -232,7 +233,7 @@ public final class AgentValueMapperRealtimeImageTest {
         AgentMessage failedMsg = new AgentMessage(
                 "m_t_fail", AgentMessage.Role.TOOL,
                 List.of(failedPhoto),
-                AgentMessage.Status.COMPLETE, "yobot", null,
+                AgentMessage.Status.COMPLETE, "agent.test", null,
                 AgentUsage.EMPTY, null, AgentMessage.FinishReason.STOP, 300L, 323L);
 
         AgentRealtimeView view = AgentValueMapper.mapRealtime(snapshot(List.of(failedMsg), null, null));
@@ -300,7 +301,7 @@ public final class AgentValueMapperRealtimeImageTest {
         AgentMessage photoMsg = new AgentMessage(
                 "m_t_photo", AgentMessage.Role.TOOL,
                 List.of(photoTrace, new ContentPart.Image(toolImg, "image/jpeg", 102L)),
-                AgentMessage.Status.COMPLETE, "yobot", null,
+                AgentMessage.Status.COMPLETE, "agent.test", null,
                 AgentUsage.EMPTY, null, AgentMessage.FinishReason.STOP, 102L, 102L);
         AgentSessionSnapshot snap = snapshot(List.of(photoMsg), null, null);
 
@@ -308,6 +309,53 @@ public final class AgentValueMapperRealtimeImageTest {
         AgentRealtimeView second = AgentValueMapper.mapRealtime(snap, first.turns());
         assertSame(first.turns(), second.turns());
         assertSame(first.turns().get(0), second.turns().get(0));
+    }
+
+    @Test
+    public void mapsExplicitMessageOriginForProactiveCompanionAndSystem2InsightInRealtimeAndText() {
+        byte[] triggerFrame = new byte[]{7, 7, 7};
+        AgentMessage proactiveMsg = new AgentMessage(
+                "m_proactive",
+                AgentMessage.Role.ASSISTANT,
+                List.of(
+                        new ContentPart.Text("前方有台阶，请注意脚下"),
+                        new ContentPart.Image(triggerFrame, "image/jpeg", 500L)),
+                AgentMessage.Status.COMPLETE,
+                "agent.primary",
+                "Qwen",
+                AgentUsage.EMPTY,
+                null,
+                AgentMessage.FinishReason.STOP,
+                500L,
+                510L,
+                AgentMessage.MessageOrigin.PROACTIVE_COMPANION);
+        AgentMessage insightMsg = new AgentMessage(
+                "m_insight",
+                AgentMessage.Role.ASSISTANT,
+                List.of(new ContentPart.Text("深度分析：已为你整理三套方案")),
+                AgentMessage.Status.COMPLETE,
+                "agent.primary",
+                "DeepSeek",
+                AgentUsage.EMPTY,
+                null,
+                AgentMessage.FinishReason.STOP,
+                600L,
+                650L,
+                AgentMessage.MessageOrigin.SYSTEM2_INSIGHT);
+
+        AgentSessionSnapshot snap = snapshot(List.of(proactiveMsg, insightMsg), null, null);
+
+        AgentRealtimeView rtView = AgentValueMapper.mapRealtime(snap);
+        assertEquals(2, rtView.turns().size());
+        assertEquals(AiMessageOrigin.PROACTIVE_COMPANION, rtView.turns().get(0).origin());
+        assertArrayEquals(triggerFrame, rtView.turns().get(0).imageBytes());
+        assertEquals(AiMessageOrigin.SYSTEM2_INSIGHT, rtView.turns().get(1).origin());
+
+        AgentTextView textView = AgentValueMapper.mapText(snap, List.of(), AiFixtures.readySettings(), 1);
+        assertEquals(2, textView.conversation().messages().size());
+        assertEquals(AiMessageOrigin.PROACTIVE_COMPANION, textView.conversation().messages().get(0).origin());
+        assertArrayEquals(triggerFrame, textView.conversation().messages().get(0).imageBytes());
+        assertEquals(AiMessageOrigin.SYSTEM2_INSIGHT, textView.conversation().messages().get(1).origin());
     }
 
     private static ContentPart.ToolTrace failedTrace(String code) {
@@ -329,7 +377,7 @@ public final class AgentValueMapperRealtimeImageTest {
             String liveAssistantText) {
         return new AgentSessionSnapshot(
                 "s1",
-                "yobot",
+                "agent.test",
                 AgentArchetype.REALTIME_STREAM,
                 ExecutionChannel.AUDIO_REALTIME,
                 RealtimeSessionMode.INTERACTIVE_CALL,

@@ -6,11 +6,16 @@ import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.PointF;
+import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.TypedValue;
 import android.view.GestureDetector;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
@@ -19,6 +24,8 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.core.graphics.ColorUtils;
@@ -29,16 +36,25 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.ggec.iot.R;
+import com.ggec.iot.domain.ai.port.AiAlbumImageSaver;
 import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
 import com.ggec.iot.ui.design.motion.AppMotionSpecs;
+import com.ggec.iot.wiring.AppContainer;
+import com.yohu.youi.api.feedback.YoToast;
+
+import java.util.Arrays;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 拍摄照片 / 图片消息全屏预览框：
  * <ul>
  *   <li>深空半透明暗幕 + 丝滑缩放淡入/淡出动效，通话过程中随时展开查看不中断会话；</li>
  *   <li>复用 {@link AiMessageImageLoader#bindHighRes} 缩略图即时占位 + 后台高清 ARGB_8888 解码；</li>
- *   <li>支持双指捏合缩放（1x~4x）、双击放大/复原、放大后拖拽平移与点击空白/关闭键退出。</li>
+ *   <li>支持双指捏合缩放（1x~4x）、双击放大/复原、放大后拖拽平移与点击空白/关闭键退出；</li>
+ *   <li>底部磨砂胶囊按钮支持一键将当前预览图片保存至系统相册。</li>
  * </ul>
  */
 public final class AiImagePreviewDialog {
@@ -46,6 +62,15 @@ public final class AiImagePreviewDialog {
     private static final int HIGH_RES_MAX_EDGE_PX = 2048;
     private static final float CLOSE_BTN_SIZE_DP = 40f;
     private static final float CLOSE_ICON_SIZE_DP = 18f;
+    private static final float SAVE_ICON_SIZE_DP = 16f;
+    private static final float SAVE_BOTTOM_MARGIN_DP = 28f;
+
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static final ExecutorService ALBUM_SAVE_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "ai-image-album-save");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private AiImagePreviewDialog() {
     }
@@ -57,6 +82,7 @@ public final class AiImagePreviewDialog {
         if (imageBytes.length == 0) {
             return;
         }
+        byte[] safeBytes = Arrays.copyOf(imageBytes, imageBytes.length);
         float density = context.getResources().getDisplayMetrics().density;
         Dialog dialog = new Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -118,6 +144,90 @@ public final class AiImagePreviewDialog {
         closeLp.rightMargin = marginPx;
         root.addView(closeButton, closeLp);
 
+        // 底部居中悬浮磨砂「保存至相册」胶囊按钮
+        LinearLayout saveButton = new LinearLayout(context);
+        saveButton.setOrientation(LinearLayout.HORIZONTAL);
+        saveButton.setGravity(Gravity.CENTER_VERTICAL);
+        saveButton.setClickable(true);
+        saveButton.setFocusable(true);
+        saveButton.setContentDescription(context.getString(R.string.ai_image_save_to_album));
+        int savePadH = Math.round(18f * density);
+        int savePadV = Math.round(10f * density);
+        saveButton.setPadding(savePadH, savePadV, savePadH, savePadV);
+        GradientDrawable saveBg = new GradientDrawable();
+        saveBg.setShape(GradientDrawable.RECTANGLE);
+        saveBg.setCornerRadius(999f * density);
+        saveBg.setColor(ColorUtils.setAlphaComponent(0xFF1A2233, 0xCC));
+        saveBg.setStroke(Math.max(1, Math.round(density)), ColorUtils.setAlphaComponent(Color.WHITE, 0x2E));
+        saveButton.setBackground(saveBg);
+
+        int saveIconPx = Math.round(SAVE_ICON_SIZE_DP * density);
+        ImageView saveIcon = new ImageView(context);
+        saveIcon.setImageResource(R.drawable.ic_ai_arrow_down);
+        saveIcon.setColorFilter(Color.WHITE);
+        LinearLayout.LayoutParams saveIconLp = new LinearLayout.LayoutParams(saveIconPx, saveIconPx);
+        saveIconLp.setMarginEnd(Math.round(7f * density));
+        saveButton.addView(saveIcon, saveIconLp);
+
+        TextView saveLabel = new TextView(context);
+        saveLabel.setText(R.string.ai_image_save_to_album);
+        saveLabel.setTextColor(Color.WHITE);
+        saveLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        saveLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        saveLabel.setSingleLine(true);
+        saveButton.addView(saveLabel, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        AppMotion.attachPressFeedback(saveButton, AppTokens.PRESS_SCALE_BUTTON);
+        AtomicBoolean saving = new AtomicBoolean(false);
+        Context appContext = context.getApplicationContext();
+        saveButton.setOnClickListener(v -> {
+            if (!saving.compareAndSet(false, true)) {
+                return;
+            }
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            saveButton.setEnabled(false);
+            saveButton.setAlpha(0.65f);
+            ALBUM_SAVE_EXECUTOR.execute(() -> {
+                AiAlbumImageSaver.SaveResult result = null;
+                try {
+                    AppContainer container = AppContainer.from(appContext);
+                    if (container != null) {
+                        result = container.ai().albumImageSaver().saveJpeg(safeBytes, itemId);
+                    }
+                } catch (Throwable ignored) {
+                    // Treated as save failure on main thread
+                }
+                AiAlbumImageSaver.SaveResult finalResult = result;
+                MAIN_HANDLER.post(() -> {
+                    saving.set(false);
+                    saveButton.setEnabled(true);
+                    saveButton.setAlpha(1f);
+                    Context toastContext = dialog.isShowing() ? context : appContext;
+                    if (finalResult != null && finalResult.saved()) {
+                        String album = finalResult.albumName().trim();
+                        if (album.isEmpty()) {
+                            album = "GGEC";
+                        }
+                        YoToast.show(
+                                toastContext,
+                                appContext.getString(R.string.ai_image_save_success, album));
+                    } else {
+                        YoToast.showWarning(
+                                toastContext,
+                                appContext.getString(R.string.ai_image_save_failed));
+                    }
+                });
+            });
+        });
+
+        int saveBottomMarginPx = Math.round(SAVE_BOTTOM_MARGIN_DP * density);
+        FrameLayout.LayoutParams saveLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        saveLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        saveLp.bottomMargin = saveBottomMarginPx;
+        root.addView(saveButton, saveLp);
+
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
             Insets topInsets = insets.getInsets(
                     WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.displayCutout());
@@ -125,6 +235,13 @@ public final class AiImagePreviewDialog {
             if (lp != null) {
                 lp.topMargin = topInsets.top + marginPx;
                 closeButton.setLayoutParams(lp);
+            }
+            Insets bottomInsets = insets.getInsets(
+                    WindowInsetsCompat.Type.navigationBars() | WindowInsetsCompat.Type.displayCutout());
+            FrameLayout.LayoutParams bottomLp = (FrameLayout.LayoutParams) saveButton.getLayoutParams();
+            if (bottomLp != null) {
+                bottomLp.bottomMargin = bottomInsets.bottom + saveBottomMarginPx;
+                saveButton.setLayoutParams(bottomLp);
             }
             return insets;
         });
@@ -148,7 +265,7 @@ public final class AiImagePreviewDialog {
             }
         }
 
-        AiMessageImageLoader.bindHighRes(imageView, itemId, imageBytes, HIGH_RES_MAX_EDGE_PX);
+        AiMessageImageLoader.bindHighRes(imageView, itemId, safeBytes, HIGH_RES_MAX_EDGE_PX);
         dialog.show();
 
         root.animate()

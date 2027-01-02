@@ -62,7 +62,7 @@ public final class DeviceSettingsUiMapperTest {
 
     @Test
     public void aboutGroupCarriesDeviceFactsBeforeCapabilities() {
-        DeviceProfileView profile = DeviceProfileFixtures.profile("HS02", "HS02",
+        DeviceProfileView profile = DeviceProfileFixtures.profile("HS02", "AIClip 1",
                 DeviceProfileFixtures.capability("CLEAR_PAIRING", "清除配对",
                         DeviceCapabilityGroup.ABOUT, DeviceCapabilityKind.ACTION));
 
@@ -73,6 +73,7 @@ public final class DeviceSettingsUiMapperTest {
         assertTrue(state.interactive());
         assertEquals(DeviceCapabilityGroup.ABOUT, state.group());
         assertTrue(state.rows().get(0) instanceof DeviceSettingRow.Info);
+        assertEquals("AIClip 1", ((DeviceSettingRow.Info) state.rows().get(0)).value());
         assertTrue(state.rows().get(state.rows().size() - 1) instanceof DeviceSettingRow.Action);
     }
 

@@ -27,11 +27,15 @@ import com.yovo.biz_agent.model.tool.ToolSpec;
 import com.yovo.biz_agent.spi.ResourceProvider;
 import com.yovo.biz_agent.spi.ToolExecutor;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -55,6 +59,7 @@ public final class DeviceNodeBridgeAdapter {
     public static final String SKILLS_RESOURCE_URI = EndpointContracts.SKILLS_RESOURCE_URI;
 
     private final ExtensionApi extensions;
+    private final SessionImageRefRegistry imageRefRegistry;
     private final Map<String, AgentEndpointPort> knownEndpoints = new LinkedHashMap<>();
     private final Map<String, DomainDeviceSkill.Snapshot> connectedSkills = new LinkedHashMap<>();
     private final Map<String, String> alignedPromptSummaries = new LinkedHashMap<>();
@@ -65,13 +70,21 @@ public final class DeviceNodeBridgeAdapter {
     private final AgentSubscription resourceSubscription;
 
     public DeviceNodeBridgeAdapter(@NonNull ExtensionApi extensions) {
-        this(extensions, List.of());
+        this(extensions, List.of(), new SessionImageRefRegistry());
     }
 
     public DeviceNodeBridgeAdapter(
             @NonNull ExtensionApi extensions,
             @NonNull List<AgentEndpointPort> registeredEndpoints) {
+        this(extensions, registeredEndpoints, new SessionImageRefRegistry());
+    }
+
+    public DeviceNodeBridgeAdapter(
+            @NonNull ExtensionApi extensions,
+            @NonNull List<AgentEndpointPort> registeredEndpoints,
+            @NonNull SessionImageRefRegistry imageRefRegistry) {
         this.extensions = Objects.requireNonNull(extensions, "extensions");
+        this.imageRefRegistry = Objects.requireNonNull(imageRefRegistry, "imageRefRegistry");
         Objects.requireNonNull(registeredEndpoints, "registeredEndpoints");
         for (AgentEndpointPort endpoint : registeredEndpoints) {
             if (endpoint != null) {
@@ -82,6 +95,11 @@ public final class DeviceNodeBridgeAdapter {
             }
         }
         this.resourceSubscription = this.extensions.registerResource(new ConnectedDeviceSkillsResource());
+    }
+
+    @NonNull
+    public SessionImageRefRegistry imageRefRegistry() {
+        return imageRefRegistry;
     }
 
     public synchronized void syncEndpoint(@NonNull AgentEndpointPort endpoint) {
@@ -175,6 +193,7 @@ public final class DeviceNodeBridgeAdapter {
         alignedPromptSummaries.clear();
         registeredFingerprints.clear();
         registeredToolOwners.clear();
+        imageRefRegistry.clear();
         resourceSubscription.cancel();
     }
 
@@ -416,15 +435,31 @@ public final class DeviceNodeBridgeAdapter {
                     if (media.isEmpty()) {
                         attachments = List.of();
                     } else {
+                        String fallbackExtractedRefId = null;
+                        boolean extractedFallback = false;
                         attachments = new ArrayList<>(media.size());
+                        int registeredIndex = 0;
                         for (AiToolMediaAttachment att : media) {
-                            if (att.byteLength() > 0) {
-                                long capturedAtMs = att.capturedAtMs() > 0L
-                                        ? att.capturedAtMs()
-                                        : System.currentTimeMillis();
-                                attachments.add(new ContentPart.Image(
-                                        att.bytes(), att.mimeType(), capturedAtMs));
+                            if (att.byteLength() <= 0 || !isImageMimeType(att.mimeType())) {
+                                continue;
                             }
+                            long capturedAtMs = att.capturedAtMs() > 0L
+                                    ? att.capturedAtMs()
+                                    : System.currentTimeMillis();
+                            byte[] bytes = att.bytes();
+                            String refId = att.mediaRefId();
+                            if (refId == null || refId.isBlank()) {
+                                if (!extractedFallback) {
+                                    fallbackExtractedRefId = extractImageRefId(result.outputJson());
+                                    extractedFallback = true;
+                                }
+                                refId = resolveAttachmentRefId(fallbackExtractedRefId, registeredIndex);
+                            }
+                            imageRefRegistry.register(
+                                    context.sessionId(), refId, bytes, att.mimeType(), capturedAtMs);
+                            registeredIndex++;
+                            attachments.add(new ContentPart.Image(
+                                    bytes, att.mimeType(), capturedAtMs));
                         }
                     }
                     callback.accept(new ToolOutcome.Respond(
@@ -435,6 +470,32 @@ public final class DeviceNodeBridgeAdapter {
                 });
             }
         };
+    }
+
+    private static boolean isImageMimeType(@Nullable String mimeType) {
+        return mimeType != null && mimeType.trim().toLowerCase(Locale.ROOT).startsWith("image/");
+    }
+
+    @Nullable
+    private static String extractImageRefId(@Nullable String outputJson) {
+        if (outputJson == null || outputJson.isBlank()) {
+            return null;
+        }
+        try {
+            JSONObject obj = new JSONObject(outputJson);
+            String refId = obj.optString("image_ref_id", "");
+            return refId.isBlank() ? null : refId.trim();
+        } catch (JSONException ignored) {
+            return null;
+        }
+    }
+
+    @NonNull
+    private String resolveAttachmentRefId(@Nullable String extractedRefId, int index) {
+        if (extractedRefId != null && !extractedRefId.isBlank()) {
+            return index == 0 ? extractedRefId : extractedRefId + "_" + index;
+        }
+        return imageRefRegistry.nextGeneratedRefId();
     }
 
     @NonNull

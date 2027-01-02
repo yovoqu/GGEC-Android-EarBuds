@@ -11,11 +11,12 @@ import com.yovo.biz_agent.YoAgentPlatform;
 import com.yovo.biz_agent.agents.memory_curator.MemoryCuratorPlugin;
 import com.yovo.biz_agent.agents.yobot.YoBotAgentPlugin;
 import com.yovo.biz_agent.api.ModelPoolPort;
-import com.yovo.biz_agent.model.agent.HostPersonaOverride;
 import com.yovo.biz_agent.model.media.MediaModality;
 import com.yovo.biz_agent.model.memory.MemoryBackendMode;
 import com.yovo.biz_agent.model.wakeup.EndpointCapabilities;
 import com.yovo.biz_agent.model.wakeup.WakeupPolicy;
+import com.yovo.biz_agent.spi.AgentCapabilities;
+import com.yovo.biz_agent.spi.AmbientPolicySpi;
 import com.yovo.biz_agent.spi.AudioFocusProvider;
 
 import java.util.EnumSet;
@@ -25,33 +26,38 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 /**
- * {@link YoAgentPlatform} 运行时薄装配器：
+ * {@link YoAgentPlatform} 运行时唯一插件装配根（{@code :app} 中唯一允许 import {@code com.yovo.biz_agent.agents.*} 的类）：
  * <ul>
- *   <li>单轨统一注册 {@link YoBotAgentPlugin}（全覆盖文本、语音、主动陪伴与后台任务，移除冗余聊天插件）；</li>
+ *   <li>注册通用个人智能体插件与记忆整理插件，并对外通过 {@link #resolvePrimaryAgentId(YoAgentPlatform)} 基于能力发现主智能体；</li>
  *   <li>显式启用 {@link MemoryBackendMode#DOCUMENT_VAULT} + {@code memoryEnabled(true)}；</li>
- *   <li>通过 5 参数 {@link HostPersonaOverride} 分离语音通道与文本通道表达风格；</li>
+ *   <li>委托 {@link GgecBotPersonaPolicy} 注入 GGEC Bot 人格、硬件工具协作规则与静默仲裁策略；</li>
  *   <li>注入 {@link AudioFocusProvider} 代理至宿主单一音频焦点所有者（{@link AiAudioFocusPort}）。</li>
  * </ul>
  */
 public final class AgentRuntimeAssembler {
 
-    public static final String HOST_DISPLAY_NAME = "GGEC Bot";
-
-    private static final String BRAND_IDENTITY =
-            "You are GGEC Bot, a personal companion AI agent living across the user's wearable and smart audio hardware ecosystem.";
-
-    private static final String CORE_STYLE =
-            "Listen attentively with warm, calm companionship. Avoid robotic pleasantries and never lecture. "
-                    + "When the user asks about surroundings, hardware status, or device controls, invoke the connected Device Skills directly and report the real result plainly without guessing. "
-                    + "Only invoke tools currently exposed in your active tool list; if a hardware device is listed as DISCONNECTED in <endpoint_topology>, never pretend to execute its action — tell the user concisely that the device is disconnected.";
-
-    private static final String VOICE_CHANNEL_STYLE =
-            "Keep spoken answers concise and natural (usually 1-3 short sentences), conversational, and free of markdown or bullet lists.";
-
-    private static final String TEXT_CHANNEL_STYLE =
-            "Give clear, structured, well-formatted responses tailored to reading on screen; use concise headings or lists when helpful.";
+    public static final String HOST_DISPLAY_NAME = GgecBotPersonaPolicy.HOST_DISPLAY_NAME;
 
     private AgentRuntimeAssembler() {
+    }
+
+    @NonNull
+    public static AmbientPolicySpi createAmbientPolicy() {
+        return GgecBotPersonaPolicy.createAmbientPolicy();
+    }
+
+    @NonNull
+    public static String resolvePrimaryAgentId(@NonNull YoAgentPlatform platform) {
+        Objects.requireNonNull(platform, "platform");
+        String resolved = platform.agents().resolveDefaultPersonalAgentId();
+        if (resolved == null || resolved.isBlank()) {
+            resolved = platform.agents().findAgentIdByCapability(AgentCapabilities.PERSONAL_AGENT);
+        }
+        if (resolved == null || resolved.isBlank()) {
+            throw new IllegalStateException(
+                    "No registered agent provides capability: " + AgentCapabilities.PERSONAL_AGENT);
+        }
+        return resolved;
     }
 
     @NonNull
@@ -64,13 +70,6 @@ public final class AgentRuntimeAssembler {
         Objects.requireNonNull(modelPool, "modelPool");
         Objects.requireNonNull(audioFocusPort, "audioFocusPort");
         Objects.requireNonNull(endpoints, "endpoints");
-
-        HostPersonaOverride persona = new HostPersonaOverride(
-                HOST_DISPLAY_NAME,
-                BRAND_IDENTITY,
-                CORE_STYLE,
-                VOICE_CHANNEL_STYLE,
-                TEXT_CHANNEL_STYLE);
 
         AudioFocusProvider focusProvider = new AudioFocusProvider() {
             @Override
@@ -92,7 +91,8 @@ public final class AgentRuntimeAssembler {
         YoAgentPlatform platform = YoAgentPlatform.builder(context, modelPool)
                 .memoryMode(MemoryBackendMode.DOCUMENT_VAULT)
                 .memoryEnabled(true)
-                .hostPersona(persona)
+                .hostPersona(GgecBotPersonaPolicy.createHostPersona())
+                .ambientPolicy(GgecBotPersonaPolicy.createAmbientPolicy())
                 .audioFocusProvider(focusProvider)
                 .registerPlugin(new YoBotAgentPlugin())
                 .registerPlugin(new MemoryCuratorPlugin())

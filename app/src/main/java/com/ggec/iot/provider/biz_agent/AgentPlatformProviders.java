@@ -12,8 +12,10 @@ import com.ggec.iot.domain.ai.agent.AgentRealtimeView;
 import com.ggec.iot.domain.ai.agent.AgentTextChatPort;
 import com.ggec.iot.domain.ai.agent.AgentTurnView;
 import com.ggec.iot.domain.ai.agent.DeviceSignalBridgePort;
+import com.ggec.iot.domain.ai.model.AiCompanionPreferences;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
+import com.ggec.iot.domain.ai.port.AiAlbumImageSaver;
 import com.ggec.iot.domain.ai.port.AiAudioCapture;
 import com.ggec.iot.domain.ai.port.AiAudioFocusPort;
 import com.ggec.iot.domain.ai.port.AiAudioPlayback;
@@ -24,7 +26,9 @@ import com.ggec.iot.domain.ai.port.AiPlatformCatalog;
 import com.ggec.iot.domain.ai.port.AiSettingsRepository;
 import com.ggec.iot.domain.ai.port.AiSpeedTestGateway;
 import com.ggec.iot.domain.ai.port.AiVoiceModelGateway;
+import com.ggec.iot.domain.ai.port.AudioStreamInterceptor;
 import com.ggec.iot.domain.ai.port.Subscription;
+import com.ggec.iot.domain.ai.port.VisualFrameInterceptor;
 import com.ggec.iot.domain.ai.session.AgentSessionOrchestrator;
 import com.ggec.iot.domain.ai.session.DeviceNodeFederation;
 import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
@@ -37,6 +41,9 @@ import com.ggec.iot.provider.biz_agent.chat.TextChatAdapter;
 import com.ggec.iot.provider.biz_agent.governance.AgentControlAdapter;
 import com.ggec.iot.provider.biz_agent.node.AgentMediaAdapter;
 import com.ggec.iot.provider.biz_agent.node.DeviceNodeBridgeAdapter;
+import com.ggec.iot.provider.biz_agent.node.EndpointMediaHub;
+import com.ggec.iot.provider.biz_agent.node.LocalAlbumToolRegistrar;
+import com.ggec.iot.provider.biz_agent.node.SessionImageRefRegistry;
 import com.ggec.iot.provider.biz_agent.realtime.RealtimeChannelAdapter;
 import com.ggec.iot.provider.biz_agent.runtime.AgentRuntimeAssembler;
 import com.yovo.biz_agent.YoAgentPlatform;
@@ -46,10 +53,16 @@ import com.yovo.biz_agent.model.session.AgentRuntimeSnapshot;
 import com.yovo.biz_agent.model.session.AgentSessionSnapshot;
 import com.yovo.biz_agent.model.session.AgentSessionSummary;
 import com.yovo.biz_agent.model.tool.PendingApproval;
+import com.yovo.biz_agent.model.wakeup.CompanionPreferences;
+import com.yovo.biz_agent.model.wakeup.ProactiveDeliveryChannel;
+import com.yovo.biz_agent.model.wakeup.ProactiveHelpDomain;
+import com.yovo.biz_agent.model.wakeup.ProactiveSensitivityLevel;
 import com.yovo.biz_agent.model.wakeup.WakeupStandbyStatus;
 
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -63,8 +76,6 @@ import java.util.function.Supplier;
  */
 public final class AgentPlatformProviders {
 
-    public static final String HOST_DISPLAY_NAME = AgentRuntimeAssembler.HOST_DISPLAY_NAME;
-
     /** 持久化副作用由装配根注入 Domain 用例执行，严禁 Provider 层直接写盘。 */
     public interface PersistenceCallbacks {
         void persistTurnPolicy(@NonNull VoiceTurnPolicy turnPolicy);
@@ -74,17 +85,26 @@ public final class AgentPlatformProviders {
     }
 
     private final YoAgentPlatform platform;
+    private final String primaryAgentId;
     private final AppModelPoolAdapter modelPool;
+    private final SessionImageRefRegistry imageRefRegistry;
     private final DeviceNodeBridgeAdapter nodeBridge;
+    private final LocalAlbumToolRegistrar localAlbumToolRegistrar;
+    private final AgentSubscription localAlbumToolSub;
     private final RealtimeChannelAdapter realtimeChannel;
     private final AgentSessionOrchestrator orchestrator;
     private final DeviceSignalBridgePort deviceSignalBridge;
     private final TextChatAdapter textChatAdapter;
     private final AgentControlAdapter controlAdapter;
     private final AgentCatalogAdapter catalogAdapter;
+    private final List<AgentEndpointPort> endpoints;
+    private final EndpointMediaHub endpointMediaHub;
     private final AgentSubscription runtimeSub;
+    private final AgentSubscription proactiveDeliverySub;
     private final Subscription settingsSub;
     private volatile boolean closed;
+    @Nullable
+    private volatile String lastObservedRealtimeSessionId;
 
     private final RealtimePublishSignature lastRealtimePublishSignature = new RealtimePublishSignature();
     private final RealtimeTurnsMemoizer realtimeTurnsMemoizer = new RealtimeTurnsMemoizer();
@@ -195,17 +215,68 @@ public final class AgentPlatformProviders {
             @NonNull Function<Boolean, AiAudioPlayback> playbackFactory,
             @NonNull AiAudioRoutePort audioRoutePort,
             @NonNull AiAudioFocusPort audioFocusPort,
+            @NonNull AiAlbumImageSaver albumImageSaver,
             @NonNull PersistenceCallbacks persistenceCallbacks,
             @NonNull List<AgentEndpointPort> endpoints) {
+        this(
+                context,
+                settingsRepository,
+                credentialStore,
+                phoneMicCapture,
+                playbackFactory,
+                audioRoutePort,
+                audioFocusPort,
+                albumImageSaver,
+                persistenceCallbacks,
+                endpoints,
+                AudioStreamInterceptor.NO_OP,
+                VisualFrameInterceptor.NO_OP);
+    }
+
+    public AgentPlatformProviders(
+            @NonNull Context context,
+            @NonNull AiSettingsRepository settingsRepository,
+            @NonNull AiCredentialStore credentialStore,
+            @NonNull AiAudioCapture phoneMicCapture,
+            @NonNull Function<Boolean, AiAudioPlayback> playbackFactory,
+            @NonNull AiAudioRoutePort audioRoutePort,
+            @NonNull AiAudioFocusPort audioFocusPort,
+            @NonNull AiAlbumImageSaver albumImageSaver,
+            @NonNull PersistenceCallbacks persistenceCallbacks,
+            @NonNull List<AgentEndpointPort> endpoints,
+            @NonNull AudioStreamInterceptor audioStreamInterceptor,
+            @NonNull VisualFrameInterceptor visualFrameInterceptor) {
         Objects.requireNonNull(settingsRepository, "settingsRepository");
+        Objects.requireNonNull(albumImageSaver, "albumImageSaver");
         Objects.requireNonNull(persistenceCallbacks, "persistenceCallbacks");
+        Objects.requireNonNull(audioStreamInterceptor, "audioStreamInterceptor");
+        Objects.requireNonNull(visualFrameInterceptor, "visualFrameInterceptor");
+        this.endpoints = List.copyOf(Objects.requireNonNull(endpoints, "endpoints"));
 
         this.modelPool = new AppModelPoolAdapter(settingsRepository, credentialStore);
-        this.platform = AgentRuntimeAssembler.assemble(context, modelPool, audioFocusPort, endpoints);
+        this.platform = AgentRuntimeAssembler.assemble(context, modelPool, audioFocusPort, this.endpoints);
+        this.primaryAgentId = AgentRuntimeAssembler.resolvePrimaryAgentId(this.platform);
         this.modelPool.attachCatalog(this.platform.catalog());
 
-        AgentMediaAdapter mediaAdapter = new AgentMediaAdapter(phoneMicCapture, playbackFactory, audioRoutePort);
-        this.nodeBridge = new DeviceNodeBridgeAdapter(platform.extensions(), endpoints);
+        this.endpointMediaHub = new EndpointMediaHub(
+                audioStreamInterceptor,
+                visualFrameInterceptor,
+                () -> !closed && platform.governance().isGlobalEnabled(),
+                frame -> {
+                    if (!closed) {
+                        platform.wakeup().ingestAmbientVisualFrame(frame);
+                    }
+                });
+        AgentMediaAdapter mediaAdapter = new AgentMediaAdapter(
+                phoneMicCapture,
+                playbackFactory,
+                audioRoutePort,
+                audioStreamInterceptor,
+                endpointMediaHub);
+        this.imageRefRegistry = new SessionImageRefRegistry();
+        this.nodeBridge = new DeviceNodeBridgeAdapter(platform.extensions(), endpoints, imageRefRegistry);
+        this.localAlbumToolRegistrar = new LocalAlbumToolRegistrar(imageRefRegistry, albumImageSaver);
+        this.localAlbumToolSub = this.localAlbumToolRegistrar.register(platform.extensions());
         this.controlAdapter = new AgentControlAdapter(
                 platform.models(),
                 platform.governance(),
@@ -213,13 +284,16 @@ public final class AgentPlatformProviders {
                 platform.memory(),
                 platform.skills(),
                 platform.mcp(),
+                primaryAgentId,
                 endpoints);
         this.catalogAdapter = new AgentCatalogAdapter(platform.catalog(), credentialStore);
         this.realtimeChannel = new RealtimeChannelAdapter(
                 platform.realtime(),
                 platform.governance(),
                 platform.wakeup(),
-                mediaAdapter);
+                mediaAdapter,
+                primaryAgentId,
+                imageRefRegistry);
 
         DeviceNodeFederation federation = new DeviceNodeFederation(endpoints);
         Supplier<AiSettings> settingsSupplier = () -> latestSettings;
@@ -253,22 +327,39 @@ public final class AgentPlatformProviders {
 
         this.deviceSignalBridge = (endpoint, event) -> {
             if (event instanceof AgentEndpointPort.EndpointEvent.Disconnected) {
+                endpointMediaHub.onEndpointDisconnected(endpoint.endpointId());
                 nodeBridge.clearEndpoint(endpoint.endpointId());
-            } else if (event instanceof AgentEndpointPort.EndpointEvent.Connected
-                    || event instanceof AgentEndpointPort.EndpointEvent.ToolsChanged) {
+            } else if (event instanceof AgentEndpointPort.EndpointEvent.Connected) {
                 nodeBridge.syncEndpoint(endpoint);
-            } else if (endpoint.isConnected() && (endpoint.deviceSkill() != null || !endpoint.tools().isEmpty())) {
+                if (endpoint.supportsVision()) {
+                    endpointMediaHub.ensureAmbientVisualSubscribed(endpoint);
+                }
+            } else if (event instanceof AgentEndpointPort.EndpointEvent.ToolsChanged) {
                 nodeBridge.syncEndpoint(endpoint);
+            } else if (endpoint.isConnected()) {
+                if (endpoint.deviceSkill() != null || !endpoint.tools().isEmpty()) {
+                    nodeBridge.syncEndpoint(endpoint);
+                }
+                if (endpoint.supportsVision()) {
+                    endpointMediaHub.ensureAmbientVisualSubscribed(endpoint);
+                }
             }
             orchestrator.onEndpointEvent(endpoint, event);
         };
-        this.textChatAdapter = new TextChatAdapter(platform.conversations(), platform.governance());
+        for (AgentEndpointPort endpoint : this.endpoints) {
+            if (endpoint.isConnected() && endpoint.supportsVision()) {
+                endpointMediaHub.ensureAmbientVisualSubscribed(endpoint);
+            }
+        }
+        this.textChatAdapter = new TextChatAdapter(
+                platform.conversations(), platform.governance(), primaryAgentId, imageRefRegistry);
 
         if (settingsRepository.ready()) {
             try {
                 AiSettings loaded = settingsRepository.load();
                 if (loaded != null) {
                     this.latestSettings = loaded;
+                    syncCompanionPreferencesToPlatform(loaded.companionPreferences());
                 }
             } catch (RuntimeException ex) {
                 AppLog.w("AgentPlatformProviders", "Failed to load ready AiSettings", ex);
@@ -281,6 +372,7 @@ public final class AgentPlatformProviders {
                 }
                 if (!closed && loaded != null && latestSettings == AiSettings.EMPTY) {
                     latestSettings = loaded;
+                    syncCompanionPreferencesToPlatform(loaded.companionPreferences());
                     modelPool.invalidateCache();
                     textChatAdapter.publish(platform.governance().snapshot(), loaded);
                 }
@@ -290,11 +382,17 @@ public final class AgentPlatformProviders {
         this.settingsSub = settingsRepository.observe(s -> {
             AiSettings previous = latestSettings;
             latestSettings = s;
+            if (!Objects.equals(previous.companionPreferences(), s.companionPreferences())) {
+                syncCompanionPreferencesToPlatform(s.companionPreferences());
+            }
             modelPool.invalidateCache();
             orchestrator.onVoiceSettingsChanged(previous, s);
             textChatAdapter.publish(platform.governance().snapshot(), s);
         });
+        this.proactiveDeliverySub = platform.wakeup().observeProactiveDeliveries(
+                controlAdapter::onProactiveDeliveryEvent);
         this.runtimeSub = platform.governance().observe(raw -> {
+            reconcileClosedRealtimeSessionImages(raw.activeRealtimeSession());
             controlAdapter.onRuntimeSnapshot(raw);
             if (lastRealtimePublishSignature.shouldPublish(raw)) {
                 orchestrator.onRuntimeSnapshot(realtimeTurnsMemoizer.map(raw));
@@ -347,14 +445,68 @@ public final class AgentPlatformProviders {
 
     public void close() {
         closed = true;
+        endpointMediaHub.closeAll();
         runtimeSub.cancel();
+        proactiveDeliverySub.cancel();
         settingsSub.cancel();
+        localAlbumToolSub.cancel();
+        localAlbumToolRegistrar.close();
         realtimeTurnsMemoizer.clear();
         realtimeChannel.clear();
         nodeBridge.clearAll();
+        imageRefRegistry.clear();
         orchestrator.clear();
         textChatAdapter.clear();
         controlAdapter.clear();
         platform.close();
+    }
+
+    private void reconcileClosedRealtimeSessionImages(@Nullable AgentSessionSnapshot activeRt) {
+        String currentRunningId = (activeRt != null && activeRt.isRunning()) ? activeRt.sessionId() : null;
+        String previousId = lastObservedRealtimeSessionId;
+        if (previousId != null && !previousId.equals(currentRunningId)) {
+            imageRefRegistry.clearSession(previousId);
+        }
+        lastObservedRealtimeSessionId = currentRunningId;
+    }
+
+    private void syncCompanionPreferencesToPlatform(@NonNull AiCompanionPreferences domainPrefs) {
+        CompanionPreferences sdkPrefs = mapCompanionPreferences(domainPrefs);
+        platform.wakeup().setCompanionPreferences(sdkPrefs);
+    }
+
+    @NonNull
+    static CompanionPreferences mapCompanionPreferences(@NonNull AiCompanionPreferences domainPrefs) {
+        ProactiveSensitivityLevel sensitivity = switch (domainPrefs.sensitivity()) {
+            case OFF -> ProactiveSensitivityLevel.OFF;
+            case RESERVED -> ProactiveSensitivityLevel.RESERVED;
+            case BALANCED -> ProactiveSensitivityLevel.BALANCED;
+            case PROACTIVE -> ProactiveSensitivityLevel.PROACTIVE;
+        };
+        Set<ProactiveHelpDomain> domains = EnumSet.noneOf(ProactiveHelpDomain.class);
+        for (AiCompanionPreferences.HelpDomain domain : domainPrefs.enabledHelpDomains()) {
+            domains.add(switch (domain) {
+                case SAFETY_ERROR -> ProactiveHelpDomain.SAFETY_ERROR;
+                case ENVIRONMENT_OBJECT -> ProactiveHelpDomain.ENVIRONMENT_OBJECT;
+                case LIFE_EFFICIENCY -> ProactiveHelpDomain.LIFE_EFFICIENCY;
+                case EMOTIONAL_COMPANION -> ProactiveHelpDomain.EMOTIONAL_COMPANION;
+            });
+        }
+        Set<ProactiveDeliveryChannel> channels = EnumSet.noneOf(ProactiveDeliveryChannel.class);
+        for (AiCompanionPreferences.DeliveryChannel channel : domainPrefs.enabledDeliveryChannels()) {
+            channels.add(switch (channel) {
+                case VOICE_WHISPER -> ProactiveDeliveryChannel.VOICE_WHISPER;
+                case CHAT_TIMELINE_CARD -> ProactiveDeliveryChannel.CHAT_TIMELINE_CARD;
+                case ORB_MICRO_BUBBLE -> ProactiveDeliveryChannel.AMBIENT_MICRO_BUBBLE;
+                case SYSTEM_NOTIFICATION -> ProactiveDeliveryChannel.SYSTEM_NOTIFICATION;
+            });
+        }
+        return new CompanionPreferences(
+                sensitivity,
+                domainPrefs.quietHoursEnabled(),
+                domainPrefs.quietStartHour(),
+                domainPrefs.quietEndHour(),
+                domains,
+                channels);
     }
 }

@@ -48,6 +48,8 @@ final class AiVoiceModelSelectScreen {
     interface Listener {
         void onBack();
 
+        void onOpenAgentSettings();
+
         void onOpenSettings();
 
         void onToggleAi(boolean enabled);
@@ -388,35 +390,31 @@ final class AiVoiceModelSelectScreen {
         addCard(experienceCard, 0f);
 
         // ============================================================
-        // 4. Model & Service Configuration Entry Card (clean title + chevron)
+        // 4. Configuration & Service Entry Card (GGEC Bot 配置 + AI 模型配置)
         // ============================================================
         column.addView(AppSectionHeader.titleOnly(theme.base, context,
                 context.getString(R.string.ai_chat_section_service)), AppLayouts.matchWrap());
 
-        LinearLayout configCard = new LinearLayout(context);
-        configCard.setOrientation(LinearLayout.HORIZONTAL);
-        configCard.setGravity(Gravity.CENTER_VERTICAL);
-        configCard.setMinimumHeight(theme.dp(AiTheme.ROW_HEIGHT));
-        configCard.setPadding(theme.dp(16f), theme.dp(14f), theme.dp(16f), theme.dp(14f));
-        configCard.setBackground(theme.pressable(
-                theme.roundedStroke(theme.cardElevated, AppTokens.RADIUS_LG, theme.cardStroke, 1f),
-                AppTokens.RADIUS_LG));
-        configCard.setClickable(true);
-        configCard.setFocusable(true);
-        configCard.setOnClickListener(v -> listener.onOpenSettings());
-        AppMotion.attachPressFeedback(configCard, AppTokens.PRESS_SCALE_CARD);
+        LinearLayout serviceCard = createSurfaceCard();
+        serviceCard.addView(buildNavigationRow(
+                R.string.ai_model_select_agent_config_title,
+                R.string.ai_model_select_agent_config_subtitle,
+                listener::onOpenAgentSettings), AppLayouts.matchWrap());
 
-        TextView configTitle = theme.text(AiTheme.TEXT_BODY, theme.text1, AiTheme.Weight.MEDIUM);
-        configTitle.setText(R.string.ai_model_select_model_config_title);
-        LinearLayout.LayoutParams configTitleLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        configTitleLp.setMarginEnd(theme.dp(8f));
-        configCard.addView(configTitle, configTitleLp);
+        View serviceDivider = new View(context);
+        serviceDivider.setBackgroundColor(theme.divider);
+        LinearLayout.LayoutParams serviceDivLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, theme.dp(0.5f)));
+        serviceDivLp.leftMargin = theme.dp(16f);
+        serviceDivLp.rightMargin = theme.dp(16f);
+        serviceCard.addView(serviceDivider, serviceDivLp);
 
-        ImageView chevron = theme.icon(R.drawable.ic_dev_chevron_right, theme.text3);
-        configCard.addView(chevron, new LinearLayout.LayoutParams(theme.dp(16f), theme.dp(16f)));
+        serviceCard.addView(buildNavigationRow(
+                R.string.ai_model_select_model_config_title,
+                R.string.ai_model_select_model_config_subtitle,
+                listener::onOpenSettings), AppLayouts.matchWrap());
 
-        addCard(configCard, 0f);
+        addCard(serviceCard, 0f);
 
         scroll.addView(column, AppLayouts.matchWrap());
         root.addView(scroll, new LinearLayout.LayoutParams(
@@ -692,6 +690,42 @@ final class AiVoiceModelSelectScreen {
         } finally {
             bindingSwitch = false;
         }
+    }
+
+    @NonNull
+    private View buildNavigationRow(int titleRes, int subtitleRes, @NonNull Runnable onClick) {
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(theme.dp(AiTheme.ROW_HEIGHT));
+        row.setPadding(theme.dp(16f), theme.dp(14f), theme.dp(16f), theme.dp(14f));
+        row.setBackground(theme.pressable(null, AppTokens.RADIUS_LG));
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setOnClickListener(v -> onClick.run());
+        AppMotion.attachPressFeedback(row, AppTokens.PRESS_SCALE_CARD);
+
+        LinearLayout textCol = new LinearLayout(context);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+
+        TextView title = theme.text(AiTheme.TEXT_BODY, theme.text1, AiTheme.Weight.MEDIUM);
+        title.setText(titleRes);
+        textCol.addView(title, AppLayouts.matchWrap());
+
+        TextView subtitle = theme.text(AppTokens.TEXT_CAPTION, theme.text3);
+        subtitle.setText(subtitleRes);
+        LinearLayout.LayoutParams subLp = AppLayouts.matchWrap();
+        subLp.topMargin = theme.dp(2f);
+        textCol.addView(subtitle, subLp);
+
+        LinearLayout.LayoutParams textColLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        textColLp.setMarginEnd(theme.dp(8f));
+        row.addView(textCol, textColLp);
+
+        ImageView chevron = theme.icon(R.drawable.ic_dev_chevron_right, theme.text3);
+        row.addView(chevron, new LinearLayout.LayoutParams(theme.dp(16f), theme.dp(16f)));
+        return row;
     }
 
     @NonNull

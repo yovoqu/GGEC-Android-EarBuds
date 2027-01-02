@@ -19,7 +19,7 @@ public sealed interface AgentToolPresentation
         permits AgentToolPresentation.WorkflowSummary,
                 AgentToolPresentation.WorkflowStep {
 
-    /** 默认档位下多轮连续工具调用汇总后的单一简洁状态契约。 */
+    /** 默认档位下多轮连续工具调用汇总后的单一简洁状态契约（完整保留底层有序步骤列表，支持原地展开查看）。 */
     record WorkflowSummary(
             @NonNull AgentToolTraceView.Status status,
             int stepCount,
@@ -27,7 +27,8 @@ public sealed interface AgentToolPresentation
             int failedCount,
             long totalDurationMs,
             @Nullable AgentToolTraceView.Failure primaryFailure,
-            @NonNull List<ToolMediaAttachment> mediaAttachments) implements AgentToolPresentation {
+            @NonNull List<ToolMediaAttachment> mediaAttachments,
+            @NonNull List<AgentToolTraceView> steps) implements AgentToolPresentation {
 
         public WorkflowSummary(
                 @NonNull AgentToolTraceView.Status status,
@@ -36,12 +37,26 @@ public sealed interface AgentToolPresentation
                 int failedCount,
                 long totalDurationMs,
                 @Nullable AgentToolTraceView.Failure primaryFailure) {
-            this(status, stepCount, completedCount, failedCount, totalDurationMs, primaryFailure, List.of());
+            this(status, stepCount, completedCount, failedCount, totalDurationMs,
+                    primaryFailure, List.of(), List.of());
+        }
+
+        public WorkflowSummary(
+                @NonNull AgentToolTraceView.Status status,
+                int stepCount,
+                int completedCount,
+                int failedCount,
+                long totalDurationMs,
+                @Nullable AgentToolTraceView.Failure primaryFailure,
+                @NonNull List<ToolMediaAttachment> mediaAttachments) {
+            this(status, stepCount, completedCount, failedCount, totalDurationMs,
+                    primaryFailure, mediaAttachments, List.of());
         }
 
         public WorkflowSummary {
             Objects.requireNonNull(status, "status");
-            stepCount = Math.max(1, stepCount);
+            steps = steps == null ? List.of() : List.copyOf(steps);
+            stepCount = Math.max(Math.max(1, steps.size()), stepCount);
             completedCount = Math.max(0, completedCount);
             failedCount = Math.max(0, failedCount);
             totalDurationMs = Math.max(0L, totalDurationMs);
@@ -50,6 +65,47 @@ public sealed interface AgentToolPresentation
 
         public boolean isActive() {
             return status.isActive();
+        }
+
+        /** 是否包含底层有序步骤明细，可用于原地展开查看多轮时间线。 */
+        public boolean isExpandable() {
+            return !steps.isEmpty();
+        }
+
+        /**
+         * 返回当前活跃步骤在 {@link #steps} 中的 0-based 下标（优先返回等待人工审批步骤，
+         * 否则返回最新的活跃步骤）；无活跃步骤时返回 {@code -1}。
+         */
+        public int runningStepIndex() {
+            int approvalIndex = -1;
+            int activeIndex = -1;
+            for (int i = 0; i < steps.size(); i++) {
+                AgentToolTraceView step = steps.get(i);
+                if (step.status() == AgentToolTraceView.Status.AWAITING_APPROVAL) {
+                    approvalIndex = i;
+                } else if (step.isActive()) {
+                    activeIndex = i;
+                }
+            }
+            return approvalIndex >= 0 ? approvalIndex : activeIndex;
+        }
+
+        /** 返回当前正在执行或等待审批的步骤轨迹；全部结束或无明细时返回 {@code null}。 */
+        @Nullable
+        public AgentToolTraceView activeStep() {
+            int index = runningStepIndex();
+            return index >= 0 ? steps.get(index) : null;
+        }
+
+        /** 返回当前活跃步骤的人类可读展示标题；无活跃步骤或标题为空时返回 {@code null}。 */
+        @Nullable
+        public String activeStepTitle() {
+            AgentToolTraceView active = activeStep();
+            if (active == null) {
+                return null;
+            }
+            String title = active.displayName().trim();
+            return title.isEmpty() ? null : title;
         }
     }
 
@@ -149,6 +205,7 @@ public sealed interface AgentToolPresentation
                 failedCount,
                 totalDurationMs,
                 aggregatedStatus == AgentToolTraceView.Status.FAILED ? latestFailure : null,
-                aggregatedMedia);
+                aggregatedMedia,
+                List.copyOf(traces));
     }
 }

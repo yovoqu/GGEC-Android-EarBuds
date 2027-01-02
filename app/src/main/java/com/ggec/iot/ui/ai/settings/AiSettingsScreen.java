@@ -159,7 +159,7 @@ public final class AiSettingsScreen {
         rendered = true;
         loadingHint.setTextColor(theme.text3);
         AppMotion.crossfadeSwitch(contentHost, loadingHint, animate);
-        // 目前隐藏文本模式与分段切换，只保留语音交流模式设置内容。
+        // 纯模型配置页：仅展示语音交流模式的服务商、凭据与模型列表（GGEC Bot 配置已独立成页）。
         VoiceSettingsView voiceContent = voicePanel();
         contentHost.setActiveView(voiceContent.view());
         voiceContent.bind(state.voice());

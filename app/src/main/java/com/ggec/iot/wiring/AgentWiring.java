@@ -14,6 +14,7 @@ import androidx.annotation.Nullable;
 import com.ggec.iot.domain.ai.agent.AgentControlPort;
 import com.ggec.iot.domain.ai.agent.DeviceSignalBridgePort;
 import com.ggec.iot.domain.ai.port.AiSettingsRepository;
+import com.ggec.iot.domain.ai.port.ProactiveNotificationPort;
 import com.ggec.iot.domain.ai.usecase.ObserveAiSettings;
 import com.ggec.iot.domain.device.port.AgentEndpointPort;
 import com.ggec.iot.domain.device.port.Subscription;
@@ -64,14 +65,19 @@ public final class AgentWiring {
             @NonNull Application application,
             @NonNull AgentPlatformProviders agentProviders,
             @NonNull AiSettingsRepository settingsRepository,
-            @NonNull List<AgentEndpointPort> endpoints) {
+            @NonNull List<AgentEndpointPort> endpoints,
+            @NonNull ProactiveNotificationPort proactiveNotificationPort) {
         this.application = Objects.requireNonNull(application, "application");
         this.agentProviders = Objects.requireNonNull(agentProviders, "agentProviders");
         this.deviceBridge = agentProviders.deviceBridge();
         this.controlPort = agentProviders.control();
         this.endpoints = List.copyOf(Objects.requireNonNull(endpoints, "endpoints"));
         this.surfaceCoordinator = new AiSurfaceCoordinator(
-                application, agentProviders.realtime(), new ObserveAiSettings(settingsRepository));
+                application,
+                agentProviders.realtime(),
+                agentProviders.control(),
+                new ObserveAiSettings(settingsRepository),
+                proactiveNotificationPort);
     }
 
     public void start() {

@@ -9,6 +9,7 @@ import androidx.recyclerview.widget.ListAdapter;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.ggec.iot.ui.ai.AiTheme;
+import com.ggec.iot.ui.ai.common.ToolCardExpandState;
 
 /**
  * 消息列表。条目靠 id 判断是不是同一条，靠记录的值相等判断画面有没有变，
@@ -23,6 +24,7 @@ final class AiMessageAdapter extends ListAdapter<AiMessageUi, RecyclerView.ViewH
     private final AiMessageActions actions;
     @Nullable
     private final Runnable onItemHeightChanged;
+    private final ToolCardExpandState toolExpandState = new ToolCardExpandState();
 
     AiMessageAdapter(
             @NonNull AiTheme theme,
@@ -57,7 +59,7 @@ final class AiMessageAdapter extends ListAdapter<AiMessageUi, RecyclerView.ViewH
             return new UserHolder(new AiUserMessageView(theme, actions, onItemHeightChanged));
         }
         return new AssistantHolder(
-                new AiAssistantMessageView(theme, actions, onItemHeightChanged));
+                new AiAssistantMessageView(theme, actions, onItemHeightChanged, toolExpandState));
     }
 
     @Override

@@ -56,14 +56,19 @@
 
     <!-- Agent 工具调用过程文案（默认简略汇总 / 详细逐轮动作，严禁裸露原始 JSON） -->
     <string name="ai_tool_summary_running">工具调用中…</string>
+    <string name="ai_tool_summary_running_step">正在%1$s…</string>
+    <string name="ai_tool_summary_running_progress">正在执行 %1$d/%2$d 个步骤</string>
     <string name="ai_tool_summary_awaiting_approval">等待您的确认…</string>
     <string name="ai_tool_summary_background">后台处理中…</string>
     <string name="ai_tool_summary_completed">工具调用完成</string>
     <string name="ai_tool_summary_failed">工具调用未完成</string>
+    <string name="ai_tool_summary_failed_progress">已完成 %1$d/%2$d 步 · %3$s</string>
     <string name="ai_tool_summary_cancelled">工具调用已取消</string>
-    <string name="ai_tool_summary_steps_count">共 %1$d 步</string>
-    <string name="ai_tool_summary_steps_duration">共 %1$d 步 · %2$s</string>
-    <string name="ai_tool_action_photo">拍摄照片</string>
+    <string name="ai_tool_summary_steps_count">已完成 %1$d 个步骤</string>
+    <string name="ai_tool_summary_steps_duration">已完成 %1$d 个步骤 · %2$s</string>
+    <string name="ai_tool_step_expand">展开工具执行步骤</string>
+    <string name="ai_tool_step_collapse">收起工具执行步骤</string>
+    <string name="ai_tool_action_photo">获取摄像头画面</string>
     <string name="ai_tool_action_device_read">查询设备状态</string>
     <string name="ai_tool_action_device_write">调节设备设置</string>
     <string name="ai_tool_action_memory">检索记忆</string>
@@ -80,10 +85,10 @@
     <string name="ai_tool_stage_awaiting_human">等待确认</string>
     <string name="ai_tool_stage_executing">执行中</string>
     <string name="ai_tool_stage_retry">重试中 (%1$d)</string>
-    <string name="ai_tool_origin_builtin">内置</string>
+    <string name="ai_tool_origin_builtin">系统</string>
     <string name="ai_tool_origin_device">设备</string>
-    <string name="ai_tool_origin_mcp">MCP</string>
-    <string name="ai_tool_origin_agent">智能体</string>
+    <string name="ai_tool_origin_mcp">扩展</string>
+    <string name="ai_tool_origin_agent">助手</string>
     <string name="ai_tool_fail_camera_covered">镜头滑盖未打开，推开后再试</string>
     <string name="ai_tool_fail_device_disconnected">设备未连接，请先连接后重试</string>
     <string name="ai_tool_fail_device_busy_recording">会议录音中，暂无法拍照</string>
@@ -132,6 +137,9 @@
     <string name="ai_call_input_mute">静音</string>
     <string name="ai_call_subtitle_image_desc">图片消息，点击预览大图</string>
     <string name="ai_call_image_preview_close">关闭图片预览</string>
+    <string name="ai_image_save_to_album">保存至相册</string>
+    <string name="ai_image_save_success">已保存至相册「%1$s」</string>
+    <string name="ai_image_save_failed">保存失败，请重试</string>
     <string name="ai_call_turn_barge_in">实时打断</string>
     <string name="ai_call_turn_by_turn">一问一答</string>
     <string name="ai_call_turn_barge_in_hint">已开启实时打断 · 对话中可随时插话</string>
@@ -140,6 +148,8 @@
     <string name="ai_call_tag_user">你</string>
     <string name="ai_call_tag_tool">工具</string>
     <string name="ai_call_tag_ai">GGEC Bot</string>
+    <string name="ai_call_tag_ai_proactive">GGEC Bot · 主动提醒</string>
+    <string name="ai_call_tag_ai_system2">GGEC Bot · 深度思考</string>
     <string name="ai_call_transcript_empty">开始说话，实时字幕将在此显示</string>
     <string name="ai_call_failure_title">连接遇到问题</string>
     <string name="ai_call_back">返回</string>
@@ -151,9 +161,12 @@
     <string name="ai_chat_hero_title">GGEC Bot</string>
     <string name="ai_chat_section_device_control">设备控制</string>
     <string name="ai_chat_section_experience">通话体验</string>
-    <string name="ai_chat_section_service">模型与服务</string>
+    <string name="ai_chat_section_service">配置与服务</string>
     <string name="ai_model_select_switch_title">AI 开关</string>
+    <string name="ai_model_select_agent_config_title">GGEC Bot 配置</string>
+    <string name="ai_model_select_agent_config_subtitle">主动陪伴灵敏度、免打扰、帮助场景与触达渠道</string>
     <string name="ai_model_select_model_config_title">AI 模型配置</string>
+    <string name="ai_model_select_model_config_subtitle">服务商凭据、接口地址与实时模型列表</string>
     <string name="ai_model_select_enter_chat">进入 AI 对话</string>
     <string name="ai_model_select_enter_chat_subtitle">开始实时语音对话</string>
     <string name="ai_call_model_settings">AI 模型设置</string>

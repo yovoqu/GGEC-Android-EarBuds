@@ -9,19 +9,33 @@ import androidx.annotation.Nullable;
 
 import com.ggec.iot.domain.ai.model.AiChatPreferences;
 import com.ggec.iot.domain.ai.model.AiFailure;
+import com.ggec.iot.domain.ai.model.AiModel;
+import com.ggec.iot.domain.ai.model.AiModelCategory;
+import com.ggec.iot.domain.ai.model.AiModelFeature;
 import com.ggec.iot.domain.ai.model.AiPlatformConfig;
+import com.ggec.iot.domain.ai.model.AiProtocol;
+import com.ggec.iot.domain.ai.model.AiSelection;
 import com.ggec.iot.domain.ai.model.AiSettings;
 import com.ggec.iot.domain.ai.model.AiSettingsPersistenceStatus;
+import com.ggec.iot.domain.ai.model.AiVoiceConfig;
 import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.port.AiCredentialStore;
 import com.ggec.iot.domain.ai.port.AiSettingsRepository;
 import com.ggec.iot.domain.ai.port.Subscription;
 import com.ggec.iot.testing.ai.AiFixtures;
+import com.yovo.biz_agent.model.model.ModelCapability;
+import com.yovo.biz_agent.model.model.ModelCapabilitySlot;
 import com.yovo.biz_agent.model.model.ModelDescriptor;
+import com.yovo.biz_agent.model.model.ModelRef;
+import com.yovo.biz_agent.model.model.ModelTier;
+import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
 
 import org.junit.Test;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -135,6 +149,128 @@ public final class AppModelPoolAdapterTest {
         AppModelPoolAdapter customPool = new AppModelPoolAdapter(
                 new CountingSettingsRepository(customSettings, new AtomicInteger()), noopCreds);
         assertEquals("请始终用简短粤语风格回复", customPool.userCustomInstructions());
+    }
+
+    @Test
+    public void globalDefaultsPrefersFastVisionJsonModelAndTagsLightweightTiers() {
+        AiPlatformConfig platform = new AiPlatformConfig(
+                "openai",
+                "OpenAI",
+                "openai",
+                "https://api.openai.com/v1",
+                true,
+                AiProtocol.CHAT_COMPLETIONS,
+                List.of(
+                        new AiModel("deepseek-chat", "DeepSeek Chat", 64_000, 4096,
+                                Set.of(AiModelFeature.TOOLS), false, AiModelCategory.TEXT),
+                        new AiModel("o3-mini", "o3-mini", 128_000, 16_000,
+                                Set.of(AiModelFeature.REASONING, AiModelFeature.VISION), false, AiModelCategory.TEXT),
+                        new AiModel("gpt-4o", "GPT-4o", 128_000, 8192,
+                                Set.of(AiModelFeature.VISION, AiModelFeature.TOOLS), false, AiModelCategory.VISION),
+                        new AiModel("gpt-4o-mini", "GPT-4o Mini", 128_000, 8192,
+                                Set.of(AiModelFeature.VISION, AiModelFeature.TOOLS), false, AiModelCategory.VISION),
+                        new AiModel("gemini-2.5-flash", "Gemini Flash", 128_000, 8192,
+                                Set.of(AiModelFeature.TOOLS), false, AiModelCategory.TEXT)),
+                0L,
+                Map.of());
+        AiSettings settings = new AiSettings(
+                List.of(platform),
+                new AiSelection("openai", "deepseek-chat"),
+                AiVoiceConfig.DEFAULT,
+                AiChatPreferences.DEFAULT);
+        AiCredentialStore creds = new AiCredentialStore() {
+            @Nullable
+            @Override
+            public String platformKey(@NonNull String platformId) {
+                return "sk-live";
+            }
+
+            @Nullable
+            @Override
+            public String voiceKey(@NonNull AiVoiceModel model) {
+                return null;
+            }
+
+            @Override
+            public boolean hasPlatformKey(@NonNull String platformId) {
+                return true;
+            }
+
+            @Override
+            public boolean hasVoiceKey(@NonNull AiVoiceModel model) {
+                return false;
+            }
+        };
+
+        AppModelPoolAdapter pool = new AppModelPoolAdapter(
+                new CountingSettingsRepository(settings, new AtomicInteger()), creds);
+        Map<ModelCapabilitySlot, ModelRef> defaults = pool.globalDefaults();
+
+        assertEquals(new ModelRef("openai", "gpt-4o-mini"),
+                defaults.get(ModelCapabilitySlot.DEFAULT_FAST_UTILITY));
+        assertEquals(new ModelRef("openai", "o3-mini"),
+                defaults.get(ModelCapabilitySlot.DEFAULT_REASONER));
+        assertEquals(new ModelRef("openai", "deepseek-chat"),
+                defaults.get(ModelCapabilitySlot.DEFAULT_CHAT));
+
+        Map<String, ModelTier> tiersById = new HashMap<>();
+        for (ModelDescriptor descriptor : pool.listModels()) {
+            tiersById.put(descriptor.ref().modelId(), descriptor.tier());
+        }
+        assertEquals(ModelTier.FAST, tiersById.get("gpt-4o-mini"));
+        assertEquals(ModelTier.FAST, tiersById.get("gemini-2.5-flash"));
+        assertEquals(ModelTier.BALANCED, tiersById.get("gpt-4o"));
+        assertEquals(ModelTier.REASONING, tiersById.get("o3-mini"));
+    }
+
+    @Test
+    public void voiceOnlyQwenConfigProvidesVisionFastUtilityEndpoint() {
+        AiVoiceConfig voice = AiVoiceConfig.DEFAULT
+                .withModel(AiVoiceModel.QWEN)
+                .withConfiguredProviders(Set.of(AiVoiceModel.QWEN));
+        AiSettings settings = new AiSettings(
+                List.of(),
+                null,
+                voice,
+                AiChatPreferences.DEFAULT);
+        AiCredentialStore creds = new AiCredentialStore() {
+            @Nullable
+            @Override
+            public String platformKey(@NonNull String platformId) {
+                return null;
+            }
+
+            @Nullable
+            @Override
+            public String voiceKey(@NonNull AiVoiceModel model) {
+                return model == AiVoiceModel.QWEN ? "sk-qwen-voice" : null;
+            }
+
+            @Override
+            public boolean hasPlatformKey(@NonNull String platformId) {
+                return false;
+            }
+
+            @Override
+            public boolean hasVoiceKey(@NonNull AiVoiceModel model) {
+                return model == AiVoiceModel.QWEN;
+            }
+        };
+
+        AppModelPoolAdapter pool = new AppModelPoolAdapter(
+                new CountingSettingsRepository(settings, new AtomicInteger()), creds);
+        Map<ModelCapabilitySlot, ModelRef> defaults = pool.globalDefaults();
+
+        ModelRef utilityRef = defaults.get(ModelCapabilitySlot.DEFAULT_FAST_UTILITY);
+        assertEquals(AppModelPoolAdapter.voiceUtilityRef(AiVoiceModel.QWEN, "qwen3.5-flash"), utilityRef);
+
+        ResolvedModelEndpoint resolved = pool.resolveEndpoint(utilityRef);
+        assertEquals("https://dashscope.aliyuncs.com/compatible-mode/v1", resolved.baseUrl());
+        assertEquals("qwen|chat_completions", resolved.protocolId());
+        assertEquals("sk-qwen-voice", resolved.apiKey());
+        assertEquals(ModelTier.FAST, resolved.descriptor().tier());
+        assertEquals(true, resolved.descriptor().supports(ModelCapability.VISION_IMAGE));
+        assertEquals(true, resolved.descriptor().supports(ModelCapability.JSON_SCHEMA));
     }
 
     private static final class CountingSettingsRepository implements AiSettingsRepository {

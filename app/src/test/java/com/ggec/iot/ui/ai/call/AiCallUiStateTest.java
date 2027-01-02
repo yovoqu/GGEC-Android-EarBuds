@@ -27,7 +27,7 @@ public final class AiCallUiStateTest {
     @Test
     public void mapsActiveSpeakingRealtimeViewToInterruptibleSpeakingPhase() {
         AgentRealtimeView rt = new AgentRealtimeView(
-                "s1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
+                "s1", "agent.companion", AgentRealtimeMode.INTERACTIVE_CALL,
                 AgentUiActivity.SPEAKING, BotVisualState.SPEAKING,
                 true, true, false, "gpt-realtime", null,
                 VoiceTurnPolicy.BARGE_IN, false, false, false, false,
@@ -46,7 +46,7 @@ public final class AiCallUiStateTest {
     @Test
     public void mapsAuthErrorToSettingsActionAndRetryableErrorToRetryAction() {
         AgentRealtimeView authErr = new AgentRealtimeView(
-                "s1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
+                "s1", "agent.companion", AgentRealtimeMode.INTERACTIVE_CALL,
                 AgentUiActivity.ERROR, BotVisualState.ERROR,
                 false, false, false, null, null,
                 VoiceTurnPolicy.BARGE_IN, false, false, false, false,
@@ -57,7 +57,7 @@ public final class AiCallUiStateTest {
         assertEquals(AiCallUiState.Action.SETTINGS, uiAuth.action());
 
         AgentRealtimeView netErr = new AgentRealtimeView(
-                "s1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
+                "s1", "agent.companion", AgentRealtimeMode.INTERACTIVE_CALL,
                 AgentUiActivity.ERROR, BotVisualState.ERROR,
                 false, false, false, null, null,
                 VoiceTurnPolicy.BARGE_IN, false, false, false, false,
@@ -78,7 +78,7 @@ public final class AiCallUiStateTest {
     @Test
     public void mapsConnectedReadyOfflineStandbyAndInstantListeningCleanly() {
         AgentRealtimeView connectedReady = new AgentRealtimeView(
-                "s1", "agent.yobot", AgentRealtimeMode.TOUCH_TO_TALK,
+                "s1", "agent.companion", AgentRealtimeMode.TOUCH_TO_TALK,
                 AgentUiActivity.CONNECTED_READY, BotVisualState.OBSERVING,
                 true, true, false, "qwen3.8-omni-flash-realtime", null,
                 VoiceTurnPolicy.TURN_BY_TURN, false, false, false, false,
@@ -91,7 +91,7 @@ public final class AiCallUiStateTest {
         assertTrue(uiReady.cloudConnected());
 
         AgentRealtimeView offlineStandby = new AgentRealtimeView(
-                "s1", "agent.yobot", AgentRealtimeMode.SINGLE_TURN_QA,
+                "s1", "agent.companion", AgentRealtimeMode.SINGLE_TURN_QA,
                 AgentUiActivity.STANDBY, BotVisualState.SLEEPING,
                 false, false, false, "qwen3.8-omni-flash-realtime", null,
                 VoiceTurnPolicy.TURN_BY_TURN, false, false, false, false,
@@ -104,7 +104,7 @@ public final class AiCallUiStateTest {
         assertFalse(uiStandby.cloudConnected());
 
         AgentRealtimeView instantListening = new AgentRealtimeView(
-                "s1", "agent.yobot", AgentRealtimeMode.TOUCH_TO_TALK,
+                "s1", "agent.companion", AgentRealtimeMode.TOUCH_TO_TALK,
                 AgentUiActivity.LISTENING, BotVisualState.LISTENING,
                 true, true, false, "qwen3.8-omni-flash-realtime", null,
                 VoiceTurnPolicy.TURN_BY_TURN, false, false, true, false,
@@ -117,7 +117,7 @@ public final class AiCallUiStateTest {
         assertTrue(uiListening.explicitTurnActive());
 
         AgentRealtimeView pausedView = new AgentRealtimeView(
-                "s1", "agent.yobot", AgentRealtimeMode.AMBIENT_COMPANION,
+                "s1", "agent.companion", AgentRealtimeMode.AMBIENT_COMPANION,
                 AgentUiActivity.PAUSED, BotVisualState.PAUSED,
                 true, false, true, "gpt-realtime", null, VoiceTurnPolicy.BARGE_IN,
                 false, false, false, true, 0f, null, null, List.of(), null, null, 1000L, null);
@@ -134,7 +134,7 @@ public final class AiCallUiStateTest {
                         true, false, false, null, 1000L)),
                 false, null, null, null);
         AgentRealtimeView photoToolView = new AgentRealtimeView(
-                "s1", "agent.yobot", AgentRealtimeMode.AMBIENT_COMPANION,
+                "s1", "agent.companion", AgentRealtimeMode.AMBIENT_COMPANION,
                 AgentUiActivity.THINKING, BotVisualState.THINKING,
                 true, true, false, "gpt-realtime", null, VoiceTurnPolicy.BARGE_IN,
                 false, true, false, true, 0f, null, null, List.of(), null, null, 1000L,
@@ -165,7 +165,7 @@ public final class AiCallUiStateTest {
     public void enforcesCanonicalPrecedenceErrorOverReconnectingOverPausedOverListeningOverMuted() {
         // ERROR 高于 PAUSED 与 MUTED
         AgentRealtimeView errorWhilePaused = new AgentRealtimeView(
-                "s1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
+                "s1", "agent.companion", AgentRealtimeMode.INTERACTIVE_CALL,
                 AgentUiActivity.ERROR, BotVisualState.ERROR,
                 false, false, true, "gpt-realtime", null,
                 VoiceTurnPolicy.BARGE_IN, true, false, false, false,
@@ -177,7 +177,7 @@ public final class AiCallUiStateTest {
 
         // RECONNECTING (SUSPENDED) 高于 PAUSED 与 MUTED
         AgentRealtimeView reconnectingWhilePaused = new AgentRealtimeView(
-                "s1", "agent.yobot", AgentRealtimeMode.AMBIENT_COMPANION,
+                "s1", "agent.companion", AgentRealtimeMode.AMBIENT_COMPANION,
                 AgentUiActivity.SUSPENDED, BotVisualState.CONNECTING,
                 true, false, true, "gpt-realtime", null,
                 VoiceTurnPolicy.BARGE_IN, true, false, false, true,
@@ -189,7 +189,7 @@ public final class AiCallUiStateTest {
 
         // PAUSED 高于 MUTED
         AgentRealtimeView pausedAndMuted = new AgentRealtimeView(
-                "s1", "agent.yobot", AgentRealtimeMode.AMBIENT_COMPANION,
+                "s1", "agent.companion", AgentRealtimeMode.AMBIENT_COMPANION,
                 AgentUiActivity.PAUSED, BotVisualState.PAUSED,
                 true, true, true, "gpt-realtime", null,
                 VoiceTurnPolicy.BARGE_IN, true, false, false, true,
@@ -201,7 +201,7 @@ public final class AiCallUiStateTest {
 
         // LISTENING 高于 MUTED
         AgentRealtimeView listeningAndMuted = new AgentRealtimeView(
-                "s1", "agent.yobot", AgentRealtimeMode.TOUCH_TO_TALK,
+                "s1", "agent.companion", AgentRealtimeMode.TOUCH_TO_TALK,
                 AgentUiActivity.LISTENING, BotVisualState.LISTENING,
                 true, true, false, "gpt-realtime", null,
                 VoiceTurnPolicy.TURN_BY_TURN, true, false, true, false,
@@ -213,7 +213,7 @@ public final class AiCallUiStateTest {
 
         // MUTED 高于 OBSERVING (SILENT_LISTENING)
         AgentRealtimeView mutedObserving = new AgentRealtimeView(
-                "s1", "agent.yobot", AgentRealtimeMode.AMBIENT_COMPANION,
+                "s1", "agent.companion", AgentRealtimeMode.AMBIENT_COMPANION,
                 AgentUiActivity.SILENT_LISTENING, BotVisualState.OBSERVING,
                 true, true, false, "gpt-realtime", null,
                 VoiceTurnPolicy.BARGE_IN, true, false, false, true,

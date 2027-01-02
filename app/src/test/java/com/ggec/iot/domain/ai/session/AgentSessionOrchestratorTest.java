@@ -71,7 +71,7 @@ public final class AgentSessionOrchestratorTest {
         assertEquals(AgentSessionOrchestrator.SessionOwnership.DEVICE_AMBIENT, orchestrator.ownership());
 
         AgentRealtimeView failed = new AgentRealtimeView(
-                "rt-1", "agent.yobot", AgentRealtimeMode.AMBIENT_COMPANION,
+                "rt-1", "agent.companion", AgentRealtimeMode.AMBIENT_COMPANION,
                 AgentUiActivity.ERROR, BotVisualState.ERROR,
                 false, false, false, null, null, VoiceTurnPolicy.BARGE_IN,
                 false, false, false, true, 0f, null, null, List.of(),
@@ -287,7 +287,7 @@ public final class AgentSessionOrchestratorTest {
         gateway.runningSid = "rt-1";
         // Simulate live snapshot still reporting BARGE_IN & INTERACTIVE_CALL before async SDK echo arrives
         AgentRealtimeView staleRunning = new AgentRealtimeView(
-                "rt-1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
+                "rt-1", "agent.companion", AgentRealtimeMode.INTERACTIVE_CALL,
                 AgentUiActivity.LISTENING, BotVisualState.LISTENING,
                 true, true, false, "Qwen", null, VoiceTurnPolicy.BARGE_IN,
                 false, false, false, false, 0f, null, null, List.of(),

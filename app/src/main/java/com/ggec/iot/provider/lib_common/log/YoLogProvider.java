@@ -30,7 +30,12 @@ public final class YoLogProvider {
 
     /** 用 App 的日志配置做一次幂等初始化，并安装全局 AppLog / AppFault 接缝。 */
     public static void bootstrap(@NonNull Context context) {
-        YoLogBootstrap.initOnce(context.getApplicationContext(), config());
+        bootstrap(context, false);
+    }
+
+    /** 用 App 的日志配置做一次幂等初始化，按构建变体策略控制是否启用 DEBUG 级别诊断日志。 */
+    public static void bootstrap(@NonNull Context context, boolean verboseDiagnosticsEnabled) {
+        YoLogBootstrap.initOnce(context.getApplicationContext(), config(verboseDiagnosticsEnabled));
         installSeams();
     }
 
@@ -95,10 +100,10 @@ public final class YoLogProvider {
     }
 
     @NonNull
-    private static LogConfig config() {
+    private static LogConfig config(boolean verboseDiagnosticsEnabled) {
         return LogConfig.builder()
                 .defaultTag("Earbuds")
-                .minLevel(LogLevel.DEBUG)
+                .minLevel(verboseDiagnosticsEnabled ? LogLevel.DEBUG : LogLevel.INFO)
                 .enableLogcat(true)
                 .enableFile(true)
                 .fileTarget(PathTarget.externalFiles("YoSdkLog"))

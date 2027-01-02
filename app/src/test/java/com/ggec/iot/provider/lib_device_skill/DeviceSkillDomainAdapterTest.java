@@ -66,7 +66,8 @@ public final class DeviceSkillDomainAdapterTest {
                 if ("pendant_take_photo".equals(operationName)) {
                     callback.accept(DeviceSkillResult.okWithAttachments(
                             "{\"ok\":true}",
-                            List.of(new DeviceSkillMediaAttachment("image/jpeg", jpeg, 1234L, true, "front view")),
+                            List.of(new DeviceSkillMediaAttachment(
+                                    "image/jpeg", jpeg, 1234L, true, "front view", "ref_pendant_01")),
                             "Answer based only on this image.",
                             "已拍摄照片"));
                 } else {
@@ -103,6 +104,7 @@ public final class DeviceSkillDomainAdapterTest {
         assertArrayEquals(jpeg, okResult.mediaAttachments().get(0).bytes());
         assertTrue(okResult.mediaAttachments().get(0).persisted());
         assertEquals("front view", okResult.mediaAttachments().get(0).caption());
+        assertEquals("ref_pendant_01", okResult.mediaAttachments().get(0).mediaRefId());
 
         AtomicReference<AiToolResult> errRef = new AtomicReference<>();
         adapted.execute("pendant_get_device_info", "{}", errRef::set);

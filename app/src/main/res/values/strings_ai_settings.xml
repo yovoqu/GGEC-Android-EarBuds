@@ -7,6 +7,7 @@
 
     <!-- 页头 -->
     <string name="ai_settings_title">AI 模型配置</string>
+    <string name="ai_agent_settings_title">GGEC Bot 配置</string>
     <string name="ai_settings_back">返回</string>
 
     <!-- 分区标题：12sp，只在分组上方出现一次 -->
@@ -194,4 +195,35 @@
     <string name="ai_settings_connection_section">连接</string>
     <string name="ai_settings_advanced_section">高级</string>
     <string name="ai_settings_connection_title">连接信息</string>
+
+    <!-- GGEC Bot Agent 主动陪伴设置（完全设备无关） -->
+    <string name="ai_settings_companion_section">主动陪伴</string>
+    <string name="ai_settings_companion_subtitle">控制 GGEC Bot 主动陪伴时的打扰灵敏度、免打扰时段、帮助场景与触达渠道</string>
+    <string name="ai_settings_companion_sensitivity">主动灵敏度</string>
+    <string name="ai_settings_companion_sensitivity_off">关闭</string>
+    <string name="ai_settings_companion_sensitivity_reserved">克制</string>
+    <string name="ai_settings_companion_sensitivity_balanced">平衡</string>
+    <string name="ai_settings_companion_sensitivity_proactive">积极</string>
+    <string name="ai_settings_companion_quiet_hours">免打扰时段 23:00–07:00</string>
+    <string name="ai_settings_companion_quiet_hours_desc">夜间静默非紧急提醒，仅保留高优先安全防错</string>
+    <string name="ai_settings_companion_domains_section">主动帮助场景</string>
+    <string name="ai_settings_companion_domain_safety">安全与防错</string>
+    <string name="ai_settings_companion_domain_environment">环境与物品</string>
+    <string name="ai_settings_companion_domain_life">生活与效率</string>
+    <string name="ai_settings_companion_domain_emotional">情绪与轻陪伴</string>
+    <string name="ai_settings_companion_channels_section">主动触达渠道</string>
+    <string name="ai_settings_companion_channel_voice">语音轻声播报</string>
+    <string name="ai_settings_companion_channel_timeline">对话时间线卡片</string>
+    <string name="ai_settings_companion_channel_orb">悬浮球微气泡</string>
+    <string name="ai_settings_companion_channel_notification">后台系统通知</string>
+
+    <!-- 主动陪伴后台系统通知 -->
+    <string name="ai_proactive_channel_normal_name">主动陪伴提醒</string>
+    <string name="ai_proactive_channel_normal_desc">环境小助手、生活效率与轻陪伴提醒</string>
+    <string name="ai_proactive_channel_urgent_name">安全与紧急提醒</string>
+    <string name="ai_proactive_channel_urgent_desc">高优先级安全与防错即时提醒</string>
+    <string name="ai_proactive_title_safety">安全提醒</string>
+    <string name="ai_proactive_title_environment">环境小助手</string>
+    <string name="ai_proactive_title_life">生活提醒</string>
+    <string name="ai_proactive_title_companion">贴心陪伴</string>
 </resources>

@@ -8,10 +8,12 @@ import com.ggec.iot.domain.ai.model.AiVoiceModel;
 import com.ggec.iot.domain.ai.session.AgentSessionOrchestrator;
 import com.ggec.iot.domain.ai.voice.VoiceTurnPolicy;
 import com.ggec.iot.domain.device.port.AgentEndpointPort;
+import com.ggec.iot.domain.device.port.Subscription;
 import com.ggec.iot.provider.biz_agent.catalog.AgentValueMapper;
 import com.ggec.iot.provider.biz_agent.catalog.AppModelPoolAdapter;
 import com.ggec.iot.provider.biz_agent.node.AgentMediaAdapter;
-import com.yovo.biz_agent.agents.yobot.YoBotAgentPlugin;
+import com.ggec.iot.provider.biz_agent.node.ImageFramePerceptionMapper;
+import com.ggec.iot.provider.biz_agent.node.SessionImageRefRegistry;
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.api.AudioInputStream;
 import com.yovo.biz_agent.api.AudioOutputSink;
@@ -44,6 +46,8 @@ public final class RealtimeChannelAdapter implements AgentSessionOrchestrator.Se
     private final GovernanceApi governanceApi;
     private final WakeupApi wakeupApi;
     private final AgentMediaAdapter mediaAdapter;
+    private final String primaryAgentId;
+    private final SessionImageRefRegistry imageRefRegistry;
     @Nullable
     private volatile AgentSubscription wakeupSub;
 
@@ -51,11 +55,15 @@ public final class RealtimeChannelAdapter implements AgentSessionOrchestrator.Se
             @NonNull RealtimeChannelApi realtimeApi,
             @NonNull GovernanceApi governanceApi,
             @NonNull WakeupApi wakeupApi,
-            @NonNull AgentMediaAdapter mediaAdapter) {
+            @NonNull AgentMediaAdapter mediaAdapter,
+            @NonNull String primaryAgentId,
+            @NonNull SessionImageRefRegistry imageRefRegistry) {
         this.realtimeApi = Objects.requireNonNull(realtimeApi, "realtimeApi");
         this.governanceApi = Objects.requireNonNull(governanceApi, "governanceApi");
         this.wakeupApi = Objects.requireNonNull(wakeupApi, "wakeupApi");
         this.mediaAdapter = Objects.requireNonNull(mediaAdapter, "mediaAdapter");
+        this.primaryAgentId = Objects.requireNonNull(primaryAgentId, "primaryAgentId");
+        this.imageRefRegistry = Objects.requireNonNull(imageRefRegistry, "imageRefRegistry");
     }
 
     public void attachWakeupCallbacks(@NonNull AgentSessionOrchestrator orchestrator) {
@@ -117,7 +125,7 @@ public final class RealtimeChannelAdapter implements AgentSessionOrchestrator.Se
                 : AudioOutputProfile.VOICE_COMMUNICATION;
         AudioOutputSink sink = mediaAdapter.wrapAudioPlayback(usePrivate);
         return realtimeApi.open(new RealtimeSessionRequest(
-                YoBotAgentPlugin.AGENT_ID,
+                primaryAgentId,
                 null,
                 audioIn,
                 mediaSources,
@@ -133,6 +141,7 @@ public final class RealtimeChannelAdapter implements AgentSessionOrchestrator.Se
     @Override
     public void closeSession(@NonNull String sessionId) {
         realtimeApi.close(sessionId);
+        imageRefRegistry.clearSession(sessionId);
     }
 
     @Nullable
@@ -246,7 +255,7 @@ public final class RealtimeChannelAdapter implements AgentSessionOrchestrator.Se
     @Override
     public void sendDetachVisual(@NonNull String sessionId, @NonNull AgentEndpointPort endpoint) {
         realtimeApi.sendSignal(sessionId, new SessionSignal.DetachMediaSource(
-                AgentMediaAdapter.endpointImageSourceId(endpoint)));
+                ImageFramePerceptionMapper.endpointImageSourceId(endpoint)));
     }
 
     @Override
@@ -320,5 +329,13 @@ public final class RealtimeChannelAdapter implements AgentSessionOrchestrator.Se
     @Override
     public void feedStandbyAudio(@NonNull String endpointId, @NonNull byte[] pcm16, int sampleRateHz) {
         wakeupApi.feedStandbyAudio(endpointId, pcm16, sampleRateHz);
+    }
+
+    @NonNull
+    @Override
+    public Subscription subscribeStandbyAudio(
+            @NonNull AgentEndpointPort endpoint,
+            @NonNull AgentEndpointPort.PcmConsumer consumer) {
+        return mediaAdapter.attachStandbyAudioConsumer(endpoint, consumer);
     }
 }

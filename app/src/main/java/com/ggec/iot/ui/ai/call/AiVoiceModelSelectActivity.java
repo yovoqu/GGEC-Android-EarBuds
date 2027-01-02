@@ -10,6 +10,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.lifecycle.ViewModelProvider;
 
 import com.ggec.iot.ui.ai.AiTheme;
+import com.ggec.iot.ui.ai.agent.AiAgentSettingsActivity;
 import com.ggec.iot.ui.ai.settings.AiSettingsActivity;
 import com.ggec.iot.ui.common.YoComponents;
 import com.ggec.iot.ui.common.YoUi;
@@ -43,6 +44,11 @@ public final class AiVoiceModelSelectActivity extends AppCompatActivity {
                     @Override
                     public void onBack() {
                         finish();
+                    }
+
+                    @Override
+                    public void onOpenAgentSettings() {
+                        startActivity(AiAgentSettingsActivity.intent(AiVoiceModelSelectActivity.this));
                     }
 
                     @Override

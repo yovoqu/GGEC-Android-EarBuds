@@ -116,7 +116,8 @@ public final class DeviceSkillDomainAdapter {
                         att.bytes(),
                         att.capturedAtMs(),
                         att.persisted(),
-                        att.caption()));
+                        att.caption(),
+                        att.mediaRefId()));
             }
         }
         return AiToolResult.okWithAttachments(

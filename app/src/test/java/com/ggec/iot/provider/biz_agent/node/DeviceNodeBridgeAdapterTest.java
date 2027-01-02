@@ -4,6 +4,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import androidx.annotation.NonNull;
@@ -176,7 +177,7 @@ public final class DeviceNodeBridgeAdapterTest {
                 sdkSpec.outputSchemaJson());
         assertFalse(sdkSpec.retryableOnTransient());
 
-        ToolInvocationContext ctx = new ToolInvocationContext("tr1", "s1", "yobot", "call1", null);
+        ToolInvocationContext ctx = new ToolInvocationContext("tr1", "s1", "agent.test", "call1", null);
         AtomicReference<ToolOutcome> capturedOutcome = new AtomicReference<>();
         executor.execute(ctx, "{}", capturedOutcome::set);
 
@@ -251,6 +252,124 @@ public final class DeviceNodeBridgeAdapterTest {
         String afterDisconnect = extensions.readSkillsResource();
         assertTrue(afterDisconnect.contains("Known Disconnected / Offline Hardware Endpoints"));
         assertTrue(afterDisconnect.contains("endpoint.basic_earbuds"));
+    }
+
+    @Test
+    public void registersAcquiredCameraMediaInSessionImageRefRegistry() {
+        FakeExtensionApi extensions = new FakeExtensionApi();
+        SessionImageRefRegistry registry = new SessionImageRefRegistry();
+        byte[] frame1 = new byte[]{11, 22, 33};
+        byte[] frame2 = new byte[]{44, 55, 66, 77};
+
+        AiToolSpec cameraSpec = new AiToolSpec(
+                "get_camera_image",
+                "Acquire a live camera frame",
+                AiToolSpec.EMPTY_OBJECT_SCHEMA,
+                AiToolSpec.Category.MEDIA_PERCEPTION,
+                AiToolSpec.ExecutionClass.INTERACTIVE_TURN,
+                AiToolSpec.RiskTier.READ_ONLY,
+                true, false, false, 12_000L, true,
+                "获取摄像头画面",
+                "{\"type\":\"object\"}",
+                false);
+
+        AtomicReference<AiToolResult> nextResult = new AtomicReference<>(
+                AiToolResult.okWithAttachments(
+                        "{\"image_ref_id\":\"img_cam_01\",\"saved_to_album\":false}",
+                        List.of(new AiToolMediaAttachment("image/jpeg", frame1, 1234L, false, null)),
+                        "Describe only what is visible.",
+                        "已获取当前画面"));
+
+        DomainDeviceSkill skill = fakeSkill(
+                "skill.pendant", "wearable", "AI 吊坠", "cg01", "Camera wearable",
+                "- AI 吊坠: get_camera_image", "hash-cam-1",
+                List.of(cameraSpec),
+                (op, args, cb) -> cb.accept(nextResult.get()));
+        StubEndpoint endpoint = new StubEndpoint(
+                "endpoint.pendant", AgentEndpointPort.EndpointKind.MULTIMODAL_WEARABLE,
+                true, true, skill);
+
+        DeviceNodeBridgeAdapter bridge = new DeviceNodeBridgeAdapter(extensions, List.of(endpoint), registry);
+        bridge.syncEndpoint(endpoint);
+
+        ToolExecutor executor = extensions.registeredToolsByOwner.get(endpoint.endpointId()).get(0);
+        ToolInvocationContext ctx = new ToolInvocationContext("tr2", "s2", "agent.test", "call2", null);
+
+        executor.execute(ctx, "{}", outcome -> {
+        });
+        SessionImageRefRegistry.Entry first = registry.get("s2", "img_cam_01");
+        assertNotNull(first);
+        assertArrayEquals(frame1, first.bytes());
+        assertEquals(1234L, first.capturedAtMs());
+        assertNull("Image must stay isolated to session s2", registry.get("s_other", "img_cam_01"));
+
+        // When outputJson lacks image_ref_id, bridge generates a fallback ID and updates latest(sessionId)
+        nextResult.set(AiToolResult.okWithAttachments(
+                "{\"ok\":true}",
+                List.of(new AiToolMediaAttachment("image/jpeg", frame2, 5678L, false, null)),
+                null,
+                null));
+        executor.execute(ctx, "{}", outcome -> {
+        });
+        SessionImageRefRegistry.Entry latest = registry.latest("s2");
+        assertNotNull(latest);
+        assertTrue(latest.imageRefId().startsWith("img_turn_"));
+        assertArrayEquals(frame2, latest.bytes());
+        assertNull(registry.latest("s_other"));
+    }
+
+    @Test
+    public void prefersStructuredMediaRefIdAndSkipsNonImageAttachments() {
+        FakeExtensionApi extensions = new FakeExtensionApi();
+        SessionImageRefRegistry registry = new SessionImageRefRegistry();
+        byte[] imageBytes = new byte[]{10, 20, 30};
+        byte[] audioBytes = new byte[]{99, 98, 97};
+
+        AiToolSpec cameraSpec = new AiToolSpec(
+                "get_camera_image",
+                "Acquire a live camera frame",
+                AiToolSpec.EMPTY_OBJECT_SCHEMA,
+                AiToolSpec.Category.MEDIA_PERCEPTION,
+                AiToolSpec.ExecutionClass.INTERACTIVE_TURN,
+                AiToolSpec.RiskTier.READ_ONLY,
+                true, false, false, 12_000L, true,
+                "获取摄像头画面",
+                "{\"type\":\"object\"}",
+                false);
+
+        AiToolResult result = AiToolResult.okWithAttachments(
+                "{\"image_ref_id\":\"legacy_json_id\"}",
+                List.of(
+                        new AiToolMediaAttachment("audio/wav", audioBytes, 1000L, false, "clip", "aud_01"),
+                        new AiToolMediaAttachment("image/jpeg", imageBytes, 2000L, false, "frame", "structured_ref_99")),
+                null,
+                null);
+
+        DomainDeviceSkill skill = fakeSkill(
+                "skill.pendant", "wearable", "AI 吊坠", "cg01", "Camera wearable",
+                "- AI 吊坠: get_camera_image", "hash-cam-structured",
+                List.of(cameraSpec),
+                (op, args, cb) -> cb.accept(result));
+        StubEndpoint endpoint = new StubEndpoint(
+                "endpoint.pendant", AgentEndpointPort.EndpointKind.MULTIMODAL_WEARABLE,
+                true, true, skill);
+
+        DeviceNodeBridgeAdapter bridge = new DeviceNodeBridgeAdapter(extensions, List.of(endpoint), registry);
+        bridge.syncEndpoint(endpoint);
+
+        ToolExecutor executor = extensions.registeredToolsByOwner.get(endpoint.endpointId()).get(0);
+        ToolInvocationContext ctx = new ToolInvocationContext("tr3", "s3", "agent", "call3", null);
+        AtomicReference<ToolOutcome> outcomeRef = new AtomicReference<>();
+        executor.execute(ctx, "{}", outcomeRef::set);
+
+        ToolOutcome.Respond respond = (ToolOutcome.Respond) outcomeRef.get();
+        assertEquals("Only image/* attachment may be wrapped as ContentPart.Image", 1, respond.attachments().size());
+        assertArrayEquals(imageBytes, ((ContentPart.Image) respond.attachments().get(0)).data());
+        assertNotNull("Structured mediaRefId must take precedence over JSON fallback",
+                registry.get("s3", "structured_ref_99"));
+        assertNull(registry.get("s3", "legacy_json_id"));
+        assertNull("Non-image attachment must not be registered in SessionImageRefRegistry",
+                registry.get("s3", "aud_01"));
     }
 
     @FunctionalInterface

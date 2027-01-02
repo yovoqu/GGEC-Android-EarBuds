@@ -92,7 +92,7 @@ public final class OrbUiMapperTest {
     @Test
     public void separatesPausedFromMutedAndNeverLetsMutedOverrideSpeakingOrThinking() {
         AgentRealtimeView pausedView = new AgentRealtimeView(
-                "rt_1", "agent.yobot",
+                "rt_1", "agent.companion",
                 AgentRealtimeMode.AMBIENT_COMPANION,
                 AgentUiActivity.PAUSED,
                 BotVisualState.PAUSED,
@@ -106,7 +106,7 @@ public final class OrbUiMapperTest {
         assertTrue(pausedUi.paused());
 
         AgentRealtimeView mutedSpeakingView = new AgentRealtimeView(
-                "rt_1", "agent.yobot",
+                "rt_1", "agent.companion",
                 AgentRealtimeMode.INTERACTIVE_CALL,
                 AgentUiActivity.SPEAKING,
                 BotVisualState.SPEAKING,
@@ -123,7 +123,7 @@ public final class OrbUiMapperTest {
 
         // LISTENING 高于 MUTED：即使 muted=true，显式聆听/用户发声也不得被 MUTED 覆盖
         AgentRealtimeView mutedListeningView = new AgentRealtimeView(
-                "rt_1", "agent.yobot",
+                "rt_1", "agent.companion",
                 AgentRealtimeMode.TOUCH_TO_TALK,
                 AgentUiActivity.LISTENING,
                 BotVisualState.LISTENING,
@@ -137,7 +137,7 @@ public final class OrbUiMapperTest {
 
         // ERROR 与 SUSPENDED 高于 PAUSED 与 MUTED
         AgentRealtimeView errorPausedView = new AgentRealtimeView(
-                "rt_1", "agent.yobot",
+                "rt_1", "agent.companion",
                 AgentRealtimeMode.AMBIENT_COMPANION,
                 AgentUiActivity.ERROR,
                 BotVisualState.ERROR,
@@ -150,10 +150,28 @@ public final class OrbUiMapperTest {
         assertEquals(OrbVisualState.ERROR, errorPausedUi.visualState());
     }
 
+    @Test
+    public void proactiveMicroBubbleMakesOrbVisibleEvenWhenVoiceSessionIsIdle() {
+        AgentRealtimeSnapshot idle = new AgentRealtimeSnapshot(true, true, null, 1L);
+        OrbBubbleStateMachine fsm = new OrbBubbleStateMachine();
+        fsm.pushProactiveBubble("evt-proactive-1", "炉灶还没关火，请确认。", 1_000L);
+
+        OrbBubbleStateMachine.BubbleContent bubble = fsm.update(idle, false, true, 1_500L, HINTS);
+        OrbUiState visible = OrbUiMapper.map(idle, false, bubble);
+        assertTrue(visible.isVisible());
+        assertTrue(visible.assistantBubbleVisible());
+        assertEquals("炉灶还没关火，请确认。", visible.assistantBubbleText());
+
+        // 全屏通话页或全局开关关闭时隐藏
+        assertEquals(OrbUiState.HIDDEN, OrbUiMapper.map(idle, true, bubble));
+        AgentRealtimeSnapshot disabled = new AgentRealtimeSnapshot(false, true, null, 1L);
+        assertEquals(OrbUiState.HIDDEN, OrbUiMapper.map(disabled, false, bubble));
+    }
+
     private static AgentRealtimeSnapshot snapshot(
             AgentUiActivity activity, boolean hasVideo, String userText, String assistantText) {
         AgentRealtimeView view = new AgentRealtimeView(
-                "rt_1", "agent.yobot",
+                "rt_1", "agent.companion",
                 AgentRealtimeMode.AMBIENT_COMPANION,
                 activity,
                 BotVisualState.OBSERVING,

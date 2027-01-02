@@ -62,6 +62,11 @@ public final class AgentToolTimelineProjectorTest {
         assertEquals(3, summary.stepCount());
         assertEquals(3, summary.completedCount());
         assertEquals(160L, summary.totalDurationMs());
+        assertEquals(3, summary.steps().size());
+        assertTrue(summary.isExpandable());
+        assertEquals("c1", summary.steps().get(0).callId());
+        assertEquals("c2", summary.steps().get(1).callId());
+        assertEquals("c3", summary.steps().get(2).callId());
         assertEquals(1, summary.mediaAttachments().size());
         assertArrayEquals(new byte[]{11, 22, 33, 44}, summary.mediaAttachments().get(0).bytes());
         assertEquals("a1", defaultProjected.get(2).id());

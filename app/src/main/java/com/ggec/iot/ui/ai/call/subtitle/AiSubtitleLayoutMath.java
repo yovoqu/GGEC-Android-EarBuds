@@ -1,12 +1,21 @@
 package com.ggec.iot.ui.ai.call.subtitle;
 
+import androidx.annotation.NonNull;
+
 import com.ggec.iot.ui.design.motion.AppMotionSpecs;
 
 /**
- * 通话页字幕面板与顶部 AI 形象联动动效的纯几何计算模块。
+ * 通话页字幕抽屉与顶部 AI 形象联动动效的纯几何计算模块（零 Android View 依赖，完全可单测）。
  *
- * <p>零 Android View 依赖，可在 JVM 单元测试中直接验证不同屏幕高度、展开进度与显隐进度下的
- * 比例缩放、垂直居中及防重叠约束。</p>
+ * <p>核心架构不变量：
+ * <ul>
+ *   <li><b>文本宽度守恒</b>：收起态与展开态的「水平外边距 + 水平内边距」恒定为 {@code 34dp}，
+ *       展开/收起全程零文本折行刷新；</li>
+ *   <li><b>独立顶栏防穿透</b>：顶部手柄栏拥有专属固定高度，内容列表严格从手柄栏下方起算并做局部裁切，
+ *       杜绝图片/文本上卷穿透手柄栏；</li>
+ *   <li><b>连续抽屉进度映射</b>：点击切换与手动上下拖拽共用同一连续进度 {@code p ∈ [0, 1]}，
+ *       支持越界橡皮筋阻尼与松手惯性判定。</li>
+ * </ul></p>
  */
 public final class AiSubtitleLayoutMath {
 
@@ -20,6 +29,21 @@ public final class AiSubtitleLayoutMath {
     public static final float EXPANDED_ORB_SIZE_DP = 112f;
     public static final float EXPANDED_AMBIENT_SCALE = 0.56f;
     public static final float MIN_ORB_SCALE = 0.36f;
+
+    /** 单帧抽屉视觉呈现快照：驱动卡片高度、内缩、圆角、手柄栏同步形变（零内容抖动）。 */
+    public record SheetFrame(
+            float expandProgress,
+            float visibleHeightPx,
+            float topInsetPx,
+            float sideInsetPx,
+            float cornerRadiusDp,
+            float chevronRotationDeg,
+            float headerDividerAlpha,
+            float contentParallaxY) {
+    }
+
+    private static final float VELOCITY_PROJECTION_SEC = 0.14f;
+    private static final float FLING_VELOCITY_THRESHOLD_FRAC_PER_SEC = 1.35f;
 
     private AiSubtitleLayoutMath() {
     }
@@ -40,6 +64,76 @@ public final class AiSubtitleLayoutMath {
         int available = stageHeightPx - topGapPx - expandedOrbPx - orbToSubtitleGapPx - bottomMarginPx;
         int floor = Math.min(Math.max(0, minExpandedHeightPx), Math.max(0, stageHeightPx - bottomMarginPx));
         return Math.max(floor, available);
+    }
+
+    /**
+     * 计算任意展开进度 {@code rawProgress}（可因拖拽略微超出 [0, 1]）下的完整抽屉视觉帧。
+     */
+    @NonNull
+    public static SheetFrame evaluateSheetFrame(
+            float rawProgress,
+            int collapsedHeightPx,
+            int expandedHeightPx,
+            float maxSideInsetPx) {
+        float clamped = AppMotionSpecs.clamp01(rawProgress);
+        float minH = Math.max(0, Math.min(collapsedHeightPx, expandedHeightPx));
+        float maxH = Math.max(minH, expandedHeightPx);
+        float span = maxH - minH;
+        // 允许极轻微的橡皮筋回弹余量而不穿透顶栏
+        float rubberProgress = applyProgressRubberBand(rawProgress, 0.045f);
+        float visibleH = Math.max(0f, minH + span * rubberProgress);
+        float topInset = Math.max(0f, maxH - visibleH);
+        float sideInset = Math.max(0f, maxSideInsetPx * (1f - clamped));
+        float cornerDp = computeCornerRadiusDp(clamped);
+        float chevronDeg = computeChevronRotation(clamped);
+        // 展开后顶栏微弱分隔线自然浮现（收起态 0.25 -> 展开态 0.65），始终清晰托起手柄栏
+        float dividerAlpha = AppMotionSpecs.lerp(0.25f, 0.65f, clamped);
+        // 内容保持物理静止锚定（0px 伪视差），让用户清晰感知“面板顶缘向上揭开/向下合拢历史内容”，杜绝上下抖动
+        float parallaxY = 0f;
+        return new SheetFrame(
+                clamped,
+                visibleH,
+                topInset,
+                sideInset,
+                cornerDp,
+                chevronDeg,
+                dividerAlpha,
+                parallaxY);
+    }
+
+    /**
+     * 手动拖拽手柄栏时将越界进度映射为渐近橡皮筋阻力，保持跟手感同时绝不硬撞停。
+     */
+    public static float applyProgressRubberBand(float rawProgress, float maxOver) {
+        if (rawProgress >= 0f && rawProgress <= 1f) {
+            return rawProgress;
+        }
+        float limit = Math.max(0f, maxOver);
+        if (limit <= 0f) {
+            return AppMotionSpecs.clamp01(rawProgress);
+        }
+        if (rawProgress < 0f) {
+            float excess = -rawProgress;
+            return -(float) (limit * (1.0 - Math.exp(-excess / limit)));
+        }
+        float excess = rawProgress - 1f;
+        return 1f + (float) (limit * (1.0 - Math.exp(-excess / limit)));
+    }
+
+    /**
+     * 根据松手时的当前进度与归一化速度（单位：progress/sec，向上拖为正）决定落位为展开还是收起。
+     */
+    public static boolean resolveDragTargetExpanded(
+            float currentProgress,
+            float velocityProgressPerSec) {
+        if (velocityProgressPerSec >= FLING_VELOCITY_THRESHOLD_FRAC_PER_SEC) {
+            return true;
+        }
+        if (velocityProgressPerSec <= -FLING_VELOCITY_THRESHOLD_FRAC_PER_SEC) {
+            return false;
+        }
+        float projected = currentProgress + velocityProgressPerSec * VELOCITY_PROJECTION_SEC;
+        return projected >= 0.5f;
     }
 
     /**

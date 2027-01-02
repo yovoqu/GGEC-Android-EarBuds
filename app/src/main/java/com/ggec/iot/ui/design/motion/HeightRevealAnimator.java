@@ -36,6 +36,17 @@ public final class HeightRevealAnimator {
                                    boolean animate,
                                    long durationMs) {
         RevealState state = obtainState(view);
+        ViewGroup.LayoutParams lp = view.getLayoutParams();
+
+        if (!animate || durationMs <= 0L) {
+            if (state.animator != null) {
+                state.animator.cancel();
+                state.animator = null;
+            }
+            captureLayoutBaseline(lp, state);
+            snapExpanded(view, state, expanded);
+            return;
+        }
 
         boolean wasRunning = state.animator != null && state.animator.isRunning();
         if (wasRunning) {
@@ -45,21 +56,21 @@ public final class HeightRevealAnimator {
             state.animator.cancel();
             state.animator = null;
         } else {
+            if (state.animator != null) {
+                state.animator.cancel();
+                state.animator = null;
+            }
             boolean currentlyVisible = view.getVisibility() == View.VISIBLE;
             if (currentlyVisible == expanded) {
-                if (expanded) {
-                    view.setClipBounds(null);
-                    view.setAlpha(1f);
-                    view.setTranslationY(0f);
-                }
+                captureLayoutBaseline(lp, state);
+                snapExpanded(view, state, expanded);
                 return;
             }
         }
 
-        ViewGroup.LayoutParams lp = view.getLayoutParams();
         captureLayoutBaseline(lp, state);
 
-        if (!animate || durationMs <= 0L || !view.isAttachedToWindow()
+        if (!view.isAttachedToWindow()
                 || !(view.getParent() instanceof ViewGroup parent) || parent.getWidth() <= 0
                 || lp == null) {
             snapExpanded(view, state, expanded);
@@ -311,7 +322,10 @@ public final class HeightRevealAnimator {
                 view.setLayoutParams(lp);
             }
         }
-        view.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        int targetVisibility = expanded ? View.VISIBLE : View.GONE;
+        if (view.getVisibility() != targetVisibility) {
+            view.setVisibility(targetVisibility);
+        }
     }
 
     private static int resolveAvailableWidth(@NonNull ViewGroup parent, @NonNull View child) {

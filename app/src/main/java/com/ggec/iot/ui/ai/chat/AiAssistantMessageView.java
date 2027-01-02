@@ -2,6 +2,7 @@ package com.ggec.iot.ui.ai.chat;
 
 import android.graphics.Outline;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -11,14 +12,19 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.graphics.ColorUtils;
 
 import com.ggec.iot.R;
 import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
+import com.ggec.iot.domain.ai.model.AiMessageOrigin;
 import com.ggec.iot.ui.ai.AiTheme;
+import com.ggec.iot.ui.ai.common.AiImagePreviewDialog;
 import com.ggec.iot.ui.ai.common.AiMessageImageLoader;
 import com.ggec.iot.ui.ai.common.AiToolStepCardView;
+import com.ggec.iot.ui.ai.common.ToolCardExpandState;
 import com.ggec.iot.ui.ai.widget.AiTypingDotsView;
 import com.ggec.iot.ui.ai.widget.MarkdownView;
+import com.ggec.iot.ui.design.AppTokens;
 import com.ggec.iot.ui.design.motion.AppMotion;
 
 import java.util.Objects;
@@ -34,12 +40,12 @@ final class AiAssistantMessageView extends LinearLayout {
     private static final float IMAGE_HEIGHT_DP = 152f;
     private static final float IMAGE_RADIUS_DP = 14f;
     private static final int IMAGE_DECODE_MAX_PX = 640;
-    private static final int TOOL_BADGE_BG = 0xFF2CE5A7;
 
     private final AiTheme theme;
     private final LinearLayout header;
     private final ImageView badge;
     private final TextView name;
+    private final TextView originBadge;
     private final AiToolStepCardView toolCard;
     private final AiReasoningView reasoning;
     private final AiTypingDotsView typing;
@@ -49,20 +55,29 @@ final class AiAssistantMessageView extends LinearLayout {
     private final AiAssistantFooterView footer;
     @Nullable
     private final Runnable onImageHeightChanged;
+    @Nullable
+    private final ToolCardExpandState toolExpandState;
 
     private AiMessageUi message;
     private String shownText = "";
     private String boundMessageId = "";
-    @Nullable
-    private Boolean renderedToolBadge;
 
     AiAssistantMessageView(
             @NonNull AiTheme theme,
             @NonNull AiMessageActions actions,
             @Nullable Runnable onImageHeightChanged) {
+        this(theme, actions, onImageHeightChanged, null);
+    }
+
+    AiAssistantMessageView(
+            @NonNull AiTheme theme,
+            @NonNull AiMessageActions actions,
+            @Nullable Runnable onImageHeightChanged,
+            @Nullable ToolCardExpandState toolExpandState) {
         super(theme.context);
         this.theme = theme;
         this.onImageHeightChanged = onImageHeightChanged;
+        this.toolExpandState = toolExpandState;
         setOrientation(VERTICAL);
         setLayoutParams(new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -94,6 +109,20 @@ final class AiAssistantMessageView extends LinearLayout {
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         header.addView(name, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        originBadge = theme.text(10.5f, theme.brand, AiTheme.Weight.MEDIUM);
+        originBadge.setSingleLine(true);
+        int pillPadH = theme.dp(7f);
+        int pillPadV = theme.dp(2f);
+        originBadge.setPadding(pillPadH, pillPadV, pillPadH, pillPadV);
+        originBadge.setBackground(theme.rounded(
+                ColorUtils.setAlphaComponent(theme.brand, theme.isDark() ? 0x2E : 0x1A), 10f));
+        originBadge.setVisibility(GONE);
+        LinearLayout.LayoutParams originBadgeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        originBadgeLp.setMarginStart(theme.dp(6f));
+        header.addView(originBadge, originBadgeLp);
+
         addView(header, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -110,9 +139,11 @@ final class AiAssistantMessageView extends LinearLayout {
         typingParams.topMargin = theme.dp(6);
         addView(typing, typingParams);
 
-        // 图片附件（例如工具调用设备拍照回传，与右侧用户即时消息图片清晰区分）
+        // 图片附件（例如主动感知触发缩略图，与右侧用户即时消息图片清晰区分，点击支持全屏预览）
         imageView = new ImageView(theme.context);
         imageView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        imageView.setClickable(true);
+        imageView.setFocusable(true);
         imageView.setContentDescription(theme.context.getString(R.string.ai_call_subtitle_image_desc));
         int radiusPx = theme.dp(IMAGE_RADIUS_DP);
         imageView.setOutlineProvider(new ViewOutlineProvider() {
@@ -122,6 +153,7 @@ final class AiAssistantMessageView extends LinearLayout {
             }
         });
         imageView.setClipToOutline(true);
+        AppMotion.attachPressFeedback(imageView, AppTokens.PRESS_SCALE_CARD);
         imageView.setVisibility(GONE);
         LinearLayout.LayoutParams imageParams = new LinearLayout.LayoutParams(
                 theme.dp(IMAGE_WIDTH_DP), theme.dp(IMAGE_HEIGHT_DP));
@@ -201,24 +233,34 @@ final class AiAssistantMessageView extends LinearLayout {
         AgentToolPresentation presentation = next.toolPresentation();
         if (presentation != null) {
             hideMessageContentForToolCard();
-            toolCard.bind(presentation, onImageHeightChanged);
+            toolCard.bind(next.id(), presentation, toolExpandState, onImageHeightChanged);
             return;
         }
 
         toolCard.clear();
-        header.setVisibility(VISIBLE);
-        boolean isTool = next.isTool();
-        if (renderedToolBadge == null || renderedToolBadge != isTool) {
-            renderedToolBadge = isTool;
-            badge.setBackground(isTool
-                    ? theme.rounded(TOOL_BADGE_BG, 10f)
-                    : theme.gradient(theme.aiGlowStart, theme.aiGlowMid, 10f));
+        if (next.isTool()) {
+            hideAllMessageContent();
+            return;
         }
-        if (isTool) {
-            name.setText(R.string.ai_call_tag_tool);
-        } else {
-            name.setText(next.modelLabel().isEmpty() ? theme.context.getString(R.string.ai_assistant_name)
-                    : next.modelLabel());
+
+        header.setVisibility(VISIBLE);
+        switch (next.origin()) {
+            case PROACTIVE_COMPANION -> {
+                name.setText(R.string.ai_assistant_name);
+                originBadge.setText(R.string.ai_origin_proactive_companion);
+                originBadge.setVisibility(VISIBLE);
+            }
+            case SYSTEM2_INSIGHT -> {
+                name.setText(R.string.ai_assistant_name);
+                originBadge.setText(R.string.ai_origin_system2_insight);
+                originBadge.setVisibility(VISIBLE);
+            }
+            default -> {
+                originBadge.setVisibility(GONE);
+                name.setText(next.modelLabel().isEmpty()
+                        ? theme.context.getString(R.string.ai_assistant_name)
+                        : next.modelLabel());
+            }
         }
         reasoning.bind(next);
         AppMotion.setVisibilityFade(typing, next.waitingForFirstToken(), animate);
@@ -227,7 +269,13 @@ final class AiAssistantMessageView extends LinearLayout {
         if (imageBytes != null && imageBytes.length > 0) {
             AiMessageImageLoader.bind(
                     imageView, next.id(), imageBytes, IMAGE_DECODE_MAX_PX, onImageHeightChanged);
+            String imageMessageId = next.id();
+            imageView.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                AiImagePreviewDialog.show(v.getContext(), imageMessageId, imageBytes);
+            });
         } else {
+            imageView.setOnClickListener(null);
             AiMessageImageLoader.clear(imageView);
         }
 
@@ -241,14 +289,19 @@ final class AiAssistantMessageView extends LinearLayout {
         footer.bind(next, animate);
     }
 
-    private void hideMessageContentForToolCard() {
+    private void hideAllMessageContent() {
         header.setVisibility(GONE);
         reasoning.setVisibility(GONE);
         typing.setVisibility(GONE);
+        imageView.setOnClickListener(null);
         AiMessageImageLoader.clear(imageView);
         markdown.setVisibility(GONE);
         notice.setVisibility(GONE);
         footer.setVisibility(GONE);
+    }
+
+    private void hideMessageContentForToolCard() {
+        hideAllMessageContent();
         toolCard.setVisibility(VISIBLE);
     }
 }

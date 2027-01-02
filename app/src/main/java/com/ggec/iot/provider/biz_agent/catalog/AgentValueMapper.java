@@ -26,6 +26,7 @@ import com.ggec.iot.domain.ai.model.AiFailureKind;
 import com.ggec.iot.domain.ai.model.AiFinishReason;
 import com.ggec.iot.domain.ai.model.AiMessage;
 import com.ggec.iot.domain.ai.model.AiMessageFailure;
+import com.ggec.iot.domain.ai.model.AiMessageOrigin;
 import com.ggec.iot.domain.ai.model.AiMessageStatus;
 import com.ggec.iot.domain.ai.model.AiRole;
 import com.ggec.iot.domain.ai.model.AiSettings;
@@ -57,8 +58,10 @@ import com.yovo.biz_agent.model.tool.ToolInvocationState;
 import com.yovo.biz_agent.model.tool.ToolOrigin;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -267,7 +270,8 @@ public final class AgentValueMapper {
                 }
                 boolean finalized = !mappedTrace.isActive();
                 turns.add(new AgentTurnView(
-                        m.id(), AiRole.TOOL, false, "", finalized, null, null, presentation));
+                        m.id(), AiRole.TOOL, false, "", finalized, null, null, presentation,
+                        mapMessageOrigin(m.origin())));
                 continue;
             }
             if (m.role() != AgentMessage.Role.USER && m.role() != AgentMessage.Role.ASSISTANT) {
@@ -288,20 +292,23 @@ public final class AgentValueMapper {
             }
             AiRole role = m.role() == AgentMessage.Role.USER ? AiRole.USER : AiRole.ASSISTANT;
             turns.add(new AgentTurnView(
-                    m.id(), role, role == AiRole.USER, text, true, img, mime, null));
+                    m.id(), role, role == AiRole.USER, text, true, img, mime, null,
+                    mapMessageOrigin(m.origin())));
         }
         if (s.liveUserText() != null && !s.liveUserText().isBlank()) {
             String trimmedUser = s.liveUserText().trim();
             if (!matchesLastTurnOfRole(turns, AiRole.USER, trimmedUser)) {
                 turns.add(new AgentTurnView(
-                        "live_user", AiRole.USER, true, trimmedUser, false, null, null, null));
+                        "live_user", AiRole.USER, true, trimmedUser, false, null, null, null,
+                        AiMessageOrigin.CONVERSATION));
             }
         }
         if (s.liveAssistantText() != null && !s.liveAssistantText().isBlank()) {
             String trimmedAssistant = s.liveAssistantText().trim();
             if (!matchesLastTurnOfRole(turns, AiRole.ASSISTANT, trimmedAssistant)) {
                 turns.add(new AgentTurnView(
-                        "live_assistant", AiRole.ASSISTANT, false, s.liveAssistantText(), false, null, null, null));
+                        "live_assistant", AiRole.ASSISTANT, false, s.liveAssistantText(), false, null, null, null,
+                        AiMessageOrigin.CONVERSATION));
             }
         }
         return List.copyOf(turns);
@@ -339,7 +346,8 @@ public final class AgentValueMapper {
                     false, false, settings.voiceReady(), settings.preferences(), historyRevision,
                     AgentActivityView.IDLE, dualBrain);
         }
-        List<AiMessage> messages = new ArrayList<>(raw.messages().size());
+        List<AiMessage> messages = new ArrayList<>(raw.messages().size() + 2);
+        Set<String> persistedToolCallIds = new HashSet<>();
         for (AgentMessage m : raw.messages()) {
             AiRole role = switch (m.role()) {
                 case USER -> AiRole.USER;
@@ -356,11 +364,14 @@ public final class AgentValueMapper {
                 if (toolPresentation == null) {
                     continue;
                 }
+                persistedToolCallIds.add(mappedTrace.callId());
                 AiMessageStatus status = switch (m.status()) {
                     case PENDING, STREAMING -> AiMessageStatus.STREAMING;
                     case STOPPED, INTERRUPTED -> AiMessageStatus.STOPPED;
                     case FAILED -> AiMessageStatus.ERROR;
-                    case COMPLETE -> AiMessageStatus.COMPLETE;
+                    case COMPLETE -> mappedTrace.isActive()
+                            ? AiMessageStatus.STREAMING
+                            : AiMessageStatus.COMPLETE;
                 };
                 long elapsed = Math.max(0L, m.updatedAtMs() - m.createdAtMs());
                 messages.add(new AiMessage(
@@ -377,19 +388,31 @@ public final class AgentValueMapper {
                         null,
                         null,
                         null,
-                        toolPresentation));
+                        toolPresentation,
+                        mapMessageOrigin(m.origin())));
                 continue;
             }
             byte[] img = null;
             String mime = null;
+            boolean hasToolInvocation = false;
             for (ContentPart part : m.parts()) {
-                if (part instanceof ContentPart.Image image && image.data().length > 0) {
+                if (part instanceof ContentPart.ToolInvocation) {
+                    hasToolInvocation = true;
+                } else if (img == null && part instanceof ContentPart.Image image && image.data().length > 0) {
                     img = image.data();
                     mime = image.mimeType();
-                    break;
                 }
             }
             String text = m.plainText();
+            if (role == AiRole.ASSISTANT
+                    && hasToolInvocation
+                    && text.isBlank()
+                    && img == null
+                    && m.error() == null) {
+                // 纯工具调用触发的中间助手消息无面向用户的正文或图片：跳过输出，
+                // 避免在多轮工具之间插入空助手气泡、打断连续 TOOL 分组或触发 Notice.EMPTY。
+                continue;
+            }
             String reasoning = m.reasoningText();
             AiMessageStatus status = switch (m.status()) {
                 case PENDING, STREAMING -> AiMessageStatus.STREAMING;
@@ -418,8 +441,74 @@ public final class AgentValueMapper {
                     usage,
                     img,
                     mime,
-                    null));
+                    null,
+                    mapMessageOrigin(m.origin())));
         }
+
+        SessionActivitySnapshot activity = raw.activity();
+        boolean turnActive = raw.turnState() == AgentTurnState.THINKING
+                || raw.turnState() == AgentTurnState.SPEAKING
+                || isActivityBusy(activity);
+        if (turnActive) {
+            for (ActiveToolExecution activeTool : activity.activeTools()) {
+                if (persistedToolCallIds.contains(activeTool.callId())) {
+                    continue;
+                }
+                AgentToolTraceView liveTrace = mapActiveToolExecution(activeTool, raw.updatedAtMs());
+                long startedAt = activeTool.startedAtMs() > 0L ? activeTool.startedAtMs() : raw.updatedAtMs();
+                long elapsed = liveTrace.metrics().durationMs();
+                messages.add(new AiMessage(
+                        "live_tool_" + activeTool.callId(),
+                        AiRole.TOOL,
+                        "",
+                        null,
+                        AiMessageStatus.STREAMING,
+                        null,
+                        AiFinishReason.STOP,
+                        raw.activeModelLabel(),
+                        startedAt,
+                        elapsed,
+                        null,
+                        null,
+                        null,
+                        new AgentToolPresentation.WorkflowStep(liveTrace),
+                        AiMessageOrigin.TOOL_EXECUTION));
+            }
+
+            String liveText = raw.liveAssistantText() != null ? raw.liveAssistantText() : "";
+            String rawLiveReasoning = activity.liveReasoningText();
+            String liveReasoning = (rawLiveReasoning != null && !rawLiveReasoning.isBlank())
+                    ? rawLiveReasoning
+                    : null;
+            boolean hasLiveText = !liveText.isBlank();
+            boolean hasLiveReasoning = liveReasoning != null;
+            boolean hasActiveTools = !activity.activeTools().isEmpty() || hasActiveTailTool(messages);
+            boolean shouldAppendLiveAssistant = hasLiveText
+                    || hasLiveReasoning
+                    || (raw.turnState() == AgentTurnState.THINKING && !hasActiveTools);
+            if (shouldAppendLiveAssistant && !isDuplicateLiveAssistant(messages, liveText, liveReasoning)) {
+                String liveModelLabel = raw.activeModelLabel() != null
+                        ? raw.activeModelLabel()
+                        : (activeModel != null ? activeModel.model().name() : null);
+                messages.add(new AiMessage(
+                        "live_assistant_" + raw.sessionId(),
+                        AiRole.ASSISTANT,
+                        liveText,
+                        liveReasoning,
+                        AiMessageStatus.STREAMING,
+                        null,
+                        AiFinishReason.STOP,
+                        liveModelLabel,
+                        raw.updatedAtMs(),
+                        0L,
+                        null,
+                        null,
+                        null,
+                        null,
+                        AiMessageOrigin.CONVERSATION));
+            }
+        }
+
         String title = "";
         for (AgentSessionSummary summary : history) {
             if (raw.sessionId().equals(summary.sessionId()) && summary.title() != null) {
@@ -433,10 +522,9 @@ public final class AgentValueMapper {
                 raw.startedAtMs(),
                 raw.updatedAtMs(),
                 messages);
-        boolean generating = raw.turnState() == AgentTurnState.THINKING
-                || raw.turnState() == AgentTurnState.SPEAKING
+        boolean generating = turnActive
                 || raw.messages().stream().anyMatch(m -> m.status() == AgentMessage.Status.STREAMING);
-        AgentActivityView activityView = mapActivity(raw.activity(), raw.pendingApproval());
+        AgentActivityView activityView = mapActivity(activity, raw.pendingApproval());
         return new AgentTextView(
                 true, conv, activeModel, readiness, generating, false,
                 settings.voiceReady(), settings.preferences(), historyRevision,
@@ -553,6 +641,14 @@ public final class AgentValueMapper {
             String rawCode = trace.failure() != null ? trace.failure().code() : null;
             failure = new AgentToolTraceView.Failure(mapToolFailureKind(rawCode, trace.status()), rawCode);
         }
+        String rawSummary = trace.payload().summary();
+        String safeSummary = (trace.status() == ToolTraceStatus.FAILED
+                || trace.status() == ToolTraceStatus.CANCELLED
+                || trace.failure() != null
+                || rawSummary == null
+                || rawSummary.isBlank())
+                ? null
+                : rawSummary.trim();
         return new AgentToolTraceView(
                 trace.callId(),
                 trace.toolName(),
@@ -563,13 +659,93 @@ public final class AgentValueMapper {
                 new AgentToolTraceView.Payload(
                         trace.payload().argumentsJson(),
                         trace.payload().resultJson(),
-                        trace.payload().summary()),
+                        safeSummary),
                 failure,
                 new AgentToolTraceView.Metrics(
                         trace.metrics().startedAtMs(),
                         trace.metrics().durationMs(),
                         trace.metrics().retryCount()),
                 mediaAttachments);
+    }
+
+    private static boolean isActivityBusy(@NonNull SessionActivitySnapshot activity) {
+        return activity.hasActiveTools()
+                || activity.stage().isProcessingStage()
+                || activity.stage().isOutputStage()
+                || activity.mediaTransfer().isActive()
+                || (activity.liveReasoningText() != null && !activity.liveReasoningText().isBlank());
+    }
+
+    private static boolean hasActiveTailTool(@NonNull List<AiMessage> messages) {
+        if (messages.isEmpty()) {
+            return false;
+        }
+        AiMessage last = messages.get(messages.size() - 1);
+        return last.role() == AiRole.TOOL
+                && last.toolPresentation() instanceof AgentToolPresentation.WorkflowStep step
+                && step.trace().isActive();
+    }
+
+    private static boolean isDuplicateLiveAssistant(
+            @NonNull List<AiMessage> messages,
+            @NonNull String liveText,
+            @Nullable String liveReasoning) {
+        if (messages.isEmpty()) {
+            return false;
+        }
+        AiMessage last = messages.get(messages.size() - 1);
+        if (last.role() != AiRole.ASSISTANT) {
+            return false;
+        }
+        if (last.streaming()) {
+            return true;
+        }
+        if (!liveText.isBlank() && last.text().trim().equals(liveText.trim())) {
+            return true;
+        }
+        return liveText.isBlank()
+                && liveReasoning != null
+                && last.reasoning() != null
+                && last.reasoning().trim().equals(liveReasoning.trim());
+    }
+
+    @NonNull
+    private static AgentToolTraceView mapActiveToolExecution(
+            @NonNull ActiveToolExecution activeTool,
+            long snapshotUpdatedAtMs) {
+        long startedAt = activeTool.startedAtMs();
+        long elapsedMs = (startedAt > 0L && snapshotUpdatedAtMs >= startedAt)
+                ? (snapshotUpdatedAtMs - startedAt)
+                : 0L;
+        String rawProgress = activeTool.progressMessage();
+        String safeProgress = (rawProgress != null && !rawProgress.isBlank())
+                ? rawProgress.trim()
+                : null;
+        return new AgentToolTraceView(
+                activeTool.callId(),
+                activeTool.toolName(),
+                activeTool.toolName(),
+                mapToolCategory(activeTool.category()),
+                mapToolOrigin(activeTool.origin()),
+                mapActiveToolStatus(activeTool.state()),
+                new AgentToolTraceView.Payload("{}", null, safeProgress),
+                null,
+                new AgentToolTraceView.Metrics(startedAt, elapsedMs, activeTool.retryCount()),
+                List.of());
+    }
+
+    @NonNull
+    private static AgentToolTraceView.Status mapActiveToolStatus(@NonNull ToolInvocationState state) {
+        return switch (state) {
+            case AWAITING_HUMAN -> AgentToolTraceView.Status.AWAITING_APPROVAL;
+            case RETRY_BACKOFF -> AgentToolTraceView.Status.RETRYING;
+            case RECEIVED, VALIDATING, CIRCUIT_CHECK, HITL_EVAL -> AgentToolTraceView.Status.PREPARING;
+            case EXECUTING, POST_PROCESSING -> AgentToolTraceView.Status.EXECUTING;
+            case SUCCEEDED, SPILLED_SUCCESS -> AgentToolTraceView.Status.COMPLETED;
+            case POLICY_DENIED, SCHEMA_ERROR, FAST_FAILED, HUMAN_REJECTED, EXEC_FAILED ->
+                    AgentToolTraceView.Status.FAILED;
+            case CANCELLED -> AgentToolTraceView.Status.CANCELLED;
+        };
     }
 
     @NonNull
@@ -737,6 +913,19 @@ public final class AgentValueMapper {
             case BUDGET_EXCEEDED -> AiFailureKind.QUOTA;
             case LOOP_DETECTED -> AiFailureKind.OVERLOADED;
             case INTERNAL -> AiFailureKind.UNKNOWN;
+        };
+    }
+
+    @NonNull
+    public static AiMessageOrigin mapMessageOrigin(@Nullable AgentMessage.MessageOrigin origin) {
+        if (origin == null) {
+            return AiMessageOrigin.CONVERSATION;
+        }
+        return switch (origin) {
+            case CONVERSATION -> AiMessageOrigin.CONVERSATION;
+            case TOOL_EXECUTION -> AiMessageOrigin.TOOL_EXECUTION;
+            case PROACTIVE_COMPANION -> AiMessageOrigin.PROACTIVE_COMPANION;
+            case SYSTEM2_INSIGHT -> AiMessageOrigin.SYSTEM2_INSIGHT;
         };
     }
 

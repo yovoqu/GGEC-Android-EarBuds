@@ -116,7 +116,7 @@ public final class BotPresentationMapperTest {
             boolean userSpeaking,
             AgentError error) {
         return new AgentSessionSnapshot(
-                "rt_1", "agent.yobot", AgentArchetype.REALTIME_STREAM, ExecutionChannel.AUDIO_REALTIME,
+                "rt_1", "agent.companion", AgentArchetype.REALTIME_STREAM, ExecutionChannel.AUDIO_REALTIME,
                 mode, phase, transport, turn, gate,
                 "TestModel", null, AgentTurnPolicy.BARGE_IN, muted,
                 MediaPerceptionSnapshot.EMPTY, userSpeaking, 0f,

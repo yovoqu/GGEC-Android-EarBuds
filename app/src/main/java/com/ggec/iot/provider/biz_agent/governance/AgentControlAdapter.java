@@ -11,10 +11,11 @@ import com.ggec.iot.domain.ai.agent.AgentModelOption;
 import com.ggec.iot.domain.ai.agent.AgentPendingApproval;
 import com.ggec.iot.domain.ai.agent.AgentSkillInfo;
 import com.ggec.iot.domain.ai.agent.AgentTraceSpan;
+import com.ggec.iot.domain.ai.agent.AiProactiveNotification;
+import com.ggec.iot.domain.ai.model.AiCompanionPreferences;
 import com.ggec.iot.domain.ai.port.Subscription;
 import com.ggec.iot.domain.device.port.AgentEndpointPort;
 import com.ggec.iot.provider.biz_agent.catalog.AgentValueMapper;
-import com.yovo.biz_agent.agents.yobot.YoBotAgentPlugin;
 import com.yovo.biz_agent.api.GovernanceApi;
 import com.yovo.biz_agent.api.McpApi;
 import com.yovo.biz_agent.api.MemoryApi;
@@ -31,8 +32,12 @@ import com.yovo.biz_agent.model.skill.SkillInspectionRecord;
 import com.yovo.biz_agent.model.telemetry.AgentSpan;
 import com.yovo.biz_agent.model.tool.ApprovalDecisionKind;
 import com.yovo.biz_agent.model.tool.ApprovalResolution;
+import com.yovo.biz_agent.model.wakeup.ProactiveDeliveryChannel;
+import com.yovo.biz_agent.model.wakeup.ProactiveDeliveryEvent;
+import com.yovo.biz_agent.model.wakeup.ProactiveHelpDomain;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -55,6 +60,7 @@ public final class AgentControlAdapter implements AgentControlPort {
     private final MemoryApi memory;
     private final SkillApi skills;
     private final McpApi mcp;
+    private final String primaryAgentId;
     private final List<AgentEndpointPort> endpoints;
 
     private final Object stateLock = new Object();
@@ -62,6 +68,8 @@ public final class AgentControlAdapter implements AgentControlPort {
     private final CopyOnWriteArrayList<Consumer<Boolean>> deviceSwitchObservers = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<Consumer<Boolean>> wearableProfileObservers = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<Consumer<List<AgentPendingApproval>>> approvalObservers =
+            new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<Consumer<AiProactiveNotification>> proactiveNotificationObservers =
             new CopyOnWriteArrayList<>();
 
     private volatile boolean lastGlobalEnabled;
@@ -76,6 +84,7 @@ public final class AgentControlAdapter implements AgentControlPort {
             @NonNull MemoryApi memory,
             @NonNull SkillApi skills,
             @NonNull McpApi mcp,
+            @NonNull String primaryAgentId,
             @NonNull List<AgentEndpointPort> endpoints) {
         this.models = Objects.requireNonNull(models, "models");
         this.governance = Objects.requireNonNull(governance, "governance");
@@ -83,6 +92,7 @@ public final class AgentControlAdapter implements AgentControlPort {
         this.memory = Objects.requireNonNull(memory, "memory");
         this.skills = Objects.requireNonNull(skills, "skills");
         this.mcp = Objects.requireNonNull(mcp, "mcp");
+        this.primaryAgentId = Objects.requireNonNull(primaryAgentId, "primaryAgentId");
         this.endpoints = List.copyOf(Objects.requireNonNull(endpoints, "endpoints"));
         this.lastGlobalEnabled = governance.isGlobalEnabled();
         this.lastDeviceSwitchAvailable = computeDeviceSwitchAvailable();
@@ -121,12 +131,72 @@ public final class AgentControlAdapter implements AgentControlPort {
         deviceSwitchObservers.clear();
         wearableProfileObservers.clear();
         approvalObservers.clear();
+        proactiveNotificationObservers.clear();
+    }
+
+    /** 接收平台主动陪伴触达事件并翻译为领域 {@link AiProactiveNotification} 广播给观察者。 */
+    public void onProactiveDeliveryEvent(@NonNull ProactiveDeliveryEvent event) {
+        Objects.requireNonNull(event, "event");
+        AiCompanionPreferences.HelpDomain domain = mapHelpDomain(event.domain());
+        if (domain == null) {
+            return;
+        }
+        EnumSet<AiCompanionPreferences.DeliveryChannel> channels =
+                EnumSet.noneOf(AiCompanionPreferences.DeliveryChannel.class);
+        for (ProactiveDeliveryChannel ch : event.targetChannels()) {
+            channels.add(mapDeliveryChannel(ch));
+        }
+        AiProactiveNotification notification = new AiProactiveNotification(
+                event.eventId(),
+                domain,
+                event.urgency(),
+                event.sceneSummary(),
+                event.helpIntent(),
+                event.composedMessage(),
+                channels,
+                event.triggerImageBytes(),
+                event.triggerImageMimeType(),
+                event.createdAtMs());
+        for (Consumer<AiProactiveNotification> observer : proactiveNotificationObservers) {
+            observer.accept(notification);
+        }
+    }
+
+    @NonNull
+    @Override
+    public Subscription observeProactiveNotifications(
+            @NonNull Consumer<AiProactiveNotification> listener) {
+        Objects.requireNonNull(listener, "listener");
+        proactiveNotificationObservers.addIfAbsent(listener);
+        return () -> proactiveNotificationObservers.remove(listener);
+    }
+
+    @Nullable
+    private static AiCompanionPreferences.HelpDomain mapHelpDomain(@NonNull ProactiveHelpDomain domain) {
+        return switch (domain) {
+            case SAFETY_ERROR -> AiCompanionPreferences.HelpDomain.SAFETY_ERROR;
+            case ENVIRONMENT_OBJECT -> AiCompanionPreferences.HelpDomain.ENVIRONMENT_OBJECT;
+            case LIFE_EFFICIENCY -> AiCompanionPreferences.HelpDomain.LIFE_EFFICIENCY;
+            case EMOTIONAL_COMPANION -> AiCompanionPreferences.HelpDomain.EMOTIONAL_COMPANION;
+            case NONE -> null;
+        };
+    }
+
+    @NonNull
+    private static AiCompanionPreferences.DeliveryChannel mapDeliveryChannel(
+            @NonNull ProactiveDeliveryChannel channel) {
+        return switch (channel) {
+            case VOICE_WHISPER -> AiCompanionPreferences.DeliveryChannel.VOICE_WHISPER;
+            case CHAT_TIMELINE_CARD -> AiCompanionPreferences.DeliveryChannel.CHAT_TIMELINE_CARD;
+            case AMBIENT_MICRO_BUBBLE -> AiCompanionPreferences.DeliveryChannel.ORB_MICRO_BUBBLE;
+            case SYSTEM_NOTIFICATION -> AiCompanionPreferences.DeliveryChannel.SYSTEM_NOTIFICATION;
+        };
     }
 
     @NonNull
     @Override
     public List<AgentModelOption> compatibleVoiceModels() {
-        List<ModelCandidate> candidates = models.compatibleModelsFor(YoBotAgentPlugin.AGENT_ID);
+        List<ModelCandidate> candidates = models.compatibleModelsFor(primaryAgentId);
         List<AgentModelOption> out = new ArrayList<>(candidates.size());
         for (ModelCandidate c : candidates) {
             out.add(AgentValueMapper.mapModelOption(c));

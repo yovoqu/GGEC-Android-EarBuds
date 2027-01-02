@@ -104,4 +104,56 @@ public final class AiSubtitleLayoutMathTest {
                 AiSubtitleLayoutMath.EXPANDED_HORIZONTAL_MARGIN_DP + AiSubtitleLayoutMath.EXPANDED_INNER_PADDING_DP,
                 0.001f);
     }
+
+    @Test
+    public void sheetFrameEvaluatesContinuouslyAndRubberBandsAtEdges() {
+        int collapsedH = 600;
+        int expandedH = 1400;
+        float maxSide = 36f;
+
+        AiSubtitleLayoutMath.SheetFrame f0 = AiSubtitleLayoutMath.evaluateSheetFrame(
+                0f, collapsedH, expandedH, maxSide);
+        assertEquals(0f, f0.expandProgress(), 0.001f);
+        assertEquals(600f, f0.visibleHeightPx(), 0.5f);
+        assertEquals(800f, f0.topInsetPx(), 0.5f);
+        assertEquals(36f, f0.sideInsetPx(), 0.01f);
+        assertEquals(180f, f0.chevronRotationDeg(), 0.01f);
+        assertEquals(0f, f0.contentParallaxY(), 0.001f);
+
+        AiSubtitleLayoutMath.SheetFrame f1 = AiSubtitleLayoutMath.evaluateSheetFrame(
+                1f, collapsedH, expandedH, maxSide);
+        assertEquals(1f, f1.expandProgress(), 0.001f);
+        assertEquals(1400f, f1.visibleHeightPx(), 0.5f);
+        assertEquals(0f, f1.topInsetPx(), 0.01f);
+        assertEquals(0f, f1.sideInsetPx(), 0.01f);
+        assertEquals(0f, f1.chevronRotationDeg(), 0.01f);
+        assertEquals(0f, f1.contentParallaxY(), 0.001f);
+        assertTrue(f1.headerDividerAlpha() > f0.headerDividerAlpha());
+
+        // 中段：连续过渡且内容保持绝对静止（0px 视差，杜绝上下抖动）
+        AiSubtitleLayoutMath.SheetFrame fMid = AiSubtitleLayoutMath.evaluateSheetFrame(
+                0.5f, collapsedH, expandedH, maxSide);
+        assertEquals(1000f, fMid.visibleHeightPx(), 0.5f);
+        assertEquals(400f, fMid.topInsetPx(), 0.5f);
+        assertEquals(18f, fMid.sideInsetPx(), 0.01f);
+        assertEquals(0f, fMid.contentParallaxY(), 0.001f);
+
+        // 越界橡皮筋阻力：渐近收敛而不发散
+        float overHigh = AiSubtitleLayoutMath.applyProgressRubberBand(3.0f, 0.05f);
+        assertTrue(overHigh > 1.0f && overHigh <= 1.0501f);
+        float overLow = AiSubtitleLayoutMath.applyProgressRubberBand(-3.0f, 0.05f);
+        assertTrue(overLow < 0.0f && overLow >= -0.0501f);
+    }
+
+    @Test
+    public void dragTargetRespectsFlingVelocityAndPositionProjection() {
+        // 慢速拖动按过半判定
+        assertTrue(AiSubtitleLayoutMath.resolveDragTargetExpanded(0.55f, 0f));
+        assertTrue(!AiSubtitleLayoutMath.resolveDragTargetExpanded(0.45f, 0f));
+
+        // 即使刚拉起 25%，快速上甩（+2.0/s）立即判定为展开
+        assertTrue(AiSubtitleLayoutMath.resolveDragTargetExpanded(0.25f, 2.0f));
+        // 即使在 80% 位置，快速下甩（-2.0/s）立即判定为收起
+        assertTrue(!AiSubtitleLayoutMath.resolveDragTargetExpanded(0.80f, -2.0f));
+    }
 }

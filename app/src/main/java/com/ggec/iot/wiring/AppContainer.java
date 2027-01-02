@@ -22,6 +22,7 @@ import com.ggec.iot.provider.lib_common.refresh_rate.WindowProvider;
  */
 public final class AppContainer {
 
+    private final AppVariantHooks variantHooks;
     private final AiGraph ai;
     private final ShellGraph shell;
     private final DeviceGraph device;
@@ -32,7 +33,9 @@ public final class AppContainer {
 
     public AppContainer(@NonNull Application application) {
         Context appContext = application.getApplicationContext();
-        YoLogProvider.bootstrap(appContext);
+        variantHooks = VariantHooksFactory.create();
+        variantHooks.start(appContext);
+        YoLogProvider.bootstrap(appContext, variantHooks.verboseDiagnosticsEnabled());
         WindowProvider.installHighRefresh(application);
         executors = new AppExecutors();
         permissions = new PermissionProviders(appContext);
@@ -40,8 +43,13 @@ public final class AppContainer {
         device = new DeviceGraph(
                 appContext, executors.deviceStore(), System::currentTimeMillis, permissions.checker());
         device.start();
-        ai = new AiGraph(appContext, executors, device.agentEndpoints());
-        agentWiring = new AgentWiring(application, ai.agentProviders(), ai.settingsRepository(), device.agentEndpoints());
+        ai = new AiGraph(appContext, executors, device.agentEndpoints(), variantHooks);
+        agentWiring = new AgentWiring(
+                application,
+                ai.agentProviders(),
+                ai.settingsRepository(),
+                device.agentEndpoints(),
+                ai.proactiveNotificationPort());
         agentWiring.start();
         YoDownloadProvider.install(appContext);
         appUpdate = new AppUpdateProviders(appContext);
@@ -91,6 +99,7 @@ public final class AppContainer {
         agentWiring.release();
         ai.close();
         device.release();
+        variantHooks.release();
     }
 
     @Nullable

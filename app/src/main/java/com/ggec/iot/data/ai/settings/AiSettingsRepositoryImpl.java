@@ -319,7 +319,7 @@ public final class AiSettingsRepositoryImpl implements AiSettingsRepository {
             return settings;
         }
         return new AiSettings(platformChanged ? platforms : settings.platforms(),
-                settings.textSelection(), voice, settings.preferences());
+                settings.textSelection(), voice, settings.preferences(), settings.companionPreferences());
     }
 
     @Nullable

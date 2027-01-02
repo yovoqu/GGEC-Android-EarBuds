@@ -1,20 +1,24 @@
 package com.ggec.iot.ui.ai.chat;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.ggec.iot.domain.ai.agent.AgentPendingApproval;
 import com.ggec.iot.domain.ai.agent.AgentTextView;
+import com.ggec.iot.domain.ai.agent.AgentToolPresentation;
 import com.ggec.iot.domain.ai.agent.AgentToolTimelineProjector;
 import com.ggec.iot.domain.ai.model.AiActiveModel;
 import com.ggec.iot.domain.ai.model.AiFinishReason;
 import com.ggec.iot.domain.ai.model.AiMessage;
 import com.ggec.iot.domain.ai.model.AiMessageFailure;
+import com.ggec.iot.domain.ai.model.AiMessageOrigin;
 import com.ggec.iot.domain.ai.model.AiMessageStatus;
 import com.ggec.iot.domain.ai.model.AiProcessDisplayMode;
 import com.ggec.iot.domain.ai.model.AiRole;
 import com.ggec.iot.ui.ai.common.AiFormat;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -64,7 +68,8 @@ public final class AiChatUiMapper {
                         false,
                         null,
                         null,
-                        summary));
+                        summary,
+                        AiMessageOrigin.TOOL_EXECUTION));
 
         AiActiveModel model = state.model();
         String label = model == null ? ""
@@ -95,17 +100,23 @@ public final class AiChatUiMapper {
 
     private static AiMessageUi map(AiMessage message, boolean last, AgentTextView state,
                                    Map<String, Boolean> reasoningOverrides) {
-        boolean streaming = message.status() == AiMessageStatus.STREAMING;
+        boolean streaming = message.status() == AiMessageStatus.STREAMING
+                || (message.toolPresentation() instanceof AgentToolPresentation.WorkflowStep step
+                && step.trace().isActive());
         boolean showReasoning = state.preferences().showReasoning() && message.reasoning() != null;
         Boolean override = reasoningOverrides.get(message.id());
         boolean expanded = override != null ? override : streaming && message.text().isEmpty();
         AiMessageUi.Notice notice = notice(message);
         boolean isTool = message.role() == AiRole.TOOL;
-        boolean canRegenerate = last && !message.user() && !isTool && !state.generating() && state.ready();
+        AiMessageOrigin origin = message.origin();
+        boolean canRegenerate = last
+                && origin == AiMessageOrigin.CONVERSATION
+                && !message.user()
+                && !isTool
+                && !state.generating()
+                && state.ready();
         AiMessageFailure failure = message.failure();
-        String displayLabel = isTool
-                ? ""
-                : (message.modelLabel() == null ? "" : message.modelLabel());
+        String displayLabel = sanitizeModelLabel(message.modelLabel(), isTool, origin);
         return new AiMessageUi(
                 message.id(),
                 message.role(),
@@ -124,7 +135,34 @@ public final class AiChatUiMapper {
                 !isTool && !state.generating(),
                 message.imageBytes(),
                 message.imageMimeType(),
-                message.toolPresentation());
+                message.toolPresentation(),
+                origin);
+    }
+
+    @NonNull
+    private static String sanitizeModelLabel(
+            @Nullable String rawLabel,
+            boolean isTool,
+            @NonNull AiMessageOrigin origin) {
+        if (isTool
+                || origin == AiMessageOrigin.PROACTIVE_COMPANION
+                || origin == AiMessageOrigin.SYSTEM2_INSIGHT) {
+            return "";
+        }
+        if (rawLabel == null) {
+            return "";
+        }
+        String trimmed = rawLabel.trim();
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("proactive:")
+                || lower.equals("system 2 reasoner")
+                || lower.equals("proactive_companion")) {
+            return "";
+        }
+        return trimmed;
     }
 
     private static AiMessageUi.Notice notice(AiMessage message) {

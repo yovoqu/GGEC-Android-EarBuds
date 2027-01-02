@@ -14,7 +14,17 @@ public record AiToolMediaAttachment(
         @NonNull byte[] bytes,
         long capturedAtMs,
         boolean persisted,
-        @Nullable String caption) {
+        @Nullable String caption,
+        @Nullable String mediaRefId) {
+
+    public AiToolMediaAttachment(
+            @NonNull String mimeType,
+            @NonNull byte[] bytes,
+            long capturedAtMs,
+            boolean persisted,
+            @Nullable String caption) {
+        this(mimeType, bytes, capturedAtMs, persisted, caption, null);
+    }
 
     public AiToolMediaAttachment {
         mimeType = (mimeType == null || mimeType.isBlank())
@@ -24,6 +34,7 @@ public record AiToolMediaAttachment(
         bytes = Arrays.copyOf(bytes, bytes.length);
         capturedAtMs = Math.max(0L, capturedAtMs);
         caption = (caption != null && !caption.isBlank()) ? caption.trim() : null;
+        mediaRefId = (mediaRefId != null && !mediaRefId.isBlank()) ? mediaRefId.trim() : null;
     }
 
     @NonNull
@@ -49,12 +60,13 @@ public record AiToolMediaAttachment(
                 && persisted == that.persisted
                 && Objects.equals(mimeType, that.mimeType)
                 && Arrays.equals(bytes, that.bytes)
-                && Objects.equals(caption, that.caption);
+                && Objects.equals(caption, that.caption)
+                && Objects.equals(mediaRefId, that.mediaRefId);
     }
 
     @Override
     public int hashCode() {
-        int result = Objects.hash(mimeType, capturedAtMs, persisted, caption);
+        int result = Objects.hash(mimeType, capturedAtMs, persisted, caption, mediaRefId);
         result = 31 * result + Arrays.hashCode(bytes);
         return result;
     }
@@ -66,6 +78,7 @@ public record AiToolMediaAttachment(
                 + ", byteLength=" + bytes.length
                 + ", capturedAtMs=" + capturedAtMs
                 + ", persisted=" + persisted
-                + ", caption=" + caption + "]";
+                + ", caption=" + caption
+                + ", mediaRefId=" + mediaRefId + "]";
     }
 }

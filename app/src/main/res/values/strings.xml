@@ -45,6 +45,8 @@
 
     <!-- 对话页：消息 -->
     <string name="ai_assistant_name">GGEC Bot</string>
+    <string name="ai_origin_proactive_companion">主动提醒</string>
+    <string name="ai_origin_system2_insight">深度思考</string>
     <string name="ai_reasoning_title">思考过程</string>
     <string name="ai_reasoning_thinking">正在思考…</string>
     <string name="ai_action_regenerate">重新生成</string>

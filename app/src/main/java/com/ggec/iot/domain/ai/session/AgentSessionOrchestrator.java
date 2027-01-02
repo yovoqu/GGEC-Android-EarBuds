@@ -160,6 +160,13 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
         boolean supportsProactiveAmbientWakeup(@NonNull String endpointId);
 
         void feedStandbyAudio(@NonNull String endpointId, @NonNull byte[] pcm16, int sampleRateHz);
+
+        @NonNull
+        default com.ggec.iot.domain.device.port.Subscription subscribeStandbyAudio(
+                @NonNull AgentEndpointPort endpoint,
+                @NonNull AgentEndpointPort.PcmConsumer consumer) {
+            return endpoint.subscribeAudioStream(consumer);
+        }
     }
 
     /** 宿主策略与持久化副作用回调（由 wiring 注入至 Domain UseCase / Repository）。 */
@@ -1230,7 +1237,7 @@ public final class AgentSessionOrchestrator implements AgentRealtimePort, Device
         }
         stopStandbyVadFeed();
         if (endpoint.audioTransportMode() == AiAudioTransportMode.DEVICE_PRIVATE_STREAM) {
-            standbyVadAudioSub = endpoint.subscribeAudioStream((pcm, rate) ->
+            standbyVadAudioSub = gateway.subscribeStandbyAudio(endpoint, (pcm, rate) ->
                     gateway.feedStandbyAudio(endpoint.endpointId(), pcm, rate));
         }
     }

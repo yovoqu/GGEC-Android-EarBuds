@@ -103,4 +103,10 @@ public final class AiSettingsChanges {
         return settings -> settings.withPreferences(
                 settings.preferences().withProcessDisplayMode(mode));
     }
+
+    @NonNull
+    public static UnaryOperator<AiSettings> companionPreferences(@NonNull AiCompanionPreferences next) {
+        Objects.requireNonNull(next, "next");
+        return settings -> settings.withCompanionPreferences(next);
+    }
 }

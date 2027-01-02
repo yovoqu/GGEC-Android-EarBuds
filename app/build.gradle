@@ -155,6 +155,13 @@ def javaMainTree = { String relativeDir ->
     fileTree(project.file(relativeDir)) { include '**/*.java' }
 }
 
+def javaVariantFiles = { List<String> relativeDirs ->
+    relativeDirs.collectMany { String dir ->
+        File root = project.file(dir)
+        root.exists() ? fileTree(root) { include '**/*.java' }.files.toList() : []
+    }
+}
+
 def eachJavaLine = { File file, Closure action ->
     file.eachLine { line, index -> action.call(file, line, index + 1) }
 }
@@ -177,11 +184,10 @@ def declaredPackageOf = { File file ->
 def declaredTopLevelType = ~/^(?:public\s+|protected\s+|private\s+|abstract\s+|final\s+|sealed\s+|non-sealed\s+|static\s+|strictfp\s+)*(?:class|interface|enum|record)\s+(\w+)/
 
 // 基线真源：lib_common 里每个顶层类型都是基线类型；返回 类型名 -> "包名|路径"。
-def collectBaselineTypes = { String relativeDir ->
+def collectBaselineTypes = { File root ->
     Map<String, String> found = [:]
-    def root = project.file(relativeDir)
     if (!root.exists()) {
-        return found
+        throw new GradleException("基线真源目录不存在：${root}")
     }
     fileTree(root) { include '**/*.java' }.each { File file ->
         String rel = rootProject.relativePath(file).replace('\\', '/')
@@ -198,12 +204,12 @@ def collectBaselineTypes = { String relativeDir ->
 
 tasks.register('checkAppDependencyBoundary') {
     group = 'verification'
-    description = 'src/main only: provider/<module> is the single import point; provider imports stay inside its dependency public API.'
+    description = 'src/main, src/debug, src/release: provider/<module> is the single import point; provider imports stay inside its dependency public API.'
     doLast {
         Map<String, String> prefixes = dependencyPackagePrefixes.get()
         List<String> modules = dependencyModules.get()
         def offenders = []
-        javaMainTree('src/main/java').each { File file ->
+        javaVariantFiles(['src/main/java', 'src/debug/java', 'src/release/java']).each { File file ->
             def rel = appRelativePath(file)
             def marker = '/provider/'
             int index = rel.indexOf(marker)
@@ -246,7 +252,7 @@ tasks.register('checkAppDependencyBoundary') {
 
 tasks.register('checkAppLayering') {
     group = 'verification'
-    description = 'src/main only: ui/data/domain do not reach provider; provider is referenced only from wiring; provider only implements domain ports; VM owns no views or platform handles.'
+    description = 'src/main, src/debug, src/release: ui/data/domain/debug do not reach provider; provider is referenced only from wiring; provider only implements domain ports; VM owns no views or platform handles.'
     doLast {
         def offenders = []
         // provider 是「本应用端口 ↔ 第三方依赖」的适配层：只实现 domain 端口、只用 domain 模型，
@@ -255,7 +261,7 @@ tasks.register('checkAppLayering') {
         // platform/update 实现、wiring 注入，provider 只做翻译。
         def providerForbiddenImports = ['com.ggec.iot.ui.', 'com.ggec.iot.data.',
                                         'com.ggec.iot.platform.']
-        javaMainTree('src/main/java').each { File file ->
+        javaVariantFiles(['src/main/java', 'src/debug/java', 'src/release/java']).each { File file ->
             def rel = appRelativePath(file)
             boolean untouched = untouchedFeatureRoots.any { rel.contains(it) }
             boolean viewModel = file.name.endsWith('ViewModel.java')
@@ -279,7 +285,7 @@ tasks.register('checkAppLayering') {
                             at("provider 不得 import ${prefix}**：适配层只实现 domain 端口，宿主实现由 wiring 注入")
                         }
                     }
-                    if (imported =~ /^com\.ggec\.earbuds\.domain\.[\w.]*\.usecase\./) {
+                    if (imported =~ /^com\.ggec\.iot\.domain\.[\w.]*\.usecase\./) {
                         at('provider 不得 import domain 用例：适配层只实现端口、只用模型')
                     }
                 }
@@ -320,7 +326,7 @@ tasks.register('checkAppLayering') {
                     if (imported.startsWith('com.yohu.youi.') || imported.startsWith('com.ggec.iot.wiring.')) {
                         at('ViewModel 不得 import 组件库或装配根')
                     }
-                    if (imported =~ /^com\.ggec\.earbuds\.domain\.[\w.]*\.port\.\w*Repository$/) {
+                    if (imported =~ /^com\.ggec\.iot\.domain\.[\w.]*\.port\.\w*Repository$/) {
                         at('ViewModel 只能经用例触达仓库端口')
                     }
                 }
@@ -381,7 +387,7 @@ tasks.register('checkComponentOwnership') {
     description = 'Fail if page code destroys YoUI components outside a release scope or uses framework dialogs.'
     doLast {
         def offenders = []
-        fileTree(project.file('src/main/java/com/ggec/earbuds/ui')) {
+        fileTree(project.file('src/main/java/com/ggec/iot/ui')) {
             include '**/*.java'
         }.each { File file ->
             def rel = rootProject.relativePath(file).replace('\\', '/')
@@ -413,7 +419,7 @@ tasks.register('checkExplicitImports') {
     description = 'Fail if a Java file uses a wildcard import.'
     doLast {
         def offenders = []
-        ['src/main/java', 'src/test/java', 'src/androidTest/java'].each { String dir ->
+        ['src/main/java', 'src/debug/java', 'src/release/java', 'src/test/java', 'src/androidTest/java'].each { String dir ->
             def root = project.file(dir)
             if (!root.exists()) {
                 return
@@ -493,7 +499,7 @@ tasks.register('checkAppMvvmLayers') {
     doLast {
         def offenders = []
         def rel = { File f -> project.rootDir.toPath().relativize(f.toPath()).toString().replace('\\', '/') }
-        fileTree(project.file('src/main/java/com/ggec/earbuds/ui')) {
+        fileTree(project.file('src/main/java/com/ggec/iot/ui')) {
             include '**/ViewModel.java'
             include '**/*ViewModel.java'
         }.each { f -> f.eachLine { l, i ->
@@ -503,16 +509,16 @@ tasks.register('checkAppMvvmLayers') {
             if (l =~ /^\s*import\s+android\.os\.(Handler|Looper)\s*;/) {
                 offenders << "${rel(f)}:${i + 1}: VM 不得自建 Handler/Looper：${l.trim()}"
             } } }
-        fileTree(project.file('src/main/java/com/ggec/earbuds/domain')) {
+        fileTree(project.file('src/main/java/com/ggec/iot/domain')) {
             include '**/*.java'
         }.each { f -> f.eachLine { l, i ->
-            if (l =~ /^\s*import\s+(android\.|com\.ggec\.earbuds\.(data|ui|platform|wiring)\.)/) {
+            if (l =~ /^\s*import\s+(android\.|com\.ggec\.iot\.(data|ui|platform|wiring)\.)/) {
                 offenders << "${rel(f)}:${i + 1}: ${l.trim()}"
             } } }
-        fileTree(project.file('src/main/java/com/ggec/earbuds/ui')) {
+        fileTree(project.file('src/main/java/com/ggec/iot/ui')) {
             include '**/*.java'
         }.each { f -> f.eachLine { l, i ->
-            if (l =~ /^\s*import\s+com\.ggec\.earbuds\.data\./) {
+            if (l =~ /^\s*import\s+com\.ggec\.iot\.data\./) {
                 offenders << "${rel(f)}:${i + 1}: ui 不得 import data：${l.trim()}"
             } } }
         if (!offenders.isEmpty()) {
@@ -527,7 +533,8 @@ tasks.register('checkNoBaselineCopies') {
     doLast {
         // 结构规则：lib_common 声明的顶层类型是基线原语，app 侧出现同名顶层类型即视为复制了一份。
         // 判定只看包/类型结构，不认文件名或具体类名，所以新增基线类型不需要改这个门禁。
-        Map<String, String> baseline = collectBaselineTypes('lib_common/src/main/java/com/yovo/lib_common')
+        Map<String, String> baseline = collectBaselineTypes(
+                rootProject.file('lib_common/src/main/java/com/yovo/lib_common'))
         def offenders = []
         javaMainTree('src/main/java').each { File file ->
             def rel = appRelativePath(file)
@@ -554,8 +561,194 @@ tasks.register('checkNoBaselineCopies') {
     }
 }
 
+tasks.register('checkAppYoBotIsolation') {
+    group = 'verification'
+    description = 'Fail if biz_agent plugins are imported outside AgentRuntimeAssembler or YoBot/agent.yobot leaks into domain/data/platform/ui.'
+    doLast {
+        def offenders = []
+        String allowedAssemblerRel = 'app/src/main/java/com/ggec/iot/provider/biz_agent/runtime/AgentRuntimeAssembler.java'
+        javaMainTree('src/main/java').each { File file ->
+            def rel = appRelativePath(file)
+            eachJavaLine(file) { f, line, number ->
+                if (rel != allowedAssemblerRel
+                        && (line =~ /^\s*import\s+(?:static\s+)?com\.yovo\.biz_agent\.agents\./)) {
+                    offenders << "${rel}:${number}: com.yovo.biz_agent.agents.* 仅允许 AgentRuntimeAssembler.java 引用 -> ${line.trim()}"
+                }
+            }
+        }
+        ['domain', 'data', 'platform', 'ui'].each { String layer ->
+            def root = project.file("src/main/java/com/ggec/iot/${layer}")
+            if (!root.exists()) {
+                return
+            }
+            fileTree(root) { include '**/*.java' }.each { File file ->
+                def rel = appRelativePath(file)
+                eachJavaLine(file) { f, line, number ->
+                    if (line.contains('YoBot') || line.contains('agent.yobot')) {
+                        offenders << "${rel}:${number}: ${layer}/ 不得出现 YoBot 或 agent.yobot -> ${line.trim()}"
+                    }
+                }
+            }
+        }
+        if (!offenders.isEmpty()) {
+            throw new GradleException('YoBot 插件隔离越界：\n' + offenders.join('\n'))
+        }
+    }
+}
+
+tasks.register('checkAppReleasePurity') {
+    group = 'verification'
+    description = 'Fail if src/main or src/release contains debug injectors, BuildConfig.DEBUG, debug manifest components, or audio/test fixture assets.'
+    doLast {
+        def offenders = []
+        def forbiddenCodeTokens = [
+                'DebugAudioStreamInjector',
+                'DebugAudioInjectorReceiver',
+                'INJECT_AUDIO',
+                'INJECT_IMAGE',
+                'com.ggec.iot.debug.',
+                'BuildConfig.DEBUG'
+        ]
+        ['src/main/java', 'src/release/java'].each { String dir ->
+            File root = project.file(dir)
+            if (!root.exists()) {
+                return
+            }
+            fileTree(root) { include '**/*.java' }.each { File file ->
+                def rel = appRelativePath(file)
+                if (dir == 'src/release/java'
+                        && file.name ==~ /^(?:Debug.*|.*Injector.*|Mock.*|Fake.*)\.java$/) {
+                    offenders << "${rel}: release source tree must not contain debug/injector/mock/fake file name"
+                }
+                eachJavaLine(file) { f, line, number ->
+                    forbiddenCodeTokens.each { String token ->
+                        if (line.contains(token)) {
+                            offenders << "${rel}:${number}: forbidden release/main token '${token}' -> ${line.trim()}"
+                        }
+                    }
+                }
+            }
+        }
+
+        def forbiddenManifestTokens = [
+                '.debug.',
+                'DebugAudioInjectorReceiver',
+                'INJECT_AUDIO',
+                'INJECT_IMAGE'
+        ]
+        ['src/main/AndroidManifest.xml', 'src/release/AndroidManifest.xml'].each { String path ->
+            File manifest = project.file(path)
+            if (!manifest.exists()) {
+                return
+            }
+            def rel = appRelativePath(manifest)
+            manifest.eachLine('UTF-8') { line, index ->
+                forbiddenManifestTokens.each { String token ->
+                    if (line.contains(token)) {
+                        offenders << "${rel}:${index + 1}: manifest contains forbidden debug token '${token}' -> ${line.trim()}"
+                    }
+                }
+            }
+        }
+
+        ['src/main/assets', 'src/main/res/raw', 'src/release/assets', 'src/release/res/raw'].each { String dir ->
+            File root = project.file(dir)
+            if (!root.exists()) {
+                return
+            }
+            fileTree(root).each { File file ->
+                String lower = file.name.toLowerCase(Locale.ROOT)
+                if (lower.endsWith('.wav') || lower.endsWith('.pcm') || lower.endsWith('.opus')
+                        || lower.startsWith('test_') || lower.startsWith('debug_')) {
+                    offenders << "${appRelativePath(file)}: release/main resources must not ship audio or debug/test fixture"
+                }
+            }
+        }
+
+        if (!offenders.isEmpty()) {
+            throw new GradleException('App Release 纯净度门禁失败：\n' + offenders.join('\n'))
+        }
+    }
+}
+
+def verifyMergedReleaseManifests = { Collection<File> candidates ->
+    def forbiddenTokens = [
+            'com.ggec.iot.debug.',
+            'DebugAudioInjectorReceiver',
+            'INJECT_AUDIO',
+            'INJECT_IMAGE'
+    ]
+    def manifestFiles = [] as LinkedHashSet<File>
+    candidates.each { File item ->
+        if (item == null || !item.exists()) {
+            return
+        }
+        if (item.isFile() && item.name == 'AndroidManifest.xml') {
+            manifestFiles.add(item)
+        } else if (item.isDirectory()) {
+            fileTree(item) { include '**/AndroidManifest.xml' }.each { File f -> manifestFiles.add(f) }
+        }
+    }
+    if (manifestFiles.isEmpty()) {
+        throw new GradleException('checkReleaseManifestPurity: merged release AndroidManifest.xml not found.')
+    }
+    def offenders = []
+    manifestFiles.each { File manifest ->
+        def rel = appRelativePath(manifest)
+        manifest.eachLine('UTF-8') { line, index ->
+            forbiddenTokens.each { String token ->
+                if (line.contains(token)) {
+                    offenders << "${rel}:${index + 1}: merged release manifest contains forbidden token '${token}' -> ${line.trim()}"
+                }
+            }
+        }
+    }
+    if (!offenders.isEmpty()) {
+        throw new GradleException('Release Manifest 纯净度门禁失败：\n' + offenders.join('\n'))
+    }
+}
+
+tasks.matching { it.name == 'processReleaseMainManifest' }.configureEach {
+    doLast {
+        def candidates = []
+        outputs.files.each { File out -> candidates << out }
+        candidates << project.layout.buildDirectory.dir('intermediates/merged_manifests/release').get().asFile
+        verifyMergedReleaseManifests.call(candidates)
+    }
+}
+
+tasks.register('checkReleaseManifestPurity') {
+    group = 'verification'
+    description = 'Verify the merged release AndroidManifest.xml contains zero debug receivers or injection actions.'
+    dependsOn tasks.matching { it.name == 'processReleaseMainManifest' }
+    doLast {
+        def candidates = []
+        tasks.matching { it.name == 'processReleaseMainManifest' }.each { t ->
+            t.outputs.files.each { File out -> candidates << out }
+        }
+        candidates << project.layout.buildDirectory.dir('intermediates/merged_manifests/release').get().asFile
+        verifyMergedReleaseManifests.call(candidates)
+    }
+}
+
+def appArchitectureGateTasks = [
+        'checkAppDependencyBoundary',
+        'checkAppLayering',
+        'checkAiLayerImports',
+        'checkComponentOwnership',
+        'checkExplicitImports',
+        'checkFrameworkToastForbidden',
+        'checkSingleYoLogInit',
+        'checkAppMvvmLayers',
+        'checkNoBaselineCopies',
+        'checkAppYoBotIsolation',
+        'checkAppReleasePurity'
+]
+
 tasks.named('preBuild').configure {
-    dependsOn 'checkAppDependencyBoundary', 'checkAppLayering', 'checkAiLayerImports',
-            'checkComponentOwnership', 'checkExplicitImports', 'checkFrameworkToastForbidden',
-            'checkSingleYoLogInit', 'checkAppMvvmLayers', 'checkNoBaselineCopies'
+    dependsOn appArchitectureGateTasks
+}
+
+tasks.named('check').configure {
+    dependsOn appArchitectureGateTasks
 }

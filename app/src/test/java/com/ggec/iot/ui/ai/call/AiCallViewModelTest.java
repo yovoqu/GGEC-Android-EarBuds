@@ -80,7 +80,7 @@ public final class AiCallViewModelTest {
         assertTrue(vm.isStarted());
 
         AgentRealtimeView listening = new AgentRealtimeView(
-                "rt-1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
+                "rt-1", "agent.companion", AgentRealtimeMode.INTERACTIVE_CALL,
                 AgentUiActivity.LISTENING, BotVisualState.LISTENING,
                 true, true, false, "qwen3.8-omni-flash-realtime", null,
                 VoiceTurnPolicy.BARGE_IN, false, false, false, false,
@@ -123,7 +123,7 @@ public final class AiCallViewModelTest {
 
         assertFalse(vm.isStarted());
         AgentRealtimeView external = new AgentRealtimeView(
-                "rt-ext", "agent.yobot", AgentRealtimeMode.SINGLE_TURN_QA,
+                "rt-ext", "agent.companion", AgentRealtimeMode.SINGLE_TURN_QA,
                 AgentUiActivity.LISTENING, BotVisualState.LISTENING,
                 true, true, false, "qwen3.8-omni-flash-realtime", null,
                 VoiceTurnPolicy.TURN_BY_TURN, false, false, true, false,
@@ -161,7 +161,7 @@ public final class AiCallViewModelTest {
         assertEquals("CONNECTING 阶段尚未建连不得启动计时器", 0, delayedCount[0]);
 
         AgentRealtimeView connecting = new AgentRealtimeView(
-                "rt-1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
+                "rt-1", "agent.companion", AgentRealtimeMode.INTERACTIVE_CALL,
                 AgentUiActivity.CONNECTING, BotVisualState.CONNECTING,
                 true, false, false, "gpt-realtime", null,
                 VoiceTurnPolicy.BARGE_IN, false, false, false, false,
@@ -170,7 +170,7 @@ public final class AiCallViewModelTest {
         assertEquals("cloudConnected=false 期间计时器必须保持停止", 0, delayedCount[0]);
 
         AgentRealtimeView connected = new AgentRealtimeView(
-                "rt-1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
+                "rt-1", "agent.companion", AgentRealtimeMode.INTERACTIVE_CALL,
                 AgentUiActivity.LISTENING, BotVisualState.LISTENING,
                 true, true, false, "gpt-realtime", null,
                 VoiceTurnPolicy.BARGE_IN, false, false, false, false,
@@ -182,7 +182,7 @@ public final class AiCallViewModelTest {
         vm.hangUp();
         assertEquals(AiCallUiState.Phase.ENDED, vm.uiState().getValue().phase());
         AgentRealtimeView reawakened = new AgentRealtimeView(
-                "rt-2", "agent.yobot", AgentRealtimeMode.SINGLE_TURN_QA,
+                "rt-2", "agent.companion", AgentRealtimeMode.SINGLE_TURN_QA,
                 AgentUiActivity.LISTENING, BotVisualState.LISTENING,
                 true, true, false, "gpt-realtime", null,
                 VoiceTurnPolicy.TURN_BY_TURN, false, false, true, false,
@@ -227,7 +227,7 @@ public final class AiCallViewModelTest {
         List<AgentTurnView> sharedTurns = List.of(
                 new AgentTurnView("u1", AiRole.USER, true, "你好", true, null, null, null));
         AgentRealtimeView tick1 = new AgentRealtimeView(
-                "rt-1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
+                "rt-1", "agent.companion", AgentRealtimeMode.INTERACTIVE_CALL,
                 AgentUiActivity.LISTENING, BotVisualState.LISTENING,
                 true, true, false, "Qwen", null, VoiceTurnPolicy.TURN_BY_TURN,
                 false, false, false, false, 0.25f, null, null, sharedTurns,
@@ -236,7 +236,7 @@ public final class AiCallViewModelTest {
         List<AiSubtitleItem> firstItems = vm.uiState().getValue().subtitleItems();
 
         AgentRealtimeView tick2 = new AgentRealtimeView(
-                "rt-1", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
+                "rt-1", "agent.companion", AgentRealtimeMode.INTERACTIVE_CALL,
                 AgentUiActivity.LISTENING, BotVisualState.LISTENING,
                 true, true, false, "Qwen", null, VoiceTurnPolicy.TURN_BY_TURN,
                 false, false, false, false, 0.72f, null, null, sharedTurns,
@@ -247,7 +247,7 @@ public final class AiCallViewModelTest {
         // 3. When alreadyLive == true, start() passes existing.turnPolicy() instead of stale current.turnPolicy()
         FakeAgentPorts livePorts = new FakeAgentPorts();
         AgentRealtimeView runningTurnByTurn = new AgentRealtimeView(
-                "rt-live", "agent.yobot", AgentRealtimeMode.INTERACTIVE_CALL,
+                "rt-live", "agent.companion", AgentRealtimeMode.INTERACTIVE_CALL,
                 AgentUiActivity.LISTENING, BotVisualState.LISTENING,
                 true, true, false, "Qwen", null, VoiceTurnPolicy.TURN_BY_TURN,
                 false, false, false, false, 0.1f, null, null, List.of(),
