@@ -17,6 +17,7 @@ import com.yovo.biz_ggec_record.model.RecordWifiStatus;
 import java.io.File;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Ambiq BLE 音视频会话。
@@ -147,6 +148,15 @@ public interface YoRecordClient {
     @NonNull
     default RecordAvStatus avStatus() {
         return RecordAvStatus.empty();
+    }
+
+    /**
+     * 当前是否处于对外持续 AV 环境媒体流活跃态。
+     * <p>瞬时按需拍照（{@link #acquireCameraImage}）短开 AV 拉帧期间应返回 {@code false}，
+     * 防止上层误判为持续环境流。</p>
+     */
+    default boolean isContinuousAvStreamActive() {
+        return avStatus().isActive();
     }
 
     /** 查询 AI 音视频流参数（§3.7.12 CmdAVParams get）。 */
@@ -307,6 +317,33 @@ public interface YoRecordClient {
         void onJpeg(@NonNull byte[] jpegBytes, long timestampMs);
     }
 
+    /** 获取摄像头画面时的帧新鲜度策略。 */
+    enum CameraImageFreshness {
+        /** 优先 0ms 复用实时图像流中尚未超过 maxAgeMs 的最新帧；无新鲜帧时自动回退至按需采集。 */
+        PREFER_RECENT,
+        /** 跳过内存缓存，强制等待下一帧或按需短时拉起 AV 流抓取全新画面。 */
+        FRESH_CAPTURE
+    }
+
+    /** 摄像头画面的实际采集来源。 */
+    enum CameraImageSource {
+        /** 直接复用活跃实时图像流内存缓存（0ms 零额外 BLE 指令）。 */
+        LIVE_STREAM_CACHE,
+        /** 等待流下一帧或短时按需拉起 AV 流采集的新帧。 */
+        ON_DEMAND_CAPTURE
+    }
+
+    /** 获取设备摄像头画面的异步回调（包含帧新鲜度与采集来源元数据）。 */
+    interface CameraImageCallback {
+        void onImage(
+                @NonNull byte[] jpegBytes,
+                long capturedAtMs,
+                long frameAgeMs,
+                @NonNull CameraImageSource source);
+
+        void onFailure(@NonNull RecordPhotoFailure failure, @NonNull String detail);
+    }
+
     /** 获取设备最新一帧实时照片（复用 AV 流 JPEG）的异步回调。 */
     interface RecordPhotoCallback {
         void onPhoto(@NonNull byte[] jpegBytes, long capturedAtMs);
@@ -326,6 +363,35 @@ public interface YoRecordClient {
     @Nullable
     default byte[] latestAiJpegBytes() {
         return null;
+    }
+
+    /**
+     * 按新鲜度策略获取设备当前摄像头画面（绝不自动落盘至手机相册或设备闪存）：
+     * <ul>
+     *   <li>{@link CameraImageFreshness#PREFER_RECENT}：当存在不超过 {@code maxAgeMs} 的最新流帧时，
+     *       0ms 直接返回 {@link CameraImageSource#LIVE_STREAM_CACHE}，不发送额外 BLE 指令；</li>
+     *   <li>{@link CameraImageFreshness#FRESH_CAPTURE} 或无新鲜缓存帧：若 AV 流已运行则等待下一帧，
+     *       若设备空闲则自治短时拉起纯内存 AV 流抓取首帧后自动停流复原，返回 {@link CameraImageSource#ON_DEMAND_CAPTURE}；</li>
+     *   <li>断连、滑盖遮挡、会议录音或独立音频会话冲突时返回结构化 {@link RecordPhotoFailure}。</li>
+     * </ul>
+     */
+    default void acquireCameraImage(
+            @NonNull CameraImageFreshness freshness,
+            long maxAgeMs,
+            @NonNull CameraImageCallback callback) {
+        Objects.requireNonNull(freshness, "freshness");
+        Objects.requireNonNull(callback, "callback");
+        captureLatestPhoto(new RecordPhotoCallback() {
+            @Override
+            public void onPhoto(@NonNull byte[] jpegBytes, long capturedAtMs) {
+                callback.onImage(jpegBytes, capturedAtMs, 0L, CameraImageSource.ON_DEMAND_CAPTURE);
+            }
+
+            @Override
+            public void onFailure(@NonNull RecordPhotoFailure failure, @NonNull String detail) {
+                callback.onFailure(failure, detail);
+            }
+        });
     }
 
     /**

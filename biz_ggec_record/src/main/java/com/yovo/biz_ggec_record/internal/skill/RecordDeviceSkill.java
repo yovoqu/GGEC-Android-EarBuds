@@ -26,53 +26,73 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /**
- * AI 吊坠（{@code biz_ggec_record}）标准 {@link DeviceSkill} 实现：
+ * Standard {@link DeviceSkill} implementation for the AI Pendant ({@code biz_ggec_record}):
  * <ul>
- *   <li>封装设备简介、支持能力描述与标准化输入/输出 JSON Schema 契约；</li>
- *   <li>支持临时实时画面拍照（{@value #OP_TAKE_PHOTO}）、设备状态查询（{@value #OP_GET_DEVICE_INFO}）、
- *       霍尔滑盖检测开关设置（{@value #OP_SET_HALL_DETECTION}）与触摸检测开关设置（{@value #OP_SET_TOUCH_DETECTION}）；</li>
- *   <li>执行过程统一由 {@link DeviceSkillExecutionGuard} 保障超时收敛、单次回调与共享定时调度，无额外线程泄漏；</li>
- *   <li>所有底层 BLE 协议、帧复用、载荷大小校验与结构化错误恢复指引均收敛在本模块内部。</li>
+ *   <li>Declares device metadata, capability highlights, and strict input/output JSON Schema contracts;</li>
+ *   <li>Supports live camera frame acquisition ({@value #OP_GET_CAMERA_IMAGE}), device status queries
+ *       ({@value #OP_GET_DEVICE_INFO}), Hall slide-cover detection toggles ({@value #OP_SET_HALL_DETECTION}),
+ *       and touch long-press detection toggles ({@value #OP_SET_TOUCH_DETECTION});</li>
+ *   <li>Uses {@link DeviceSkillExecutionGuard} for bounded timeouts, single-delivery callbacks, and shared scheduling;</li>
+ *   <li>Encapsulates BLE protocol commands, stream frame reuse, payload size validation, and structured error guidance.</li>
  * </ul>
  */
 public final class RecordDeviceSkill implements DeviceSkill {
 
     public static final String SKILL_ID = "device-ai-pendant";
-    public static final String OP_TAKE_PHOTO = "pendant_take_photo";
+    public static final String OP_GET_CAMERA_IMAGE = "get_camera_image";
     public static final String OP_GET_DEVICE_INFO = "pendant_get_device_info";
     public static final String OP_SET_HALL_DETECTION = "pendant_set_hall_detection";
     public static final String OP_SET_TOUCH_DETECTION = "pendant_set_touch_detection";
     public static final int DEFAULT_MAX_PHOTO_BYTES = 2 * 1024 * 1024;
+    public static final long DEFAULT_MAX_AGE_MS = 3_000L;
+    public static final long MIN_MAX_AGE_MS = 500L;
+    public static final long MAX_MAX_AGE_MS = 10_000L;
     private static final long LIVE_DEVICE_INFO_REFRESH_TIMEOUT_MS = 1_500L;
+    private static final AtomicLong IMAGE_REF_SEQ = new AtomicLong(0L);
 
-    private static final String TAKE_PHOTO_HINT =
-            "仅采集本轮临时画面供视觉识别，不保存到手机相册或设备存储；若返回 CAMERA_COVERED/DEVICE_NOT_CONNECTED/BUSY_* 严禁重试或猜测画面，直接简短提示用户处理。";
+    private static final String GET_CAMERA_IMAGE_HINT =
+            "Read-only capture: acquire an ephemeral live camera frame with image_ref_id for visual inspection in the current turn; never writes to persistent storage. "
+                    + "Use freshness_mode='prefer_recent' (default) to reuse a fresh stream frame, or 'fresh_capture' when the user adjusted the camera or requested a new frame. "
+                    + "If CAMERA_COVERED, DEVICE_NOT_CONNECTED, or BUSY_* is returned, do NOT retry or guess the scene; briefly guide the user.";
 
     private static final String GET_DEVICE_INFO_HINT =
-            "查询吊坠电量、充电、滑盖、触摸检测、存储与音视频状态；字段为 null 表示设备暂未上报，严禁猜测或编造数值。";
+            "Query AI Pendant battery, charging state, slide-cover status, touch detection, storage, and AV stream status. "
+                    + "Null fields mean not yet reported by the device; never guess or fabricate values.";
 
     private static final String SET_HALL_HINT =
-            "开启或关闭吊坠霍尔磁吸滑盖检测开关，必须显式传入布尔值 enabled，完成后用一句话确认结果。";
+            "Enable or disable AI Pendant Hall magnetic slide-cover detection. Must pass boolean 'enabled', then confirm the result concisely.";
 
     private static final String SET_TOUCH_HINT =
-            "开启或关闭吊坠触摸长按检测开关，必须显式传入布尔值 enabled，完成后用一句话确认结果。";
+            "Enable or disable AI Pendant touch long-press detection. Must pass boolean 'enabled', then confirm the result concisely.";
 
-    private static final String TAKE_PHOTO_OUTPUT_SCHEMA =
+    private static final String GET_CAMERA_IMAGE_INPUT_SCHEMA =
             "{\"type\":\"object\",\"properties\":{"
-                    + "\"capturedAtMs\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Unix epoch timestamp in milliseconds when the live JPEG frame was captured.\"},"
-                    + "\"imageBytes\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Byte size of the attached live JPEG snapshot.\"},"
-                    + "\"savedToGallery\":{\"type\":\"boolean\",\"const\":false,\"description\":\"Always false; photos captured by this tool are never saved to the phone gallery or album.\"},"
-                    + "\"savedToDeviceStorage\":{\"type\":\"boolean\",\"const\":false,\"description\":\"Always false; photos captured by this tool are never saved to AI Pendant flash storage.\"},"
-                    + "\"retention\":{\"type\":\"string\",\"enum\":[\"ephemeral_turn_only\"],\"description\":\"Retention policy of the snapshot; always ephemeral_turn_only for visual inspection in the current turn.\"}"
-                    + "},\"required\":[\"capturedAtMs\",\"imageBytes\",\"savedToGallery\",\"savedToDeviceStorage\",\"retention\"],\"additionalProperties\":false}";
+                    + "\"freshness_mode\":{\"type\":\"string\",\"enum\":[\"prefer_recent\",\"fresh_capture\"],"
+                    + "\"description\":\"Use 'prefer_recent' (default) to reuse a fresh frame from the active stream for lowest latency, or 'fresh_capture' when the user explicitly adjusted the camera or asked for a brand-new frame.\"},"
+                    + "\"max_age_ms\":{\"type\":\"integer\",\"minimum\":500,\"maximum\":10000,"
+                    + "\"description\":\"Maximum acceptable age in milliseconds when reusing a cached stream frame. Defaults to 3000.\"},"
+                    + "\"reason\":{\"type\":\"string\","
+                    + "\"description\":\"Brief English purpose of visual inspection (e.g., 'identify object in front of user', 'read foreign text on menu').\"}"
+                    + "},\"additionalProperties\":false}";
+
+    private static final String GET_CAMERA_IMAGE_OUTPUT_SCHEMA =
+            "{\"type\":\"object\",\"properties\":{"
+                    + "\"image_ref_id\":{\"type\":\"string\",\"description\":\"Unique reference ID for the acquired camera frame in this session.\"},"
+                    + "\"captured_at_ms\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Timestamp in milliseconds when the camera frame was captured.\"},"
+                    + "\"frame_age_ms\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Age of the returned frame in milliseconds at acquisition time.\"},"
+                    + "\"acquisition_source\":{\"type\":\"string\",\"enum\":[\"live_stream_cache\",\"on_demand_capture\"],\"description\":\"Whether the frame was reused from the active stream cache or captured on demand.\"},"
+                    + "\"image_bytes\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Byte size of the attached JPEG frame.\"},"
+                    + "\"saved_to_album\":{\"type\":\"boolean\",\"const\":false,\"description\":\"Always false; get_camera_image is a read-only capture that returns an ephemeral frame and never writes to persistent storage.\"}"
+                    + "},\"required\":[\"image_ref_id\",\"captured_at_ms\",\"frame_age_ms\",\"acquisition_source\",\"image_bytes\",\"saved_to_album\"],\"additionalProperties\":false}";
 
     private static final String GET_DEVICE_INFO_OUTPUT_SCHEMA =
             "{\"type\":\"object\",\"properties\":{"
                     + "\"deviceType\":{\"type\":\"string\",\"const\":\"ai_pendant\",\"description\":\"Fixed device type identifier.\"},"
-                    + "\"model\":{\"type\":\"string\",\"description\":\"AI Pendant hardware model identifier (e.g. CG01).\"},"
+                    + "\"model\":{\"type\":\"string\",\"description\":\"Hardware model identifier reported by the device; empty string if not reported.\"},"
                     + "\"bluetoothName\":{\"type\":\"string\",\"description\":\"Bluetooth advertised name of the AI Pendant; empty string if not reported.\"},"
                     + "\"connected\":{\"type\":\"boolean\",\"description\":\"Whether the AI Pendant protocol channel is currently ready.\"},"
                     + "\"liveRefreshed\":{\"type\":\"boolean\",\"description\":\"true if live BLE refresh succeeded before returning; false if cached snapshot was returned.\"},"
@@ -121,12 +141,12 @@ public final class RecordDeviceSkill implements DeviceSkill {
 
     private static final List<DeviceSkillOperation> OPERATIONS = List.of(
             DeviceSkillOperation.mediaCapture(
-                    OP_TAKE_PHOTO,
-                    "拍摄照片",
-                    "Capture a temporary in-memory live camera snapshot from the connected wearable AI Pendant strictly for visual inspection in the current turn. Does NOT save a photo to the phone gallery/album or device storage. Requires the lens slide cover to be open and no active local meeting recording.",
-                    DeviceSkillOperation.EMPTY_OBJECT_SCHEMA,
-                    TAKE_PHOTO_OUTPUT_SCHEMA,
-                    TAKE_PHOTO_HINT,
+                    OP_GET_CAMERA_IMAGE,
+                    "获取摄像头画面",
+                    "Read-only capture that acquires an ephemeral live camera frame (with image_ref_id) from the connected wearable AI Pendant for visual inspection in the current turn. Reuses the latest fresh frame from the continuous image stream when available and within max_age_ms; otherwise triggers an on-demand capture automatically. Never writes to persistent storage.",
+                    GET_CAMERA_IMAGE_INPUT_SCHEMA,
+                    GET_CAMERA_IMAGE_OUTPUT_SCHEMA,
+                    GET_CAMERA_IMAGE_HINT,
                     true,
                     12_000L),
             DeviceSkillOperation.get(
@@ -176,24 +196,25 @@ public final class RecordDeviceSkill implements DeviceSkill {
     @Override
     public DeviceSkillDescriptor describe() {
         RecordDeviceInfo info = client.deviceInfo();
-        String modelId = info.model().isBlank() ? "CG01" : info.model();
+        String modelId = info.model().trim();
         String displayName = info.btName().trim();
         return new DeviceSkillDescriptor(
                 SKILL_ID,
                 "wearable_pendant",
                 displayName,
                 modelId,
-                "穿戴式多模态 AI 吊坠，具备第一视角临时画面采集、电量/存储/滑盖状态查询，以及霍尔滑盖检测与触摸长按检测开关控制能力。",
+                "Wearable multimodal AI Pendant providing first-person live camera frame acquisition, battery/storage/slide-cover status queries, and Hall slide-cover and touch long-press detection toggles.",
                 List.of(
-                        "采集本轮临时实时画面供视觉识别（不保存到手机相册或设备存储）",
-                        "查询吊坠电量、充电状态、存储空间、滑盖状态、触摸检测、AV 流状态与 AI 开关",
-                        "开启或关闭霍尔磁吸滑盖检测开关（" + OP_SET_HALL_DETECTION + "）",
-                        "开启或关闭触摸长按检测开关（" + OP_SET_TOUCH_DETECTION + "）"
+                        "Acquire ephemeral live first-person camera frames with image_ref_id for read-only visual inspection via " + OP_GET_CAMERA_IMAGE + " (never writes to persistent storage)",
+                        "Query pendant battery, charging state, storage usage, lens slide-cover status, touch detection, AV stream state, and AI switch via " + OP_GET_DEVICE_INFO,
+                        "Enable or disable Hall magnetic slide-cover detection via " + OP_SET_HALL_DETECTION,
+                        "Enable or disable touch long-press detection via " + OP_SET_TOUCH_DETECTION
                 ),
                 List.of(
-                        "当用户询问「帮我看看前面是什么」「拍张照看看」「这是什么」等涉及眼前画面的问题时，调用 " + OP_TAKE_PHOTO + "；切勿声称已保存到手机相册或设备存储。",
-                        "若 " + OP_TAKE_PHOTO + " 返回 CAMERA_COVERED、DEVICE_NOT_CONNECTED 或 BUSY_* 错误，严禁重试或猜测画面，直接简短提示用户处理。",
-                        "当用户询问吊坠电量、充电、剩余存储或设备状态时，调用 " + OP_GET_DEVICE_INFO + " 获取真实数据，字段为 null 时明确说明暂未上报。"
+                        "When the user asks what is in front of them, asks to look at something, or wants to identify objects or text in view, call " + OP_GET_CAMERA_IMAGE + ". This read-only capture returns an ephemeral frame with image_ref_id and never writes to persistent storage.",
+                        "Use freshness_mode='prefer_recent' (default) to reuse a recent frame from the active stream at minimal latency, or freshness_mode='fresh_capture' when the user adjusted the camera or explicitly asked for a new frame.",
+                        "If " + OP_GET_CAMERA_IMAGE + " returns CAMERA_COVERED, DEVICE_NOT_CONNECTED, or BUSY_* errors, do NOT retry or guess the scene; briefly tell the user how to resolve the hardware precondition.",
+                        "When the user asks about pendant battery, charging, storage, or device status, call " + OP_GET_DEVICE_INFO + " and explicitly note any null field as not yet reported."
                 ),
                 OPERATIONS);
     }
@@ -214,8 +235,8 @@ public final class RecordDeviceSkill implements DeviceSkill {
                 OPERATIONS, operationName, DeviceSkillExecutionGuard.DEFAULT_TIMEOUT_MS);
         executionGuard.run(operationName, timeoutMs, callback, guarded -> {
             if (!client.isReady()) {
-                String guidance = OP_TAKE_PHOTO.equals(operationName)
-                        ? "Tell the user the AI Pendant is disconnected and ask them to reconnect it before taking a photo. Do NOT pretend a photo was taken."
+                String guidance = OP_GET_CAMERA_IMAGE.equals(operationName)
+                        ? "Tell the user the AI Pendant is disconnected and ask them to reconnect it before acquiring a camera image. Do NOT pretend an image was captured."
                         : "Tell the user the AI Pendant is disconnected and ask them to reconnect it before trying again.";
                 guarded.accept(DeviceSkillResult.error(DeviceSkillError.disconnected(
                         "DEVICE_NOT_CONNECTED",
@@ -224,7 +245,7 @@ public final class RecordDeviceSkill implements DeviceSkill {
                 return;
             }
             switch (operationName) {
-                case OP_TAKE_PHOTO -> executeTakePhoto(argumentsJson, guarded);
+                case OP_GET_CAMERA_IMAGE -> executeGetCameraImage(argumentsJson, guarded);
                 case OP_GET_DEVICE_INFO -> executeGetDeviceInfo(argumentsJson, guarded);
                 case OP_SET_HALL_DETECTION -> executeSetHallDetection(argumentsJson, guarded);
                 case OP_SET_TOUCH_DETECTION -> executeSetTouchDetection(argumentsJson, guarded);
@@ -236,49 +257,145 @@ public final class RecordDeviceSkill implements DeviceSkill {
         });
     }
 
-    private void executeTakePhoto(
+    private record CameraImageRequest(
+            @NonNull YoRecordClient.CameraImageFreshness freshness,
+            long maxAgeMs) {
+    }
+
+    @Nullable
+    private static CameraImageRequest parseGetCameraImageArgs(
             @Nullable String argumentsJson,
             @NonNull Consumer<DeviceSkillResult> callback) {
-        if (!validateEmptyArguments(OP_TAKE_PHOTO, argumentsJson, callback)) {
+        YoRecordClient.CameraImageFreshness freshness = YoRecordClient.CameraImageFreshness.PREFER_RECENT;
+        long maxAgeMs = DEFAULT_MAX_AGE_MS;
+        if (argumentsJson == null || argumentsJson.isBlank()) {
+            return new CameraImageRequest(freshness, maxAgeMs);
+        }
+        JSONObject obj;
+        try {
+            obj = new JSONObject(argumentsJson);
+        } catch (JSONException ex) {
+            callback.accept(DeviceSkillResult.error(DeviceSkillError.validation(
+                    "Malformed JSON arguments: " + safeMessage(ex))));
+            return null;
+        }
+        Iterator<String> keys = obj.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            if (!"freshness_mode".equals(key) && !"max_age_ms".equals(key) && !"reason".equals(key)) {
+                callback.accept(DeviceSkillResult.error(DeviceSkillError.validation(
+                        "Unexpected argument '" + key
+                                + "'; allowed arguments are 'freshness_mode', 'max_age_ms', and 'reason'.")));
+                return null;
+            }
+        }
+        if (obj.has("freshness_mode") && !obj.isNull("freshness_mode")) {
+            Object raw = obj.opt("freshness_mode");
+            if (!(raw instanceof String mode)) {
+                callback.accept(DeviceSkillResult.error(DeviceSkillError.validation(
+                        "Field 'freshness_mode' must be 'prefer_recent' or 'fresh_capture'.")));
+                return null;
+            }
+            if ("prefer_recent".equals(mode)) {
+                freshness = YoRecordClient.CameraImageFreshness.PREFER_RECENT;
+            } else if ("fresh_capture".equals(mode)) {
+                freshness = YoRecordClient.CameraImageFreshness.FRESH_CAPTURE;
+            } else {
+                callback.accept(DeviceSkillResult.error(DeviceSkillError.validation(
+                        "Invalid 'freshness_mode': '" + mode
+                                + "'; expected 'prefer_recent' or 'fresh_capture'.")));
+                return null;
+            }
+        }
+        if (obj.has("max_age_ms") && !obj.isNull("max_age_ms")) {
+            Object raw = obj.opt("max_age_ms");
+            if (!(raw instanceof Integer || raw instanceof Long)) {
+                callback.accept(DeviceSkillResult.error(DeviceSkillError.validation(
+                        "Field 'max_age_ms' must be an integer between "
+                                + MIN_MAX_AGE_MS + " and " + MAX_MAX_AGE_MS + ".")));
+                return null;
+            }
+            long parsedMaxAge = ((Number) raw).longValue();
+            if (parsedMaxAge < MIN_MAX_AGE_MS || parsedMaxAge > MAX_MAX_AGE_MS) {
+                callback.accept(DeviceSkillResult.error(DeviceSkillError.validation(
+                        "Field 'max_age_ms' must be between "
+                                + MIN_MAX_AGE_MS + " and " + MAX_MAX_AGE_MS + ", got " + parsedMaxAge + ".")));
+                return null;
+            }
+            maxAgeMs = parsedMaxAge;
+        }
+        if (obj.has("reason") && !obj.isNull("reason")) {
+            Object raw = obj.opt("reason");
+            if (!(raw instanceof String)) {
+                callback.accept(DeviceSkillResult.error(DeviceSkillError.validation(
+                        "Field 'reason' must be a string.")));
+                return null;
+            }
+        }
+        return new CameraImageRequest(freshness, maxAgeMs);
+    }
+
+    private void executeGetCameraImage(
+            @Nullable String argumentsJson,
+            @NonNull Consumer<DeviceSkillResult> callback) {
+        CameraImageRequest request = parseGetCameraImageArgs(argumentsJson, callback);
+        if (request == null) {
             return;
         }
-        client.captureLatestPhoto(new YoRecordClient.RecordPhotoCallback() {
-            @Override
-            public void onPhoto(@NonNull byte[] jpegBytes, long capturedAtMs) {
-                if (jpegBytes.length == 0) {
-                    callback.accept(DeviceSkillResult.error(DeviceSkillError.internal(
-                            "INVALID_PHOTO",
-                            "Captured JPEG payload is empty.",
-                            "Tell the user the AI Pendant returned an empty image and ask them to try again. Do NOT guess the scene.")));
-                    return;
-                }
-                if (jpegBytes.length > maxPhotoBytes) {
-                    callback.accept(DeviceSkillResult.error(DeviceSkillError.internal(
-                            "PHOTO_TOO_LARGE",
-                            "Captured JPEG payload (" + jpegBytes.length
-                                    + " bytes) exceeds maximum limit of " + maxPhotoBytes + " bytes.",
-                            "Tell the user the captured image exceeded the transfer size limit and ask them to try again.")));
-                    return;
-                }
-                String json = buildTakePhotoJson(capturedAtMs, jpegBytes.length);
-                DeviceSkillMediaAttachment attachment = new DeviceSkillMediaAttachment(
-                        "image/jpeg",
-                        jpegBytes,
-                        capturedAtMs,
-                        false,
-                        "Live AI Pendant camera snapshot");
-                callback.accept(DeviceSkillResult.okWithAttachments(
-                        json,
-                        List.of(attachment),
-                        "Inspect the attached live camera snapshot and answer directly. Do NOT say the photo was saved to the phone album/gallery or device storage.",
-                        "已获取 AI 吊坠实时画面（" + jpegBytes.length + " 字节，仅本轮视觉识别，未保存至相册）"));
-            }
+        client.acquireCameraImage(
+                request.freshness(),
+                request.maxAgeMs(),
+                new YoRecordClient.CameraImageCallback() {
+                    @Override
+                    public void onImage(
+                            @NonNull byte[] jpegBytes,
+                            long capturedAtMs,
+                            long frameAgeMs,
+                            @NonNull YoRecordClient.CameraImageSource source) {
+                        if (jpegBytes.length == 0) {
+                            callback.accept(DeviceSkillResult.error(DeviceSkillError.internal(
+                                    "INVALID_PHOTO",
+                                    "Acquired JPEG payload is empty.",
+                                    "Tell the user the AI Pendant returned an empty image and ask them to try again. Do NOT guess the scene.")));
+                            return;
+                        }
+                        if (jpegBytes.length > maxPhotoBytes) {
+                            callback.accept(DeviceSkillResult.error(DeviceSkillError.internal(
+                                    "PHOTO_TOO_LARGE",
+                                    "Acquired JPEG payload (" + jpegBytes.length
+                                            + " bytes) exceeds maximum limit of " + maxPhotoBytes + " bytes.",
+                                    "Tell the user the camera frame exceeded the transfer size limit and ask them to try again.")));
+                            return;
+                        }
+                        long safeCapturedAtMs = Math.max(0L, capturedAtMs);
+                        long safeFrameAgeMs = Math.max(0L, frameAgeMs);
+                        String imageRefId = "cam_" + safeCapturedAtMs + "_" + IMAGE_REF_SEQ.incrementAndGet();
+                        String sourceWire = toAcquisitionSourceWire(source);
+                        String json = buildGetCameraImageJson(
+                                imageRefId, safeCapturedAtMs, safeFrameAgeMs, sourceWire, jpegBytes.length);
+                        DeviceSkillMediaAttachment attachment = new DeviceSkillMediaAttachment(
+                                "image/jpeg",
+                                jpegBytes,
+                                safeCapturedAtMs,
+                                false,
+                                "Live AI Pendant camera frame (" + imageRefId + ")",
+                                imageRefId);
+                        String sourceLabelCn = source == YoRecordClient.CameraImageSource.LIVE_STREAM_CACHE
+                                ? "实时流复用"
+                                : "按需采集";
+                        callback.accept(DeviceSkillResult.okWithAttachments(
+                                json,
+                                List.of(attachment),
+                                "Inspect the attached ephemeral live camera frame (image_ref_id=" + imageRefId
+                                        + ") and answer directly. Do NOT say the image was saved; this read-only capture never writes to persistent storage.",
+                                "已获取 AI 吊坠实时画面（" + sourceLabelCn + "，" + jpegBytes.length + " 字节，未持久化存储）"));
+                    }
 
-            @Override
-            public void onFailure(@NonNull RecordPhotoFailure failure, @NonNull String detail) {
-                callback.accept(DeviceSkillResult.error(mapPhotoFailure(failure, detail)));
-            }
-        });
+                    @Override
+                    public void onFailure(@NonNull RecordPhotoFailure failure, @NonNull String detail) {
+                        callback.accept(DeviceSkillResult.error(mapPhotoFailure(failure, detail)));
+                    }
+                });
     }
 
     private void executeGetDeviceInfo(
@@ -315,21 +432,21 @@ public final class RecordDeviceSkill implements DeviceSkill {
         RecordDeviceInfo info = client.deviceInfo();
         RecordAvStatus av = client.avStatus();
         RecordAiSessionState ai = client.aiSessionState();
-        boolean avActive = av.status() == 1 || av.status() == 2;
+        boolean avActive = client.isContinuousAvStreamActive();
         boolean videoActive = avActive && av.avType() == 0;
         boolean batteryAvailable = info.battery() >= 0;
         try {
             JSONObject root = new JSONObject();
             root.put("deviceType", "ai_pendant");
-            root.put("model", info.model().isBlank() ? "CG01" : info.model());
-            root.put("bluetoothName", info.btName());
+            root.put("model", info.model().trim());
+            root.put("bluetoothName", info.btName().trim());
             root.put("connected", client.isReady());
             root.put("liveRefreshed", liveRefreshed);
             root.put("batteryAvailable", batteryAvailable);
             root.put("batteryPercent", batteryAvailable ? info.battery() : JSONObject.NULL);
             root.put("charging", info.charger() >= 0 ? (info.charger() > 0) : JSONObject.NULL);
-            root.put("firmware", info.firmware());
-            root.put("buildNo", info.buildNo());
+            root.put("firmware", info.firmware().trim());
+            root.put("buildNo", info.buildNo().trim());
             root.put("hallDetectionEnabled", info.hallDetection() >= 0 ? (info.hallDetection() > 0) : JSONObject.NULL);
             root.put("touchDetectionEnabled", info.touchDetection() >= 0 ? (info.touchDetection() > 0) : JSONObject.NULL);
             root.put("cameraCoverOpen", info.hallStatus() >= 0 ? info.isCameraCoverOpen() : JSONObject.NULL);
@@ -346,7 +463,7 @@ public final class RecordDeviceSkill implements DeviceSkill {
                     : (info.isCameraCoverOpen() ? "镜头盖已打开" : "镜头盖已关闭");
             callback.accept(DeviceSkillResult.ok(
                     root.toString(),
-                    "Report only the actual non-null fields from the AI Pendant status. If any field is null, state that it has not been reported yet instead of guessing.",
+                    "Report only the actual non-null, non-empty fields from the AI Pendant status. If any field is null or empty, state that it has not been reported yet instead of guessing.",
                     "AI 吊坠状态：" + batterySummary + "，" + coverSummary));
         } catch (JSONException ex) {
             callback.accept(DeviceSkillResult.error(DeviceSkillError.internal(
@@ -440,7 +557,7 @@ public final class RecordDeviceSkill implements DeviceSkill {
             case NOT_CONNECTED -> DeviceSkillError.disconnected(
                     "DEVICE_NOT_CONNECTED",
                     msg,
-                    "Tell the user the AI Pendant is disconnected and ask them to reconnect it before taking a photo. Do NOT pretend a photo was taken.");
+                    "Tell the user the AI Pendant is disconnected and ask them to reconnect it before acquiring a camera image. Do NOT pretend an image was captured.");
             case CAMERA_COVERED -> DeviceSkillError.precondition(
                     "CAMERA_COVERED",
                     msg,
@@ -448,7 +565,7 @@ public final class RecordDeviceSkill implements DeviceSkill {
             case BUSY_MEETING_RECORD -> DeviceSkillError.deviceBusy(
                     "BUSY_MEETING_RECORD",
                     msg,
-                    "Tell the user the AI Pendant is currently recording a meeting and cannot capture a photo right now.");
+                    "Tell the user the AI Pendant is currently recording a meeting and cannot acquire a camera image right now.");
             case BUSY_AUDIO_SESSION -> DeviceSkillError.deviceBusy(
                     "BUSY_AUDIO_SESSION",
                     msg,
@@ -461,7 +578,7 @@ public final class RecordDeviceSkill implements DeviceSkill {
             case FAILED -> DeviceSkillError.internal(
                     "FAILED",
                     msg,
-                    "Tell the user the AI Pendant failed to capture a photo and ask them to check the device before trying again. Do NOT guess the scene.");
+                    "Tell the user the AI Pendant failed to acquire a camera image and ask them to check the device before trying again. Do NOT guess the scene.");
         };
     }
 
@@ -496,21 +613,36 @@ public final class RecordDeviceSkill implements DeviceSkill {
     }
 
     @NonNull
-    private static String buildTakePhotoJson(long capturedAtMs, int imageBytes) {
+    private static String toAcquisitionSourceWire(@NonNull YoRecordClient.CameraImageSource source) {
+        return switch (source) {
+            case LIVE_STREAM_CACHE -> "live_stream_cache";
+            case ON_DEMAND_CAPTURE -> "on_demand_capture";
+        };
+    }
+
+    @NonNull
+    private static String buildGetCameraImageJson(
+            @NonNull String imageRefId,
+            long capturedAtMs,
+            long frameAgeMs,
+            @NonNull String acquisitionSource,
+            int imageBytes) {
         try {
             return new JSONObject()
-                    .put("capturedAtMs", capturedAtMs)
-                    .put("imageBytes", imageBytes)
-                    .put("savedToGallery", false)
-                    .put("savedToDeviceStorage", false)
-                    .put("retention", "ephemeral_turn_only")
+                    .put("image_ref_id", imageRefId)
+                    .put("captured_at_ms", capturedAtMs)
+                    .put("frame_age_ms", frameAgeMs)
+                    .put("acquisition_source", acquisitionSource)
+                    .put("image_bytes", imageBytes)
+                    .put("saved_to_album", false)
                     .toString();
         } catch (JSONException ex) {
-            return "{\"capturedAtMs\":" + capturedAtMs
-                    + ",\"imageBytes\":" + imageBytes
-                    + ",\"savedToGallery\":false"
-                    + ",\"savedToDeviceStorage\":false"
-                    + ",\"retention\":\"ephemeral_turn_only\"}";
+            return "{\"image_ref_id\":\"" + imageRefId
+                    + "\",\"captured_at_ms\":" + capturedAtMs
+                    + ",\"frame_age_ms\":" + frameAgeMs
+                    + ",\"acquisition_source\":\"" + acquisitionSource
+                    + "\",\"image_bytes\":" + imageBytes
+                    + ",\"saved_to_album\":false}";
         }
     }
 

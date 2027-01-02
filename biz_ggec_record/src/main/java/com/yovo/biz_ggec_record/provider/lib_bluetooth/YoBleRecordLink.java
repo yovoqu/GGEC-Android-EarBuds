@@ -3,6 +3,8 @@ package com.yovo.biz_ggec_record.provider.lib_bluetooth;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+
+import com.yovo.biz_ggec_record.internal.variant.RecordVariantBindings;
 import com.yovo.biz_ggec_record.provider.lib_common.log.RecordLog;
 
 import androidx.annotation.NonNull;
@@ -413,8 +415,10 @@ public final class YoBleRecordLink {
             writeTarget = protocolWriteTarget != null ? protocolWriteTarget : RX;
             writeType = protocolWriteTarget != null ? protocolWriteType : BleWriteType.WITH_RESPONSE;
         }
-        RecordLog.i(TAG, "BLE TX [" + writeTarget.characteristicUuid()
-                + "] len=" + payload.length + " hex=" + toHex(payload));
+        if (RecordVariantBindings.isVerboseBleHexLoggingEnabled()) {
+            RecordLog.i(TAG, "BLE TX [" + writeTarget.characteristicUuid()
+                    + "] len=" + payload.length + " hex=" + toHex(payload));
+        }
         int mtu = BleConnectionSnapshot.DEFAULT_ATT_MTU;
         Result<BleConnectionSnapshot> snap = client.getConnectionSnapshot(target);
         if (snap != null && snap.isSuccess() && snap.getValue() != null) {
@@ -963,8 +967,10 @@ public final class YoBleRecordLink {
             if (!isCurrent(currentGeneration) || value.length == 0) {
                 return;
             }
-            RecordLog.i(TAG, "BLE RX [" + target.characteristicUuid()
-                    + "] len=" + value.length + " hex=" + toHex(value));
+            if (RecordVariantBindings.isVerboseBleHexLoggingEnabled()) {
+                RecordLog.i(TAG, "BLE RX [" + target.characteristicUuid()
+                        + "] len=" + value.length + " hex=" + toHex(value));
+            }
             String text = new String(value, StandardCharsets.US_ASCII).trim();
             if (text.isEmpty()) {
                 return;
@@ -1005,8 +1011,10 @@ public final class YoBleRecordLink {
             if (!isCurrent(currentGeneration) || value.length == 0) {
                 return;
             }
-            RecordLog.i(TAG, "BLE RX [" + shortUuid(target.characteristicUuid())
-                    + "] len=" + value.length + " hex=" + toHex(value));
+            if (RecordVariantBindings.isVerboseBleHexLoggingEnabled()) {
+                RecordLog.i(TAG, "BLE RX [" + shortUuid(target.characteristicUuid())
+                        + "] len=" + value.length + " hex=" + toHex(value));
+            }
             Listener current = listener;
             if (current == null) {
                 return;
@@ -1055,10 +1063,12 @@ public final class YoBleRecordLink {
                     && (value[1] & 0xFF) == 0xFF;
             if (looksMedia) {
                 audioRxBytes.addAndGet(value.length);
-                RecordLog.i(TAG, "BLE RX SHARED MEDIA [" + target.characteristicUuid()
-                        + "] len=" + value.length
-                        + " head=" + toHex(value, Math.min(8, value.length)));
-            } else {
+                if (RecordVariantBindings.isVerboseBleHexLoggingEnabled()) {
+                    RecordLog.i(TAG, "BLE RX SHARED MEDIA [" + target.characteristicUuid()
+                            + "] len=" + value.length
+                            + " head=" + toHex(value, Math.min(8, value.length)));
+                }
+            } else if (RecordVariantBindings.isVerboseBleHexLoggingEnabled()) {
                 RecordLog.i(TAG, "BLE RX PROTOCOL [" + target.characteristicUuid()
                         + "] len=" + value.length + " hex=" + toHex(value));
             }
@@ -1101,17 +1111,19 @@ public final class YoBleRecordLink {
                 return;
             }
             rxCount++;
-            // 热路径节流：仅首 3 包、JPEG START/END 边界帧及每 100 包抽样打日志，避免高频 hex 格式化拖慢 GATT 回调线程。
-            boolean isJpegBoundary = value.length >= 6
-                    && (value[0] & 0xFF) == 0xFF
-                    && (value[1] & 0xFF) == 0xFF
-                    && (value[2] & 0xFF) == 0x02
-                    && (value[5] & 0xFF) != 0x00;
-            if (rxCount <= 3 || isJpegBoundary || (rxCount % 100L) == 0L) {
-                RecordLog.i(TAG, "BLE RX PROTOCOL MEDIA [" + target.characteristicUuid()
-                        + "] #" + rxCount
-                        + " len=" + value.length
-                        + " head=" + toHex(value, Math.min(8, value.length)));
+            if (RecordVariantBindings.isVerboseBleHexLoggingEnabled()) {
+                // 热路径节流：仅首 3 包、JPEG START/END 边界帧及每 100 包抽样打日志，避免高频 hex 格式化拖慢 GATT 回调线程。
+                boolean isJpegBoundary = value.length >= 6
+                        && (value[0] & 0xFF) == 0xFF
+                        && (value[1] & 0xFF) == 0xFF
+                        && (value[2] & 0xFF) == 0x02
+                        && (value[5] & 0xFF) != 0x00;
+                if (rxCount <= 3 || isJpegBoundary || (rxCount % 100L) == 0L) {
+                    RecordLog.i(TAG, "BLE RX PROTOCOL MEDIA [" + target.characteristicUuid()
+                            + "] #" + rxCount
+                            + " len=" + value.length
+                            + " head=" + toHex(value, Math.min(8, value.length)));
+                }
             }
             Listener current = listener;
             if (current != null) {

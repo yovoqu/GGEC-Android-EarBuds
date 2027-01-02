@@ -56,10 +56,15 @@ tasks.register('checkBizGgecRecordBoundary') {
         def rel = { File file -> '/' + project.rootDir.relativePath(file).replace('\\', '/') }
         // 日志缝：media/link 等内部目录允许引用 provider/lib_common/log（唯一日志入口）。
         def logSeam = 'com.yovo.biz_ggec_record.provider.lib_common.log.'
+        // 变体缝：api 目录仅允许引用 internal.variant.RecordVariantBindings 用于编译期 debug/release 能力裁切。
+        def variantSeam = 'com.yovo.biz_ggec_record.internal.variant.RecordVariantBindings'
 
         fileTree(bizGgecRecordRoot) {
             include 'src/main/java/**/*.java'
+            include 'src/debug/java/**/*.java'
+            include 'src/release/java/**/*.java'
             include 'src/test/java/**/*.java'
+            include 'src/testDebug/java/**/*.java'
         }.each { file ->
             def path = rel(file)
             def inProvider = path.contains('/provider/lib_bluetooth/')
@@ -93,7 +98,8 @@ tasks.register('checkBizGgecRecordBoundary') {
                     offenders << "${path}:${index}: ${line.trim()}"
                 }
                 if ((apiOrModel || rootFacade)
-                        && line =~ /import\s+com\.yovo\.biz_ggec_record\.internal\./) {
+                        && line =~ /import\s+com\.yovo\.biz_ggec_record\.internal\./
+                        && !line.contains(variantSeam)) {
                     offenders << "${path}:${index}: ${line.trim()}"
                 }
                 if (rootFacade && line =~ /import\s+com\.yovo\.biz_ggec_record\.provider\./) {
@@ -137,6 +143,8 @@ tasks.register('checkBizGgecRecordLogSeam') {
         def rel = { File file -> '/' + project.rootDir.relativePath(file).replace('\\', '/') }
         fileTree(bizGgecRecordRoot) {
             include 'src/main/java/**/*.java'
+            include 'src/debug/java/**/*.java'
+            include 'src/release/java/**/*.java'
         }.each { file ->
             def path = rel(file)
             def inLogSeam = path.contains('/provider/lib_common/log/')
@@ -159,10 +167,73 @@ tasks.register('checkBizGgecRecordLogSeam') {
     }
 }
 
+tasks.register('checkBizGgecRecordReleasePurity') {
+    group = 'verification'
+    description = 'Fail build if debug storage, test hacks, raw file sinks, or debug media assets leak into main/release.'
+    doLast {
+        def offenders = []
+        def rel = { File file -> '/' + project.rootDir.relativePath(file).replace('\\', '/') }
+
+        fileTree(bizGgecRecordRoot) {
+            include 'src/main/java/**/*.java'
+            include 'src/release/java/**/*.java'
+        }.each { file ->
+            def path = rel(file)
+            def inRelease = path.contains('/src/release/java/')
+            if (inRelease) {
+                def baseName = file.name.replaceAll(/\.java$/, '')
+                if (baseName.startsWith('Debug') || baseName.contains('Injector')) {
+                    offenders << "${path}: forbidden debug/injector class in src/release"
+                }
+            }
+            file.eachLine { line, index ->
+                if (line =~ /\bPendantRecordStorage\b/) {
+                    offenders << "${path}:${index}: PendantRecordStorage forbidden in main/release -> ${line.trim()}"
+                }
+                if (line =~ /\bgetExternalStorageDirectory\b/) {
+                    offenders << "${path}:${index}: getExternalStorageDirectory forbidden in main/release -> ${line.trim()}"
+                }
+                if (line =~ /\bstubbedZeroClock\b/) {
+                    offenders << "${path}:${index}: stubbedZeroClock test hack forbidden in main/release -> ${line.trim()}"
+                }
+                if (line =~ /\bBuildConfig\.DEBUG\b/) {
+                    offenders << "${path}:${index}: BuildConfig.DEBUG forbidden in main/release -> ${line.trim()}"
+                }
+                if (inRelease && line =~ /\bFileOutputStream\b/) {
+                    offenders << "${path}:${index}: FileOutputStream forbidden in src/release -> ${line.trim()}"
+                }
+                if (inRelease && line =~ /\b(?:class|interface|enum|record)\s+(?:Debug\w*|\w*Injector\w*)\b/) {
+                    offenders << "${path}:${index}: Debug*/Injector type forbidden in src/release -> ${line.trim()}"
+                }
+            }
+        }
+
+        ['src/main/assets', 'src/main/res/raw', 'src/release/assets', 'src/release/res/raw'].each { dirRel ->
+            def dir = new File(bizGgecRecordRoot, dirRel)
+            if (dir.isDirectory()) {
+                fileTree(dir).each { file ->
+                    def lower = file.name.toLowerCase(java.util.Locale.ROOT)
+                    if (lower.endsWith('.wav')
+                            || lower.endsWith('.pcm')
+                            || lower.endsWith('.opus')
+                            || lower.startsWith('test_')
+                            || lower.startsWith('debug_')) {
+                        offenders << "${rel(file)}: forbidden media/debug asset in ${dirRel}"
+                    }
+                }
+            }
+        }
+
+        if (!offenders.isEmpty()) {
+            throw new GradleException('biz_ggec_record release purity violated:\n' + offenders.join('\n'))
+        }
+    }
+}
+
 tasks.named('check') {
-    dependsOn 'checkBizGgecRecordBoundary', 'checkBizGgecRecordLogSeam'
+    dependsOn 'checkBizGgecRecordBoundary', 'checkBizGgecRecordLogSeam', 'checkBizGgecRecordReleasePurity'
 }
 
 tasks.named('preBuild') {
-    dependsOn 'checkBizGgecRecordBoundary', 'checkBizGgecRecordLogSeam'
+    dependsOn 'checkBizGgecRecordBoundary', 'checkBizGgecRecordLogSeam', 'checkBizGgecRecordReleasePurity'
 }

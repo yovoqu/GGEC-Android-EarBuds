@@ -4,7 +4,7 @@ import com.yovo.biz_ggec_record.internal.protocol.model.RecordDebugModels;
 
 import java.nio.charset.StandardCharsets;
 
-/** DEBUG (biz 4) response parser per CG01 spec v1.51 §3.5. */
+/** DEBUG (biz 4) response parser per CG01 spec v1.51 §3.5. Debug-variant only. */
 public final class DebugCommandParser {
 
     private DebugCommandParser() {

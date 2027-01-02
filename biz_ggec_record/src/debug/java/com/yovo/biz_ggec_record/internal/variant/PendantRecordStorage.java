@@ -1,4 +1,4 @@
-package com.yovo.biz_ggec_record.internal.media;
+package com.yovo.biz_ggec_record.internal.variant;
 
 import android.content.Context;
 import android.os.Environment;
@@ -17,8 +17,8 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * 挂件媒体（AV 调试 PCM/图片）落盘目录：优先公共 SD 卡 {@code GGECRecord/audioimg/}，
- * 创建失败时回落应用外部 files/GGECRecord/audioimg。
+ * Debug-only pendant media (AV debug PCM/Opus/JPEG) storage directory helper.
+ * Prefers public SD card {@code GGECRecord/audioimg/}, falling back to app external files dir.
  */
 public final class PendantRecordStorage {
 

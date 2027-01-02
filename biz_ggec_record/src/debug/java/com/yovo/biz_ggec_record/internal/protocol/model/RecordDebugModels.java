@@ -1,6 +1,6 @@
 package com.yovo.biz_ggec_record.internal.protocol.model;
 
-/** Parsed DEBUG (biz 4) response models (immutable). */
+/** Parsed DEBUG (biz 4) response models (immutable). Debug-variant only. */
 public final class RecordDebugModels {
 
     private RecordDebugModels() {

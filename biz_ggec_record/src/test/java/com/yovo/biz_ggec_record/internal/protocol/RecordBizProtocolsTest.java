@@ -11,12 +11,9 @@ import com.yovo.biz_ggec_record.internal.protocol.cameracmd.CameraCommandCodec;
 import com.yovo.biz_ggec_record.internal.protocol.cameracmd.CameraCommandParser;
 import com.yovo.biz_ggec_record.internal.protocol.customcmd.CustomCommandCodec;
 import com.yovo.biz_ggec_record.internal.protocol.customcmd.CustomCommandParser;
-import com.yovo.biz_ggec_record.internal.protocol.debugcmd.DebugCommandCodec;
-import com.yovo.biz_ggec_record.internal.protocol.debugcmd.DebugCommandParser;
 import com.yovo.biz_ggec_record.internal.protocol.model.RecordAiModels;
 import com.yovo.biz_ggec_record.internal.protocol.model.RecordCameraModels;
 import com.yovo.biz_ggec_record.internal.protocol.model.RecordCustomModels;
-import com.yovo.biz_ggec_record.internal.protocol.model.RecordDebugModels;
 import com.yovo.biz_ggec_record.internal.protocol.model.RecordOtaModels;
 import com.yovo.biz_ggec_record.internal.protocol.model.RecordWifiModels;
 import com.yovo.biz_ggec_record.internal.protocol.otacmd.OtaCommandCodec;
@@ -174,22 +171,6 @@ public class RecordBizProtocolsTest {
                 utf8("{\"mac\":\"AA:BB:CC:DD:EE:FF\",\"ssid\":\"Office\",\"passwd\":\"secret\"}"));
         assertEquals("AA:BB:CC:DD:EE:FF", ack.mac());
         assertEquals("Office", ack.ssid());
-    }
-
-    @Test
-    public void debugCodecAndParserRoundTrip() {
-        BfDecoded dumpStart = BfCodec.decode(BfCodec.encode(DebugCommandCodec.micDumpStart("/dump/1.dat", 9)));
-        assertEquals(4, dumpStart.biz());
-        assertEquals(0, dumpStart.cmd());
-        assertEquals("{\"filename\":\"/dump/1.dat\",\"mode\":9}",
-                new String(dumpStart.data, StandardCharsets.UTF_8));
-
-        RecordDebugModels.EmmcLogState logState = (RecordDebugModels.EmmcLogState) DebugCommandParser.parse(5, new byte[]{1});
-        assertTrue(logState.enabled());
-
-        RecordDebugModels.BinaryPayload logBytes = (RecordDebugModels.BinaryPayload) DebugCommandParser.parse(7,
-                new byte[]{0x01, 0x02});
-        assertArrayEquals(new byte[]{0x01, 0x02}, logBytes.data());
     }
 
     @Test

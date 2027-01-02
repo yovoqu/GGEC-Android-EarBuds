@@ -6,7 +6,7 @@ import com.yovo.biz_ggec_record.internal.protocol.RecordCommandTable.Biz;
 
 import java.nio.charset.StandardCharsets;
 
-/** DEBUG (biz 4) command builders per CG01 spec v1.51 §3.5. */
+/** DEBUG (biz 4) command builders per CG01 spec v1.51 §3.5. Debug-variant only. */
 public final class DebugCommandCodec {
 
     private DebugCommandCodec() {

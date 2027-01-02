@@ -8,9 +8,10 @@ import com.yovo.lib_ggec_audio.record.AudioCodecProviderPort;
 import com.yovo.lib_ggec_audio.record.AudioDecoder;
 import com.yovo.lib_ggec_audio.record.AudioFileWriter;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -64,7 +65,7 @@ public final class OggOpusToPcmConverter {
         }
         byte[] raw;
         try {
-            raw = Files.readAllBytes(opusFile.toPath());
+            raw = readAllBytes(opusFile);
         } catch (IOException e) {
             RecordLog.w(TAG, "读取失败 " + opusFile.getAbsolutePath() + " : " + e.getMessage());
             return null;
@@ -213,6 +214,20 @@ public final class OggOpusToPcmConverter {
             packets.add(pending.toByteArray());
         }
         return packets;
+    }
+
+    @NonNull
+    private static byte[] readAllBytes(@NonNull File file) throws IOException {
+        int initialSize = (int) Math.min(Math.max(file.length(), 4096L), 16L * 1024L * 1024L);
+        ByteArrayOutputStream out = new ByteArrayOutputStream(initialSize);
+        byte[] buf = new byte[8192];
+        try (FileInputStream in = new FileInputStream(file)) {
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                out.write(buf, 0, n);
+            }
+        }
+        return out.toByteArray();
     }
 
     @NonNull

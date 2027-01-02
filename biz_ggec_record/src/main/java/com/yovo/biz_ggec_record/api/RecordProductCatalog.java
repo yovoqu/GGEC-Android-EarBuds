@@ -2,8 +2,10 @@ package com.yovo.biz_ggec_record.api;
 
 import androidx.annotation.NonNull;
 
+import com.yovo.biz_ggec_record.internal.variant.RecordVariantBindings;
 import com.yovo.biz_ggec_record.model.RecordProduct;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -15,23 +17,28 @@ public final class RecordProductCatalog {
     /** Ambiq BLE 音视频录播设备。 */
     public static final String MODEL_AMBIQ = "AMBIQ";
 
-    private static final List<RecordDevice.Feature> AMBIQ_FEATURES = List.of(
-            new RecordDevice.Feature(RecordDevice.Capability.AI_CHAT,
-                    RecordDevice.Group.AI, RecordDevice.Form.GATE),
-            new RecordDevice.Feature(RecordDevice.Capability.RTSP_PREVIEW,
-                    RecordDevice.Group.RECORD, RecordDevice.Form.GATE),
-            new RecordDevice.Feature(RecordDevice.Capability.AV_PROTOCOL_DEBUG,
-                    RecordDevice.Group.RECORD, RecordDevice.Form.GATE),
-            new RecordDevice.Feature(RecordDevice.Capability.WIFI_PROVISION,
-                    RecordDevice.Group.RECORD, RecordDevice.Form.GATE),
-            new RecordDevice.Feature(RecordDevice.Capability.HALL_DETECTION,
-                    RecordDevice.Group.WEAR, RecordDevice.Form.TOGGLE),
-            new RecordDevice.Feature(RecordDevice.Capability.TOUCH_DETECTION,
-                    RecordDevice.Group.WEAR, RecordDevice.Form.TOGGLE),
-            new RecordDevice.Feature(RecordDevice.Capability.FACTORY_RESET,
-                    RecordDevice.Group.ABOUT, RecordDevice.Form.ACTION),
-            new RecordDevice.Feature(RecordDevice.Capability.BLUETOOTH_NAME,
-                    RecordDevice.Group.ABOUT, RecordDevice.Form.ACTION));
+    private static final List<RecordDevice.Feature> AMBIQ_FEATURES = buildAmbiqFeatures();
+
+    @NonNull
+    private static List<RecordDevice.Feature> buildAmbiqFeatures() {
+        List<RecordDevice.Feature> features = new ArrayList<>();
+        features.add(new RecordDevice.Feature(RecordDevice.Capability.AI_CHAT,
+                RecordDevice.Group.AI, RecordDevice.Form.GATE));
+        features.add(new RecordDevice.Feature(RecordDevice.Capability.RTSP_PREVIEW,
+                RecordDevice.Group.RECORD, RecordDevice.Form.GATE));
+        features.addAll(RecordVariantBindings.debugProductFeatures());
+        features.add(new RecordDevice.Feature(RecordDevice.Capability.WIFI_PROVISION,
+                RecordDevice.Group.RECORD, RecordDevice.Form.GATE));
+        features.add(new RecordDevice.Feature(RecordDevice.Capability.HALL_DETECTION,
+                RecordDevice.Group.WEAR, RecordDevice.Form.TOGGLE));
+        features.add(new RecordDevice.Feature(RecordDevice.Capability.TOUCH_DETECTION,
+                RecordDevice.Group.WEAR, RecordDevice.Form.TOGGLE));
+        features.add(new RecordDevice.Feature(RecordDevice.Capability.FACTORY_RESET,
+                RecordDevice.Group.ABOUT, RecordDevice.Form.ACTION));
+        features.add(new RecordDevice.Feature(RecordDevice.Capability.BLUETOOTH_NAME,
+                RecordDevice.Group.ABOUT, RecordDevice.Form.ACTION));
+        return List.copyOf(features);
+    }
 
     private static final List<RecordDevice.Product> DEVICE_PRODUCTS = List.of(
             new RecordDevice.Product(MODEL_AMBIQ, "AIRecord", AMBIQ_FEATURES));

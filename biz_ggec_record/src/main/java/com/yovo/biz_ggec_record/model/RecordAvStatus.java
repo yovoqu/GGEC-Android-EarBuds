@@ -32,4 +32,9 @@ public final class RecordAvStatus {
     public int duration() {
         return duration;
     }
+
+    /** 是否处于活跃 AV 流状态（1=启动中/运行中，2=已运行）。 */
+    public boolean isActive() {
+        return status == 1 || status == 2;
+    }
 }
