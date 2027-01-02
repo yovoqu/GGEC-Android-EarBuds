@@ -44,4 +44,24 @@ public final class DeviceSkillMarkdownRendererTest {
         assertTrue(summary.contains("* pendant_take_photo: 仅采集本轮临时画面供视觉识别"));
         assertTrue(summary.contains("CAMERA_COVERED"));
     }
+
+    @Test
+    public void rendersCleanlyWhenDisplayNameAndModelIdAreBlank() {
+        DeviceSkillDescriptor descriptor = new DeviceSkillDescriptor(
+                "device-ai-pendant",
+                "wearable_pendant",
+                "",
+                "",
+                "Wearable AI Pendant summary.",
+                List.of(),
+                List.of(),
+                List.of());
+
+        String md = descriptor.toSkillMarkdown();
+        assertTrue(md.contains("description: \"Wearable AI Pendant summary.\""));
+        assertTrue(md.contains("# device-ai-pendant\n\n"));
+
+        String summary = descriptor.toCompactPromptSummary();
+        assertTrue(summary.startsWith("- device-ai-pendant: Wearable AI Pendant summary."));
+    }
 }

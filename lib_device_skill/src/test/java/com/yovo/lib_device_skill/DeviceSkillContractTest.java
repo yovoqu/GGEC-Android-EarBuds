@@ -226,9 +226,27 @@ public final class DeviceSkillContractTest {
 
         assertEquals(4, a.byteLength());
         assertArrayEquals(new byte[]{1, 2, 3, 4}, a.bytes());
+        assertNull(a.mediaRefId());
+        byte[] leakedCopy = a.bytes();
+        leakedCopy[1] = 88;
+        assertArrayEquals(new byte[]{1, 2, 3, 4}, a.bytes());
         assertEquals(a, b);
         assertEquals(a.hashCode(), b.hashCode());
         assertFalse(a.persisted());
+
+        DeviceSkillMediaAttachment withRef = new DeviceSkillMediaAttachment(
+                "image/jpeg", new byte[]{1, 2, 3, 4}, 999L, false, "live", "  cam_999_1  ");
+        DeviceSkillMediaAttachment withSameRef = new DeviceSkillMediaAttachment(
+                "image/jpeg", new byte[]{1, 2, 3, 4}, 999L, false, "live", "cam_999_1");
+        DeviceSkillMediaAttachment withBlankRef = new DeviceSkillMediaAttachment(
+                "image/jpeg", new byte[]{1, 2, 3, 4}, 999L, false, "live", "   ");
+        assertEquals("cam_999_1", withRef.mediaRefId());
+        assertNull(withBlankRef.mediaRefId());
+        assertEquals(withRef, withSameRef);
+        assertEquals(withRef.hashCode(), withSameRef.hashCode());
+        assertNotEquals(a, withRef);
+        assertEquals(a, withBlankRef);
+        assertTrue(withRef.toString().contains("mediaRefId=cam_999_1"));
 
         DeviceSkillResult res = DeviceSkillResult.okWithAttachments(
                 "{\"capturedAtMs\":999}",

@@ -29,11 +29,7 @@ public final class DeviceSkillMarkdownRenderer {
         sb.append("tags: [device, ").append(normalizeKebab(descriptor.deviceCategory())).append("]\n");
         sb.append("---\n\n");
 
-        sb.append("# ").append(descriptor.displayName());
-        if (!descriptor.modelId().isBlank() && !descriptor.displayName().contains(descriptor.modelId())) {
-            sb.append(" (").append(descriptor.modelId()).append(')');
-        }
-        sb.append("\n\n");
+        sb.append("# ").append(headerLabel(descriptor)).append("\n\n");
         sb.append(descriptor.summary().trim()).append("\n\n");
 
         List<String> highlights = descriptor.capabilityHighlights();
@@ -77,10 +73,7 @@ public final class DeviceSkillMarkdownRenderer {
     public static String renderCompactSummary(DeviceSkillDescriptor descriptor) {
         Objects.requireNonNull(descriptor, "descriptor");
         StringBuilder sb = new StringBuilder(256);
-        sb.append("- ").append(descriptor.displayName());
-        if (!descriptor.modelId().isBlank() && !descriptor.displayName().contains(descriptor.modelId())) {
-            sb.append(" (").append(descriptor.modelId()).append(')');
-        }
+        sb.append("- ").append(headerLabel(descriptor));
         sb.append(": ").append(descriptor.summary().trim());
         if (!descriptor.operations().isEmpty()) {
             sb.append(" Tools: ");
@@ -101,8 +94,22 @@ public final class DeviceSkillMarkdownRenderer {
         return sb.toString();
     }
 
+    private static String headerLabel(DeviceSkillDescriptor d) {
+        String name = d.displayName().trim();
+        String model = d.modelId().trim();
+        if (!name.isEmpty()) {
+            if (!model.isEmpty() && !name.contains(model)) {
+                return name + " (" + model + ")";
+            }
+            return name;
+        }
+        return !model.isEmpty() ? model : d.skillId();
+    }
+
     private static String buildFrontmatterDescription(DeviceSkillDescriptor d) {
-        String base = d.displayName() + " — " + d.summary().trim();
+        String name = d.displayName().trim();
+        String summary = d.summary().trim();
+        String base = name.isEmpty() ? summary : (name + " — " + summary);
         return base.length() > 900 ? base.substring(0, 900) : base;
     }
 
