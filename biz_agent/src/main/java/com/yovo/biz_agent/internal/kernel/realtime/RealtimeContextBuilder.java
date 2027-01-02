@@ -63,6 +63,25 @@ final class RealtimeContextBuilder {
             @NonNull AgentSpec spec,
             @NonNull ResolvedModelEndpoint endpoint,
             @NonNull List<ToolSpec> visibleTools) {
+        return assemblePromptInternal(state, spec, null, endpoint, visibleTools);
+    }
+
+    @NonNull
+    AssembledPrompt assemblePrompt(
+            @NonNull RealtimeSessionState state,
+            @NonNull AgentPlugin plugin,
+            @NonNull ResolvedModelEndpoint endpoint,
+            @NonNull List<ToolSpec> visibleTools) {
+        return assemblePromptInternal(state, plugin.spec(), plugin, endpoint, visibleTools);
+    }
+
+    @NonNull
+    private AssembledPrompt assemblePromptInternal(
+            @NonNull RealtimeSessionState state,
+            @NonNull AgentSpec spec,
+            @Nullable AgentPlugin plugin,
+            @NonNull ResolvedModelEndpoint endpoint,
+            @NonNull List<ToolSpec> visibleTools) {
         int ctxWindow = endpoint.descriptor().contextWindow() != null
                 ? endpoint.descriptor().contextWindow() : DEFAULT_CONTEXT_WINDOW_TOKENS;
         int reservedOut = endpoint.descriptor().maxOutputTokens() != null
@@ -77,6 +96,9 @@ final class RealtimeContextBuilder {
         String customInstructions = userCustomInstructionsSupplier != null
                 ? userCustomInstructionsSupplier.get()
                 : null;
+        String extraStaticDirective = plugin != null
+                ? buildStaticModeDirective(state, plugin, endpoint.descriptor().capabilities())
+                : null;
         AssembledPrompt assembled = contextPort.assemble(new ContextPort.AssemblyRequest(
                 spec,
                 hostPersona,
@@ -90,7 +112,8 @@ final class RealtimeContextBuilder {
                 null,
                 channelType,
                 ctxWindow,
-                reservedOut));
+                reservedOut,
+                extraStaticDirective));
         state.lastEstimatedInputTokens = assembled.budgetReport().estimatedTotalTokens();
         return assembled;
     }
@@ -125,25 +148,45 @@ final class RealtimeContextBuilder {
                 Set.of(ModelCapability.TEXT_STREAM, ModelCapability.TOOL_CALLING));
     }
 
+    @Nullable
+    String buildStaticModeDirective(
+            @NonNull RealtimeSessionState state,
+            @NonNull AgentPlugin plugin,
+            @NonNull Set<ModelCapability> capabilities) {
+        StringBuilder sb = new StringBuilder();
+        String directive = plugin.realtimeBehavior().modeInstructionDirective(state.mode, capabilities);
+        if (directive != null && !directive.isBlank()) {
+            sb.append(directive.trim());
+        }
+        if (!capabilities.contains(ModelCapability.TOOL_CALLING)
+                && capabilities.contains(ModelCapability.CLIENT_DELEGATION)) {
+            String delegationGuide = buildDelegatableCapabilitiesDirective(plugin);
+            if (!delegationGuide.isEmpty()) {
+                if (sb.length() > 0) {
+                    sb.append("\n\n");
+                }
+                sb.append(delegationGuide);
+            }
+        }
+        return sb.length() == 0 ? null : sb.toString();
+    }
+
     @NonNull
     String appendModeDirective(
             @NonNull RealtimeSessionState state,
             @NonNull String basePrompt,
             @NonNull AgentPlugin plugin,
             @NonNull Set<ModelCapability> capabilities) {
-        StringBuilder sb = new StringBuilder(basePrompt);
-        String directive = plugin.realtimeBehavior().modeInstructionDirective(state.mode, capabilities);
-        if (directive != null && !directive.isBlank()) {
-            sb.append("\n\n").append(directive.trim());
+        String staticDirective = buildStaticModeDirective(state, plugin, capabilities);
+        if (staticDirective == null || staticDirective.isBlank()) {
+            return basePrompt;
         }
-        if (!capabilities.contains(ModelCapability.TOOL_CALLING)
-                && capabilities.contains(ModelCapability.CLIENT_DELEGATION)) {
-            String delegationGuide = buildDelegatableCapabilitiesDirective(plugin);
-            if (!delegationGuide.isEmpty()) {
-                sb.append("\n\n").append(delegationGuide);
-            }
+        // Production ContextAssembler already places extraStaticDirective inside Zone A;
+        // only fall back to appending when a minimal test ContextPort ignored extraStaticDirective.
+        if (basePrompt.contains(staticDirective)) {
+            return basePrompt;
         }
-        return sb.toString();
+        return basePrompt + "\n\n" + staticDirective;
     }
 
     @NonNull

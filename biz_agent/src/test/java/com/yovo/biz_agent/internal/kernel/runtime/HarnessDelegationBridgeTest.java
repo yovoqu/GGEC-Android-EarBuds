@@ -388,7 +388,7 @@ public final class HarnessDelegationBridgeTest {
         AtomicReference<String> observedFinalText = new AtomicReference<>();
 
         PerceivedMediaFrame visualFrame = new PerceivedMediaFrame(
-                "cam_pendant", MediaModality.IMAGE, "image/jpeg",
+                "cam_node", MediaModality.IMAGE, "image/jpeg",
                 new byte[]{(byte) 0xFF, (byte) 0xD8, 0x09, 0x0A},
                 System.currentTimeMillis(), "desk snapshot", Map.of());
         AgentMessage transcriptTurn = new AgentMessage(

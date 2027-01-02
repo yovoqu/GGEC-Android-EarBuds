@@ -66,6 +66,15 @@ public final class ProactivityEngine {
 
     @NonNull
     public synchronized Decision evaluate(int urgency, boolean userInActiveDialog, boolean globalEnabled) {
+        return evaluate(urgency, true, userInActiveDialog, globalEnabled);
+    }
+
+    @NonNull
+    public synchronized Decision evaluate(
+            int urgency,
+            boolean urgentBypassAllowed,
+            boolean userInActiveDialog,
+            boolean globalEnabled) {
         if (!globalEnabled) {
             return new Decision.Suppress("global_disabled");
         }
@@ -76,7 +85,7 @@ public final class ProactivityEngine {
             return new Decision.Suppress("proactivity_disabled");
         }
         long now = clock.nowMs();
-        boolean urgentBypass = urgency >= policy.minUrgencyToBypassCooldown();
+        boolean urgentBypass = urgentBypassAllowed && urgency >= policy.minUrgencyToBypassCooldown();
         if (!urgentBypass && userInActiveDialog) {
             return new Decision.Suppress("user_in_active_dialog");
         }
@@ -106,7 +115,20 @@ public final class ProactivityEngine {
      */
     @NonNull
     public synchronized Decision tryAcquire(int urgency, boolean userInActiveDialog, boolean globalEnabled) {
-        Decision decision = evaluate(urgency, userInActiveDialog, globalEnabled);
+        return tryAcquire(urgency, true, userInActiveDialog, globalEnabled);
+    }
+
+    /**
+     * 原子执行主动性门禁判定并在放行时立即记账；仅当 {@code urgentBypassAllowed == true}
+     * 且紧急度达到穿透门限时才允许越过免打扰/活跃对话/冷却/小时预算。
+     */
+    @NonNull
+    public synchronized Decision tryAcquire(
+            int urgency,
+            boolean urgentBypassAllowed,
+            boolean userInActiveDialog,
+            boolean globalEnabled) {
+        Decision decision = evaluate(urgency, urgentBypassAllowed, userInActiveDialog, globalEnabled);
         if (decision instanceof Decision.Allow) {
             recordProactiveUtterance();
         }

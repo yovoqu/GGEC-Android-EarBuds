@@ -7,7 +7,9 @@ import com.yovo.biz_agent.model.media.AudioOutputProfile;
 import com.yovo.biz_agent.model.model.ModelRef;
 import com.yovo.biz_agent.model.session.AgentTurnPolicy;
 import com.yovo.biz_agent.model.session.RealtimeSessionMode;
+import com.yovo.biz_agent.model.wakeup.ProactiveHelpDomain;
 
+import java.util.Arrays;
 import java.util.Objects;
 
 /**
@@ -140,6 +142,71 @@ public sealed interface SessionSignal {
             Objects.requireNonNull(taskId, "taskId");
             Objects.requireNonNull(source, "source");
             Objects.requireNonNull(summary, "summary");
+        }
+    }
+
+    /**
+     * 主动陪伴提醒（连续多模态感知触发）语音耳语与单源落盘信号：
+     * 严格独立于 {@link DeliverSystem2Insight}，以显式强类型承载领域与可选触发帧原图，
+     * 落盘时以 {@link com.yovo.biz_agent.model.session.AgentMessage.MessageOrigin#PROACTIVE_COMPANION} 标识。
+     */
+    record DeliverProactiveCompanion(
+            @NonNull String eventId,
+            @NonNull ProactiveHelpDomain domain,
+            @NonNull String composedMessage,
+            int urgency,
+            @Nullable byte[] triggerImageBytes,
+            @Nullable String triggerImageMimeType) implements SessionSignal {
+        public DeliverProactiveCompanion(
+                @NonNull String eventId,
+                @NonNull ProactiveHelpDomain domain,
+                @NonNull String composedMessage,
+                int urgency) {
+            this(eventId, domain, composedMessage, urgency, null, null);
+        }
+
+        public DeliverProactiveCompanion {
+            Objects.requireNonNull(eventId, "eventId");
+            Objects.requireNonNull(domain, "domain");
+            Objects.requireNonNull(composedMessage, "composedMessage");
+            if (triggerImageBytes != null && triggerImageBytes.length > 0) {
+                triggerImageBytes = triggerImageBytes.clone();
+                triggerImageMimeType = (triggerImageMimeType != null && !triggerImageMimeType.isBlank())
+                        ? triggerImageMimeType.trim()
+                        : "image/jpeg";
+            } else {
+                triggerImageBytes = null;
+                triggerImageMimeType = null;
+            }
+        }
+
+        @Override
+        @Nullable
+        public byte[] triggerImageBytes() {
+            return triggerImageBytes != null ? triggerImageBytes.clone() : null;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            if (!(o instanceof DeliverProactiveCompanion other)) {
+                return false;
+            }
+            return urgency == other.urgency
+                    && eventId.equals(other.eventId)
+                    && domain == other.domain
+                    && composedMessage.equals(other.composedMessage)
+                    && Arrays.equals(triggerImageBytes, other.triggerImageBytes)
+                    && Objects.equals(triggerImageMimeType, other.triggerImageMimeType);
+        }
+
+        @Override
+        public int hashCode() {
+            int result = Objects.hash(eventId, domain, composedMessage, urgency, triggerImageMimeType);
+            result = 31 * result + Arrays.hashCode(triggerImageBytes);
+            return result;
         }
     }
 

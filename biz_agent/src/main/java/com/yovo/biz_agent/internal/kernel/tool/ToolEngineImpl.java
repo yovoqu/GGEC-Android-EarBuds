@@ -422,6 +422,14 @@ public final class ToolEngineImpl implements ToolPort, AutoCloseable {
 
     @NonNull
     @Override
+    public String resolveCanonicalToolName(@NonNull String requestedToolName) {
+        Objects.requireNonNull(requestedToolName, "requestedToolName");
+        ToolNamespaceResolver.ResolvedEntry entry = namespaceResolver.resolveUnambiguous(requestedToolName);
+        return entry != null ? entry.exposedName() : requestedToolName;
+    }
+
+    @NonNull
+    @Override
     public List<ToolSpec> listVisibleTools(
             @NonNull ToolPolicy policy,
             @NonNull List<ToolExecutor> privateTools,

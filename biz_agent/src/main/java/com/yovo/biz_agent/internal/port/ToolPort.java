@@ -128,6 +128,15 @@ public interface ToolPort {
     ToolSourceMapping resolveToolSource(@NonNull String exposedToolName);
 
     /**
+     * 将模型返回的原始或未加前缀的工具名解析为已注册的唯一规范化暴露名称（若无唯一匹配则原样返回），
+     * 确保持久化历史中 {@code ToolInvocation.name} 与 {@code ToolOutput.name} 严格一致。
+     */
+    @NonNull
+    default String resolveCanonicalToolName(@NonNull String requestedToolName) {
+        return requestedToolName;
+    }
+
+    /**
      * 按 Agent 工具策略、私有工具与当前模型能力集计算可见工具规格列表（应用零信任有效风险过滤）。
      */
     @NonNull

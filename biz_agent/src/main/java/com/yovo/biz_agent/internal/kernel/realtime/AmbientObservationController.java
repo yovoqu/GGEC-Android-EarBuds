@@ -41,6 +41,10 @@ final class AmbientObservationController {
 
     private boolean promotedForTurn;
     private boolean proactiveBudgetDebitedForTurn;
+    private boolean hasCommittedAmbientTurn;
+    @Nullable
+    private String lastCommittedAmbientItemId;
+    private boolean autoResponseCancelledForLastCommit;
 
     @NonNull
     AmbientPhase phase() {
@@ -67,6 +71,35 @@ final class AmbientObservationController {
         if (itemId != null && !itemId.isBlank()) {
             pendingServerItemIds.add(itemId);
         }
+    }
+
+    /** 记录服务端 VAD 提交的环境语音条目，复位该条目的自动回复取消标记。 */
+    void trackCommittedAmbientItem(@Nullable String itemId) {
+        trackPendingServerItem(itemId);
+        this.hasCommittedAmbientTurn = true;
+        this.lastCommittedAmbientItemId = (itemId != null && !itemId.isBlank()) ? itemId.trim() : null;
+        this.autoResponseCancelledForLastCommit = false;
+    }
+
+    /** 标记当前静默观察期间已收到并取消了服务端自动触发的响应。 */
+    void markAutoResponseCancelled() {
+        this.autoResponseCancelledForLastCommit = true;
+    }
+
+    /**
+     * 判断该被升格的语音条目是否仍有尚未被取消的服务端自动 VAD 回复在途。
+     * 若为 {@code true}，调用方应直接等待该唯一自动回复，而非再发一条重复 {@code response.create}。
+     * 兼容不回传 {@code item_id} 的实时方言（{@code null} 或空串安全，无假阴性）。
+     */
+    boolean hasPendingServerAutoResponseFor(@Nullable String itemId) {
+        if (!hasCommittedAmbientTurn || autoResponseCancelledForLastCommit) {
+            return false;
+        }
+        String normalized = (itemId != null && !itemId.isBlank()) ? itemId.trim() : null;
+        if (normalized == null || lastCommittedAmbientItemId == null) {
+            return true;
+        }
+        return lastCommittedAmbientItemId.equals(normalized);
     }
 
     void removePendingServerItem(@Nullable String itemId) {
@@ -148,12 +181,18 @@ final class AmbientObservationController {
     void settleTurn() {
         this.promotedForTurn = false;
         this.proactiveBudgetDebitedForTurn = false;
+        this.hasCommittedAmbientTurn = false;
+        this.lastCommittedAmbientItemId = null;
+        this.autoResponseCancelledForLastCommit = false;
     }
 
     void resetForNewTurn() {
         cancelAllArbitrations();
         this.promotedForTurn = false;
         this.proactiveBudgetDebitedForTurn = false;
+        this.hasCommittedAmbientTurn = false;
+        this.lastCommittedAmbientItemId = null;
+        this.autoResponseCancelledForLastCommit = false;
         stagingBuffer.setLength(0);
         pendingServerItemIds.clear();
     }

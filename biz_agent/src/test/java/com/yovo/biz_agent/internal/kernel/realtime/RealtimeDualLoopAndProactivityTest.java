@@ -2,6 +2,7 @@ package com.yovo.biz_agent.internal.kernel.realtime;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import androidx.annotation.NonNull;
@@ -107,7 +108,7 @@ public final class RealtimeDualLoopAndProactivityTest {
             DocumentVaultMemoryEngine vault = new DocumentVaultMemoryEngine(
                     tempFolder.newFolder("vault"), now::get, AgentLogger.SILENT);
             DefaultMemoryService memory = new DefaultMemoryService(vault, now::get, true);
-            memory.bootstrapCoreDefaults("Identity: GGEC Bot");
+            memory.bootstrapCoreDefaults("Identity: TestBot");
             assertEquals(2, memory.listCoreBlocks().size());
 
             DefaultToolRegistry toolRegistry = new DefaultToolRegistry();
@@ -304,10 +305,11 @@ public final class RealtimeDualLoopAndProactivityTest {
             };
 
             List<AgentMessage> finalizedOut = new ArrayList<>();
+            MediaPerceptionHub perception = new MediaPerceptionHub(now::get);
             RealtimeRunner runner = new RealtimeRunner(
                     new ModelRouter(pool, new EndpointCircuitBreaker(now::get)),
-                    gateway, toolPort, resources, new MediaPerceptionHub(now::get), assembler, guardrails,
-                    memory, KeepAlivePort.NO_OP, HostPersonaOverride.named("GGEC Bot"),
+                    gateway, toolPort, resources, perception, assembler, guardrails,
+                    memory, KeepAlivePort.NO_OP, HostPersonaOverride.named("TestBot"),
                     AmbientPolicySpi.DEFAULT,
                     proactivity, bgLoop, null, tracer, now::get, AgentLogger.SILENT,
                     Runnable::run, timer,
@@ -373,9 +375,9 @@ public final class RealtimeDualLoopAndProactivityTest {
             assertTrue(episodes.stream().anyMatch(e -> "ambient_silent".equals(e.role())
                     && e.content().contains("ambient talk in room")));
 
-            // 3. 明确呼唤核心意图（"GGEC Bot 帮我查一下"）经核心仲裁升格放行 -> 保留该 itemId 并主动 createResponse
+            // 3. 明确呼唤核心意图（"TestBot 帮我查一下"）经核心仲裁升格放行 -> 保留该 itemId 并主动 createResponse
             capturedListener.get().onInputCommitted("item_amb_promote_2");
-            capturedListener.get().onUserTranscriptDone("GGEC Bot 帮我查一下资料", "item_amb_promote_2");
+            capturedListener.get().onUserTranscriptDone("TestBot 帮我查一下资料", "item_amb_promote_2");
             assertFalse("Promoted core ambient item must remain in server conversation",
                     deletedItemIds.contains("item_amb_promote_2"));
             assertEquals(1, createResponseCount.get());
@@ -421,13 +423,17 @@ public final class RealtimeDualLoopAndProactivityTest {
             now.addAndGet(5_000L);
             imageConsumer.get().accept(MediaFrame.image("test:image", new byte[]{1, 2, 3, 4}, "image/jpeg", now.get()));
             assertEquals(audioCountBeforeImg, sentAudio.size());
-            assertEquals(1, sentImages.size());
+            // Single Source of Truth: AMBIENT_COMPANION routes continuous background images to
+            // MediaPerceptionHub (ContinuousVisualObserver / latest cache) instead of flooding
+            // stale background frames into the Realtime WebSocket context.
+            assertEquals(0, sentImages.size());
+            assertNotNull(perception.latest(MediaModality.IMAGE));
 
             // 6. 关闭会话：严禁将静默未升格的环境转写写入上下文，仅回写升格后的核心对话，且不重复回写 seed_1
             runner.close();
             assertFalse(finalizedOut.stream().anyMatch(m -> "seed_1".equals(m.id())));
             assertFalse(finalizedOut.stream().anyMatch(m -> m.plainText().contains("ambient talk in room")));
-            assertTrue(finalizedOut.stream().anyMatch(m -> m.plainText().contains("GGEC Bot 帮我查一下资料")));
+            assertTrue(finalizedOut.stream().anyMatch(m -> m.plainText().contains("TestBot 帮我查一下资料")));
 
             bgLoop.shutdown();
         } finally {
@@ -583,7 +589,7 @@ public final class RealtimeDualLoopAndProactivityTest {
             RealtimeRunner runner = new RealtimeRunner(
                     new ModelRouter(pool, new EndpointCircuitBreaker(now::get)),
                     gateway, toolPort, resources, new MediaPerceptionHub(now::get), assembler, guardrails,
-                    memory, KeepAlivePort.NO_OP, HostPersonaOverride.named("GGEC Bot"),
+                    memory, KeepAlivePort.NO_OP, HostPersonaOverride.named("TestBot"),
                     AmbientPolicySpi.DEFAULT,
                     null, null, null, tracer, now::get, AgentLogger.SILENT,
                     Runnable::run, timer,

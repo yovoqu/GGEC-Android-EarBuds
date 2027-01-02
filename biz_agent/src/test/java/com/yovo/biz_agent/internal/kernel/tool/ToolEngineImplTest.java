@@ -439,8 +439,8 @@ public final class ToolEngineImplTest {
                 ToolNamespaceResolver.canonicalName(ToolOrigin.EXTERNAL_MCP, "mcp:github", "mcp__github__search"));
         assertEquals("mcp__github__search",
                 ToolNamespaceResolver.canonicalName(ToolOrigin.EXTERNAL_MCP, "github", "search"));
-        assertEquals("ep__earbuds__battery",
-                ToolNamespaceResolver.canonicalName(ToolOrigin.HOST_ENDPOINT, "ep:earbuds", "ep__earbuds__battery"));
+        assertEquals("ep__audio_node__battery",
+                ToolNamespaceResolver.canonicalName(ToolOrigin.HOST_ENDPOINT, "ep:audio_node", "ep__audio_node__battery"));
         assertEquals("mcp__github__mcp__gitlab__search",
                 ToolNamespaceResolver.canonicalName(ToolOrigin.EXTERNAL_MCP, "mcp:github", "mcp__gitlab__search"));
     }

@@ -70,13 +70,21 @@ public final class SleepTimeConsolidator implements AutoCloseable {
      * 供 LLM 巩固抽取调用方（如主运行时网关）复用的唯一 JSON 输出契约规范，确保抽取端与解析端严格一致。
      */
     public static final String EXTRACTION_JSON_SCHEMA_PROMPT =
-            "Return ONLY a valid JSON object matching this exact schema (no markdown explanation):\n"
-                    + "{\"facts\":[{\"subject\":\"user\",\"predicate\":\"lives_in\",\"objectValue\":\"Shanghai\","
-                    + "\"content\":\"User lives in Shanghai\",\"title\":\"User City\","
+            "You are the Sleep-Time Memory Consolidator for a Personal AI Companion.\n"
+                    + "Distill high-value, durable personal memories from recent conversations and non-sensitive visual scene episodes.\n\n"
+                    + "Strict Rules:\n"
+                    + "1. Canonical English Storage: Write all subjects, predicates, objectValues, content, titles, and coreUpdates in clear, canonical English.\n"
+                    + "2. Necessary Native Terms: Preserve native proper nouns, personal names, specific dish/place/brand names, or short verbatim quotes in parentheses or quotes only when translation would lose meaning (e.g., `User prefers iced oat milk latte (燕麦拿铁) with less ice`).\n"
+                    + "3. Aggressive Noise Filtering: Discard routine visual logs (e.g., staring at a desk or walking down a hallway), temporary small talk, and transient states.\n"
+                    + "4. Privacy Filtering: Never store passwords, verification codes, financial credentials, sensitive ID numbers, or any episode marked privacy_sensitive=true.\n"
+                    + "5. Bi-Temporal Updates: When a new fact contradicts an older preference or state, emit the updated fact clearly so the conflict resolver can supersede the old record.\n\n"
+                    + "Return ONLY a valid JSON object matching this exact schema (no markdown fences or extra explanation):\n"
+                    + "{\"facts\":[{\"subject\":\"user\",\"predicate\":\"prefers_coffee_order\",\"objectValue\":\"iced oat milk latte (燕麦拿铁), less ice\","
+                    + "\"content\":\"User prefers iced oat milk latte (燕麦拿铁) with less ice.\",\"title\":\"Coffee Preference\","
                     + "\"category\":\"PROFILE|FACT|PREFERENCE|PROCEDURAL|EVENT\",\"kind\":\"SEMANTIC|PROCEDURAL|PREFERENCE\","
-                    + "\"confidence\":0.85,\"importance\":0.80,\"tags\":[],\"links\":[],\"sourceEpisodeIds\":[]}],"
-                    + "\"relations\":[{\"from\":\"user\",\"relation\":\"LIVES_IN\",\"to\":\"Shanghai\",\"confidence\":0.85}],"
-                    + "\"coreUpdates\":{\"USER\":[\"...\"],\"ACTIVE_CONTEXT\":[\"...\"]}}";
+                    + "\"confidence\":0.88,\"importance\":0.75,\"tags\":[\"food\",\"coffee\"],\"links\":[],\"sourceEpisodeIds\":[]}],"
+                    + "\"relations\":[{\"from\":\"user\",\"relation\":\"PREFERS\",\"to\":\"iced oat milk latte\",\"confidence\":0.88}],"
+                    + "\"coreUpdates\":{\"USER\":[\"Concise durable profile bullet in English\"],\"ACTIVE_CONTEXT\":[\"Active project, goal, or near-term focus in English\"]}}";
 
     /** Sleep-Time 6 态有限状态机枚举。 */
     public enum ConsolidationState {

@@ -41,7 +41,8 @@ final class TurnEngine {
         SERVER_VAD,
         EXPLICIT_AUDIO,
         EXPLICIT_TEXT,
-        SYSTEM2_INSIGHT
+        SYSTEM2_INSIGHT,
+        PROACTIVE_COMPANION
     }
 
     enum UplinkCommitState {
@@ -172,6 +173,10 @@ final class TurnEngine {
 
     boolean isExplicitOrigin() {
         return origin == TurnOrigin.EXPLICIT_AUDIO || origin == TurnOrigin.EXPLICIT_TEXT;
+    }
+
+    boolean isNonConversationalDelivery() {
+        return origin == TurnOrigin.SYSTEM2_INSIGHT || origin == TurnOrigin.PROACTIVE_COMPANION;
     }
 
     boolean hasTurnReceivedResponse() {
@@ -342,6 +347,23 @@ final class TurnEngine {
         this.drainingPlayback = false;
         setActivityStage(TurnActivityStage.THINKING_FAST, taskId);
         transitionTurn(AgentTurnState.THINKING, "system2_insight_delivery", "seq=" + turnSeq + ",taskId=" + taskId);
+        return turnSeq;
+    }
+
+    long beginProactiveCompanionDelivery(@NonNull String eventId) {
+        cancelAllWatchdogs();
+        this.turnSeq++;
+        this.origin = TurnOrigin.PROACTIVE_COMPANION;
+        this.uplinkCommitState = UplinkCommitState.EMPTY;
+        this.activeTurnSource = "proactive:" + eventId;
+        this.activeTurnToken = null;
+        this.explicitHoldActive = false;
+        this.commitQueuedPreConnect = false;
+        this.serverUserSpeaking = false;
+        this.drainingPlayback = false;
+        setActivityStage(TurnActivityStage.THINKING_FAST, eventId);
+        transitionTurn(AgentTurnState.THINKING, "proactive_companion_delivery",
+                "seq=" + turnSeq + ",eventId=" + eventId);
         return turnSeq;
     }
 

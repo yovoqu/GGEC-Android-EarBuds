@@ -133,7 +133,7 @@ public final class TypedActivityAndDualBrainTest {
         bridge.onToolFinished("call_1");
         engine.onTurnSettled("done", "");
         engine.updateMediaTransfer(new MediaTransferState(
-                MediaTransferState.Phase.UPLOADING, MediaModality.IMAGE, "pendant", 28_000, 1_200L));
+                MediaTransferState.Phase.UPLOADING, MediaModality.IMAGE, "endpoint_cam", 28_000, 1_200L));
         SessionActivitySnapshot uploadSnap = engine.buildActivitySnapshot(List.of(), null, false);
         assertEquals(TurnActivityStage.UPLOADING_MEDIA, uploadSnap.stage());
         assertEquals(28_000, uploadSnap.mediaTransfer().payloadBytes());

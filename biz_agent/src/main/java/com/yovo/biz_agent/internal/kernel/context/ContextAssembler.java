@@ -78,6 +78,7 @@ public final class ContextAssembler implements ContextPort {
     private final SkillPort skillPort;
     private final HostPersonaOverride defaultHostPersona;
     private final Supplier<WorkingBeliefSnapshot> beliefSupplier;
+    private final Supplier<String> rollingSceneXmlSupplier;
     private final CalibratedTokenMeter tokenMeter;
     private final ToolResultCleaner toolResultCleaner;
     private final ConversationCompactor compactor;
@@ -95,11 +96,29 @@ public final class ContextAssembler implements ContextPort {
             @Nullable ConversationCompactor.LlmSummaryInvoker llmSummaryInvoker,
             @Nullable ArtifactSpillPort spillPort,
             @NonNull AgentClock clock) {
+        this(memoryService, resourceRegistry, skillPort, defaultHostPersona, beliefSupplier,
+                () -> "", tokenMeter, cleanerConfig, checkpointStore, llmSummaryInvoker, spillPort, clock);
+    }
+
+    public ContextAssembler(
+            @NonNull MemoryService memoryService,
+            @NonNull ResourceRegistry resourceRegistry,
+            @Nullable SkillPort skillPort,
+            @NonNull HostPersonaOverride defaultHostPersona,
+            @NonNull Supplier<WorkingBeliefSnapshot> beliefSupplier,
+            @NonNull Supplier<String> rollingSceneXmlSupplier,
+            @NonNull CalibratedTokenMeter tokenMeter,
+            @NonNull ToolResultCleaner.Config cleanerConfig,
+            @NonNull CompactionCheckpointStore checkpointStore,
+            @Nullable ConversationCompactor.LlmSummaryInvoker llmSummaryInvoker,
+            @Nullable ArtifactSpillPort spillPort,
+            @NonNull AgentClock clock) {
         this.memoryService = Objects.requireNonNull(memoryService, "memoryService");
         this.resourceRegistry = Objects.requireNonNull(resourceRegistry, "resourceRegistry");
         this.skillPort = skillPort;
         this.defaultHostPersona = Objects.requireNonNull(defaultHostPersona, "defaultHostPersona");
         this.beliefSupplier = Objects.requireNonNull(beliefSupplier, "beliefSupplier");
+        this.rollingSceneXmlSupplier = Objects.requireNonNull(rollingSceneXmlSupplier, "rollingSceneXmlSupplier");
         this.tokenMeter = Objects.requireNonNull(tokenMeter, "tokenMeter");
         this.toolResultCleaner = new ToolResultCleaner(
                 Objects.requireNonNull(cleanerConfig, "cleanerConfig"), this.tokenMeter);
@@ -127,6 +146,7 @@ public final class ContextAssembler implements ContextPort {
         private SkillPort skillPort;
         private HostPersonaOverride hostPersona = HostPersonaOverride.NONE;
         private Supplier<WorkingBeliefSnapshot> beliefSupplier = () -> WorkingBeliefSnapshot.EMPTY;
+        private Supplier<String> rollingSceneXmlSupplier = () -> "";
         @Nullable
         private CalibratedTokenMeter tokenMeter;
         @Nullable
@@ -161,6 +181,12 @@ public final class ContextAssembler implements ContextPort {
         @NonNull
         public Builder beliefSupplier(@NonNull Supplier<WorkingBeliefSnapshot> beliefSupplier) {
             this.beliefSupplier = Objects.requireNonNull(beliefSupplier, "beliefSupplier");
+            return this;
+        }
+
+        @NonNull
+        public Builder rollingSceneXmlSupplier(@NonNull Supplier<String> rollingSceneXmlSupplier) {
+            this.rollingSceneXmlSupplier = Objects.requireNonNull(rollingSceneXmlSupplier, "rollingSceneXmlSupplier");
             return this;
         }
 
@@ -217,6 +243,7 @@ public final class ContextAssembler implements ContextPort {
                     skillPort,
                     hostPersona,
                     beliefSupplier,
+                    rollingSceneXmlSupplier,
                     effectiveMeter,
                     cleanerConfig,
                     checkpointStore,
@@ -249,7 +276,8 @@ public final class ContextAssembler implements ContextPort {
                 ? request.activeEndpoint().descriptor().capabilities()
                 : Set.of();
         HostPersonaOverride effectivePersona = selectEffectivePersona(request.hostPersona());
-        String baseInstructions = resolveBaseInstructions(spec, activeCaps, effectivePersona, channelType);
+        String baseInstructions = resolveBaseInstructions(
+                spec, activeCaps, effectivePersona, channelType, request.extraStaticDirective());
 
         // 1. Zone A 技能 Level 1 发现目录（单一数据源：SkillPort；后台结构化任务不注入无关技能目录）
         String renderedSkillCatalog = null;
@@ -289,7 +317,8 @@ public final class ContextAssembler implements ContextPort {
             }
         }
 
-        // 3. Zone C 每轮动态输入（Runtime Context / Memory Recall / WorkingBelief / External Resources）
+        // 3. Zone C 每轮动态输入（Runtime Context / Rolling Scene / Memory Recall / WorkingBelief / External Resources）
+        String rollingSceneXml = isStructuredBackground ? null : resolveRollingSceneXml(isRealtimeChannel);
         int retrievedBudgetTokens = isRealtimeChannel ? 700 : 2_000;
         List<MemoryHit> retrieved = isStructuredBackground
                 ? List.of()
@@ -311,6 +340,7 @@ public final class ContextAssembler implements ContextPort {
                 null,
                 activeCheckpoint,
                 request.dynamicContextNote(),
+                rollingSceneXml,
                 retrieved,
                 beliefSection,
                 resources);
@@ -395,6 +425,7 @@ public final class ContextAssembler implements ContextPort {
                             null,
                             activeCheckpoint,
                             request.dynamicContextNote(),
+                            rollingSceneXml,
                             retrieved,
                             beliefSection,
                             resources);
@@ -452,7 +483,7 @@ public final class ContextAssembler implements ContextPort {
 
         HostPersonaOverride effectivePersona = selectEffectivePersona(request.hostPersona());
         String baseInstructions = resolveBaseInstructions(
-                subSpec, request.activeModelCapabilities(), effectivePersona, ChannelType.TEXT);
+                subSpec, request.activeModelCapabilities(), effectivePersona, ChannelType.TEXT, null);
 
         // 子 Agent 仅解析自身可发现的 Level 1 技能与子会话自身已激活技能，彻底隔离主会话状态
         String renderedSkillCatalog = null;
@@ -479,6 +510,7 @@ public final class ContextAssembler implements ContextPort {
                 coreBlocks,
                 childActivatedSkills,
                 request.sharedContextExcerpt(),
+                null,
                 null,
                 null,
                 List.of(),
@@ -584,6 +616,7 @@ public final class ContextAssembler implements ContextPort {
             @Nullable String sharedContextExcerpt,
             @Nullable CompactionCheckpoint checkpoint,
             @Nullable String dynamicContextNote,
+            @Nullable String rollingSceneXml,
             @NonNull List<MemoryHit> retrieved,
             @Nullable String beliefSection,
             @NonNull Map<String, String> resources) {
@@ -598,11 +631,31 @@ public final class ContextAssembler implements ContextPort {
                 .sharedContextExcerpt(sharedContextExcerpt)
                 .compactionCheckpoint(checkpoint)
                 .dynamicContextNote(dynamicContextNote)
+                .rollingSceneXml(rollingSceneXml)
                 .retrievedMemories(retrieved)
                 .workingBeliefSection(beliefSection)
                 .resourcePayloads(resources)
                 .build();
         return PromptComposer.composeBlocks(input);
+    }
+
+    @Nullable
+    private String resolveRollingSceneXml(boolean isRealtimeChannel) {
+        String raw = rollingSceneXmlSupplier.get();
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        int maxChars = isRealtimeChannel ? 1_200 : 2_400;
+        if (trimmed.length() <= maxChars) {
+            return trimmed;
+        }
+        if (trimmed.endsWith("</rolling_scene_context>")) {
+            String closing = "\n</rolling_scene_context>";
+            int keep = Math.max(64, maxChars - closing.length());
+            return trimmed.substring(0, keep) + closing;
+        }
+        return trimmed.substring(0, maxChars);
     }
 
     private int resolveModelWindow(@NonNull AssemblyRequest request, boolean isRealtime) {
@@ -640,11 +693,12 @@ public final class ContextAssembler implements ContextPort {
     }
 
     /**
-     * 按通道类型精细应用分层人格覆写：
+     * 按通道类型精细应用分层人格覆写，并将静态模式指令并入 Zone A（保障 KV Cache 前缀结构纯净）：
      * <ul>
      *   <li>{@link ChannelType#BACKGROUND_STRUCTURED}：零人格指令，保障结构化抽取/JSON 工作流纯净；</li>
-     *   <li>{@link ChannelType#VOICE_REALTIME} / {@link ChannelType#AMBIENT_COMPANION}：仅注入通用层 + {@code voiceChannelStyle}；</li>
-     *   <li>{@link ChannelType#TEXT}：仅注入通用层 + {@code textChannelStyle}。</li>
+     *   <li>{@link ChannelType#VOICE_REALTIME}：注入通用层 + {@code voiceChannelStyle}；</li>
+     *   <li>{@link ChannelType#AMBIENT_COMPANION}：仅注入通用层（绝不注入 {@code voiceChannelStyle}，避免与 {@code stay_silent} 静默陪伴规则冲突）；</li>
+     *   <li>{@link ChannelType#TEXT}：注入通用层 + {@code textChannelStyle}。</li>
      * </ul>
      */
     @NonNull
@@ -652,40 +706,41 @@ public final class ContextAssembler implements ContextPort {
             @NonNull AgentSpec spec,
             @NonNull Set<ModelCapability> capabilities,
             @NonNull HostPersonaOverride persona,
-            @NonNull ChannelType channelType) {
+            @NonNull ChannelType channelType,
+            @Nullable String extraStaticDirective) {
         String baseInstructions = spec.instructions().resolve(capabilities);
-        if (channelType == ChannelType.BACKGROUND_STRUCTURED || !persona.hasAny()) {
-            return baseInstructions;
-        }
-
         StringBuilder sb = new StringBuilder(baseInstructions);
-        boolean headerAppended = false;
 
-        if (persona.hasDisplayName()) {
-            sb.append("\n\nHost Branding Identity: When addressing or introducing yourself to the user, always refer to yourself as \"")
-                    .append(persona.displayName().trim())
-                    .append("\".");
-            headerAppended = true;
-        }
-        if (persona.hasBrandIdentity()) {
-            sb.append(headerAppended ? '\n' : "\n\n")
-                    .append(persona.brandIdentity().trim());
-            headerAppended = true;
-        }
-        if (persona.hasCoreStyle()) {
-            sb.append(headerAppended ? '\n' : "\n\n")
-                    .append(persona.coreStyle().trim());
-            headerAppended = true;
+        if (channelType != ChannelType.BACKGROUND_STRUCTURED && persona.hasAny()) {
+            boolean headerAppended = false;
+            if (persona.hasDisplayName()) {
+                sb.append("\n\nHost Branding Identity: When addressing or introducing yourself to the user, always refer to yourself as \"")
+                        .append(persona.displayName().trim())
+                        .append("\".");
+                headerAppended = true;
+            }
+            if (persona.hasBrandIdentity()) {
+                sb.append(headerAppended ? '\n' : "\n\n")
+                        .append(persona.brandIdentity().trim());
+                headerAppended = true;
+            }
+            if (persona.hasCoreStyle()) {
+                sb.append(headerAppended ? '\n' : "\n\n")
+                        .append(persona.coreStyle().trim());
+                headerAppended = true;
+            }
+
+            if (channelType == ChannelType.VOICE_REALTIME && persona.hasVoiceChannelStyle()) {
+                sb.append(headerAppended ? '\n' : "\n\n")
+                        .append(persona.voiceChannelStyle().trim());
+            } else if (channelType == ChannelType.TEXT && persona.hasTextChannelStyle()) {
+                sb.append(headerAppended ? '\n' : "\n\n")
+                        .append(persona.textChannelStyle().trim());
+            }
         }
 
-        boolean isVoice = channelType == ChannelType.VOICE_REALTIME
-                || channelType == ChannelType.AMBIENT_COMPANION;
-        if (isVoice && persona.hasVoiceChannelStyle()) {
-            sb.append(headerAppended ? '\n' : "\n\n")
-                    .append(persona.voiceChannelStyle().trim());
-        } else if (!isVoice && persona.hasTextChannelStyle()) {
-            sb.append(headerAppended ? '\n' : "\n\n")
-                    .append(persona.textChannelStyle().trim());
+        if (extraStaticDirective != null && !extraStaticDirective.isBlank()) {
+            sb.append("\n\n").append(extraStaticDirective.trim());
         }
 
         return sb.toString();

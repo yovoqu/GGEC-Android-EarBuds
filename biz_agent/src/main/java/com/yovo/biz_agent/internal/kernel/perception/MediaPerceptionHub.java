@@ -16,6 +16,7 @@ import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.tool.ResourceDescriptor;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
@@ -24,6 +25,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
 /**
@@ -60,7 +62,9 @@ public final class MediaPerceptionHub implements MediaPerceptionPort {
     private boolean userCapturing;
     private boolean lowPowerMode;
     @Nullable
-    private Consumer<PerceivedMediaFrame> observerHook;
+    private Consumer<PerceivedMediaFrame> primaryObserverHook;
+    private final CopyOnWriteArrayList<Consumer<PerceivedMediaFrame>> observerHooks =
+            new CopyOnWriteArrayList<>();
 
     public MediaPerceptionHub(@NonNull AgentClock clock) {
         this.clock = Objects.requireNonNull(clock, "clock");
@@ -76,7 +80,27 @@ public final class MediaPerceptionHub implements MediaPerceptionPort {
     }
 
     public synchronized void setObserverHook(@Nullable Consumer<PerceivedMediaFrame> observerHook) {
-        this.observerHook = observerHook;
+        if (this.primaryObserverHook != null) {
+            observerHooks.remove(this.primaryObserverHook);
+        }
+        this.primaryObserverHook = observerHook;
+        if (observerHook != null) {
+            observerHooks.addIfAbsent(observerHook);
+        }
+    }
+
+    @NonNull
+    public AgentSubscription addObserverHook(@NonNull Consumer<PerceivedMediaFrame> observerHook) {
+        Objects.requireNonNull(observerHook, "observerHook");
+        observerHooks.addIfAbsent(observerHook);
+        return () -> {
+            synchronized (MediaPerceptionHub.this) {
+                if (primaryObserverHook == observerHook) {
+                    primaryObserverHook = null;
+                }
+            }
+            observerHooks.remove(observerHook);
+        };
     }
 
     @Override
@@ -101,6 +125,20 @@ public final class MediaPerceptionHub implements MediaPerceptionPort {
         SourceBinding removed = activeSources.remove(sourceId);
         if (removed != null) {
             removed.subscription().cancel();
+        }
+    }
+
+    @Override
+    public synchronized void detachSources(@NonNull Collection<String> sourceIds) {
+        Objects.requireNonNull(sourceIds, "sourceIds");
+        for (String sourceId : sourceIds) {
+            if (sourceId != null) {
+                detachSource(sourceId);
+            }
+        }
+        if (activeSources.isEmpty()) {
+            assistantSpeaking = false;
+            userCapturing = false;
         }
     }
 
@@ -173,17 +211,51 @@ public final class MediaPerceptionHub implements MediaPerceptionPort {
         return processor != null ? processor.latest() : null;
     }
 
+    /**
+     * Ingests a standalone ambient media frame even when no realtime WebSocket session or
+     * {@link MediaInputSource} uplink consumer is attached. Updates {@link #latest(MediaModality)}
+     * (and MCP {@code perception://media/latest/{modality}}) and notifies {@code observerHook}
+     * immediately on every non-empty frame.
+     */
+    public void ingestStandaloneFrame(@NonNull MediaFrame frame) {
+        Objects.requireNonNull(frame, "frame");
+        if (frame.payload().length == 0) {
+            return;
+        }
+        MediaProcessor processor;
+        boolean lowPower;
+        long now;
+        long ts;
+        synchronized (this) {
+            processor = processors.get(frame.modality());
+            if (processor == null) {
+                return;
+            }
+            now = clock.nowMs();
+            ts = frame.timestampMs() > 0L ? frame.timestampMs() : now;
+            lastFrameAtMs.put(frame.modality(), ts);
+            lowPower = lowPowerMode;
+        }
+        PerceivedMediaFrame perceived = AdaptiveCadenceMediaProcessor.toPerceived(frame, ts);
+        processor.onFrame(frame, false, false, false, lowPower, now, ignored -> {
+        });
+        notifyObserverHooks(perceived);
+    }
+
     private void onIncomingFrame(
             @NonNull String sourceId,
             @NonNull MediaFrame frame,
             @NonNull Consumer<PerceivedMediaFrame> uplinkConsumer) {
-        Consumer<PerceivedMediaFrame> obs;
+        if (frame.payload().length == 0) {
+            return;
+        }
         MediaProcessor processor;
         boolean supported;
         boolean speaking;
         boolean capturing;
         boolean lowPower;
         long now;
+        long ts;
         synchronized (this) {
             if (!activeSources.containsKey(sourceId)) {
                 return;
@@ -193,36 +265,34 @@ public final class MediaPerceptionHub implements MediaPerceptionPort {
                 return;
             }
             now = clock.nowMs();
-            lastFrameAtMs.put(frame.modality(), frame.timestampMs() > 0L ? frame.timestampMs() : now);
+            ts = frame.timestampMs() > 0L ? frame.timestampMs() : now;
+            lastFrameAtMs.put(frame.modality(), ts);
             supported = supportedModalities.contains(frame.modality());
             speaking = assistantSpeaking;
             capturing = userCapturing;
             lowPower = lowPowerMode;
-            obs = observerHook;
         }
-        processor.onFrame(frame, supported, speaking, capturing, lowPower, now, perceived -> {
-            if (obs != null) {
-                obs.accept(perceived);
-            }
-            uplinkConsumer.accept(perceived);
-        });
+        if (!observerHooks.isEmpty()) {
+            notifyObserverHooks(AdaptiveCadenceMediaProcessor.toPerceived(frame, ts));
+        }
+        processor.onFrame(frame, supported, speaking, capturing, lowPower, now, uplinkConsumer);
+    }
+
+    private void notifyObserverHooks(@NonNull PerceivedMediaFrame perceived) {
+        for (Consumer<PerceivedMediaFrame> hook : observerHooks) {
+            hook.accept(perceived);
+        }
     }
 
     private void releaseBackpressureLocked() {
         long now = clock.nowMs();
-        Consumer<PerceivedMediaFrame> obs = observerHook;
         for (SourceBinding binding : new ArrayList<>(activeSources.values())) {
             MediaProcessor processor = processors.get(binding.modality());
             if (processor == null) {
                 continue;
             }
             boolean supported = supportedModalities.contains(binding.modality());
-            processor.onBackpressureReleased(supported, lowPowerMode, now, perceived -> {
-                if (obs != null) {
-                    obs.accept(perceived);
-                }
-                binding.consumer().accept(perceived);
-            });
+            processor.onBackpressureReleased(supported, lowPowerMode, now, binding.consumer());
         }
     }
 

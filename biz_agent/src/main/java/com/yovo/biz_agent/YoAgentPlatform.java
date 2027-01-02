@@ -8,6 +8,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.api.AcpApi;
+import com.yovo.biz_agent.api.AgentCatalogApi;
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.api.ConversationApi;
 import com.yovo.biz_agent.api.ExtensionApi;
@@ -73,7 +74,6 @@ import com.yovo.biz_agent.internal.port.TokenCounterPort;
 import com.yovo.biz_agent.internal.port.ToolPort;
 import com.yovo.biz_agent.internal.port.ToolRegistry;
 import com.yovo.biz_agent.model.agent.HostPersonaOverride;
-import com.yovo.biz_agent.model.background.RoutineSpec;
 import com.yovo.biz_agent.model.context.PromptBlock;
 import com.yovo.biz_agent.model.context.PromptZone;
 import com.yovo.biz_agent.model.mcp.McpSamplingRequest;
@@ -161,6 +161,11 @@ public final class YoAgentPlatform implements AutoCloseable {
     @NonNull
     public static Builder builder(@NonNull Context context, @NonNull ModelPoolPort modelPool) {
         return new Builder(context.getApplicationContext(), modelPool);
+    }
+
+    @NonNull
+    public AgentCatalogApi agents() {
+        return core.agents();
     }
 
     @NonNull
@@ -469,20 +474,6 @@ public final class YoAgentPlatform implements AutoCloseable {
                     logger,
                     eventBus,
                     McpServerSessionFsm.SessionOptions.DEFAULT);
-
-            if (memoryInitiallyEnabled) {
-                AgentPlugin curator = agentRegistry.findByCapability("memory_consolidation");
-                if (curator != null && curator.workflowDefinition() != null) {
-                    core.workflows().registerRoutine(new RoutineSpec(
-                            "routine.memory_consolidation",
-                            curator.spec().descriptor().id(),
-                            "Periodic Memory Consolidation",
-                            30 * 60_000L,
-                            "{\"kind\":\"memory_consolidation\"}",
-                            2,
-                            true));
-                }
-            }
 
             AudioFocusPort audioFocusPort = audioFocusProvider != null
                     ? bridgeAudioFocusProvider(audioFocusProvider)

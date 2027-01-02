@@ -10,6 +10,7 @@ import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.internal.port.ModelGatewayPort;
 import com.yovo.biz_agent.model.context.PromptBlock;
 import com.yovo.biz_agent.model.model.ModelCapability;
+import com.yovo.biz_agent.model.model.RealtimeProtocolProfile;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
@@ -911,15 +912,20 @@ public final class LibAiModelGateway implements ModelGatewayPort {
         }
 
         boolean hasCacheKey = request.promptCacheKey() != null && !request.promptCacheKey().isBlank();
-        boolean isThinkingToggleProvider = DeepSeekPlatform.ID.equals(templateId)
-                || QwenPlatform.ID.equals(templateId);
-        if (hasCacheKey || (isThinkingToggleProvider && reasoning.enabled())) {
+        boolean isQwen = QwenPlatform.ID.equals(templateId);
+        boolean isThinkingToggleProvider = DeepSeekPlatform.ID.equals(templateId) || isQwen;
+        boolean explicitThinkingToggle = (isThinkingToggleProvider && reasoning.enabled())
+                || (isQwen && !reasoning.enabled());
+        if (hasCacheKey || explicitThinkingToggle) {
             YoChatOptions.Builder optionsBuilder = YoChatOptions.builder();
             if (hasCacheKey) {
                 optionsBuilder.promptCacheKey(request.promptCacheKey().trim());
             }
-            if (isThinkingToggleProvider && reasoning.enabled()) {
-                optionsBuilder.thinkingEnabled(true);
+            if (explicitThinkingToggle) {
+                // Qwen3.5+ defaults to thinking enabled on DashScope; explicitly emit
+                // enable_thinking=false when ReasoningConfig.DISABLED is requested so fast utility
+                // calls (visual observer / proactive composer / memory consolidation) stay low-latency.
+                optionsBuilder.thinkingEnabled(reasoning.enabled());
             }
             builder.options(optionsBuilder.build());
         }
@@ -964,6 +970,37 @@ public final class LibAiModelGateway implements ModelGatewayPort {
     }
 
     @NonNull
+    static RealtimeProtocolProfile toProtocolProfile(@NonNull YoRealtimeCapabilities caps) {
+        Objects.requireNonNull(caps, "caps");
+        RealtimeProtocolProfile.VadAutoResponsePolicy vadPolicy = switch (caps.serverVadAutoResponse()) {
+            case SUPPRESSIBLE -> RealtimeProtocolProfile.VadAutoResponsePolicy.SUPPRESSIBLE;
+            case ALWAYS_AUTO -> RealtimeProtocolProfile.VadAutoResponsePolicy.ALWAYS_AUTO;
+            case NATIVE_FULL_DUPLEX -> RealtimeProtocolProfile.VadAutoResponsePolicy.NATIVE_FULL_DUPLEX;
+        };
+        RealtimeProtocolProfile.ToolImageDeliveryPolicy imagePolicy;
+        if (caps.delegationSupported()) {
+            imagePolicy = RealtimeProtocolProfile.ToolImageDeliveryPolicy.BACKEND_DELEGATION;
+        } else if (caps.supportsInlineToolImageDelivery()) {
+            imagePolicy = RealtimeProtocolProfile.ToolImageDeliveryPolicy.INLINE_ATTACH;
+        } else {
+            imagePolicy = RealtimeProtocolProfile.ToolImageDeliveryPolicy.GROUNDED_TEXT_FALLBACK;
+        }
+        RealtimeProtocolProfile.ContextInjectionPolicy contextPolicy = switch (caps.contextDeliveryMode()) {
+            case PER_TURN_INSTRUCTIONS -> RealtimeProtocolProfile.ContextInjectionPolicy.PER_TURN_OVERRIDE;
+            case LIVE_CONTEXT_APPEND -> RealtimeProtocolProfile.ContextInjectionPolicy.LIVE_APPEND;
+            case SYSTEM_MESSAGE_THEN_CREATE -> RealtimeProtocolProfile.ContextInjectionPolicy.SYSTEM_ITEM_THEN_CREATE;
+        };
+        return new RealtimeProtocolProfile(
+                vadPolicy,
+                imagePolicy,
+                contextPolicy,
+                caps.manualTurnControl(),
+                caps.dynamicSessionUpdate(),
+                caps.delegationSupported(),
+                caps.requiresAudioPrimerBeforeImage());
+    }
+
+    @NonNull
     @Override
     public RealtimeChannel openRealtime(
             @NonNull ResolvedModelEndpoint endpoint,
@@ -974,6 +1011,7 @@ public final class LibAiModelGateway implements ModelGatewayPort {
         String effectiveModel = config.model();
         YoRealtimeCapabilities effectiveCaps = YoRealtimeCapabilities.forDialectAndModel(
                 config.dialect(), effectiveModel);
+        RealtimeProtocolProfile protocolProfile = toProtocolProfile(effectiveCaps);
         YoRealtimeDialect dialect = config.dialect();
         AtomicReference<YoRealtimeTurnDetection> activeTurnDetection =
                 new AtomicReference<>(config.turnDetection());
@@ -983,53 +1021,29 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                 output, requestedModel, effectiveModel, endpoint.apiKey(), assistantBuf, listener));
 
         return new RealtimeChannel() {
+            @NonNull
             @Override
-            public boolean supportsManualTurnControl() {
-                return dialect.supportsManualTurnControl();
-            }
-
-            @Override
-            public boolean supportsDynamicSessionUpdate() {
-                return dialect.supportsDynamicSessionUpdate();
-            }
-
-            @Override
-            public boolean nativeFullDuplex() {
-                return dialect.nativeFullDuplex();
-            }
-
-            @Override
-            public boolean supportsClientDelegation() {
-                return dialect.supportsDelegation();
-            }
-
-            @Override
-            public boolean supportsLiveContextInjection() {
-                return dialect.supportsInstructionAppend() || dialect.supportsCommentaryAppend();
-            }
-
-            @Override
-            public boolean requiresAudioPrimerBeforeImage() {
-                return dialect == YoRealtimeDialect.QWEN;
+            public RealtimeProtocolProfile protocolProfile() {
+                return protocolProfile;
             }
 
             @Override
             public void appendThinking(@NonNull String content, @Nullable String delegationId) {
-                if (!content.isBlank() && dialect.supportsCommentaryAppend()) {
+                if (!content.isBlank() && effectiveCaps.commentaryAppendSupported()) {
                     conn.send(new YoRealtimeInput.AppendThinking(content, delegationId));
                 }
             }
 
             @Override
             public void appendCommentary(@NonNull String content, @Nullable String delegationId) {
-                if (!content.isBlank() && dialect.supportsCommentaryAppend()) {
+                if (!content.isBlank() && effectiveCaps.commentaryAppendSupported()) {
                     conn.send(new YoRealtimeInput.AppendCommentary(content, delegationId));
                 }
             }
 
             @Override
             public void appendInstructions(@NonNull String content, @Nullable String delegationId) {
-                if (!content.isBlank() && dialect.supportsInstructionAppend()) {
+                if (!content.isBlank() && effectiveCaps.instructionAppendSupported()) {
                     conn.send(new YoRealtimeInput.AppendInstructions(content, delegationId));
                 }
             }
@@ -1118,7 +1132,7 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                     @Nullable RealtimeBehaviorHook.TurnDetectionPreference turnDetection,
                     @Nullable String instructions,
                     @Nullable List<ToolSpec> tools) {
-                if (!dialect.supportsDynamicSessionUpdate()) {
+                if (!protocolProfile.dynamicSessionUpdate()) {
                     return false;
                 }
                 YoRealtimeTurnDetection tdNext = turnDetection != null
@@ -1173,43 +1187,37 @@ public final class LibAiModelGateway implements ModelGatewayPort {
         }
         int maxBytes = effectiveCaps.maxImagePayloadBytes();
         boolean visionCapable = effectiveCaps.visionInput() && maxBytes > 0;
+        boolean inlineImageSupported = visionCapable && effectiveCaps.supportsInlineToolImageDelivery();
+        if (!inlineImageSupported) {
+            String reason = !visionCapable
+                    ? "Active realtime model does not support vision input; images were attached only to this turn's ephemeral tool trace and were NOT delivered to the model. Do NOT claim you can see them."
+                    : "Active realtime dialect does not support inline mid-turn tool image delivery; images were attached only to this turn's ephemeral tool trace and were NOT delivered to the model. Do NOT claim you can see them.";
+            conn.send(new YoRealtimeInput.ToolOutput(callId, injectImageDeliveryWarning(outputJson, reason)));
+            return 0;
+        }
+
         List<YoRealtimeInput.Image> prepared = new ArrayList<>(images.size());
-        if (visionCapable) {
-            for (ContentPart.Image img : images) {
-                if (img == null || img.data().length == 0) {
-                    continue;
-                }
-                YoRealtimeInput.Image ready = prepareRealtimeImageSync(img.data(), img.mimeType(), maxBytes);
-                if (ready != null) {
-                    prepared.add(ready);
-                }
+        for (ContentPart.Image img : images) {
+            if (img == null || img.data().length == 0) {
+                continue;
+            }
+            YoRealtimeInput.Image ready = prepareRealtimeImageSync(img.data(), img.mimeType(), maxBytes);
+            if (ready != null) {
+                prepared.add(ready);
             }
         }
 
         String effectiveOutputJson = outputJson;
         if (prepared.isEmpty()) {
-            String reason = !visionCapable
-                    ? "Active realtime model does not support vision input; images were NOT delivered to the model. Do NOT claim you can see them."
-                    : "Tool image attachment failed compression to the model payload budget (" + maxBytes
-                            + " bytes) and was NOT delivered to the model. Do NOT claim you can see it.";
+            String reason = "Tool image attachment failed compression to the model payload budget (" + maxBytes
+                    + " bytes); images were attached only to this turn's ephemeral tool trace and were NOT delivered to the model. Do NOT claim you can see them.";
             effectiveOutputJson = injectImageDeliveryWarning(outputJson, reason);
         }
 
-        if (dialect == YoRealtimeDialect.QWEN) {
-            // 通义 Omni-Realtime：先同步入队压缩后的图像帧；手动提交模式下显式 commit 物化图像缓冲，再提交 function_call_output
-            for (YoRealtimeInput.Image img : prepared) {
-                conn.send(img);
-            }
-            if (!prepared.isEmpty() && manualTurn) {
-                conn.send(new YoRealtimeInput.Commit());
-            }
-            conn.send(new YoRealtimeInput.ToolOutput(callId, effectiveOutputJson));
-        } else {
-            // OpenAI Realtime / Gemini Live：function_call_output 严格紧邻 function_call 发送，再追加 input_image
-            conn.send(new YoRealtimeInput.ToolOutput(callId, effectiveOutputJson));
-            for (YoRealtimeInput.Image img : prepared) {
-                conn.send(img);
-            }
+        // OpenAI Realtime / Gemini Live：function_call_output 严格紧邻 function_call 发送，再追加 input_image
+        conn.send(new YoRealtimeInput.ToolOutput(callId, effectiveOutputJson));
+        for (YoRealtimeInput.Image img : prepared) {
+            conn.send(img);
         }
         return prepared.size();
     }
@@ -2161,6 +2169,7 @@ public final class LibAiModelGateway implements ModelGatewayPort {
                         YoRealtimeTurnDetection.Kind.SEMANTIC_VAD,
                         null, null, null, "low", Boolean.FALSE, Boolean.FALSE);
                 case QWEN -> YoRealtimeTurnDetection.semanticVadForModel(dialect, model, false, "low");
+                case XAI_GROK -> YoRealtimeTurnDetection.serverVadFor(dialect, false);
                 case OPENAI_LIVE, GEMINI_LIVE -> new YoRealtimeTurnDetection.Native();
             };
             case SEMANTIC_VAD_LOW_EAGERNESS ->

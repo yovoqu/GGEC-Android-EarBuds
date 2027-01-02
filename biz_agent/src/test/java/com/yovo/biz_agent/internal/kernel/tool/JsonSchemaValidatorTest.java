@@ -189,7 +189,7 @@ public final class JsonSchemaValidatorTest {
         assertFalse(JsonSchemaValidator.validate(overlongPattern, "a").valid());
 
         String validPattern = "{\"type\":\"string\",\"pattern\":\"^[a-z0-9-]+$\"}";
-        assertTrue(JsonSchemaValidator.validate(validPattern, "\"earbuds-pro-2\"").valid());
+        assertTrue(JsonSchemaValidator.validate(validPattern, "\"audio-node-2\"").valid());
         assertFalse(JsonSchemaValidator.validate(validPattern, "\"BAD_NAME\"").valid());
     }
 

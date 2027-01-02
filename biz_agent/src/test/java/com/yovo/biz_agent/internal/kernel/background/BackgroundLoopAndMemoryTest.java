@@ -161,7 +161,7 @@ public final class BackgroundLoopAndMemoryTest {
         assertTrue(blocks.get(0).content().contains("Prefers concise Chinese replies"));
         assertTrue(!blocks.get(0).content().contains("sk-1234567890abcdef"));
 
-        // 验证 YoBot Personal Agent 默认品牌为「YoBot」且支持三种正交唤醒模式，同时宿主覆写为 GGEC Bot 生效
+        // 验证 YoBot Personal Agent 默认品牌为「YoBot」且支持三种正交唤醒模式，同时宿主覆写为 Assistant 生效
         YoBotAgentPlugin yobot = new YoBotAgentPlugin();
         assertEquals(YoBotAgentPlugin.SDK_BRAND_NAME, yobot.spec().descriptor().displayName());
         assertTrue(yobot.spec().defaultWakeupPolicy().supports(WakeupMode.EXPLICIT_SESSION));

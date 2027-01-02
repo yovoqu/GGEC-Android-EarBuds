@@ -15,6 +15,7 @@ import com.yovo.biz_agent.model.model.ModelTier;
 import com.yovo.biz_agent.model.session.ExecutionChannel;
 import com.yovo.biz_agent.model.tool.ToolPolicy;
 import com.yovo.biz_agent.model.wakeup.WakeupPolicy;
+import com.yovo.biz_agent.spi.AgentCapabilities;
 import com.yovo.biz_agent.spi.AgentPlugin;
 import com.yovo.biz_agent.spi.AgentSpec;
 import com.yovo.biz_agent.spi.RealtimeBehaviorHook;
@@ -40,12 +41,12 @@ public final class YoBotAgentPlugin implements AgentPlugin {
 
     public static final String AGENT_ID = "agent.yobot";
     public static final String SDK_BRAND_NAME = "YoBot";
-    public static final String CAPABILITY_PERSONAL_AGENT = "personal_agent";
-    public static final String CAPABILITY_TEXT_CHAT = "text_chat";
-    public static final String CAPABILITY_AMBIENT_COMPANION = "ambient_companion";
-    public static final String CAPABILITY_VOICE_DIALOG = "voice_dialog";
-    public static final String CAPABILITY_BACKGROUND_PROACTIVE = "background_proactive";
-    public static final String CAPABILITY_DEEP_REASONING = "deep_reasoning";
+    public static final String CAPABILITY_PERSONAL_AGENT = AgentCapabilities.PERSONAL_AGENT;
+    public static final String CAPABILITY_TEXT_CHAT = AgentCapabilities.TEXT_CHAT;
+    public static final String CAPABILITY_AMBIENT_COMPANION = AgentCapabilities.AMBIENT_COMPANION;
+    public static final String CAPABILITY_VOICE_DIALOG = AgentCapabilities.VOICE_DIALOG;
+    public static final String CAPABILITY_BACKGROUND_PROACTIVE = AgentCapabilities.BACKGROUND_PROACTIVE;
+    public static final String CAPABILITY_DEEP_REASONING = AgentCapabilities.DEEP_REASONING;
 
     /** 统一单 PA 支持的全通道能力矩阵。 */
     public static final Set<String> SUPPORTED_CHANNELS = Set.of(

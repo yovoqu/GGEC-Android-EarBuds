@@ -13,18 +13,15 @@ import com.yovo.biz_agent.spi.RealtimeBehaviorHook;
 import java.util.Set;
 
 /**
- * YoBot Personal Agent 实时行为策略钩子（四态正交调度，零 UI 状态耦合）：
- * <ul>
- *   <li>{@link RealtimeSessionMode#TOUCH_TO_TALK}：默认闭合上行闸门 + {@code MANUAL_COMMIT}，仅在显式触摸/按住期间采音并必答；</li>
- *   <li>{@link RealtimeSessionMode#AMBIENT_COMPANION}：本地人声门控 + {@code AMBIENT_SILENT_OBSERVE}（禁止服务端自动开口，经核心语义仲裁放行后才回复）；</li>
- *   <li>{@link RealtimeSessionMode#INTERACTIVE_CALL}：自由实时多轮对话，高响应必答；</li>
- *   <li>{@link RealtimeSessionMode#SINGLE_TURN_QA}：单轮短问答，播报排空后自动回收。</li>
- * </ul>
+ * Orthogonal realtime behavior hook for YoBot across touch-to-talk, ambient companion,
+ * interactive voice call, and single-turn quick Q&A modes.
  */
 final class YoBotRealtimeBehaviorHook implements RealtimeBehaviorHook {
 
     private static final String DIRECT_REPLY_OVERRIDE =
-            "The user explicitly engaged you by touch or direct trigger. Answer immediately, warmly, and concisely. Do NOT call stay_silent.";
+            "The user explicitly engaged you by touch or direct trigger. "
+                    + "Answer immediately, warmly, and concisely in natural spoken language (1-3 crisp sentences, no Markdown or bullet lists). "
+                    + "Do NOT call stay_silent.";
 
     @Override
     public boolean requiresManualHoldUplinkGate(
@@ -83,14 +80,25 @@ final class YoBotRealtimeBehaviorHook implements RealtimeBehaviorHook {
             @NonNull Set<ModelCapability> modelCapabilities) {
         return switch (mode) {
             case TOUCH_TO_TALK ->
-                    "Operating Mode: Touch-Triggered Companion. Every incoming user turn was explicitly initiated by touch. Respond promptly, naturally, and concisely in a warm companion tone. Never call stay_silent.";
+                    "[MODE: TOUCH-TO-TALK]\n"
+                            + "- Every turn is explicitly triggered by user touch; respond immediately in 1-3 crisp spoken sentences without Markdown, URLs, or bullet lists.\n"
+                            + "- Never call stay_silent.";
             case AMBIENT_COMPANION -> modelCapabilities.contains(ModelCapability.TOOL_CALLING)
-                    ? "Operating Mode: Proactive Companion (Core-Only). You are quietly accompanying the user in the background. Only respond when explicitly invited or promoted for a core request; if any non-core background remark slips through, call stay_silent immediately without speaking."
-                    : "Operating Mode: Proactive Companion (Core-Only). Remain quietly observant and only speak for core requests directed at you.";
+                    ? "[MODE: AMBIENT COMPANION]\n"
+                            + "- Default to SILENCE. Do not narrate ordinary surroundings or third-party conversations.\n"
+                            + "- Intervene ONLY when directly addressed OR when an enabled proactive domain has a concrete, immediate reason to assist.\n"
+                            + "- Keep proactive speech to 1-2 short, calm spoken sentences (no Markdown or bullet lists); invoke stay_silent immediately when no interruption is warranted."
+                    : "[MODE: AMBIENT COMPANION]\n"
+                            + "- Default to SILENCE. Do not narrate ordinary surroundings or third-party conversations.\n"
+                            + "- Speak briefly (1-2 calm spoken sentences, no Markdown) ONLY when directly addressed or when an urgent reason to assist arises.";
             case INTERACTIVE_CALL ->
-                    "Operating Mode: Real-Time Voice Conversation. Answer every user utterance directly, naturally, and concisely as a warm personal companion. Never stay silent.";
+                    "[MODE: INTERACTIVE VOICE CALL]\n"
+                            + "- Engage in natural back-and-forth spoken conversation (1-3 concise sentences, no Markdown, URLs, or bullet lists).\n"
+                            + "- Never call stay_silent.";
             case SINGLE_TURN_QA ->
-                    "Operating Mode: Quick Touch Q&A. Answer the user's request directly and concisely right away.";
+                    "[MODE: QUICK Q&A]\n"
+                            + "- Answer directly in 1-2 natural spoken sentences (no Markdown or bullet lists).\n"
+                            + "- Never call stay_silent.";
         };
     }
 

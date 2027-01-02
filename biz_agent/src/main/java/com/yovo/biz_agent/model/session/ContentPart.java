@@ -6,6 +6,7 @@ import androidx.annotation.Nullable;
 import com.yovo.biz_agent.model.tool.ToolCategory;
 import com.yovo.biz_agent.model.tool.ToolOrigin;
 
+import java.util.Arrays;
 import java.util.Objects;
 
 /** 统一多模态内容块（文本、思考链、图像、音频转写、工具调用/结果、资源引用）。 */
@@ -38,6 +39,39 @@ public sealed interface ContentPart {
             Objects.requireNonNull(data, "data");
             Objects.requireNonNull(mimeType, "mimeType");
             data = data.clone();
+        }
+
+        @Override
+        @NonNull
+        public byte[] data() {
+            return data.clone();
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            if (!(o instanceof Image other)) {
+                return false;
+            }
+            return capturedAtMs == other.capturedAtMs
+                    && mimeType.equals(other.mimeType)
+                    && Arrays.equals(data, other.data);
+        }
+
+        @Override
+        public int hashCode() {
+            int result = Arrays.hashCode(data);
+            result = 31 * result + mimeType.hashCode();
+            result = 31 * result + Long.hashCode(capturedAtMs);
+            return result;
+        }
+
+        @Override
+        @NonNull
+        public String toString() {
+            return "Image[bytes=" + data.length + ", mimeType=" + mimeType + ", capturedAtMs=" + capturedAtMs + "]";
         }
     }
 

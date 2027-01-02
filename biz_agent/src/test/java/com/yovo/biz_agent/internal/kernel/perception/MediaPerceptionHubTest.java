@@ -104,6 +104,55 @@ public final class MediaPerceptionHubTest {
         assertTrue(hub.snapshot().hasActiveModality(MediaModality.TELEMETRY));
     }
 
+    @Test
+    public void observerHookDecoupledFromUplinkThrottleBackpressureAndSupportsStandaloneAmbientIngest() {
+        AtomicLong now = new AtomicLong(50_000L);
+        MediaPerceptionHub hub = new MediaPerceptionHub(now::get);
+        List<PerceivedMediaFrame> observed = new ArrayList<>();
+        List<PerceivedMediaFrame> uplinked = new ArrayList<>();
+        hub.setObserverHook(observed::add);
+
+        // 1. Standalone ambient visual ingest works with ZERO attached MediaInputSource / realtime session
+        MediaFrame ambient1 = new MediaFrame(
+                "wearable_cam",
+                MediaModality.IMAGE,
+                "image/jpeg",
+                new byte[]{11, 22, 33, 44},
+                50_000L,
+                640,
+                480,
+                0L,
+                Map.of(MediaFrame.META_VISUAL_DHASH64, "0123456789abcdef"));
+        hub.ingestStandaloneFrame(ambient1);
+        assertEquals(1, observed.size());
+        assertEquals("0123456789abcdef", observed.get(0).attributes().get(MediaFrame.META_VISUAL_DHASH64));
+        assertNotNull(hub.latest(MediaModality.IMAGE));
+        assertEquals(4, hub.latest(MediaModality.IMAGE).payload().length);
+
+        // 2. Attached source fires observerHook on EVERY valid frame even when model lacks VISION_IMAGE,
+        //    assistant is speaking, user is capturing, or cadence throttle suppresses uplink
+        AtomicReference<Consumer<MediaFrame>> imgSink = new AtomicReference<>();
+        hub.attachSource(fakeSource("src:img", MediaModality.IMAGE, imgSink), uplinked::add);
+        hub.updateModelCapabilities(Set.of(ModelCapability.AUDIO_BIDI)); // No VISION_IMAGE
+        hub.onAssistantSpeakingChanged(true);
+        hub.onUserCaptureActiveChanged(true);
+
+        now.set(50_500L);
+        imgSink.get().accept(MediaFrame.image("src:img", new byte[]{1, 2, 3}, "image/jpeg", 50_500L));
+        now.set(50_900L);
+        imgSink.get().accept(MediaFrame.image("src:img", new byte[]{4, 5, 6}, "image/jpeg", 50_900L));
+
+        assertEquals("Uplink must remain suppressed when model lacks VISION_IMAGE & paused", 0, uplinked.size());
+        assertEquals("Observer hook must fire on every valid incoming frame regardless of uplink gating",
+                3, observed.size());
+
+        // 3. Releasing backpressure must NOT duplicate observerHook callbacks
+        hub.updateModelCapabilities(Set.of(ModelCapability.AUDIO_BIDI, ModelCapability.VISION_IMAGE));
+        hub.onAssistantSpeakingChanged(false);
+        hub.onUserCaptureActiveChanged(false);
+        assertEquals("Releasing backpressure must not double-notify observerHook", 3, observed.size());
+    }
+
     private static MediaInputSource fakeSource(
             String id,
             MediaModality modality,

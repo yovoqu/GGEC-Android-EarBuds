@@ -52,6 +52,9 @@ import com.yovo.biz_agent.model.model.ModelRole;
 import com.yovo.biz_agent.model.model.ModelTier;
 import com.yovo.biz_agent.model.model.ModelTransportKind;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
+import com.yovo.biz_agent.model.perception.ProactiveCandidate;
+import com.yovo.biz_agent.model.perception.RollingSceneSnapshot;
+import com.yovo.biz_agent.model.perception.SceneObservation;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentTurnPolicy;
@@ -71,12 +74,18 @@ import com.yovo.biz_agent.model.tool.ToolOutcome;
 import com.yovo.biz_agent.model.tool.ToolPolicy;
 import com.yovo.biz_agent.model.tool.ToolRiskTier;
 import com.yovo.biz_agent.model.tool.ToolSpec;
+import com.yovo.biz_agent.model.wakeup.CompanionPreferences;
+import com.yovo.biz_agent.model.wakeup.ProactiveDeliveryChannel;
+import com.yovo.biz_agent.model.wakeup.ProactiveDeliveryEvent;
+import com.yovo.biz_agent.model.wakeup.ProactiveHelpDomain;
+import com.yovo.biz_agent.model.wakeup.ProactiveSensitivityLevel;
 import com.yovo.biz_agent.model.workflow.WorkflowCommand;
 import com.yovo.biz_agent.spi.AgentPlugin;
 import com.yovo.biz_agent.spi.AgentSpec;
 import com.yovo.biz_agent.spi.AmbientPolicySpi;
 import com.yovo.biz_agent.spi.RealtimeBehaviorHook;
 import com.yovo.biz_agent.spi.ToolExecutor;
+import com.yovo.biz_agent.spi.VisualUnderstandingStrategy;
 import com.yovo.biz_agent.spi.WorkflowDefinition;
 import com.yovo.biz_agent.spi.WorkflowNode;
 
@@ -263,6 +272,138 @@ public final class AgentRuntimeAndHotHandoffTest {
 
             core.realtime().close(sid);
             assertNull(core.governance().snapshot().activeRealtimeSession());
+        } finally {
+            orchExec.shutdownNow();
+            timer.shutdownNow();
+        }
+    }
+
+    @Test
+    public void standaloneAmbientVisualIngestComposesMessageRoutesChatCardAndFormatsConsolidationEpisodes() throws Exception {
+        // 1. Verify Sleep-Time consolidation episode formatting preserves id, modality, createdAtMs, role, content
+        String formatted = AgentRuntimeCore.formatEpisodesForConsolidation(List.of(
+                new MemoryEpisode("ep_vis_42", "s1", "visual_observer", Modality.IMAGE,
+                        "observer", "[Visual Scene] cafe | reading menu", 0.65, false, 1_700_000_000L)));
+        assertTrue(formatted.contains("id=ep_vis_42"));
+        assertTrue(formatted.contains("modality=IMAGE"));
+        assertTrue(formatted.contains("ts=1700000000"));
+        assertTrue(formatted.contains("role=observer"));
+        assertTrue(formatted.contains("reading menu"));
+
+        // 2. End-to-end standalone ambient visual ingest with ZERO open realtime WebSocket session
+        AtomicLong clock = new AtomicLong(2_000_000L);
+        Executor directExec = Runnable::run;
+        ExecutorService orchExec = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "test-ambient-orch");
+            t.setDaemon(true);
+            return t;
+        });
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        try {
+            File root = tempFolder.newFolder("agent_ambient");
+            FakeGateway gateway = new FakeGateway();
+            DefaultAgentRegistry agents = new DefaultAgentRegistry();
+            agents.register(new YoBotAgentPlugin());
+            agents.register(new GeneralChatPlugin());
+            agents.register(new MemoryCuratorPlugin());
+
+            ModelPoolPort pool = fakePool();
+            DocumentVaultMemoryEngine vault = new DocumentVaultMemoryEngine(root, clock::get, AgentLogger.SILENT);
+            DefaultMemoryService mem = new DefaultMemoryService(vault, clock::get, true);
+            AgentRuntimeCore core = new AgentRuntimeCore(
+                    agents, new DefaultToolRegistry(), new DefaultResourceRegistry(),
+                    pool, new ModelRouter(pool, new EndpointCircuitBreaker(clock::get)), gateway,
+                    new FileSessionStore(root, clock::get, AgentLogger.SILENT),
+                    mem, new GuardrailChain(), KeepAlivePort.NO_OP,
+                    new DefaultAgentEventBus(AgentLogger.SILENT),
+                    new AgentTracer(clock::get, AgentLogger.SILENT),
+                    clock::get, AgentLogger.SILENT,
+                    PlatformExecutors.wrapWithOrchestration(directExec, directExec, orchExec, timer),
+                    directExec, HostPersonaOverride.named("YoBot"), AmbientPolicySpi.DEFAULT, root, null);
+
+            String chatSid = core.conversations().create(YoBotAgentPlugin.AGENT_ID);
+            core.wakeup().setCompanionPreferences(new CompanionPreferences(
+                    ProactiveSensitivityLevel.BALANCED,
+                    false,
+                    23,
+                    7,
+                    ProactiveHelpDomain.allActive(),
+                    Set.of(ProactiveDeliveryChannel.CHAT_TIMELINE_CARD, ProactiveDeliveryChannel.AMBIENT_MICRO_BUBBLE)));
+
+            core.wakeup().setVisualUnderstandingStrategy(new VisualUnderstandingStrategy() {
+                @NonNull
+                @Override
+                public Mode mode() {
+                    return Mode.ASYNC_VLM_OBSERVER;
+                }
+
+                @Override
+                public void onCandidateFrame(
+                        @NonNull com.yovo.biz_agent.model.media.PerceivedMediaFrame frame,
+                        float deltaScore,
+                        @NonNull RollingSceneSnapshot sceneContext,
+                        @NonNull CompanionPreferences preferences,
+                        @NonNull Consumer<SceneObservation> sink) {
+                    sink.accept(new SceneObservation(
+                            frame.capturedAtMs(),
+                            "kitchen",
+                            "making_coffee",
+                            List.of("oat_milk"),
+                            List.of("Best Before 2026-12-01"),
+                            "major",
+                            false,
+                            "Expired oat milk carton on kitchen counter.",
+                            new ProactiveCandidate(
+                                    true,
+                                    ProactiveHelpDomain.SAFETY_ERROR,
+                                    8,
+                                    "expired_milk",
+                                    "Expired milk carton",
+                                    "Remind user to check expiration date.")));
+                }
+            });
+
+            List<ProactiveDeliveryEvent> delivered = new java.util.concurrent.CopyOnWriteArrayList<>();
+            core.wakeup().observeProactiveDeliveries(delivered::add);
+
+            byte[] frameBytes = new byte[256];
+            for (int i = 0; i < frameBytes.length; i++) {
+                frameBytes[i] = (byte) ((i * 29 + 7) & 0xFF);
+            }
+            core.wakeup().ingestAmbientVisualFrame(new MediaFrame(
+                    "endpoint_cam",
+                    MediaModality.IMAGE,
+                    "image/jpeg",
+                    frameBytes,
+                    clock.get(),
+                    640,
+                    480,
+                    0L,
+                    Map.of(MediaFrame.META_VISUAL_LUMA_MEAN, "120.0",
+                            MediaFrame.META_VISUAL_LUMA_STD, "30.0",
+                            MediaFrame.META_VISUAL_DHASH64, "1234567890abcdef")));
+
+            assertTrue("Async proactive composition must deliver event and persist card",
+                    awaitCondition(() -> delivered.size() == 1
+                            && core.governance().snapshot().activeTextSession() != null
+                            && core.governance().snapshot().activeTextSession().messages().size() == 1,
+                            3_000L));
+            assertEquals("Ambient frame must trigger proactive delivery even with no realtime session open",
+                    1, delivered.size());
+            ProactiveDeliveryEvent ev = delivered.get(0);
+            assertFalse("Composed message must be localized, never raw English helpIntent",
+                    ev.composedMessage().contains("Remind user to check"));
+            assertTrue(core.governance().snapshot().activeTextSession() != null);
+            List<AgentMessage> textMsgs = core.governance().snapshot().activeTextSession().messages();
+            assertEquals(1, textMsgs.size());
+            assertEquals("Proactive chat card must be Role.ASSISTANT, never Role.USER",
+                    AgentMessage.Role.ASSISTANT, textMsgs.get(0).role());
+            assertEquals(AgentMessage.MessageOrigin.PROACTIVE_COMPANION, textMsgs.get(0).origin());
+            assertEquals(null, textMsgs.get(0).modelLabel());
+            assertEquals(ev.composedMessage(), textMsgs.get(0).plainText());
+            assertEquals(chatSid, core.governance().snapshot().activeTextSession().sessionId());
+
+            core.shutdown();
         } finally {
             orchExec.shutdownNow();
             timer.shutdownNow();

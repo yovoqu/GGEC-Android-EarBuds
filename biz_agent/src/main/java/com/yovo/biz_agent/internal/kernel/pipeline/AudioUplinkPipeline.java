@@ -8,6 +8,7 @@ import com.yovo.biz_agent.api.AudioInputStream;
 import com.yovo.biz_agent.internal.port.AgentClock;
 import com.yovo.biz_agent.model.session.AgentError;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
@@ -26,6 +27,7 @@ public final class AudioUplinkPipeline {
     }
 
     private final AgentClock clock;
+    private final Object pipelineLock = new Object();
     private final PcmLevelMeter levelMeter = new PcmLevelMeter();
     private final EnergySpeechGate speechGate = new EnergySpeechGate();
     private final PcmResampler resampler = new PcmResampler();
@@ -50,31 +52,50 @@ public final class AudioUplinkPipeline {
             boolean enableLocalGate,
             @NonNull OutputConsumer output) {
         detach();
-        this.currentStream = Objects.requireNonNull(stream, "stream");
-        this.targetSampleRateHz = targetSampleRateHz;
-        this.localGateEnabled = enableLocalGate;
-        this.levelMeter.reset();
-        this.speechGate.reset();
-        this.speechGate.setBypass(!enableLocalGate);
-        this.resampler.reset();
+        Objects.requireNonNull(stream, "stream");
+        Objects.requireNonNull(output, "output");
+        this.currentStream = stream;
+        synchronized (pipelineLock) {
+            this.targetSampleRateHz = targetSampleRateHz > 0 ? targetSampleRateHz : 24_000;
+            this.localGateEnabled = enableLocalGate;
+            this.levelMeter.reset();
+            this.speechGate.reset();
+            this.speechGate.setBypass(!enableLocalGate);
+            this.resampler.reset();
+        }
 
         this.streamSub = stream.open(new AudioInputStream.AudioFrameConsumer() {
             @Override
             public void onPcm16(@NonNull byte[] pcm16, int sampleRateHz, long timestampMs) {
-                if (muted || paused || uplinkGated || pcm16.length < 2) {
+                if (pcm16.length < 2) {
                     return;
                 }
-                float level = levelMeter.update(pcm16);
-                output.onAudioLevel(level);
-                long ts = timestampMs > 0 ? timestampMs : clock.nowMs();
-                boolean bypassGate = !localGateEnabled;
-                List<byte[]> frames = speechGate.process(pcm16, sampleRateHz, ts, bypassGate);
-                int outRate = AudioUplinkPipeline.this.targetSampleRateHz;
-                for (byte[] f : frames) {
-                    byte[] resampled = resampler.process(f, sampleRateHz, outRate);
-                    if (resampled.length > 0) {
-                        output.onAudioFrame(resampled);
+                float level;
+                List<byte[]> resampledFrames;
+                synchronized (pipelineLock) {
+                    if (muted || paused || uplinkGated) {
+                        return;
                     }
+                    level = levelMeter.update(pcm16);
+                    long ts = timestampMs > 0 ? timestampMs : clock.nowMs();
+                    boolean bypassGate = !localGateEnabled;
+                    List<byte[]> frames = speechGate.process(pcm16, sampleRateHz, ts, bypassGate);
+                    int outRate = targetSampleRateHz;
+                    if (frames.isEmpty()) {
+                        resampledFrames = List.of();
+                    } else {
+                        resampledFrames = new ArrayList<>(frames.size());
+                        for (byte[] f : frames) {
+                            byte[] resampled = resampler.process(f, sampleRateHz, outRate);
+                            if (resampled.length > 0) {
+                                resampledFrames.add(resampled);
+                            }
+                        }
+                    }
+                }
+                output.onAudioLevel(level);
+                for (byte[] resampled : resampledFrames) {
+                    output.onAudioFrame(resampled);
                 }
             }
 
@@ -86,9 +107,14 @@ public final class AudioUplinkPipeline {
     }
 
     public void setTargetSampleRateHz(int sampleRateHz) {
-        if (sampleRateHz > 0 && sampleRateHz != this.targetSampleRateHz) {
-            this.targetSampleRateHz = sampleRateHz;
-            this.resampler.reset();
+        if (sampleRateHz <= 0) {
+            return;
+        }
+        synchronized (pipelineLock) {
+            if (sampleRateHz != this.targetSampleRateHz) {
+                this.targetSampleRateHz = sampleRateHz;
+                this.resampler.reset();
+            }
         }
     }
 
@@ -97,30 +123,38 @@ public final class AudioUplinkPipeline {
     }
 
     public void setLocalGateEnabled(boolean enabled) {
-        this.localGateEnabled = enabled;
-        this.speechGate.setBypass(!enabled);
+        synchronized (pipelineLock) {
+            this.localGateEnabled = enabled;
+            this.speechGate.setBypass(!enabled);
+        }
     }
 
     public void setMuted(boolean muted) {
-        this.muted = muted;
-        if (muted) {
-            levelMeter.reset();
+        synchronized (pipelineLock) {
+            this.muted = muted;
+            if (muted) {
+                levelMeter.reset();
+            }
         }
     }
 
     public void setPaused(boolean paused) {
-        this.paused = paused;
-        if (paused) {
-            resampler.reset();
+        synchronized (pipelineLock) {
+            this.paused = paused;
+            if (paused) {
+                resampler.reset();
+            }
         }
     }
 
     /** 实时内核将音频门控状态（MUTED/GATED）下推至采集线程，实现 O(1) 零分配短路丢弃。 */
     public void setUplinkGated(boolean gated) {
-        boolean wasGated = this.uplinkGated;
-        this.uplinkGated = gated;
-        if (gated && !wasGated) {
-            resampler.reset();
+        synchronized (pipelineLock) {
+            boolean wasGated = this.uplinkGated;
+            this.uplinkGated = gated;
+            if (gated && !wasGated) {
+                resampler.reset();
+            }
         }
     }
 
@@ -147,8 +181,10 @@ public final class AudioUplinkPipeline {
             streamSub = null;
         }
         currentStream = null;
-        levelMeter.reset();
-        speechGate.reset();
-        resampler.reset();
+        synchronized (pipelineLock) {
+            levelMeter.reset();
+            speechGate.reset();
+            resampler.reset();
+        }
     }
 }

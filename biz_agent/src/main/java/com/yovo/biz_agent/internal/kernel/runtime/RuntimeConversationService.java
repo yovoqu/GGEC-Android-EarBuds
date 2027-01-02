@@ -55,11 +55,14 @@ import com.yovo.biz_agent.model.tool.ToolExecutionClass;
 import com.yovo.biz_agent.model.tool.ToolInvocationState;
 import com.yovo.biz_agent.model.tool.ToolOrigin;
 import com.yovo.biz_agent.model.tool.ToolSpec;
+import com.yovo.biz_agent.model.wakeup.ProactiveDeliveryEvent;
+import com.yovo.biz_agent.spi.AgentCapabilities;
 import com.yovo.biz_agent.spi.AgentPlugin;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -114,6 +117,7 @@ final class RuntimeConversationService implements ConversationApi {
     private final StringBuilder liveReasoningBuffer = new StringBuilder();
     @Nullable
     private PendingApproval activeTextPendingApproval;
+    private volatile boolean textTurnActive;
 
     RuntimeConversationService(
             @NonNull AgentRegistry agentRegistry,
@@ -154,17 +158,22 @@ final class RuntimeConversationService implements ConversationApi {
         return sessionHistory;
     }
 
+    /** 线程安全只读判断当前是否存在活跃文本推理回合（供主动性仲裁器零锁查询）。 */
+    boolean isTextTurnActive() {
+        return textTurnActive;
+    }
+
     void refreshHistorySync() {
         this.sessionHistory = sessionStore.listSummaries();
     }
 
     @NonNull
     String resolveDefaultTextAgentId() {
-        AgentPlugin found = agentRegistry.findByCapability("text_chat");
+        AgentPlugin found = agentRegistry.findByCapability(AgentCapabilities.TEXT_CHAT);
         if (found != null) {
             return found.spec().descriptor().id();
         }
-        AgentPlugin pa = agentRegistry.findByCapability("personal_agent");
+        AgentPlugin pa = agentRegistry.findByCapability(AgentCapabilities.PERSONAL_AGENT);
         if (pa != null) {
             return pa.spec().descriptor().id();
         }
@@ -228,6 +237,7 @@ final class RuntimeConversationService implements ConversationApi {
                     now);
             List<AgentMessage> optimistic = new ArrayList<>(record.messages());
             optimistic.add(userMsg);
+            textTurnActive = true;
             textSnapshot = toTextSnapshot(
                     new AgentSessionRecord(record.sessionId(), agentId, record.title(),
                             optimistic, record.metadata(), record.createdAtMs(), now, record.pinned()),
@@ -236,8 +246,8 @@ final class RuntimeConversationService implements ConversationApi {
                     null);
             host.onStateChanged();
 
-            if (memoryService instanceof DefaultMemoryService defaultMem) {
-                defaultMem.recordActivity();
+            if (sleepTimeConsolidator != null) {
+                sleepTimeConsolidator.onUserActivityResumed();
             }
             RunRequest runRequest = new RunRequest(
                     sessionId, agentId, userMsg, RunBudget.DEFAULT, ReasoningConfig.DISABLED, null, null)
@@ -251,6 +261,7 @@ final class RuntimeConversationService implements ConversationApi {
         actorExecutor.execute(() -> {
             runCoordinator.cancelSession(sessionId, "Stopped by user");
             if (sessionId.equals(activeTextSessionId)) {
+                textTurnActive = false;
                 AgentSessionRecord record = sessionStore.load(sessionId);
                 if (record != null) {
                     textSnapshot = toTextSnapshot(record, AgentTurnState.IDLE, null, null);
@@ -370,6 +381,7 @@ final class RuntimeConversationService implements ConversationApi {
             cleanupSessionResources(sessionId);
             sessionStore.delete(sessionId);
             if (sessionId.equals(activeTextSessionId)) {
+                textTurnActive = false;
                 activeTextSessionId = null;
                 textSnapshot = null;
             }
@@ -390,6 +402,7 @@ final class RuntimeConversationService implements ConversationApi {
             AgentSessionRecord fresh = AgentSessionRecord.empty(freshId, defaultAgentId, clock.nowMs());
             sessionStore.save(fresh);
             activeTextSessionId = freshId;
+            textTurnActive = false;
             textSnapshot = toTextSnapshot(fresh, AgentTurnState.IDLE, null, null);
             sessionHistory = sessionStore.listSummaries();
             host.onStateChanged();
@@ -430,12 +443,18 @@ final class RuntimeConversationService implements ConversationApi {
                 AgentTurnState nextTurn = sc.currentState() == AgentRunState.FAILED
                         || sc.currentState() == AgentRunState.CANCELLED
                         ? AgentTurnState.IDLE : AgentTurnState.THINKING;
+                textTurnActive = nextTurn != AgentTurnState.IDLE;
                 if (sc.currentState() != AgentRunState.AWAITING_APPROVAL) {
                     activeTextPendingApproval = null;
                 }
                 if (sc.currentState() == AgentRunState.PREPARING) {
                     activeTextTools.clear();
                     liveReasoningBuffer.setLength(0);
+                }
+                if (sc.currentState() == AgentRunState.REASONING) {
+                    // 多轮工具调用中，上一轮的 assistant(tool_calls) 与 tool_result（含工具卡片与图片附件）
+                    // 在进入下一轮 REASONING 前已原子落盘，立刻重载使 UI 实时呈现已完成工具结果。
+                    reloadPersistedMessagesIntoSnapshot(sc.sessionId(), true);
                 }
                 updateActiveTextActivity(nextTurn, nextStage, sc.reason(), null);
             } else if (event instanceof RunEvent.ReasoningDelta rd) {
@@ -474,6 +493,7 @@ final class RuntimeConversationService implements ConversationApi {
                     return;
                 }
                 activeTextTools.remove(tf.output().callId());
+                reloadPersistedMessagesIntoSnapshot(tf.sessionId(), false);
                 TurnActivityStage stage = activeTextTools.isEmpty()
                         ? TurnActivityStage.THINKING_FAST
                         : TurnActivityStage.EXECUTING_TOOL;
@@ -498,6 +518,7 @@ final class RuntimeConversationService implements ConversationApi {
             } else if (event instanceof RunEvent.RunCompleted rc) {
                 RunResult res = rc.result();
                 if (rc.sessionId().equals(activeTextSessionId)) {
+                    textTurnActive = false;
                     activeTextTools.clear();
                     liveReasoningBuffer.setLength(0);
                     activeTextPendingApproval = null;
@@ -564,22 +585,127 @@ final class RuntimeConversationService implements ConversationApi {
                 List.of(new ContentPart.Text(summary.trim())),
                 AgentMessage.Status.COMPLETE,
                 existing.primaryAgentId(),
-                "System 2 Reasoner",
+                null,
                 AgentUsage.EMPTY,
                 null,
                 AgentMessage.FinishReason.STOP,
                 now,
-                now);
+                now,
+                AgentMessage.MessageOrigin.SYSTEM2_INSIGHT);
         List<AgentMessage> merged = new ArrayList<>(existing.messages());
         merged.add(insightMsg);
         AgentSessionRecord updated = new AgentSessionRecord(
                 existing.sessionId(), existing.primaryAgentId(), existing.title(),
                 merged, existing.metadata(), existing.createdAtMs(), now, existing.pinned());
         sessionStore.save(updated);
-        textSnapshot = toTextSnapshot(updated, AgentTurnState.IDLE, null, null);
+        if (!textTurnActive) {
+            textSnapshot = toTextSnapshot(updated, AgentTurnState.IDLE, null, null);
+        } else if (textSnapshot != null && updated.sessionId().equals(textSnapshot.sessionId())) {
+            reloadPersistedMessagesIntoSnapshot(updated.sessionId(), false);
+        }
         sessionHistory = sessionStore.listSummaries();
         host.onStateChanged();
         return true;
+    }
+
+    /**
+     * 将门控放行且经文案编排的主动陪伴提醒作为结构化 {@link AgentMessage.Role#ASSISTANT} 卡片写入活跃文本会话
+     * （绝不伪造 {@code Role.USER} 气泡；仅在 {@code actorExecutor} 调用）。
+     */
+    boolean recordProactiveCard(@NonNull ProactiveDeliveryEvent event) {
+        Objects.requireNonNull(event, "event");
+        String text = event.composedMessage().trim();
+        if (text.isEmpty()) {
+            return false;
+        }
+        String targetSessionId = activeTextSessionId;
+        String defaultAgentId = resolveDefaultTextAgentId();
+        if (targetSessionId == null) {
+            List<AgentSessionSummary> summaries = sessionStore.listSummaries();
+            if (!summaries.isEmpty()) {
+                targetSessionId = summaries.get(0).sessionId();
+            } else if (!defaultAgentId.isEmpty()) {
+                targetSessionId = "sess_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+            } else {
+                return false;
+            }
+        }
+        AgentSessionRecord existing = loadOrCreateSession(targetSessionId, defaultAgentId);
+        long now = event.createdAtMs() > 0L ? event.createdAtMs() : clock.nowMs();
+        List<ContentPart> parts = new ArrayList<>(2);
+        parts.add(new ContentPart.Text(text));
+        byte[] imgBytes = event.triggerImageBytes();
+        String imgMime = event.triggerImageMimeType();
+        if (imgBytes != null && imgBytes.length > 0 && imgMime != null && !imgMime.isBlank()) {
+            parts.add(new ContentPart.Image(imgBytes, imgMime, now));
+        }
+        AgentMessage proactiveMsg = new AgentMessage(
+                "pro_msg_" + event.eventId(),
+                AgentMessage.Role.ASSISTANT,
+                parts,
+                AgentMessage.Status.COMPLETE,
+                existing.primaryAgentId(),
+                null,
+                AgentUsage.EMPTY,
+                null,
+                AgentMessage.FinishReason.STOP,
+                now,
+                now,
+                AgentMessage.MessageOrigin.PROACTIVE_COMPANION);
+        List<AgentMessage> merged = new ArrayList<>(existing.messages());
+        merged.add(proactiveMsg);
+        AgentSessionRecord updated = new AgentSessionRecord(
+                existing.sessionId(), existing.primaryAgentId(), existing.title(),
+                merged, existing.metadata(), existing.createdAtMs(), now, existing.pinned());
+        sessionStore.save(updated);
+        activeTextSessionId = updated.sessionId();
+        if (!textTurnActive) {
+            textSnapshot = toTextSnapshot(updated, AgentTurnState.IDLE, null, null);
+        } else if (textSnapshot != null && updated.sessionId().equals(textSnapshot.sessionId())) {
+            reloadPersistedMessagesIntoSnapshot(updated.sessionId(), false);
+        }
+        sessionHistory = sessionStore.listSummaries();
+        host.onStateChanged();
+        return true;
+    }
+
+    private void reloadPersistedMessagesIntoSnapshot(@NonNull String sessionId, boolean clearLiveAssistantOnGrowth) {
+        AgentSessionSnapshot cur = textSnapshot;
+        if (cur == null || !sessionId.equals(cur.sessionId())) {
+            return;
+        }
+        AgentSessionRecord loaded = sessionStore.load(sessionId);
+        if (loaded == null || loaded.messages().size() < cur.messages().size()) {
+            return;
+        }
+        boolean grew = loaded.messages().size() > cur.messages().size();
+        String nextLiveAssistant = (clearLiveAssistantOnGrowth && grew) ? null : cur.liveAssistantText();
+        textSnapshot = new AgentSessionSnapshot(
+                cur.sessionId(),
+                cur.activeAgentId(),
+                cur.archetype(),
+                cur.channel(),
+                cur.mode(),
+                cur.sessionPhase(),
+                cur.transportState(),
+                cur.turnState(),
+                cur.audioGate(),
+                cur.activeModelLabel(),
+                cur.activeModelRef(),
+                cur.turnPolicy(),
+                cur.muted(),
+                cur.mediaPerception(),
+                cur.userSpeaking(),
+                cur.inputAudioLevel(),
+                cur.liveUserText(),
+                nextLiveAssistant,
+                loaded.messages(),
+                cur.pendingApproval(),
+                cur.error(),
+                cur.startedAtMs(),
+                clock.nowMs(),
+                cur.activity(),
+                cur.resumptionHandle());
     }
 
     private void updateActiveTextActivity(
@@ -667,7 +793,11 @@ final class RuntimeConversationService implements ConversationApi {
                 merged, existing.metadata(), existing.createdAtMs(), clock.nowMs(), existing.pinned());
         sessionStore.save(updated);
         activeTextSessionId = sid;
-        textSnapshot = toTextSnapshot(updated, AgentTurnState.IDLE, null, null);
+        if (!textTurnActive) {
+            textSnapshot = toTextSnapshot(updated, AgentTurnState.IDLE, null, null);
+        } else if (textSnapshot != null && updated.sessionId().equals(textSnapshot.sessionId())) {
+            reloadPersistedMessagesIntoSnapshot(updated.sessionId(), false);
+        }
         sessionHistory = sessionStore.listSummaries();
         host.onStateChanged();
     }

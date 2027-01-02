@@ -18,13 +18,22 @@ public record AgentMessage(
         @Nullable AgentError error,
         @Nullable FinishReason finishReason,
         long createdAtMs,
-        long updatedAtMs) {
+        long updatedAtMs,
+        @NonNull MessageOrigin origin) {
 
     public enum Role {
         SYSTEM,
         USER,
         ASSISTANT,
         TOOL
+    }
+
+    /** 显式消息溯源通道，用于严格隔离正常对话、工具执行、主动陪伴提醒与慢脑洞见。 */
+    public enum MessageOrigin {
+        CONVERSATION,
+        TOOL_EXECUTION,
+        PROACTIVE_COMPANION,
+        SYSTEM2_INSIGHT
     }
 
     public enum Status {
@@ -45,12 +54,46 @@ public record AgentMessage(
         UNKNOWN
     }
 
+    public AgentMessage(
+            @NonNull String id,
+            @NonNull Role role,
+            @NonNull List<ContentPart> parts,
+            @NonNull Status status,
+            @Nullable String agentId,
+            @Nullable String modelLabel,
+            @NonNull AgentUsage usage,
+            @Nullable AgentError error,
+            @Nullable FinishReason finishReason,
+            long createdAtMs,
+            long updatedAtMs) {
+        this(
+                id,
+                role,
+                parts,
+                status,
+                agentId,
+                modelLabel,
+                usage,
+                error,
+                finishReason,
+                createdAtMs,
+                updatedAtMs,
+                defaultOriginForRole(role));
+    }
+
     public AgentMessage {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(role, "role");
         parts = List.copyOf(Objects.requireNonNull(parts, "parts"));
         Objects.requireNonNull(status, "status");
         usage = usage == null ? AgentUsage.EMPTY : usage;
+        Objects.requireNonNull(origin, "origin");
+    }
+
+    @NonNull
+    public static MessageOrigin defaultOriginForRole(@NonNull Role role) {
+        Objects.requireNonNull(role, "role");
+        return role == Role.TOOL ? MessageOrigin.TOOL_EXECUTION : MessageOrigin.CONVERSATION;
     }
 
     @NonNull
@@ -93,6 +136,6 @@ public record AgentMessage(
             long nowMs) {
         return new AgentMessage(
                 id, role, nextParts, nextStatus, agentId, modelLabel,
-                nextUsage, nextError, nextFinishReason, createdAtMs, nowMs);
+                nextUsage, nextError, nextFinishReason, createdAtMs, nowMs, origin);
     }
 }

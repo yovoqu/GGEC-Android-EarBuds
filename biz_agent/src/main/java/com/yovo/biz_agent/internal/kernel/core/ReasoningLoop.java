@@ -755,7 +755,11 @@ public final class ReasoningLoop {
                 return finishCompleted(runId, sessionId, activeAgentId, finalMsg, budget, state);
             }
 
-            // 分支 B：存在工具调用 -> 校验 maxToolRoundsPerTurn、预算 & LoopDetector -> EXECUTING_TOOLS
+            // 分支 B：存在工具调用 -> 规范化工具名 + 校验 maxToolRoundsPerTurn、预算 & LoopDetector -> EXECUTING_TOOLS
+            List<ToolSpec> stepVisibleTools = toolPort.listVisibleTools(
+                    activeSpec.toolPolicy(), activeSpec.privateTools(), selectedEndpoint.descriptor().capabilities());
+            toolCalls = normalizeToolCalls(toolCalls, stepVisibleTools);
+
             int maxToolRounds = activeSpec.toolPolicy().maxToolRoundsPerTurn();
             if (toolRoundsThisTurn >= maxToolRounds) {
                 return finishFailed(
@@ -1910,12 +1914,56 @@ public final class ReasoningLoop {
     }
 
     @NonNull
+    private List<ToolCallRequest> normalizeToolCalls(
+            @NonNull List<ToolCallRequest> rawCalls,
+            @NonNull List<ToolSpec> visibleTools) {
+        if (rawCalls.isEmpty()) {
+            return rawCalls;
+        }
+        List<ToolCallRequest> normalized = new ArrayList<>(rawCalls.size());
+        for (ToolCallRequest call : rawCalls) {
+            String canonical = resolveCanonicalToolName(call.toolName(), visibleTools);
+            if (canonical.equals(call.toolName())) {
+                normalized.add(call);
+            } else {
+                normalized.add(new ToolCallRequest(call.callId(), canonical, call.rawArgumentsJson()));
+            }
+        }
+        return List.copyOf(normalized);
+    }
+
+    @NonNull
+    private String resolveCanonicalToolName(
+            @NonNull String requestedName,
+            @NonNull List<ToolSpec> visibleTools) {
+        for (ToolSpec spec : visibleTools) {
+            if (spec.name().equals(requestedName)) {
+                return requestedName;
+            }
+        }
+        String portResolved = toolPort.resolveCanonicalToolName(requestedName);
+        if (!portResolved.equals(requestedName)) {
+            return portResolved;
+        }
+        String suffix = "__" + requestedName;
+        String uniqueMatch = null;
+        for (ToolSpec spec : visibleTools) {
+            if (spec.name().endsWith(suffix)) {
+                if (uniqueMatch != null) {
+                    return requestedName;
+                }
+                uniqueMatch = spec.name();
+            }
+        }
+        return uniqueMatch != null ? uniqueMatch : requestedName;
+    }
+
+    @NonNull
     private static ContextPort.ChannelType toContextChannelType(@NonNull ExecutionChannel channel) {
-        return switch (channel) {
-            case AUDIO_REALTIME -> ContextPort.ChannelType.VOICE_REALTIME;
-            case BACKGROUND_WORKFLOW -> ContextPort.ChannelType.BACKGROUND_STRUCTURED;
-            case TEXT_CONCURRENT -> ContextPort.ChannelType.TEXT;
-        };
+        // Any turn executing inside ReasoningLoop is an HTTP/text turn, never a live realtime audio WebSocket.
+        return channel == ExecutionChannel.BACKGROUND_WORKFLOW
+                ? ContextPort.ChannelType.BACKGROUND_STRUCTURED
+                : ContextPort.ChannelType.TEXT;
     }
 
     @NonNull

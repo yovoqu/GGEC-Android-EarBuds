@@ -13,6 +13,7 @@ import com.yovo.biz_agent.internal.port.ToolPort;
 import com.yovo.biz_agent.model.agent.AgentArchetype;
 import com.yovo.biz_agent.model.media.AudioOutputProfile;
 import com.yovo.biz_agent.model.media.MediaPerceptionSnapshot;
+import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.model.model.ModelRef;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
 import com.yovo.biz_agent.model.session.ActiveToolExecution;
@@ -36,8 +37,10 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
@@ -58,6 +61,7 @@ final class RealtimeSessionState {
 
     static final int MAX_PENDING_AUDIO_CHUNKS = 300;
     static final int MAX_PENDING_SYSTEM2_INSIGHTS = 8;
+    static final int MAX_PENDING_PROACTIVE_COMPANIONS = 8;
     static final int MAX_IN_MEMORY_MESSAGES = 200;
 
     record PendingAudioChunk(@NonNull byte[] pcm16, int sampleRateHz) {
@@ -118,6 +122,10 @@ final class RealtimeSessionState {
     String lastTurnUserText;
     @Nullable
     String currentTurnUserMessageId;
+    @Nullable
+    byte[] activeProactiveImageBytes;
+    @Nullable
+    String activeProactiveImageMimeType;
     final StringBuilder userTextBuffer = new StringBuilder();
     final StringBuilder assistantTextBuffer = new StringBuilder();
     @Nullable
@@ -129,6 +137,9 @@ final class RealtimeSessionState {
     final Deque<PendingSendContent> pendingSendContents = new ArrayDeque<>();
     final Deque<SessionSignal.DeliverSystem2Insight> pendingSystem2Insights =
             new ArrayDeque<>(MAX_PENDING_SYSTEM2_INSIGHTS);
+    final Deque<SessionSignal.DeliverProactiveCompanion> pendingProactiveCompanions =
+            new ArrayDeque<>(MAX_PENDING_PROACTIVE_COMPANIONS);
+    final Set<String> ownedMediaSourceIds = new LinkedHashSet<>();
     final List<AgentMessage> sessionMessages = new ArrayList<>();
     private long sessionMessagesVersion;
     private long cachedMessagesVersion = -1L;
@@ -173,11 +184,12 @@ final class RealtimeSessionState {
         return mode == RealtimeSessionMode.SINGLE_TURN_QA || closeAfterSingleTurnOverride;
     }
 
-    /** 当前是否处于静默陪伴观察态（仅在通道支持手动轮次与转写控制、非显式按住/文本提问且未经核心语义仲裁放行时生效）。 */
+    /** 当前是否处于静默陪伴观察态（仅在通道支持手动轮次与转写控制、非显式按住/文本提问、非已授权系统主动播报且未经核心语义仲裁放行时生效）。 */
     boolean isSilentAmbientObservation() {
         return isAmbientCompanionMode()
                 && supportsManualTurnControl()
                 && !isExplicitInstantTurn()
+                && !turnEngine.isNonConversationalDelivery()
                 && !ambientController.isPromotedForTurn();
     }
 
@@ -633,6 +645,8 @@ final class RealtimeSessionState {
         liveAssistantText = null;
         lastTurnUserText = null;
         currentTurnUserMessageId = null;
+        activeProactiveImageBytes = null;
+        activeProactiveImageMimeType = null;
         userTextBuffer.setLength(0);
         assistantTextBuffer.setLength(0);
     }
@@ -651,17 +665,31 @@ final class RealtimeSessionState {
         pendingSystem2Insights.addLast(insight);
     }
 
+    void enqueueProactiveCompanion(@NonNull SessionSignal.DeliverProactiveCompanion proactive) {
+        while (pendingProactiveCompanions.size() >= MAX_PENDING_PROACTIVE_COMPANIONS) {
+            pendingProactiveCompanions.pollFirst();
+        }
+        pendingProactiveCompanions.addLast(proactive);
+    }
+
     @NonNull
     RealtimeRuntimeStateView toRuntimeStateView() {
         if (sessionId == null) {
             return RealtimeRuntimeStateView.IDLE;
         }
+        boolean visionUplinkActive = logicalSession.isRunning()
+                && isTransportOpened()
+                && activeEndpoint != null
+                && activeEndpoint.descriptor().supports(ModelCapability.VISION_IMAGE)
+                && !isAmbientCompanionMode()
+                && (channel == null || channel.supportsInlineToolImageDelivery());
         return new RealtimeRuntimeStateView(
                 logicalSession.isAlive(),
                 logicalSession.isRunning(),
                 logicalSession.isPaused(),
                 logicalSession.isRunning() && turnEngine.isTurnInFlight(),
-                sessionId);
+                sessionId,
+                visionUplinkActive);
     }
 
     void resetAll() {
@@ -701,6 +729,8 @@ final class RealtimeSessionState {
         liveAssistantText = null;
         lastTurnUserText = null;
         currentTurnUserMessageId = null;
+        activeProactiveImageBytes = null;
+        activeProactiveImageMimeType = null;
         userTextBuffer.setLength(0);
         assistantTextBuffer.setLength(0);
         lastError = null;
@@ -709,6 +739,8 @@ final class RealtimeSessionState {
         pendingAudioFrames.clear();
         pendingSendContents.clear();
         pendingSystem2Insights.clear();
+        pendingProactiveCompanions.clear();
+        ownedMediaSourceIds.clear();
         sessionMessages.clear();
         sessionMessagesVersion++;
         cachedMessagesCopy = List.of();

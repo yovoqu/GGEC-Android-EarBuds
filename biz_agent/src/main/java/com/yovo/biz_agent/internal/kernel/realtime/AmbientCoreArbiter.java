@@ -138,24 +138,24 @@ final class AmbientCoreArbiter {
             return null;
         }
 
-        // 1. 通用紧急安全求助 + SPI 追加安全触发词
+        // 1. 通用紧急安全求助 + SPI 追加安全触发词（用户主动求助，绝不受主动陪伴冷却/灵敏度关闭阻断，仅服从暂停总闸）
         if (containsAnyIgnoreCase(lower, UNIVERSAL_URGENT_SAFETY_CUES)
                 || containsAnyIgnoreCase(lower, ambientPolicy.urgentSafetyPhrases())) {
-            callback.accept(applyProactivityGate(10, "urgent_safety",
+            callback.accept(allowExplicitUserTurn(10, "urgent_safety",
                     "The user uttered an urgent safety or distress request. Respond calmly, immediately, and concisely."));
             return null;
         }
 
-        // 2. 显式点名呼唤（角色名 / SPI 唤醒词 / 中立通用称呼）
+        // 2. 显式点名呼唤（角色名 / SPI 唤醒词 / 中立通用称呼；用户主动呼唤绝不受主动冷却或灵敏度关闭阻断）
         if (matchesDirectAddressing(lower, personaDisplayName)) {
-            callback.accept(applyProactivityGate(9, "direct_addressing",
+            callback.accept(allowExplicitUserTurn(9, "direct_addressing",
                     "The user directly addressed you during companion mode. Respond warmly, naturally, and concisely."));
             return null;
         }
 
-        // 3. SPI 注入的直接指令特征模式
+        // 3. SPI 注入的直接指令特征模式（如「帮我翻译」「看看前面」；用户显式指令绝不受主动陪伴冷却阻断）
         if (containsAnyIgnoreCase(lower, ambientPolicy.directCommandPatterns())) {
-            callback.accept(applyProactivityGate(8, "explicit_direct_command",
+            callback.accept(allowExplicitUserTurn(8, "explicit_direct_command",
                     "The user made a clear direct request. Execute the appropriate tool if available and reply concisely."));
             return null;
         }
@@ -295,6 +295,21 @@ final class AmbientCoreArbiter {
         } catch (JSONException ignored) {
             return new Decision.Drop("judge_parse_error");
         }
+    }
+
+    /**
+     * 用户显式呼唤、直接指令与紧急求助属于被动响应而非 AI 主动打扰：
+     * 仅尊重会话暂停总闸，不被主动陪伴冷却窗口、每小时主动预算或灵敏度关闭所拦截，也不消耗主动发言配额。
+     */
+    @NonNull
+    private Decision allowExplicitUserTurn(
+            int urgency,
+            @NonNull String reason,
+            @NonNull String responseDirective) {
+        if (proactivityEngine != null && proactivityEngine.isPaused()) {
+            return new Decision.Drop("proactivity_session_paused");
+        }
+        return new Decision.Promote(urgency, reason, responseDirective);
     }
 
     @NonNull

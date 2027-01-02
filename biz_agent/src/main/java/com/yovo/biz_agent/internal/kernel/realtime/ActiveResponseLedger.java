@@ -44,6 +44,7 @@ final class ActiveResponseLedger {
     private boolean toolCallEmitted;
     private boolean responseDoneForToolBatch;
     private boolean pendingToolContinuationAfterResponseDone;
+    private int pendingUnsolicitedCancelDones;
 
     private long orphanFenceUntilMs;
     private long orphanFenceTurnSeq = -1L;
@@ -103,6 +104,24 @@ final class ActiveResponseLedger {
         return pendingToolContinuationAfterResponseDone;
     }
 
+    /** 标记在途工具/委派或播放排空期间取消了一条非预期响应（不污染既有工具批次状态）。 */
+    void markUnsolicitedResponseCancelled() {
+        this.pendingUnsolicitedCancelDones++;
+    }
+
+    boolean isDiscardingUnsolicitedResponse() {
+        return this.pendingUnsolicitedCancelDones > 0;
+    }
+
+    /** 消费一条已被取消的非预期响应的 {@code response.done}，仅递减该计数而不影响工具在途态。 */
+    boolean consumeCancelledUnsolicitedResponseDone() {
+        if (this.pendingUnsolicitedCancelDones <= 0) {
+            return false;
+        }
+        this.pendingUnsolicitedCancelDones--;
+        return true;
+    }
+
     void beginActive(long epoch, @Nullable String responseId) {
         this.responseEpoch = epoch;
         this.responseId = responseId;
@@ -113,6 +132,7 @@ final class ActiveResponseLedger {
         this.toolCallEmitted = false;
         this.responseDoneForToolBatch = false;
         this.pendingToolContinuationAfterResponseDone = false;
+        this.pendingUnsolicitedCancelDones = 0;
         clearExpirationFence();
     }
 
@@ -252,6 +272,7 @@ final class ActiveResponseLedger {
         this.contentIndex = 0;
         this.responseEpoch = -1L;
         this.liveAmbientSuppressUntilMs = 0L;
+        this.pendingUnsolicitedCancelDones = 0;
         clearToolBatchFlags();
     }
 

@@ -1313,12 +1313,12 @@ public final class LibAiModelGatewayBridgeTest {
     }
 
     @Test
-    public void qwenManualTurnToolOutputWithImagesCommitsBeforeToolOutput() {
-        List<YoRealtimeInput> sentManual = new ArrayList<>();
-        YoRealtime.Connection manualConn = new YoRealtime.Connection() {
+    public void nonInlineImageDialectSkipsDanglingImagesAndInlineDialectDeliversToolOutputThenImage() {
+        List<YoRealtimeInput> sentQwen = new ArrayList<>();
+        YoRealtime.Connection qwenConn = new YoRealtime.Connection() {
             @Override
             public void send(@NonNull YoRealtimeInput input) {
-                sentManual.add(input);
+                sentQwen.add(input);
             }
 
             @Override
@@ -1330,30 +1330,35 @@ public final class LibAiModelGatewayBridgeTest {
         List<ContentPart.Image> imgs = List.of(
                 new ContentPart.Image(new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xD9}, "image/jpeg", 1L));
 
-        int delivered = LibAiModelGateway.deliverRealtimeToolOutputWithImages(
-                manualConn, YoRealtimeDialect.QWEN, qwenCaps, "call_1", "{\"ok\":true}", imgs, true);
-        assertEquals(1, delivered);
-        assertEquals(3, sentManual.size());
-        assertTrue(sentManual.get(0) instanceof YoRealtimeInput.Image);
-        assertTrue(sentManual.get(1) instanceof YoRealtimeInput.Commit);
-        assertTrue(sentManual.get(2) instanceof YoRealtimeInput.ToolOutput);
+        int deliveredQwen = LibAiModelGateway.deliverRealtimeToolOutputWithImages(
+                qwenConn, YoRealtimeDialect.QWEN, qwenCaps, "call_1", "{\"ok\":true}", imgs, true);
+        assertEquals(0, deliveredQwen);
+        assertEquals("Non-inline-image dialect must send ONLY ToolOutput with warning, never dangling image/commit",
+                1, sentQwen.size());
+        assertTrue(sentQwen.get(0) instanceof YoRealtimeInput.ToolOutput);
+        YoRealtimeInput.ToolOutput qwenOut = (YoRealtimeInput.ToolOutput) sentQwen.get(0);
+        assertTrue(qwenOut.output().contains("\"imagesDeliveredToModel\":false"));
+        assertTrue(qwenOut.output().contains("ephemeral tool trace"));
 
-        List<YoRealtimeInput> sentVad = new ArrayList<>();
-        YoRealtime.Connection vadConn = new YoRealtime.Connection() {
+        List<YoRealtimeInput> sentOpenAi = new ArrayList<>();
+        YoRealtime.Connection openAiConn = new YoRealtime.Connection() {
             @Override
             public void send(@NonNull YoRealtimeInput input) {
-                sentVad.add(input);
+                sentOpenAi.add(input);
             }
 
             @Override
             public void close() {
             }
         };
-        LibAiModelGateway.deliverRealtimeToolOutputWithImages(
-                vadConn, YoRealtimeDialect.QWEN, qwenCaps, "call_2", "{\"ok\":true}", imgs, false);
-        assertEquals(2, sentVad.size());
-        assertTrue(sentVad.get(0) instanceof YoRealtimeInput.Image);
-        assertTrue(sentVad.get(1) instanceof YoRealtimeInput.ToolOutput);
+        YoRealtimeCapabilities openAiCaps = YoRealtimeCapabilities.forDialectAndModel(
+                YoRealtimeDialect.OPENAI_GA, "gpt-realtime");
+        int deliveredOpenAi = LibAiModelGateway.deliverRealtimeToolOutputWithImages(
+                openAiConn, YoRealtimeDialect.OPENAI_GA, openAiCaps, "call_2", "{\"ok\":true}", imgs, false);
+        assertEquals(1, deliveredOpenAi);
+        assertEquals(2, sentOpenAi.size());
+        assertTrue(sentOpenAi.get(0) instanceof YoRealtimeInput.ToolOutput);
+        assertTrue(sentOpenAi.get(1) instanceof YoRealtimeInput.Image);
     }
 
     private abstract static class StubRealtimeListener implements ModelGatewayPort.RealtimeListener {

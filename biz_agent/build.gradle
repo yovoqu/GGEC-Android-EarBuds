@@ -188,20 +188,52 @@ tasks.register('checkBizAgentFeatureIsolation') {
 
 tasks.register('checkBizAgentNoDeviceTerms') {
     group = 'verification'
-    description = 'biz_agent must have zero device/hardware coupling keywords.'
+    description = 'biz_agent must have zero device/hardware/host-brand coupling keywords across main & test, and zero host tool/UI names in main.'
     doLast {
         def offenders = []
-        def forbidden = ~/(?i)(?:\b(biz_ggec|lib_bluetooth|pendant|cg01|bes2800|earbuds|hallSensor|BleLink|hs0\d|ggec|ldac)\b|(?<!BluetoothProfile\.)\bheadset\b|小[gG鸡]|霍尔|佩戴检测)/
-        fileTree(project.file('src/main/java')) { include '**/*.java' }.each { file ->
-            def rel = relPath(file)
-            file.eachLine { line, idx ->
-                if (forbidden.matcher(line).find()) {
-                    offenders << "${rel}:${idx + 1}: device-coupled term forbidden in biz_agent -> ${line.trim()}"
+        def forbiddenDeviceOrBrand = ~/(?i)(?:\b(biz_ggec|lib_bluetooth|pendant|cg01|bes2800|earbuds|hallSensor|BleLink|hs0\d|ggec|ldac)\b|(?<!BluetoothProfile\.)\bheadset\b|小[gG鸡]|霍尔|佩戴检测)/
+        def forbiddenHostToolOrUi = ~/(?:\b(get_camera_image|save_image_to_album|CAMERA_COVERED|ORB_MICRO_BUBBLE)\b|Orb Bubble)/
+        ['src/main/java', 'src/test/java'].each { dir ->
+            def root = project.file(dir)
+            if (root.exists()) {
+                fileTree(root) { include '**/*.java' }.each { file ->
+                    def rel = relPath(file)
+                    file.eachLine { line, idx ->
+                        if (forbiddenDeviceOrBrand.matcher(line).find()) {
+                            offenders << "${rel}:${idx + 1}: device/brand term forbidden in biz_agent -> ${line.trim()}"
+                        }
+                        if (dir == 'src/main/java' && forbiddenHostToolOrUi.matcher(line).find()) {
+                            offenders << "${rel}:${idx + 1}: host tool/UI term forbidden in biz_agent main -> ${line.trim()}"
+                        }
+                    }
                 }
             }
         }
         if (!offenders.isEmpty()) {
             throw new GradleException('checkBizAgentNoDeviceTerms failed:\n' + offenders.join('\n'))
+        }
+    }
+}
+
+tasks.register('checkBizAgentNoPluginLeaksInKernel') {
+    group = 'verification'
+    description = 'internal/kernel/** must never hardcode plugin names, IDs, private tool strings, or proactive magic prefixes.'
+    doLast {
+        def offenders = []
+        def forbidden = ~/(?:YoBot|agent\.yobot|escalate_to_reasoner|tool_stay_silent|proactive_companion:)/
+        def kernelDir = project.file('src/main/java/com/yovo/biz_agent/internal/kernel')
+        if (kernelDir.exists()) {
+            fileTree(kernelDir) { include '**/*.java' }.each { file ->
+                def rel = relPath(file)
+                file.eachLine { line, idx ->
+                    if (forbidden.matcher(line).find()) {
+                        offenders << "${rel}:${idx + 1}: plugin leak or magic prefix forbidden in internal/kernel -> ${line.trim()}"
+                    }
+                }
+            }
+        }
+        if (!offenders.isEmpty()) {
+            throw new GradleException('checkBizAgentNoPluginLeaksInKernel failed:\n' + offenders.join('\n'))
         }
     }
 }
@@ -312,16 +344,60 @@ tasks.register('checkBizAgentEngineIsolation') {
     }
 }
 
+tasks.register('checkBizAgentReleasePurity') {
+    group = 'verification'
+    description = 'Fail if biz_agent contains debug sources, debug injector hooks, BuildConfig.DEBUG, or fixture assets.'
+    doLast {
+        def offenders = []
+        def debugDir = project.file('src/debug')
+        if (debugDir.exists()) {
+            offenders << 'src/debug: biz_agent library must not define a debug source set'
+        }
+        def forbiddenPattern = ~/(?:BuildConfig\.DEBUG|DebugAudioStreamInjector|INJECT_AUDIO|INJECT_IMAGE|Debug\w*Injector\w*)/
+        def mainDir = project.file('src/main')
+        if (mainDir.exists()) {
+            fileTree(mainDir) {
+                include '**/*.java'
+                include '**/*.xml'
+            }.each { file ->
+                def rel = relPath(file)
+                file.eachLine('UTF-8') { line, idx ->
+                    if (forbiddenPattern.matcher(line).find()) {
+                        offenders << "${rel}:${idx + 1}: debug/injector token forbidden in biz_agent -> ${line.trim()}"
+                    }
+                }
+            }
+        }
+        ['src/main/assets', 'src/main/res/raw'].each { dir ->
+            def root = project.file(dir)
+            if (root.exists()) {
+                fileTree(root).each { file ->
+                    String lower = file.name.toLowerCase(Locale.ROOT)
+                    if (lower.endsWith('.wav') || lower.endsWith('.pcm') || lower.endsWith('.jpg')
+                            || lower.startsWith('test_') || lower.startsWith('debug_')) {
+                        offenders << "${relPath(file)}: fixture/media asset forbidden in biz_agent"
+                    }
+                }
+            }
+        }
+        if (!offenders.isEmpty()) {
+            throw new GradleException('checkBizAgentReleasePurity failed:\n' + offenders.join('\n'))
+        }
+    }
+}
+
 tasks.named('check') {
     dependsOn 'checkBizAgentCorePureJava',
             'checkBizAgentPublicBoundary',
             'checkBizAgentEncapsulation',
             'checkBizAgentFeatureIsolation',
             'checkBizAgentNoDeviceTerms',
+            'checkBizAgentNoPluginLeaksInKernel',
             'checkBizAgentPerceptionDecoupling',
             'checkBizAgentLogSeam',
             'checkBizAgentExplicitImports',
-            'checkBizAgentEngineIsolation'
+            'checkBizAgentEngineIsolation',
+            'checkBizAgentReleasePurity'
 }
 
 tasks.named('preBuild') {
@@ -330,8 +406,10 @@ tasks.named('preBuild') {
             'checkBizAgentEncapsulation',
             'checkBizAgentFeatureIsolation',
             'checkBizAgentNoDeviceTerms',
+            'checkBizAgentNoPluginLeaksInKernel',
             'checkBizAgentPerceptionDecoupling',
             'checkBizAgentLogSeam',
             'checkBizAgentExplicitImports',
-            'checkBizAgentEngineIsolation'
+            'checkBizAgentEngineIsolation',
+            'checkBizAgentReleasePurity'
 }

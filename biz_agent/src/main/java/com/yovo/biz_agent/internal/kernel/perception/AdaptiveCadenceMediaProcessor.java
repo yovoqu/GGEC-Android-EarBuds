@@ -127,7 +127,7 @@ public final class AdaptiveCadenceMediaProcessor implements MediaProcessor {
     }
 
     @NonNull
-    private static PerceivedMediaFrame toPerceived(@NonNull MediaFrame frame, long capturedAtMs) {
+    static PerceivedMediaFrame toPerceived(@NonNull MediaFrame frame, long capturedAtMs) {
         Map<String, String> attrs = new LinkedHashMap<>(frame.metadata());
         if (frame.width() > 0 && frame.height() > 0) {
             attrs.put("width", String.valueOf(frame.width()));

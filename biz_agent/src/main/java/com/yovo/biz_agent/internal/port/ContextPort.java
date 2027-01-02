@@ -41,7 +41,40 @@ public interface ContextPort {
             @Nullable String dynamicContextNote,
             @NonNull ChannelType channelType,
             int modelContextWindowTokens,
-            int reservedOutputTokens) {
+            int reservedOutputTokens,
+            @Nullable String extraStaticDirective) {
+
+        public AssemblyRequest(
+                @NonNull AgentSpec agentSpec,
+                @NonNull HostPersonaOverride hostPersona,
+                @NonNull String sessionId,
+                @NonNull List<AgentMessage> fullHistory,
+                @NonNull List<ToolSpec> visibleTools,
+                @Nullable ResolvedModelEndpoint activeEndpoint,
+                @Nullable String latestUserText,
+                @Nullable String beliefSummary,
+                @Nullable String userCustomInstructions,
+                @Nullable String dynamicContextNote,
+                @NonNull ChannelType channelType,
+                int modelContextWindowTokens,
+                int reservedOutputTokens) {
+            this(
+                    agentSpec,
+                    hostPersona,
+                    sessionId,
+                    fullHistory,
+                    visibleTools,
+                    activeEndpoint,
+                    latestUserText,
+                    beliefSummary,
+                    userCustomInstructions,
+                    dynamicContextNote,
+                    channelType,
+                    modelContextWindowTokens,
+                    reservedOutputTokens,
+                    null);
+        }
+
         public AssemblyRequest {
             Objects.requireNonNull(agentSpec, "agentSpec");
             Objects.requireNonNull(hostPersona, "hostPersona");

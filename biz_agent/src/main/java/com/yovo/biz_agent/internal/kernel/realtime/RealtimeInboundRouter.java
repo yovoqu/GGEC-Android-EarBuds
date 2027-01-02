@@ -150,6 +150,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             @NonNull MediaPerceptionPort mediaPerception,
             @NonNull ModelRoutingPort modelRouter,
             @NonNull ToolPort toolPort,
+            @Nullable ToolImageVisualGrounder visualGrounder,
             @NonNull GuardrailChain guardrailChain,
             @Nullable PolicyPort policyPort,
             @Nullable RealtimeDelegationPort delegationPort,
@@ -172,7 +173,8 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
         this.actorExecutor = actorExecutor;
         this.actions = actions;
         this.toolHandler = new RealtimeToolExecutionHandler(
-                gen, state, reconnectPolicy, drainController, mediaPerception, toolPort, actorExecutor, actions);
+                gen, state, reconnectPolicy, drainController, mediaPerception, toolPort,
+                visualGrounder, actorExecutor, actions);
         this.delegationHandler = new RealtimeDelegationHandler(
                 gen, state, reconnectPolicy, drainController, delegationPort, logger, actorExecutor, actions,
                 this::sanitizeOutput, this::redactText);
@@ -444,8 +446,8 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             state.audioBytesSinceLastCommit = 0L;
             if (state.turnEngine.isExplicitHoldActive()) {
                 state.turnEngine.markServerAudioCommitted();
-            } else if (state.isSilentAmbientObservation() && itemId != null && !itemId.isBlank()) {
-                state.ambientController.trackPendingServerItem(itemId);
+            } else if (state.isSilentAmbientObservation()) {
+                state.ambientController.trackCommittedAmbientItem(itemId);
             }
             logger.i(TAG, "Server committed input_audio_buffer prevBytes=" + prevBytes
                     + " turn=" + state.turnEngine.turnState()
@@ -492,6 +494,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 return;
             }
             if (state.isSilentAmbientObservation()) {
+                state.ambientController.markAutoResponseCancelled();
                 state.responseLedger.markDisposed(ActiveResponseLedger.ResponseDisposition.SUPPRESSED_AMBIENT);
                 state.liveAssistantText = null;
                 state.assistantTextBuffer.setLength(0);
@@ -501,7 +504,34 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 logger.i(TAG, "Cancelled unsolicited ambient response (awaiting core semantic arbitration)");
                 return;
             }
+            if (state.toolBridge.hasInFlightTools() || state.hasActiveDelegations()) {
+                state.responseLedger.markUnsolicitedResponseCancelled();
+                state.liveAssistantText = null;
+                state.assistantTextBuffer.setLength(0);
+                if (state.isTransportOpened() && state.channel != null) {
+                    state.channel.cancelResponse();
+                }
+                logger.i(TAG, "Cancelled unsolicited response arriving while tools/delegations in flight responseId="
+                        + responseId + " tools=" + state.toolBridge.inFlightCount()
+                        + " delegations=" + state.activeDelegations.size());
+                return;
+            }
+            if (state.turnEngine.isDrainingPlayback()
+                    && !state.toolBridge.hasInFlightTools()
+                    && !state.hasActiveDelegations()
+                    && !state.responseLedger.hasPendingToolContinuationAfterResponseDone()) {
+                state.responseLedger.markUnsolicitedResponseCancelled();
+                state.liveAssistantText = null;
+                state.assistantTextBuffer.setLength(0);
+                if (state.isTransportOpened() && state.channel != null) {
+                    state.channel.cancelResponse();
+                }
+                logger.i(TAG, "Cancelled duplicate/unsolicited response arriving during playback drain responseId="
+                        + responseId);
+                return;
+            }
             if (state.isAmbientCompanionMode() && !state.isExplicitInstantTurn()
+                    && !state.turnEngine.isNonConversationalDelivery()
                     && !state.ambientController.isPromotedForTurn()
                     && !actions.allowProactiveResponse()) {
                 state.responseLedger.markDisposed(ActiveResponseLedger.ResponseDisposition.SUPPRESSED_AMBIENT);
@@ -547,7 +577,10 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             if (!reconnectPolicy.isCurrent(gen)
                     || capturedEpoch != state.currentTurnEpoch()
                     || state.logicalSession.isPaused()
-                    || state.isSilentAmbientObservation()) {
+                    || state.isSilentAmbientObservation()
+                    || state.toolBridge.hasInFlightTools()
+                    || state.hasActiveDelegations()
+                    || state.responseLedger.isDiscardingUnsolicitedResponse()) {
                 return;
             }
             long nowMs = actions.nowMs();
@@ -576,6 +609,7 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 }
                 if (!state.turnEngine.isResponseActive()) {
                     if (state.isAmbientCompanionMode() && !state.isExplicitInstantTurn()
+                            && !state.turnEngine.isNonConversationalDelivery()
                             && !state.ambientController.isPromotedForTurn()
                             && !actions.allowProactiveResponse()) {
                         if (continuousLiveStream) {
@@ -638,7 +672,10 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             if (!reconnectPolicy.isCurrent(gen)
                     || capturedEpoch != state.currentTurnEpoch()
                     || state.logicalSession.isPaused()
-                    || state.isSilentAmbientObservation()) {
+                    || state.isSilentAmbientObservation()
+                    || state.toolBridge.hasInFlightTools()
+                    || state.hasActiveDelegations()
+                    || state.responseLedger.isDiscardingUnsolicitedResponse()) {
                 return;
             }
             long nowMs = actions.nowMs();
@@ -670,7 +707,10 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
             if (!reconnectPolicy.isCurrent(gen)
                     || capturedEpoch != state.currentTurnEpoch()
                     || state.logicalSession.isPaused()
-                    || state.isSilentAmbientObservation()) {
+                    || state.isSilentAmbientObservation()
+                    || state.toolBridge.hasInFlightTools()
+                    || state.hasActiveDelegations()
+                    || state.responseLedger.isDiscardingUnsolicitedResponse()) {
                 return;
             }
             long nowMs = actions.nowMs();
@@ -793,11 +833,25 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
                 return;
             }
             actions.recordActualUsage(usage);
+            if (state.responseLedger.consumeCancelledUnsolicitedResponseDone()) {
+                logger.i(TAG, "Cleared cancelled unsolicited response.done while tools="
+                        + state.toolBridge.inFlightCount()
+                        + " delegations=" + state.activeDelegations.size()
+                        + " draining=" + state.turnEngine.isDrainingPlayback());
+                return;
+            }
             if (state.toolBridge.hasInFlightTools() || state.hasActiveDelegations()) {
-                state.responseLedger.markToolBatchResponseDone();
-                drainController.resetResponseSeenForFollowup();
-                logger.i(TAG, "Response done with in-flight tools=" + state.toolBridge.inFlightCount()
-                        + " delegations=" + state.activeDelegations.size() + ", keeping turn in THINKING");
+                if (state.responseLedger.isSuppressedOrSilenced()) {
+                    state.responseLedger.clearAfterResponseDone();
+                    logger.i(TAG, "Cleared suppressed response.done while tools/delegations in flight tools="
+                            + state.toolBridge.inFlightCount()
+                            + " delegations=" + state.activeDelegations.size());
+                } else {
+                    state.responseLedger.markToolBatchResponseDone();
+                    drainController.resetResponseSeenForFollowup();
+                    logger.i(TAG, "Response done with in-flight tools=" + state.toolBridge.inFlightCount()
+                            + " delegations=" + state.activeDelegations.size() + ", keeping turn in THINKING");
+                }
                 return;
             }
             if (state.responseLedger.consumePendingToolContinuationAfterResponseDone()) {
@@ -837,6 +891,11 @@ final class RealtimeInboundRouter implements ModelGatewayPort.RealtimeListener {
         boolean wasSilenced = state.responseLedger.isSuppressedOrSilenced();
         if (wasSilenced) {
             state.responseLedger.clearAfterResponseDone();
+            if (state.turnEngine.isDrainingPlayback()) {
+                // The prior valid response is still draining playback while this cancelled duplicate's
+                // response.done arrived; keep playback drain intact without settling prematurely.
+                return;
+            }
             state.ambientController.settleTurn();
             mediaPerception.onAssistantSpeakingChanged(false);
             if (drainController.shouldScheduleDrainOnResponseDone()) {

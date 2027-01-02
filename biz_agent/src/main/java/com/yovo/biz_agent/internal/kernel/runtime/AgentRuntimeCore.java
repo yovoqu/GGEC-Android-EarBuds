@@ -4,6 +4,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.yovo.biz_agent.api.AcpApi;
+import com.yovo.biz_agent.api.AgentCatalogApi;
 import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.api.ConversationApi;
 import com.yovo.biz_agent.api.ExtensionApi;
@@ -39,7 +40,11 @@ import com.yovo.biz_agent.internal.kernel.memory.DefaultMemoryService;
 import com.yovo.biz_agent.internal.kernel.memory.MemoryTools;
 import com.yovo.biz_agent.internal.kernel.memory.SleepTimeConsolidator;
 import com.yovo.biz_agent.internal.kernel.model.ModelRouter;
+import com.yovo.biz_agent.internal.kernel.perception.AsyncVlmVisualStrategy;
+import com.yovo.biz_agent.internal.kernel.perception.ContinuousVisualObserver;
+import com.yovo.biz_agent.internal.kernel.perception.FrameChangeGate;
 import com.yovo.biz_agent.internal.kernel.perception.MediaPerceptionHub;
+import com.yovo.biz_agent.internal.kernel.perception.RollingSceneBuffer;
 import com.yovo.biz_agent.internal.kernel.policy.DefaultPolicyEngine;
 import com.yovo.biz_agent.internal.kernel.realtime.RealtimeRunner;
 import com.yovo.biz_agent.internal.kernel.realtime.RealtimeRuntimeStateView;
@@ -57,6 +62,8 @@ import com.yovo.biz_agent.internal.kernel.tool.ToolCircuitBreaker;
 import com.yovo.biz_agent.internal.kernel.tool.ToolEngineImpl;
 import com.yovo.biz_agent.internal.kernel.tool.ToolNamespaceResolver;
 import com.yovo.biz_agent.internal.kernel.tool.ToolRateLimiter;
+import com.yovo.biz_agent.internal.kernel.wakeup.MultimodalProactivityArbiter;
+import com.yovo.biz_agent.internal.kernel.wakeup.ProactiveInterventionComposer;
 import com.yovo.biz_agent.internal.kernel.wakeup.ProactivityEngine;
 import com.yovo.biz_agent.internal.kernel.wakeup.WakeupEngine;
 import com.yovo.biz_agent.internal.kernel.workflow.DurableWorkflowCheckpointStore;
@@ -84,8 +91,10 @@ import com.yovo.biz_agent.model.background.BackgroundTask;
 import com.yovo.biz_agent.model.background.RoutineSpec;
 import com.yovo.biz_agent.model.context.PromptBlock;
 import com.yovo.biz_agent.model.context.PromptZone;
+import com.yovo.biz_agent.model.media.MediaFrame;
 import com.yovo.biz_agent.model.media.MediaModality;
 import com.yovo.biz_agent.model.media.MediaPerceptionSnapshot;
+import com.yovo.biz_agent.model.media.PerceivedMediaFrame;
 import com.yovo.biz_agent.model.memory.CoreMemoryBlock;
 import com.yovo.biz_agent.model.memory.MemoryBackendMode;
 import com.yovo.biz_agent.model.memory.MemoryEpisode;
@@ -100,6 +109,7 @@ import com.yovo.biz_agent.model.model.ModelResolution;
 import com.yovo.biz_agent.model.model.ModelRole;
 import com.yovo.biz_agent.model.model.ModelTier;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
+import com.yovo.biz_agent.model.perception.SceneObservation;
 import com.yovo.biz_agent.model.policy.PolicyAuditRecord;
 import com.yovo.biz_agent.model.policy.PolicyVerdict;
 import com.yovo.biz_agent.model.session.AgentError;
@@ -125,24 +135,30 @@ import com.yovo.biz_agent.model.tool.PendingApproval;
 import com.yovo.biz_agent.model.tool.SkillDescriptor;
 import com.yovo.biz_agent.model.tool.ToolOrigin;
 import com.yovo.biz_agent.model.tool.ToolSpec;
+import com.yovo.biz_agent.model.wakeup.CompanionPreferences;
 import com.yovo.biz_agent.model.wakeup.EndpointCapabilities;
 import com.yovo.biz_agent.model.wakeup.EndpointTrigger;
+import com.yovo.biz_agent.model.wakeup.ProactiveDeliveryChannel;
+import com.yovo.biz_agent.model.wakeup.ProactiveDeliveryEvent;
 import com.yovo.biz_agent.model.wakeup.ProactivityPolicy;
 import com.yovo.biz_agent.model.wakeup.WakeupPolicy;
 import com.yovo.biz_agent.model.wakeup.WakeupStandbyStatus;
 import com.yovo.biz_agent.model.workflow.WorkflowCommand;
 import com.yovo.biz_agent.model.workflow.WorkflowStateSnapshot;
+import com.yovo.biz_agent.spi.AgentCapabilities;
 import com.yovo.biz_agent.spi.AgentPlugin;
 import com.yovo.biz_agent.spi.AmbientPolicySpi;
 import com.yovo.biz_agent.spi.Guardrail;
 import com.yovo.biz_agent.spi.ResourceProvider;
 import com.yovo.biz_agent.spi.ToolExecutor;
+import com.yovo.biz_agent.spi.VisualUnderstandingStrategy;
 import com.yovo.biz_agent.spi.WakeupDetector;
 import com.yovo.biz_agent.spi.WorkflowDefinition;
 
 import java.io.File;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -155,6 +171,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * 统一多 Agent 运行时核心引擎（藏于 {@code internal/kernel/runtime}），
@@ -200,21 +217,29 @@ public final class AgentRuntimeCore {
     private final AgentClock clock;
     private final AgentLogger logger;
     private final Executor actorExecutor;
+    private final Executor proactiveComposerExecutor;
     private final Executor callbackExecutor;
     private final ChannelArbiter channelArbiter = new ChannelArbiter();
 
     private final RealtimeRunner realtimeRunner;
     private final ProactivityEngine proactivityEngine;
+    private final MultimodalProactivityArbiter multimodalProactivityArbiter;
+    private final ProactiveInterventionComposer proactiveInterventionComposer;
     private final WakeupEngine wakeupEngine;
     private final BackgroundLoopRunner backgroundLoop;
     private final WorkingBeliefState workingBeliefState;
     private final DualBrainCoordinator dualBrainCoordinator;
     private final MediaPerceptionHub mediaPerceptionHub;
+    private final AgentSubscription perceptionHubResourceSub;
+    private final RollingSceneBuffer rollingSceneBuffer;
+    private final ContinuousVisualObserver continuousVisualObserver;
 
     private final Map<String, DynamicSkillSource> dynamicSkillSources = new ConcurrentHashMap<>();
     private final Map<String, Set<String>> dynamicSkillNamesByOwner = new ConcurrentHashMap<>();
     private final CopyOnWriteArrayList<RuntimeObserver> observers = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<WakeupApi.WakeupListener> wakeupListeners = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<Consumer<ProactiveDeliveryEvent>> proactiveDeliveryListeners =
+            new CopyOnWriteArrayList<>();
 
     private volatile boolean globalEnabled = true;
     private volatile boolean networkAvailable = true;
@@ -227,7 +252,8 @@ public final class AgentRuntimeCore {
     private String suspendedRealtimeAgentId;
     private long revision;
 
-    // 11 个窄职责 ISP 对外投影句柄
+    // 12 个窄职责 ISP 对外投影句柄
+    private final AgentCatalogApi agentCatalogApi;
     private final RealtimeChannelApi realtimeApi;
     private final WorkflowApi workflowApi;
     private final ModelRoutingApi modelRoutingApi;
@@ -303,6 +329,7 @@ public final class AgentRuntimeCore {
         this.logger = Objects.requireNonNull(logger, "logger");
         Objects.requireNonNull(executors, "executors");
         this.actorExecutor = executors.actorExecutor();
+        this.proactiveComposerExecutor = executors.orchestrationExecutor();
         this.callbackExecutor = Objects.requireNonNull(callbackExecutor, "callbackExecutor");
         Objects.requireNonNull(hostPersona, "hostPersona");
         Objects.requireNonNull(ambientPolicy, "ambientPolicy");
@@ -402,16 +429,38 @@ public final class AgentRuntimeCore {
             this.sleepTimeConsolidator = null;
         }
 
+        this.proactivityEngine = new ProactivityEngine(clock);
+        this.rollingSceneBuffer = new RollingSceneBuffer(clock);
+        this.multimodalProactivityArbiter = new MultimodalProactivityArbiter(this.proactivityEngine, clock);
+        this.multimodalProactivityArbiter.setPreferences(CompanionPreferences.DEFAULT);
+        this.proactiveInterventionComposer = new ProactiveInterventionComposer(
+                modelRouter, modelGateway, memoryService, hostPersona, clock, logger);
+        AsyncVlmVisualStrategy defaultVisualStrategy = new AsyncVlmVisualStrategy(
+                modelRouter, modelGateway, clock, logger);
+        this.continuousVisualObserver = new ContinuousVisualObserver(
+                new FrameChangeGate(),
+                this.rollingSceneBuffer,
+                defaultVisualStrategy,
+                clock,
+                logger,
+                executors.backgroundExecutor(),
+                () -> globalEnabled && networkAvailable,
+                this::isRealtimeVisionUplinkActive,
+                this::onVisualSceneObserved,
+                this::recordHighValueSceneEpisode);
+
         this.mediaPerceptionHub = new MediaPerceptionHub(clock);
+        this.perceptionHubResourceSub = this.resourceRegistry.register(this.mediaPerceptionHub);
         this.mediaPerceptionHub.setObserverHook(frame -> {
-            String note = frame.modality().name().toLowerCase() + " perceived from " + frame.sourceId();
+            String note = frame.modality().name().toLowerCase(Locale.ROOT) + " perceived from " + frame.sourceId();
             if (frame.textSummary() != null && !frame.textSummary().isBlank()) {
                 note = note + ": " + frame.textSummary();
             }
             workingBeliefState.recordPerceptionNote(note);
+            continuousVisualObserver.onFrame(frame);
         });
 
-        // Engine 02: Context Engine（统一 SkillPort，接入真实 COMPACTOR LLM 摘要器与 ArtifactSpillPort）
+        // Engine 02: Context Engine（统一 SkillPort，接入真实 COMPACTOR LLM 摘要器、RollingSceneBuffer 与 ArtifactSpillPort）
         CompactionCheckpointStore compactionStore = storageRootDir != null
                 ? CompactionCheckpointStore.fileBacked(storageRootDir, logger)
                 : CompactionCheckpointStore.inMemory();
@@ -424,6 +473,7 @@ public final class AgentRuntimeCore {
                 .hostPersona(hostPersona)
                 .skillPort(this.skillEngine)
                 .beliefSupplier(workingBeliefState::snapshot)
+                .rollingSceneXmlSupplier(() -> rollingSceneBuffer.snapshot().toPromptXml())
                 .tokenMeter(tokenMeter)
                 .cleanerConfig(ToolResultCleaner.Config.DEFAULT)
                 .checkpointStore(compactionStore)
@@ -432,7 +482,6 @@ public final class AgentRuntimeCore {
                 .clock(clock)
                 .build();
 
-        this.proactivityEngine = new ProactivityEngine(clock);
         this.backgroundLoop = new BackgroundLoopRunner(
                 clock,
                 logger,
@@ -690,7 +739,7 @@ public final class AgentRuntimeCore {
             @Override
             public boolean isUserInActiveTurn() {
                 RealtimeRuntimeStateView view = realtimeRunner.runtimeStateView();
-                return view.paused() || view.turnInFlight();
+                return view.paused() || view.turnInFlight() || conversationService.isTextTurnActive();
             }
 
             @Override
@@ -869,6 +918,7 @@ public final class AgentRuntimeCore {
                 globalEnabled, networkAvailable, memoryService.mode(), wakeupEngine.standbyStatus(),
                 null, null, List.of(), List.of(), workingBeliefState.snapshot(), 0L);
 
+        this.agentCatalogApi = buildAgentCatalogApi();
         this.realtimeApi = buildRealtimeApi();
         this.workflowApi = buildWorkflowApi();
         this.modelRoutingApi = buildModelRoutingApi();
@@ -887,7 +937,11 @@ public final class AgentRuntimeCore {
                 this.conversationService.resolveDefaultTextAgentId());
 
         this.workingBeliefState.setChangeListener(() -> actorExecutor.execute(this::publishRuntimeSnapshot));
-        this.backgroundLoop.setSkipWhenBusyPredicate(() -> realtimeRunner.runtimeStateView().turnInFlight());
+        this.backgroundLoop.setSkipWhenBusyPredicate(
+                () -> realtimeRunner.runtimeStateView().turnInFlight() || conversationService.isTextTurnActive());
+        if (memoryService.isEnabled()) {
+            registerMemoryConsolidationRoutineIfPresent();
+        }
 
         this.toolEngine.onToolCatalogChanged(() -> actorExecutor.execute(() -> {
             if (realtimeRunner.runtimeStateView().running()) {
@@ -899,6 +953,11 @@ public final class AgentRuntimeCore {
             this.conversationService.refreshHistorySync();
             publishRuntimeSnapshot();
         });
+    }
+
+    @NonNull
+    public AgentCatalogApi agents() {
+        return agentCatalogApi;
     }
 
     @NonNull
@@ -976,8 +1035,11 @@ public final class AgentRuntimeCore {
         }
         workingBeliefState.flush();
         toolEngine.close();
+        perceptionHubResourceSub.cancel();
         mediaPerceptionHub.detachAll();
+        continuousVisualObserver.reset();
         wakeupListeners.clear();
+        proactiveDeliveryListeners.clear();
         actorExecutor.execute(() -> {
             realtimeRunner.close();
             observers.clear();
@@ -1000,6 +1062,45 @@ public final class AgentRuntimeCore {
     }
 
     // ---- 窄职责 ISP 句柄构造 ----
+
+    private AgentCatalogApi buildAgentCatalogApi() {
+        return new AgentCatalogApi() {
+            @NonNull
+            @Override
+            public List<AgentDescriptor> listAgents() {
+                return agentRegistry.listAll();
+            }
+
+            @Nullable
+            @Override
+            public AgentDescriptor findAgent(@NonNull String agentId) {
+                AgentPlugin plugin = agentRegistry.find(Objects.requireNonNull(agentId, "agentId"));
+                return plugin != null ? plugin.spec().descriptor() : null;
+            }
+
+            @Nullable
+            @Override
+            public String findAgentIdByCapability(@NonNull String capability) {
+                AgentPlugin plugin = agentRegistry.findByCapability(Objects.requireNonNull(capability, "capability"));
+                return plugin != null ? plugin.spec().descriptor().id() : null;
+            }
+
+            @Nullable
+            @Override
+            public String resolveDefaultPersonalAgentId() {
+                String personal = findAgentIdByCapability(AgentCapabilities.PERSONAL_AGENT);
+                if (personal != null) {
+                    return personal;
+                }
+                String textChat = findAgentIdByCapability(AgentCapabilities.TEXT_CHAT);
+                if (textChat != null) {
+                    return textChat;
+                }
+                List<AgentDescriptor> all = agentRegistry.listAll();
+                return all.isEmpty() ? null : all.get(0).id();
+            }
+        };
+    }
 
     private RealtimeChannelApi buildRealtimeApi() {
         return new RealtimeChannelApi() {
@@ -1352,17 +1453,7 @@ public final class AgentRuntimeCore {
                             BUILTIN_MEMORY_OWNER,
                             ToolOrigin.BUILTIN_CORE,
                             MemoryTools.createAll(memoryService, clock));
-                    AgentPlugin curator = agentRegistry.findByCapability("memory_consolidation");
-                    if (curator != null && curator.workflowDefinition() != null) {
-                        backgroundLoop.registerRoutine(new RoutineSpec(
-                                MEMORY_CONSOLIDATION_ROUTINE_ID,
-                                curator.spec().descriptor().id(),
-                                "Periodic Memory Consolidation",
-                                30 * 60_000L,
-                                "{\"kind\":\"memory_consolidation\"}",
-                                2,
-                                true));
-                    }
+                    registerMemoryConsolidationRoutineIfPresent();
                 } else {
                     toolEngine.detachSourceTools(BUILTIN_MEMORY_OWNER);
                     backgroundLoop.unregisterRoutine(MEMORY_CONSOLIDATION_ROUTINE_ID);
@@ -1476,6 +1567,35 @@ public final class AgentRuntimeCore {
                 return proactivityEngine.policy();
             }
 
+            @Override
+            public void setCompanionPreferences(@NonNull CompanionPreferences preferences) {
+                Objects.requireNonNull(preferences, "preferences");
+                multimodalProactivityArbiter.setPreferences(preferences);
+                continuousVisualObserver.setPreferences(preferences);
+                publishEvent(TopicId.SYSTEM, null, "companion_preferences",
+                        "SENSITIVITY=" + preferences.sensitivity().name());
+            }
+
+            @NonNull
+            @Override
+            public CompanionPreferences companionPreferences() {
+                return multimodalProactivityArbiter.preferences();
+            }
+
+            @NonNull
+            @Override
+            public AgentSubscription observeProactiveDeliveries(
+                    @NonNull Consumer<ProactiveDeliveryEvent> listener) {
+                Objects.requireNonNull(listener, "listener");
+                proactiveDeliveryListeners.addIfAbsent(listener);
+                return () -> proactiveDeliveryListeners.remove(listener);
+            }
+
+            @Override
+            public void setVisualUnderstandingStrategy(@NonNull VisualUnderstandingStrategy strategy) {
+                continuousVisualObserver.setStrategy(Objects.requireNonNull(strategy, "strategy"));
+            }
+
             @NonNull
             @Override
             public WakeupStandbyStatus standbyStatus() {
@@ -1494,6 +1614,11 @@ public final class AgentRuntimeCore {
                 WakeupStandbyStatus prev = wakeupEngine.standbyStatus();
                 wakeupEngine.feedStandbyAudio(endpointId, pcm16Mono, sampleRateHz);
                 notifyStandbyStatusIfChanged(prev, wakeupEngine.standbyStatus(), true);
+            }
+
+            @Override
+            public void ingestAmbientVisualFrame(@NonNull MediaFrame frame) {
+                mediaPerceptionHub.ingestStandaloneFrame(frame);
             }
 
             @NonNull
@@ -1738,9 +1863,7 @@ public final class AgentRuntimeCore {
                     prompt.append("Existing core context:\n").append(existingCoreContext).append('\n');
                 }
                 prompt.append("Episodes:\n");
-                for (MemoryEpisode ep : episodes) {
-                    prompt.append("- [").append(ep.role()).append("] ").append(ep.content()).append('\n');
-                }
+                prompt.append(formatEpisodesForConsolidation(episodes));
                 long now = clock.nowMs();
                 AgentMessage msg = new AgentMessage(
                         "sleep_ext_" + UUID.randomUUID().toString().substring(0, 8),
@@ -1802,6 +1925,132 @@ public final class AgentRuntimeCore {
                 return buf.toString();
             }
         };
+    }
+
+    @NonNull
+    static String formatEpisodesForConsolidation(@NonNull List<MemoryEpisode> episodes) {
+        StringBuilder sb = new StringBuilder(episodes.size() * 96);
+        for (MemoryEpisode ep : episodes) {
+            sb.append("- [id=").append(ep.id())
+                    .append(" modality=").append(ep.modality().name())
+                    .append(" ts=").append(ep.createdAtMs())
+                    .append(" role=").append(ep.role())
+                    .append("] ").append(ep.content()).append('\n');
+        }
+        return sb.toString();
+    }
+
+    private void registerMemoryConsolidationRoutineIfPresent() {
+        AgentPlugin curator = agentRegistry.findByCapability(AgentCapabilities.MEMORY_CONSOLIDATION);
+        if (curator != null && curator.workflowDefinition() != null) {
+            backgroundLoop.registerRoutine(new RoutineSpec(
+                    MEMORY_CONSOLIDATION_ROUTINE_ID,
+                    curator.spec().descriptor().id(),
+                    "Periodic Memory Consolidation",
+                    30 * 60_000L,
+                    "{\"kind\":\"memory_consolidation\"}",
+                    2,
+                    true));
+        }
+    }
+
+    private boolean isRealtimeVisionUplinkActive() {
+        return realtimeRunner != null && realtimeRunner.runtimeStateView().visionUplinkActive();
+    }
+
+    private void onVisualSceneObserved(
+            @NonNull SceneObservation observation,
+            @NonNull PerceivedMediaFrame sourceFrame) {
+        if (observation.privacySensitive()) {
+            return;
+        }
+        RealtimeRuntimeStateView view = realtimeRunner != null
+                ? realtimeRunner.runtimeStateView()
+                : RealtimeRuntimeStateView.IDLE;
+        boolean userInActiveDialog = view.paused()
+                || view.turnInFlight()
+                || (conversationService != null && conversationService.isTextTurnActive());
+        MultimodalProactivityArbiter.Decision decision = multimodalProactivityArbiter.evaluate(
+                observation,
+                sourceFrame.payload(),
+                sourceFrame.mimeType(),
+                userInActiveDialog,
+                false,
+                globalEnabled);
+        if (decision instanceof MultimodalProactivityArbiter.Decision.Emit emit) {
+            final ProactiveDeliveryEvent baseEvent = emit.event();
+            final String activeSessionId = view.activeSessionId();
+            proactiveComposerExecutor.execute(() -> {
+                try {
+                    ProactiveDeliveryEvent composedEvent = proactiveInterventionComposer.enrich(baseEvent);
+                    publishEvent(TopicId.SYSTEM, activeSessionId, "visual_proactivity", composedEvent);
+                    for (Consumer<ProactiveDeliveryEvent> listener : proactiveDeliveryListeners) {
+                        callbackExecutor.execute(() -> listener.accept(composedEvent));
+                    }
+                    deliverProactiveEventToKernelChannels(composedEvent);
+                } catch (RuntimeException ex) {
+                    logger.w(TAG, "Async proactive intervention composition failed: " + ex.getMessage());
+                }
+            });
+        }
+    }
+
+    private void deliverProactiveEventToKernelChannels(@NonNull ProactiveDeliveryEvent event) {
+        Set<ProactiveDeliveryChannel> channels = event.targetChannels();
+        boolean deliverVoice = channels.contains(ProactiveDeliveryChannel.VOICE_WHISPER);
+        boolean deliverCard = channels.contains(ProactiveDeliveryChannel.CHAT_TIMELINE_CARD);
+        if (!deliverVoice && !deliverCard) {
+            return;
+        }
+        actorExecutor.execute(() -> {
+            boolean dispatchedToRealtime = false;
+            if (deliverVoice && realtimeRunner != null) {
+                RealtimeRuntimeStateView rtView = realtimeRunner.runtimeStateView();
+                if (rtView.running() && !rtView.paused() && !rtView.turnInFlight()) {
+                    realtimeRunner.handleSignal(new SessionSignal.DeliverProactiveCompanion(
+                            event.eventId(),
+                            event.domain(),
+                            event.composedMessage(),
+                            event.urgency(),
+                            event.triggerImageBytes(),
+                            event.triggerImageMimeType()));
+                    dispatchedToRealtime = true;
+                }
+            }
+            // Single Source of Truth: when the active realtime session already took ownership
+            // of delivering and recording this proactive event (with its exact triggerImageBytes),
+            // do NOT also write a duplicate card to the persisted text session store.
+            if (deliverCard && conversationService != null && !dispatchedToRealtime) {
+                conversationService.recordProactiveCard(event);
+            }
+        });
+    }
+
+    private void recordHighValueSceneEpisode(@NonNull SceneObservation observation) {
+        if (!memoryService.isEnabled() || observation.privacySensitive()) {
+            return;
+        }
+        StringBuilder content = new StringBuilder("[Visual Scene] ")
+                .append(observation.environment())
+                .append(" | ")
+                .append(observation.userActivity())
+                .append(": ")
+                .append(observation.sceneSummary());
+        if (!observation.visibleText().isEmpty()) {
+            content.append(" | visible_text: ").append(String.join("; ", observation.visibleText()));
+        }
+        double importance = "major".equalsIgnoreCase(observation.sceneChange()) ? 0.65 : 0.45;
+        long ts = observation.observedAtMs() > 0L ? observation.observedAtMs() : clock.nowMs();
+        memoryService.recordEpisode(new MemoryEpisode(
+                "ep_vis_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
+                "continuous_visual_scene",
+                "visual_observer",
+                Modality.IMAGE,
+                "observer",
+                content.toString(),
+                importance,
+                false,
+                ts));
     }
 
     private void onWorkflowApprovalRequested(@NonNull PendingApproval approval) {

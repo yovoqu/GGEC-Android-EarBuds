@@ -14,6 +14,7 @@ import com.yovo.biz_agent.model.model.ModelRole;
 import com.yovo.biz_agent.model.model.ModelTier;
 import com.yovo.biz_agent.model.session.ExecutionChannel;
 import com.yovo.biz_agent.model.tool.ToolPolicy;
+import com.yovo.biz_agent.spi.AgentCapabilities;
 import com.yovo.biz_agent.spi.AgentPlugin;
 import com.yovo.biz_agent.spi.AgentSpec;
 import com.yovo.biz_agent.spi.WorkflowDefinition;
@@ -34,7 +35,7 @@ public final class MemoryCuratorPlugin implements AgentPlugin {
 
     public static final String AGENT_ID = "agent.memory.curator";
     public static final String WORKFLOW_ID = "workflow.memory.consolidation";
-    public static final String CAPABILITY_MEMORY_CONSOLIDATION = "memory_consolidation";
+    public static final String CAPABILITY_MEMORY_CONSOLIDATION = AgentCapabilities.MEMORY_CONSOLIDATION;
     private static final String NODE_CONSOLIDATE = "consolidate_sleep_time";
 
     /** 平台巩固引擎委托契约（严守 SPI/agents 边界不依赖 internal.*）。 */

@@ -11,22 +11,46 @@ import com.yovo.biz_agent.spi.ResourceProvider;
 import com.yovo.biz_agent.spi.TemplateResourceProvider;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** 资源注册中心实现（按 URI 与 {@link TemplateResourceProvider} 模板动态分发读取，保留真实网络/鉴权错误）。 */
 public final class DefaultResourceRegistry implements ResourceRegistry {
 
     private final CopyOnWriteArrayList<ResourceProvider> providers = new CopyOnWriteArrayList<>();
+    private final Map<ResourceProvider, Integer> refCounts = new IdentityHashMap<>();
 
     @NonNull
     @Override
     public AgentSubscription register(@NonNull ResourceProvider provider) {
         Objects.requireNonNull(provider, "provider");
-        providers.addIfAbsent(provider);
-        return () -> providers.remove(provider);
+        synchronized (refCounts) {
+            int next = refCounts.getOrDefault(provider, 0) + 1;
+            refCounts.put(provider, next);
+            if (next == 1) {
+                providers.addIfAbsent(provider);
+            }
+        }
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        return () -> {
+            if (!cancelled.compareAndSet(false, true)) {
+                return;
+            }
+            synchronized (refCounts) {
+                Integer cur = refCounts.get(provider);
+                if (cur == null || cur <= 1) {
+                    refCounts.remove(provider);
+                    providers.remove(provider);
+                } else {
+                    refCounts.put(provider, cur - 1);
+                }
+            }
+        };
     }
 
     @NonNull

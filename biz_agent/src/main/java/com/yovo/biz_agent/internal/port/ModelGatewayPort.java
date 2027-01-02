@@ -13,6 +13,7 @@ import com.yovo.biz_agent.model.session.AgentMessage;
 import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.model.ModelCapability;
+import com.yovo.biz_agent.model.model.RealtimeProtocolProfile;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
 import com.yovo.biz_agent.model.tool.ToolSpec;
 
@@ -234,34 +235,62 @@ public interface ModelGatewayPort {
     }
 
     interface RealtimeChannel {
+        /** 声明式实时协议能力画像（所有底层协议布尔谓词默认委派至此单一真源）。 */
+        @NonNull
+        default RealtimeProtocolProfile protocolProfile() {
+            return RealtimeProtocolProfile.DEFAULT;
+        }
+
         /** 协议是否支持显式轮次控制（clear / commit / response.create / cancel）。 */
         default boolean supportsManualTurnControl() {
-            return true;
+            return protocolProfile().manualTurnControl();
         }
 
         /** 协议是否支持运行期动态下发 session.update。 */
         default boolean supportsDynamicSessionUpdate() {
-            return true;
+            return protocolProfile().dynamicSessionUpdate();
         }
 
         /** 协议是否由服务端原生全双工流持续接管（如 OpenAI Live Sessions）。 */
         default boolean nativeFullDuplex() {
-            return false;
+            return protocolProfile().nativeFullDuplex();
         }
 
         /** 协议是否支持客户端异步委派（由宿主 Agent Harness 接管工具、记忆与深度推理）。 */
         default boolean supportsClientDelegation() {
-            return false;
+            return protocolProfile().clientDelegation();
         }
 
         /** 协议是否支持运行期增量注入上下文（thinking / commentary / instructions）。 */
         default boolean supportsLiveContextInjection() {
-            return false;
+            return protocolProfile().supportsLiveContextInjection();
         }
 
         /** 协议是否在发送图像帧前要求先发送静音音频引子帧（例如部分语音-视觉流式通道的帧序约束）。 */
         default boolean requiresAudioPrimerBeforeImage() {
-            return false;
+            return protocolProfile().requiresAudioPrimerBeforeImage();
+        }
+
+        /**
+         * 协议是否支持在工具调用回合内把工具返回的图像像素直接绑定到当前 {@code function_call_output}
+         * 供紧随其后的 {@code response.create} 立刻读取。
+         *
+         * <p>例如 OpenAI Realtime ({@code conversation.item.create} + {@code input_image}) 与 Gemini Live
+         * 支持直接回合内视觉绑定；而仅支持下一次音频提交缓冲或纯语音的通道返回 {@code false}，
+         * 以触发统一的单源视觉接地。</p>
+         */
+        default boolean supportsInlineToolImageDelivery() {
+            return protocolProfile().supportsInlineToolImageDelivery();
+        }
+
+        /**
+         * 服务端 VAD 在静默陪伴观察态提交语音后是否必定自动生成一条回复
+         * （即协议不支持类似 OpenAI 的 {@code turn_detection.create_response=false} 抑制参数）。
+         * 返回 {@code true} 时，若核心语义仲裁在服务端自动回复到达前即快速放行，应直接复用该在途自动回复，
+         * 严禁再追加第二条 {@code response.create} 造成双份并发响应与工具期间抢答幻觉。
+         */
+        default boolean serverVadAlwaysAutoCreatesResponse() {
+            return protocolProfile().serverVadAlwaysAutoCreatesResponse();
         }
 
         /** 向全双工通道静默注入后台进度/历史摘要/记忆（不触发立即播报）。 */

@@ -2,6 +2,7 @@ package com.yovo.biz_agent.agents.chat;
 
 import androidx.annotation.NonNull;
 
+import com.yovo.biz_agent.spi.AgentCapabilities;
 import com.yovo.biz_agent.spi.AgentPlugin;
 import com.yovo.biz_agent.spi.AgentSpec;
 import com.yovo.biz_agent.model.agent.AgentArchetype;
@@ -24,7 +25,7 @@ import java.util.Set;
 public final class GeneralChatPlugin implements AgentPlugin {
 
     public static final String AGENT_ID = "agent.chat.general";
-    public static final String CAPABILITY_TEXT_CHAT = "text_chat";
+    public static final String CAPABILITY_TEXT_CHAT = AgentCapabilities.TEXT_CHAT;
 
     private final AgentSpec spec;
 

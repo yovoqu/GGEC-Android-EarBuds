@@ -19,6 +19,13 @@ public record MediaFrame(
         long durationMs,
         @NonNull Map<String, String> metadata) {
 
+    /** 16-character hexadecimal 64-bit perceptual difference hash (dHash) computed on edge pixel data. */
+    public static final String META_VISUAL_DHASH64 = "visual.dhash64";
+    /** Mean grayscale luminance (0..255) computed on edge pixel data. */
+    public static final String META_VISUAL_LUMA_MEAN = "visual.luma_mean";
+    /** Grayscale luminance standard deviation (0..128) computed on edge pixel data. */
+    public static final String META_VISUAL_LUMA_STD = "visual.luma_std";
+
     public MediaFrame {
         Objects.requireNonNull(sourceId, "sourceId");
         Objects.requireNonNull(modality, "modality");

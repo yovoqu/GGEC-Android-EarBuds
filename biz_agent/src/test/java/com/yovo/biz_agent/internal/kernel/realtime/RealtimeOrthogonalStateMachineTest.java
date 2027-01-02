@@ -203,7 +203,7 @@ public final class RealtimeOrthogonalStateMachineTest {
             assertEquals(AgentTurnState.SPEAKING, h.latestSnapshot.get().turnState());
 
             // 用户长按硬打断：ActivityStart 必须保留 liveInterruptSuppression 围栏
-            h.runner.handleSignal(new SessionSignal.ActivityStart("endpoint.record_wearable", "pendant:20", true));
+            h.runner.handleSignal(new SessionSignal.ActivityStart("endpoint.av_node", "node:20", true));
             assertEquals(AgentTurnState.IDLE, h.latestSnapshot.get().turnState());
             assertEquals(AudioGateState.HOLDING, h.latestSnapshot.get().audioGate());
 
@@ -213,7 +213,7 @@ public final class RealtimeOrthogonalStateMachineTest {
             assertEquals(AgentTurnState.IDLE, h.latestSnapshot.get().turnState());
 
             h.audioStream.emit(new byte[6_400], 16_000, h.now.get());
-            h.runner.handleSignal(new SessionSignal.ActivityEnd("endpoint.record_wearable", "pendant:20", null, false));
+            h.runner.handleSignal(new SessionSignal.ActivityEnd("endpoint.av_node", "node:20", null, false));
             assertEquals("Barge-in turn on Live must commit to THINKING instead of already_responding",
                     AgentTurnState.THINKING, h.latestSnapshot.get().turnState());
         } finally {
@@ -237,16 +237,16 @@ public final class RealtimeOrthogonalStateMachineTest {
             h.listener.get().onOpened(24_000, 24_000, false);
 
             // 回合 1：正常播报中
-            h.runner.handleSignal(new SessionSignal.ActivityStart("endpoint.record_wearable", "pendant:17", true));
+            h.runner.handleSignal(new SessionSignal.ActivityStart("endpoint.av_node", "node:17", true));
             h.audioStream.emit(new byte[6_400], 16_000, h.now.get());
-            h.runner.handleSignal(new SessionSignal.ActivityEnd("endpoint.record_wearable", "pendant:17", null, false));
+            h.runner.handleSignal(new SessionSignal.ActivityEnd("endpoint.av_node", "node:17", null, false));
             h.audioSink.playing.set(true);
             h.listener.get().onResponseCreated("resp_17");
             h.listener.get().onAudioDelta("resp_17", "item_17", 0, audiblePcm16(640));
             assertEquals(AgentTurnState.SPEAKING, h.latestSnapshot.get().turnState());
 
             // 回合 2：播报中途用户长按打断
-            h.runner.handleSignal(new SessionSignal.ActivityStart("endpoint.record_wearable", "pendant:18", true));
+            h.runner.handleSignal(new SessionSignal.ActivityStart("endpoint.av_node", "node:18", true));
             assertEquals(AgentTurnState.IDLE, h.latestSnapshot.get().turnState());
             assertEquals(AudioGateState.HOLDING, h.latestSnapshot.get().audioGate());
 
@@ -262,7 +262,7 @@ public final class RealtimeOrthogonalStateMachineTest {
             int commitsBefore = h.commitCount.get();
             int createsBefore = h.createResponseCount.get();
             h.audioStream.emit(new byte[6_400], 16_000, h.now.get());
-            h.runner.handleSignal(new SessionSignal.ActivityEnd("endpoint.record_wearable", "pendant:18", null, false));
+            h.runner.handleSignal(new SessionSignal.ActivityEnd("endpoint.av_node", "node:18", null, false));
             assertEquals(commitsBefore + 1, h.commitCount.get());
             assertEquals(createsBefore + 1, h.createResponseCount.get());
             assertEquals(AgentTurnState.THINKING, h.latestSnapshot.get().turnState());
@@ -407,7 +407,7 @@ public final class RealtimeOrthogonalStateMachineTest {
             h.listener.get().onOpened(16_000, 24_000, false);
 
             // 先通过核心意图触发一次合法的主动陪伴回复，激活 ProactivityEngine 冷却窗口
-            h.listener.get().onUserTranscriptDone("GGEC Bot 提醒我喝水");
+            h.listener.get().onUserTranscriptDone("TestBot 提醒我喝水");
             h.listener.get().onResponseCreated("pro_1");
             h.listener.get().onAudioDelta("pro_1", "i1", 0, new byte[640]);
             h.listener.get().onResponseDone(AgentUsage.EMPTY);
@@ -455,7 +455,7 @@ public final class RealtimeOrthogonalStateMachineTest {
             h.listener.get().onOpened(16_000, 24_000, false);
 
             // 先通过核心意图触发一次合法的主动陪伴回复，激活 ProactivityEngine 冷却窗口
-            h.listener.get().onUserTranscriptDone("GGEC Bot 查一下电量");
+            h.listener.get().onUserTranscriptDone("TestBot 查一下电量");
             h.listener.get().onResponseCreated("pro_cool");
             h.listener.get().onAudioDelta("pro_cool", "ic", 0, new byte[640]);
             h.listener.get().onResponseDone(AgentUsage.EMPTY);
@@ -722,7 +722,7 @@ public final class RealtimeOrthogonalStateMachineTest {
         ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
         try {
             Harness h = createHarness(timer, true, false, false);
-            TestImageSource imageSource = new TestImageSource("cam:pendant");
+            TestImageSource imageSource = new TestImageSource("cam:node");
             h.runner.open(
                     new YoBotAgentPlugin(),
                     new RealtimeSessionRequest(
@@ -759,7 +759,7 @@ public final class RealtimeOrthogonalStateMachineTest {
         ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
         try {
             Harness h = createHarness(timer, true, false, false);
-            TestImageSource imageSource = new TestImageSource("cam:pendant");
+            TestImageSource imageSource = new TestImageSource("cam:node");
             h.runner.open(
                     new YoBotAgentPlugin(),
                     new RealtimeSessionRequest(
@@ -1071,7 +1071,7 @@ public final class RealtimeOrthogonalStateMachineTest {
                 new ModelRouter(pool, new EndpointCircuitBreaker(now::get)),
                 gateway, h.toolPort,
                 new DefaultResourceRegistry(), new MediaPerceptionHub(now::get), assembler, new GuardrailChain(),
-                memory, trackingKeepAlive, HostPersonaOverride.named("GGEC Bot"),
+                memory, trackingKeepAlive, HostPersonaOverride.named("TestBot"),
                 AmbientPolicySpi.DEFAULT,
                 proactivity, null, null, new AgentTracer(now::get, AgentLogger.SILENT),
                 now::get, AgentLogger.SILENT, Runnable::run, timer,

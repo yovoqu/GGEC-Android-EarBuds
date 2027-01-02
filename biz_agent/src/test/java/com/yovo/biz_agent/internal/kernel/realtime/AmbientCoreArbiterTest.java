@@ -116,6 +116,56 @@ public final class AmbientCoreArbiterTest {
     }
 
     @Test
+    public void explicitDirectAddressingAndCommandsBypassProactiveCooldownAndOffPolicyButRespectPause() {
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        try {
+            AtomicLong now = new AtomicLong(1_000_000L);
+            ProactivityEngine proactivity = new ProactivityEngine(now::get);
+            // Active cooldown after a proactive whisper
+            proactivity.setPolicy(ProactivityPolicy.BALANCED);
+            proactivity.recordProactiveUtterance();
+
+            ModelRouter router = new ModelRouter(emptyPool(), new EndpointCircuitBreaker(now::get));
+            ModelGatewayPort noopGateway = new ModelGatewayPort() {
+                @NonNull @Override
+                public AgentSubscription streamChat(
+                        @NonNull ResolvedModelEndpoint ep,
+                        @NonNull ChatRequest request,
+                        @NonNull ChatListener listener) {
+                    throw new UnsupportedOperationException();
+                }
+
+                @NonNull @Override
+                public RealtimeChannel openRealtime(
+                        @NonNull ResolvedModelEndpoint ep,
+                        @NonNull RealtimeOpenRequest request,
+                        @NonNull RealtimeListener listener) {
+                    throw new UnsupportedOperationException();
+                }
+            };
+            AmbientCoreArbiter arbiter = new AmbientCoreArbiter(
+                    router, noopGateway, proactivity, TEST_HOST_POLICY, now::get, timer, NOOP_LOGGER, 1_500L);
+
+            // Even 1 second after a proactive whisper, explicit user commands and wake calls MUST NOT be dropped
+            now.addAndGet(1_000L);
+            assertPromoted(arbiter, "帮我拍张照看看菜单", "Test Agent");
+            assertPromoted(arbiter, "Companion Bot 拉面多少钱", "Test Agent");
+
+            // Even when proactive sensitivity is OFF, direct wake/command still responds
+            proactivity.setPolicy(ProactivityPolicy.DISABLED);
+            assertPromoted(arbiter, "Companion Bot 你好", "Test Agent");
+            assertPromoted(arbiter, "救命这里漏水了", "Test Agent");
+
+            // When session is paused, even explicit turns are suppressed
+            proactivity.setPaused(true);
+            assertDropped(arbiter, "Companion Bot 你好", "Test Agent");
+            assertDropped(arbiter, "救命这里漏水了", "Test Agent");
+        } finally {
+            timer.shutdownNow();
+        }
+    }
+
+    @Test
     public void failsClosedWhenNoSemanticJudgeConfiguredForAmbiguousQuestion() {
         ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
         try {

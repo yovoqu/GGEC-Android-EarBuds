@@ -3,11 +3,13 @@ package com.yovo.biz_agent.internal.kernel.realtime;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.yovo.biz_agent.api.AgentSubscription;
 import com.yovo.biz_agent.internal.kernel.perception.MediaPerceptionPort;
 import com.yovo.biz_agent.internal.port.ToolErrorJson;
 import com.yovo.biz_agent.internal.port.ToolPort;
 import com.yovo.biz_agent.internal.port.ToolTraceSummarizer;
 import com.yovo.biz_agent.model.model.ModelCapability;
+import com.yovo.biz_agent.model.model.RealtimeProtocolProfile;
 import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.ToolTraceStatus;
 import com.yovo.biz_agent.model.session.TurnActivityStage;
@@ -24,7 +26,9 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
 
@@ -46,8 +50,11 @@ final class RealtimeToolExecutionHandler {
     private final RealtimeDrainController drainController;
     private final MediaPerceptionPort mediaPerception;
     private final ToolPort toolPort;
+    @Nullable
+    private final ToolImageVisualGrounder visualGrounder;
     private final Executor actorExecutor;
     private final RealtimeInboundRouter.Actions actions;
+    private final Map<String, AgentSubscription> activeGroundings = new LinkedHashMap<>();
     private long batchEpoch = -1L;
     private boolean batchHasNonSilenceOutput;
 
@@ -58,6 +65,7 @@ final class RealtimeToolExecutionHandler {
             @NonNull RealtimeDrainController drainController,
             @NonNull MediaPerceptionPort mediaPerception,
             @NonNull ToolPort toolPort,
+            @Nullable ToolImageVisualGrounder visualGrounder,
             @NonNull Executor actorExecutor,
             @NonNull RealtimeInboundRouter.Actions actions) {
         this.gen = gen;
@@ -66,14 +74,27 @@ final class RealtimeToolExecutionHandler {
         this.drainController = drainController;
         this.mediaPerception = mediaPerception;
         this.toolPort = toolPort;
+        this.visualGrounder = visualGrounder;
         this.actorExecutor = actorExecutor;
         this.actions = actions;
     }
 
     void clearActiveMeta() {
+        cancelAllActiveGroundings();
         state.toolBridge.clearActiveMeta();
         batchEpoch = -1L;
         batchHasNonSilenceOutput = false;
+    }
+
+    private void cancelAllActiveGroundings() {
+        if (activeGroundings.isEmpty()) {
+            return;
+        }
+        List<AgentSubscription> subs = new ArrayList<>(activeGroundings.values());
+        activeGroundings.clear();
+        for (AgentSubscription sub : subs) {
+            sub.cancel();
+        }
     }
 
     void handleToolCall(@NonNull String callId, @NonNull String name, @NonNull String argumentsJson) {
@@ -82,7 +103,10 @@ final class RealtimeToolExecutionHandler {
             if (!reconnectPolicy.isCurrent(gen)
                     || capturedEpoch != state.currentTurnEpoch()
                     || state.activePlugin == null
-                    || state.sessionId == null) {
+                    || state.sessionId == null
+                    || state.logicalSession.isPaused()
+                    || state.isSilentAmbientObservation()
+                    || state.responseLedger.isSuppressedOrSilenced()) {
                 return;
             }
             if (batchEpoch != capturedEpoch) {
@@ -213,9 +237,9 @@ final class RealtimeToolExecutionHandler {
                 || capturedEpoch != state.currentTurnEpoch()
                 || state.channel == null
                 || state.activePlugin == null) {
+            state.toolBridge.onToolFinished(callId);
             return;
         }
-        state.toolBridge.onToolFinished(callId);
         long nowMs = actions.nowMs();
         String agentId = state.activePlugin.spec().descriptor().id();
         ToolPort.ToolSourceMapping fallbackSource = meta == null ? toolPort.resolveToolSource(name) : null;
@@ -232,13 +256,45 @@ final class RealtimeToolExecutionHandler {
                 ? toolOutput.durationMs()
                 : Math.max(0L, nowMs - startedAtMs);
 
-        boolean hasMoreInFlight = state.toolBridge.hasInFlightTools();
-        boolean allWorkSettled = !hasMoreInFlight && !state.hasActiveDelegations();
-        if (allWorkSettled) {
-            drainController.resumeFallback();
+        ToolOutcome outcome = toolOutput.outcome();
+        if (outcome instanceof ToolOutcome.Respond respond) {
+            List<ContentPart.Image> images = extractNonEmptyImages(respond.attachments());
+            boolean inlineImageDelivery = canDeliverInlineToolImages();
+            if (!images.isEmpty() && !inlineImageDelivery && visualGrounder != null) {
+                // Single Source of Truth: active wire protocol cannot bind mid-turn images to
+                // function_call_output (e.g. Qwen input_image_buffer.append). Ground the EXACT
+                // returned image bytes via fast VLM before submitting function_call_output while
+                // keeping this tool call in-flight so watchdogs stay suspended and UI shows thumbnail.
+                String pendingSummary = respond.displaySummary() != null && !respond.displaySummary().isBlank()
+                        ? respond.displaySummary()
+                        : ToolTraceSummarizer.summarizeResult(respond.resultJson(), false);
+                ContentPart.ToolTrace groundingTrace = new ContentPart.ToolTrace(
+                        callId, name, displayName, category, origin,
+                        ToolTraceStatus.EXECUTING,
+                        new ContentPart.ToolTrace.Payload(argumentsJson, respond.resultJson(), pendingSummary),
+                        null,
+                        new ContentPart.ToolTrace.Metrics(startedAtMs, durationMs, toolOutput.retryCount()));
+                state.upsertToolTraceMessage(groundingTrace, null, images, agentId, nowMs);
+                actions.publishSnapshot();
+
+                String userHint = state.lastTurnUserText != null ? state.lastTurnUserText : state.liveUserText;
+                AgentSubscription groundSub = visualGrounder.groundAsync(
+                        images,
+                        userHint,
+                        grounding -> completeGroundedImageTool(
+                                capturedEpoch, callId, name, displayName, category, origin,
+                                argumentsJson, startedAtMs, toolOutput.retryCount(), agentId,
+                                respond, images, grounding));
+                AgentSubscription prev = activeGroundings.put(callId, groundSub);
+                if (prev != null) {
+                    prev.cancel();
+                }
+                return;
+            }
         }
 
-        ToolOutcome outcome = toolOutput.outcome();
+        boolean hasMoreInFlight = finishToolAndResumeFallback(callId);
+
         switch (outcome) {
             case ToolOutcome.Silence silence -> {
                 state.removeToolTraceMessage(callId);
@@ -273,7 +329,7 @@ final class RealtimeToolExecutionHandler {
                 state.assistantTextBuffer.setLength(0);
                 drainController.cancelPlaybackPoll();
                 mediaPerception.onAssistantSpeakingChanged(false);
-                state.turnEngine.onTurnSettled("tool_stay_silent", "");
+                state.turnEngine.onTurnSettled("tool_outcome_silence", "");
                 if (actions.onTurnSettledIdle()) {
                     return;
                 }
@@ -349,19 +405,17 @@ final class RealtimeToolExecutionHandler {
             }
             case ToolOutcome.Respond respond -> {
                 batchHasNonSilenceOutput = hasMoreInFlight;
-                List<ContentPart.Image> images = new ArrayList<>();
-                for (ContentPart att : respond.attachments()) {
-                    if (att instanceof ContentPart.Image img && img.data().length > 0) {
-                        images.add(img);
-                    }
-                }
-                boolean supportsVision = state.activeEndpoint != null
-                        && state.activeEndpoint.descriptor().supports(ModelCapability.VISION_IMAGE);
+                List<ContentPart.Image> images = extractNonEmptyImages(respond.attachments());
+                boolean inlineImageDelivery = canDeliverInlineToolImages();
                 String wireOutputJson = respond.resultJson();
-                if (!images.isEmpty() && !supportsVision) {
-                    wireOutputJson = annotateImagesNotDelivered(
-                            wireOutputJson,
-                            "Active realtime model does not support vision input; images were saved locally but NOT sent to the model. Do NOT claim you can see the image.");
+                if (!images.isEmpty()) {
+                    if (inlineImageDelivery) {
+                        wireOutputJson = annotateInlineImageGroundingRule(wireOutputJson);
+                    } else {
+                        wireOutputJson = annotateImagesNotDelivered(
+                                wireOutputJson,
+                                "Active realtime channel cannot deliver inline tool images and no visual grounder was available; images were attached only to this turn's ephemeral tool trace and were NOT delivered to the model. Do NOT claim you can see the image or that it was saved.");
+                    }
                 }
                 String summary = respond.displaySummary() != null && !respond.displaySummary().isBlank()
                         ? respond.displaySummary()
@@ -378,7 +432,7 @@ final class RealtimeToolExecutionHandler {
                         images,
                         agentId,
                         nowMs);
-                if (!images.isEmpty() && supportsVision) {
+                if (!images.isEmpty() && inlineImageDelivery) {
                     state.channel.sendToolOutputWithImages(callId, wireOutputJson, images);
                 } else {
                     state.channel.sendToolOutput(callId, wireOutputJson);
@@ -448,6 +502,134 @@ final class RealtimeToolExecutionHandler {
             state.channel.createResponse(null);
         } else {
             state.responseLedger.markPendingToolContinuationAfterResponseDone();
+        }
+    }
+
+    private boolean finishToolAndResumeFallback(@NonNull String callId) {
+        state.toolBridge.onToolFinished(callId);
+        boolean hasMoreInFlight = state.toolBridge.hasInFlightTools();
+        if (!hasMoreInFlight && !state.hasActiveDelegations()) {
+            drainController.resumeFallback();
+        }
+        return hasMoreInFlight;
+    }
+
+    private void completeGroundedImageTool(
+            long capturedEpoch,
+            @NonNull String callId,
+            @NonNull String name,
+            @NonNull String displayName,
+            @NonNull ToolCategory category,
+            @NonNull ToolOrigin origin,
+            @NonNull String argumentsJson,
+            long startedAtMs,
+            int retryCount,
+            @NonNull String agentId,
+            @NonNull ToolOutcome.Respond respond,
+            @NonNull List<ContentPart.Image> images,
+            @NonNull ToolImageVisualGrounder.GroundingResult grounding) {
+        activeGroundings.remove(callId);
+        if (!reconnectPolicy.isCurrent(gen)
+                || capturedEpoch != state.currentTurnEpoch()
+                || state.channel == null
+                || state.activePlugin == null) {
+            state.toolBridge.onToolFinished(callId);
+            return;
+        }
+        boolean hasMoreInFlight = finishToolAndResumeFallback(callId);
+        batchHasNonSilenceOutput = hasMoreInFlight;
+        long nowMs = actions.nowMs();
+        long durationMs = Math.max(0L, nowMs - startedAtMs);
+
+        String wireOutputJson = grounding.grounded()
+                ? annotateGroundedVisualResult(respond.resultJson(), grounding)
+                : annotateImagesNotDelivered(
+                        respond.resultJson(),
+                        "Visual grounding unavailable (" + grounding.failureReason()
+                                + "); images were attached only to this turn's ephemeral tool trace and were NOT delivered to the model. Do NOT invent details or claim it was saved.");
+        String summary = respond.displaySummary() != null && !respond.displaySummary().isBlank()
+                ? respond.displaySummary()
+                : ToolTraceSummarizer.summarizeResult(respond.resultJson(), false);
+        ContentPart.ToolTrace trace = new ContentPart.ToolTrace(
+                callId, name, displayName, category, origin,
+                ToolTraceStatus.COMPLETED,
+                new ContentPart.ToolTrace.Payload(argumentsJson, respond.resultJson(), summary),
+                null,
+                new ContentPart.ToolTrace.Metrics(startedAtMs, durationMs, retryCount));
+        state.upsertToolTraceMessage(
+                trace,
+                new ContentPart.ToolOutput(callId, name, wireOutputJson, false),
+                images,
+                agentId,
+                nowMs);
+        // Never send dangling uncommitted input_image_buffer frames on non-inline-image protocols;
+        // the exact returned image is grounded directly inside function_call_output.
+        state.channel.sendToolOutput(callId, wireOutputJson);
+        scheduleOrTriggerToolFollowup(
+                "tool_output_grounded_submitted",
+                "callId=" + callId + ",tool=" + name + ",grounded=" + grounding.grounded(),
+                TurnActivityStage.THINKING_FAST);
+        actions.publishSnapshot();
+    }
+
+    private boolean canDeliverInlineToolImages() {
+        if (state.channel == null || state.activeEndpoint == null) {
+            return false;
+        }
+        if (!state.activeEndpoint.descriptor().supports(ModelCapability.VISION_IMAGE)) {
+            return false;
+        }
+        return state.channel.protocolProfile().toolImageDeliveryPolicy()
+                == RealtimeProtocolProfile.ToolImageDeliveryPolicy.INLINE_ATTACH;
+    }
+
+    @NonNull
+    private static List<ContentPart.Image> extractNonEmptyImages(@NonNull List<ContentPart> attachments) {
+        List<ContentPart.Image> images = new ArrayList<>();
+        for (ContentPart att : attachments) {
+            if (att instanceof ContentPart.Image img && img.data().length > 0) {
+                images.add(img);
+            }
+        }
+        return images;
+    }
+
+    @NonNull
+    private static String annotateGroundedVisualResult(
+            @NonNull String rawJson,
+            @NonNull ToolImageVisualGrounder.GroundingResult grounding) {
+        String trimmed = rawJson.trim();
+        try {
+            JSONObject obj = trimmed.startsWith("{") ? new JSONObject(trimmed) : new JSONObject().put("result", rawJson);
+            obj.put("visual_grounding", grounding.toJsonObject());
+            obj.put("grounding_rule",
+                    "Answer STRICTLY and EXCLUSIVELY based on visual_grounding from the exact image returned by this tool call. "
+                            + "Quote all visible numbers, codes, prices, gates, and labels verbatim. "
+                            + "If visual_grounding does NOT show what the user asked about (for example, it shows a ceiling, wall, "
+                            + "or unrelated scene instead of a boarding pass or menu), you MUST truthfully describe what IS visible "
+                            + "and ask the user to aim the camera — NEVER invent or guess unseen numbers, gate codes, or prices.");
+            return obj.toString();
+        } catch (JSONException ignored) {
+            return rawJson;
+        }
+    }
+
+    @NonNull
+    private static String annotateInlineImageGroundingRule(@NonNull String rawJson) {
+        String trimmed = rawJson.trim();
+        if (!trimmed.startsWith("{")) {
+            return rawJson;
+        }
+        try {
+            JSONObject obj = new JSONObject(trimmed);
+            obj.put("grounding_rule",
+                    "Base your answer STRICTLY on the newly captured image attached immediately after this "
+                            + "function_call_output. Read all visible text, numbers, prices, and codes verbatim. "
+                            + "If the captured image does NOT contain what the user asked about, truthfully state what "
+                            + "is actually visible and ask them to aim the camera — NEVER invent unseen details.");
+            return obj.toString();
+        } catch (JSONException ignored) {
+            return rawJson;
         }
     }
 

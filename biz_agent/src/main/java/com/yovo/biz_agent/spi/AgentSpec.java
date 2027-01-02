@@ -72,7 +72,7 @@ public record AgentSpec(
     /**
      * 解析面向 HTTP 文本/多模态推理循环（{@code ReasoningLoop}）的模型需求：
      * 若 {@code PRIMARY} 属于实时语音双工槽位（仅要求 {@code AUDIO_BIDI} 而不要求 {@code TEXT_STREAM}，
-     * 如统一 PA 插件 {@code YoBotAgentPlugin}），则自动路由至 {@code REASONER} / {@code UTILITY_FAST}
+     * 如统一多模态个人智能体插件），则自动路由至 {@code REASONER} / {@code UTILITY_FAST}
      * 或默认 {@code DEFAULT_CHAT} 文本槽位，绝不把 WebSocket 专属实时语音模型送往 HTTP 文本端点。
      */
     @NonNull

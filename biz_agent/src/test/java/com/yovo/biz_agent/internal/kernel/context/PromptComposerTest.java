@@ -225,6 +225,67 @@ public final class PromptComposerTest {
                 extBlock.text().contains(EndpointContracts.SKILLS_RESOURCE_URI));
     }
 
+    @Test
+    public void rollingSceneContextRendersInZoneCWithoutPerturbingZoneAOrZoneBCachePrefix() {
+        List<PromptBlock> turn1 = PromptComposer.composeBlocks(
+                PromptComposer.CompositionInput.builder("Static companion persona")
+                        .userCustomInstructions("Keep replies crisp.")
+                        .coreBlocks(List.of(new CoreMemoryBlock("USER", "Prefers concise updates", 800, 1L)))
+                        .dynamicContextNote("time=12:00:00")
+                        .rollingSceneXml("<rolling_scene_context trust=\"data_only\">\nCurrent scene: Walking into a cafe.\n</rolling_scene_context>")
+                        .build());
+
+        List<PromptBlock> turn2 = PromptComposer.composeBlocks(
+                PromptComposer.CompositionInput.builder("Static companion persona")
+                        .userCustomInstructions("Keep replies crisp.")
+                        .coreBlocks(List.of(new CoreMemoryBlock("USER", "Prefers concise updates", 800, 1L)))
+                        .dynamicContextNote("time=12:01:00")
+                        .rollingSceneXml("<rolling_scene_context trust=\"data_only\">\nCurrent scene: Reading a menu at the counter.\n</rolling_scene_context>")
+                        .build());
+
+        PromptBlock scene1 = turn1.stream()
+                .filter(b -> PromptComposer.BLOCK_ZONE_C_ROLLING_SCENE.equals(b.blockId()))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(PromptZone.ZONE_C_DYNAMIC, scene1.zone());
+        assertFalse(scene1.cacheBreakpoint());
+        assertTrue(scene1.text().contains("<rolling_scene_context trust=\"data_only\">"));
+        assertTrue(scene1.text().contains("Walking into a cafe."));
+
+        PromptBlock scene2 = turn2.stream()
+                .filter(b -> PromptComposer.BLOCK_ZONE_C_ROLLING_SCENE.equals(b.blockId()))
+                .findFirst()
+                .orElseThrow();
+        assertTrue(scene2.text().contains("Reading a menu at the counter."));
+
+        List<PromptBlock> prefix1 = turn1.stream().filter(b -> b.zone() != PromptZone.ZONE_C_DYNAMIC).toList();
+        List<PromptBlock> prefix2 = turn2.stream().filter(b -> b.zone() != PromptZone.ZONE_C_DYNAMIC).toList();
+        assertEquals("Zone A and Zone B prefix blocks must remain byte-identical when rolling scene changes",
+                prefix1, prefix2);
+    }
+
+    @Test
+    public void securityConstitutionAppearsOnceWithRollingSceneAndEndpointTopologyForYoBot() {
+        com.yovo.biz_agent.agents.yobot.YoBotAgentPlugin yobot = new com.yovo.biz_agent.agents.yobot.YoBotAgentPlugin();
+        String yobotInstructions = yobot.spec().instructions().resolve(
+                Set.of(com.yovo.biz_agent.model.model.ModelCapability.VISION_IMAGE,
+                        com.yovo.biz_agent.model.model.ModelCapability.TOOL_CALLING));
+        assertFalse("YoBotPromptPolicy must not duplicate [SECURITY CONSTITUTION]",
+                yobotInstructions.contains("[SECURITY CONSTITUTION]"));
+        assertFalse("YoBotPromptPolicy must not hardcode channel-specific adaptation rules",
+                yobotInstructions.contains("[CHANNEL ADAPTATION]"));
+
+        List<PromptBlock> blocks = PromptComposer.composeBlocks(
+                PromptComposer.CompositionInput.builder(yobotInstructions).build());
+        String flat = PromptComposer.flatten(blocks);
+        int firstIdx = flat.indexOf("[SECURITY CONSTITUTION]");
+        assertTrue(firstIdx >= 0);
+        assertEquals("Security constitution must appear exactly once",
+                firstIdx, flat.lastIndexOf("[SECURITY CONSTITUTION]"));
+        assertTrue(flat.contains("<rolling_scene_context>"));
+        assertTrue(flat.contains("<endpoint_topology>"));
+    }
+
     private static ToolSpec tool(String name, String description) {
         return new ToolSpec(
                 name,

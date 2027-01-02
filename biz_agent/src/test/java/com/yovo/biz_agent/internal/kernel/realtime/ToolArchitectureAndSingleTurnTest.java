@@ -290,7 +290,7 @@ public final class ToolArchitectureAndSingleTurnTest {
                     new ModelRouter(pool, new EndpointCircuitBreaker(now::get)),
                     gateway, new TestToolPort(toolRegistry),
                     new DefaultResourceRegistry(), new MediaPerceptionHub(now::get), assembler, new GuardrailChain(),
-                    memory, KeepAlivePort.NO_OP, HostPersonaOverride.named("GGEC Bot"),
+                    memory, KeepAlivePort.NO_OP, HostPersonaOverride.named("TestBot"),
                     AmbientPolicySpi.DEFAULT,
                     null, null, null, new AgentTracer(now::get, AgentLogger.SILENT),
                     now::get, AgentLogger.SILENT, Runnable::run, timer,

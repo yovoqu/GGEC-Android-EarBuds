@@ -10,6 +10,7 @@ import com.yovo.biz_agent.model.media.PerceivedMediaFrame;
 import com.yovo.biz_agent.model.model.ModelCapability;
 import com.yovo.biz_agent.spi.ResourceProvider;
 
+import java.util.Collection;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -26,6 +27,14 @@ public interface MediaPerceptionPort extends ResourceProvider {
             @NonNull Consumer<PerceivedMediaFrame> uplinkConsumer);
 
     void detachSource(@NonNull String sourceId);
+
+    default void detachSources(@NonNull Collection<String> sourceIds) {
+        for (String sourceId : sourceIds) {
+            if (sourceId != null) {
+                detachSource(sourceId);
+            }
+        }
+    }
 
     void detachAll();
 

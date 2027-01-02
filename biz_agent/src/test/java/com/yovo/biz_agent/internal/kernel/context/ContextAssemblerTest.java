@@ -393,8 +393,8 @@ public final class ContextAssemblerTest {
         ContextAssembler assembler = ContextAssembler.builder(memory, new EmptyResourceRegistry()).build();
 
         HostPersonaOverride layered = new HostPersonaOverride(
-                "GGEC Bot",
-                "You represent GGEC Audio.",
+                "TestBot",
+                "You represent Companion Studio.",
                 "Be calm and factual.",
                 "Speak in short oral sentences.",
                 "Format answers with clean markdown.");
@@ -406,8 +406,8 @@ public final class ContextAssemblerTest {
                 spec, layered, "s_txt", msgs, List.of(), null, "Hello", null, null, null,
                 ContextPort.ChannelType.TEXT, 8_000, 1_000));
         String txt = textPrompt.flatSystemPrompt();
-        assertTrue(txt.contains("GGEC Bot"));
-        assertTrue(txt.contains("You represent GGEC Audio."));
+        assertTrue(txt.contains("TestBot"));
+        assertTrue(txt.contains("You represent Companion Studio."));
         assertTrue(txt.contains("Be calm and factual."));
         assertTrue(txt.contains("Format answers with clean markdown."));
         assertFalse(txt.contains("Speak in short oral sentences."));
@@ -416,17 +416,37 @@ public final class ContextAssemblerTest {
                 spec, layered, "s_vc", msgs, List.of(), null, "Hello", null, null, null,
                 ContextPort.ChannelType.VOICE_REALTIME, 8_000, 1_000));
         String vc = voicePrompt.flatSystemPrompt();
-        assertTrue(vc.contains("GGEC Bot"));
+        assertTrue(vc.contains("TestBot"));
         assertTrue(vc.contains("Speak in short oral sentences."));
         assertFalse(vc.contains("Format answers with clean markdown."));
+
+        // AMBIENT_COMPANION keeps generic persona layers but MUST NOT inject voiceChannelStyle or textChannelStyle,
+        // and places extraStaticDirective inside ZONE_A_STATIC (before Zone B / Zone C)
+        AssembledPrompt ambientPrompt = assembler.assemble(new ContextPort.AssemblyRequest(
+                spec, layered, "s_amb", msgs, List.of(), null, "Hello", null, null, "time=10:00",
+                ContextPort.ChannelType.AMBIENT_COMPANION, 8_000, 1_000,
+                "[MODE: AMBIENT COMPANION]\nDefault to SILENCE."));
+        String amb = ambientPrompt.flatSystemPrompt();
+        assertTrue(amb.contains("TestBot"));
+        assertTrue(amb.contains("Be calm and factual."));
+        assertFalse("AMBIENT_COMPANION must NOT inject voiceChannelStyle", amb.contains("Speak in short oral sentences."));
+        assertFalse("AMBIENT_COMPANION must NOT inject textChannelStyle", amb.contains("Format answers with clean markdown."));
+        PromptBlock zoneAFirst = ambientPrompt.systemBlocks().stream()
+                .filter(b -> PromptComposer.BLOCK_ZONE_A_INSTRUCTIONS.equals(b.blockId()))
+                .findFirst().orElseThrow();
+        assertEquals(PromptZone.ZONE_A_STATIC, zoneAFirst.zone());
+        assertTrue("extraStaticDirective must be placed in Zone A instructions",
+                zoneAFirst.text().contains("[MODE: AMBIENT COMPANION]"));
+        assertTrue("Zone A directive must precede Zone C runtime context",
+                amb.indexOf("[MODE: AMBIENT COMPANION]") < amb.indexOf("time=10:00"));
 
         AssembledPrompt bgPrompt = assembler.assemble(new ContextPort.AssemblyRequest(
                 spec, layered, "s_bg", msgs, List.of(), null, "Hello", null, "Custom pref", null,
                 ContextPort.ChannelType.BACKGROUND_STRUCTURED, 8_000, 1_000));
         String bg = bgPrompt.flatSystemPrompt();
         assertTrue(bg.contains("Base spec instructions."));
-        assertFalse(bg.contains("GGEC Bot"));
-        assertFalse(bg.contains("You represent GGEC Audio."));
+        assertFalse(bg.contains("TestBot"));
+        assertFalse(bg.contains("You represent Companion Studio."));
         assertFalse(bg.contains("Be calm and factual."));
         assertFalse(bg.contains("Speak in short oral sentences."));
         assertFalse(bg.contains("Format answers with clean markdown."));

@@ -44,6 +44,7 @@ import com.yovo.biz_agent.model.model.ModelRef;
 import com.yovo.biz_agent.model.model.ModelRequirement;
 import com.yovo.biz_agent.model.model.ModelResolution;
 import com.yovo.biz_agent.model.model.ModelRole;
+import com.yovo.biz_agent.model.model.RealtimeProtocolProfile;
 import com.yovo.biz_agent.model.model.ResolvedModelEndpoint;
 import com.yovo.biz_agent.model.session.AgentError;
 import com.yovo.biz_agent.model.session.AgentMessage;
@@ -66,6 +67,7 @@ import com.yovo.biz_agent.spi.AgentSpec;
 import com.yovo.biz_agent.spi.AmbientPolicySpi;
 import com.yovo.biz_agent.spi.RealtimeBehaviorHook;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -150,10 +152,9 @@ public final class RealtimeRunner {
     private final ResourceRegistry resourceRegistry;
     @Nullable
     private final AmbientCoreArbiter ambientCoreArbiter;
+    private final ToolImageVisualGrounder toolImageVisualGrounder;
 
     private volatile RealtimeRuntimeStateView runtimeStateView = RealtimeRuntimeStateView.IDLE;
-    @Nullable
-    private AgentSubscription perceptionResourceSub;
     @Nullable
     private AgentSubscription toolEventSub;
     private long goAwayTimerGen;
@@ -345,6 +346,13 @@ public final class RealtimeRunner {
                 this.timerExecutor,
                 this.logger)
                 : null;
+        this.toolImageVisualGrounder = new ToolImageVisualGrounder(
+                this.modelRouter,
+                this.modelGateway,
+                this.clock,
+                this.logger,
+                this.actorExecutor,
+                this.timerExecutor);
     }
 
     /** 仅限包内单测注入短 Watchdog 超时以做确定性验证。 */
@@ -448,7 +456,6 @@ public final class RealtimeRunner {
         for (MediaInputSource source : request.mediaSources()) {
             attachMediaSourceInternal(source);
         }
-        this.perceptionResourceSub = resourceRegistry.register(this.mediaPerception);
         if (this.eventBus != null) {
             this.toolEventSub = this.eventBus.subscribe(TopicId.TOOL, envelope -> {
                 if (envelope.payload() instanceof ToolExecutionEvent ev) {
@@ -557,6 +564,7 @@ public final class RealtimeRunner {
             attachMediaSourceInternal(attach.source());
             publishSnapshot();
         } else if (signal instanceof SessionSignal.DetachMediaSource detach) {
+            state.ownedMediaSourceIds.remove(detach.sourceId());
             mediaPerception.detachSource(detach.sourceId());
             publishSnapshot();
         } else if (signal instanceof SessionSignal.SwitchAudioOutput swOut) {
@@ -577,6 +585,8 @@ public final class RealtimeRunner {
             handleSendContent(content);
         } else if (signal instanceof SessionSignal.DeliverSystem2Insight insight) {
             handleDeliverSystem2Insight(insight);
+        } else if (signal instanceof SessionSignal.DeliverProactiveCompanion proactive) {
+            handleDeliverProactiveCompanion(proactive);
         } else if (signal instanceof SessionSignal.Interrupt) {
             state.pendingFollowupResponseOnOpen = false;
             interruptPlaybackAndModel();
@@ -687,7 +697,7 @@ public final class RealtimeRunner {
         if (state.channel.supportsDynamicSessionUpdate()) {
             List<ToolSpec> nextTools = contextBuilder.collectToolSpecs(state, state.activePlugin, state.activeEndpoint);
             AssembledPrompt assembled = contextBuilder.assemblePrompt(
-                    state, state.activePlugin.spec(), state.activeEndpoint, nextTools);
+                    state, state.activePlugin, state.activeEndpoint, nextTools);
             String effectivePrompt = contextBuilder.appendModeDirective(
                     state, assembled.flatSystemPrompt(), state.activePlugin,
                     state.activeEndpoint.descriptor().capabilities());
@@ -751,7 +761,7 @@ public final class RealtimeRunner {
                 if (!state.pendingSendContents.isEmpty()) {
                     flushPendingSendContents();
                 } else {
-                    drainPendingSystem2InsightIfIdle();
+                    drainPendingDeliveriesIfIdle();
                 }
                 publishSnapshot();
             } else if (!state.networkAvailable) {
@@ -808,7 +818,7 @@ public final class RealtimeRunner {
         List<ToolSpec> toolSpecs = contextBuilder.collectToolSpecs(state, state.activePlugin, endpoint);
         logger.i(TAG, "connectTransport exposing tools count=" + toolSpecs.size()
                 + " names=" + summarizeToolNames(toolSpecs));
-        AssembledPrompt assembled = contextBuilder.assemblePrompt(state, spec, endpoint, toolSpecs);
+        AssembledPrompt assembled = contextBuilder.assemblePrompt(state, state.activePlugin, endpoint, toolSpecs);
         String effectivePrompt = contextBuilder.appendModeDirective(
                 state, assembled.flatSystemPrompt(), state.activePlugin, endpoint.descriptor().capabilities());
         RealtimeBehaviorHook.TurnDetectionPreference tdPref = contextBuilder.resolveTurnDetectionPreference(
@@ -830,7 +840,8 @@ public final class RealtimeRunner {
         RealtimeInboundRouter router = new RealtimeInboundRouter(
                 gen, endpoint, shouldReplay, assembled.messages(),
                 state, reconnectPolicy, drainController, audioPipeline, mediaPerception,
-                modelRouter, toolPort, guardrailChain, policyPort, delegationPort, logger, actorExecutor,
+                modelRouter, toolPort, toolImageVisualGrounder, guardrailChain, policyPort,
+                delegationPort, logger, actorExecutor,
                 buildRouterActions(gen));
         state.channel = modelGateway.openRealtime(endpoint, openReq, router);
     }
@@ -1115,13 +1126,13 @@ public final class RealtimeRunner {
         };
     }
 
-    /** 统一回合空闲收敛钩子：优先执行挂起的 GoAway 换轨，再尝试排空待播 System 2 洞见。 */
+    /** 统一回合空闲收敛钩子：优先执行挂起的 GoAway 换轨，再尝试排空待播主动陪伴提醒或 System 2 洞见。 */
     private boolean onTurnSettledIdleInternal() {
         if (state.transportFsm.isGoAwayDrainPending()) {
             performGoAwayHandoff();
             return true;
         }
-        drainPendingSystem2InsightIfIdle();
+        drainPendingDeliveriesIfIdle();
         return false;
     }
 
@@ -1189,7 +1200,7 @@ public final class RealtimeRunner {
         if (state.channel.supportsDynamicSessionUpdate()) {
             List<ToolSpec> visibleTools = contextBuilder.collectToolSpecs(state, state.activePlugin, state.activeEndpoint);
             AssembledPrompt assembled = contextBuilder.assemblePrompt(
-                    state, state.activePlugin.spec(), state.activeEndpoint, visibleTools);
+                    state, state.activePlugin, state.activeEndpoint, visibleTools);
             String effectivePrompt = contextBuilder.appendModeDirective(
                     state, assembled.flatSystemPrompt(), state.activePlugin, caps);
             if (!state.channel.tryUpdateSession(tdPref, effectivePrompt, visibleTools)) {
@@ -1264,11 +1275,16 @@ public final class RealtimeRunner {
                         return;
                     }
                     if (decision instanceof AmbientCoreArbiter.Decision.Promote promote) {
+                        boolean awaitInFlightAutoResponse =
+                                state.channel.protocolProfile().vadAutoResponsePolicy()
+                                        == RealtimeProtocolProfile.VadAutoResponsePolicy.ALWAYS_AUTO
+                                && state.ambientController.hasPendingServerAutoResponseFor(itemId);
                         state.ambientController.cancelAllArbitrations();
                         state.ambientController.removePendingServerItem(itemId);
                         purgePendingAmbientServerItems(itemId);
                         logger.i(TAG, "Ambient core promoted urgency=" + promote.urgency()
-                                + " reason=" + promote.reason());
+                                + " reason=" + promote.reason()
+                                + (awaitInFlightAutoResponse ? " (adopting in-flight server auto-VAD response)" : ""));
                         // ProactivityEngine 已由 AmbientCoreArbiter.tryAcquire 原子记账，此处仅标记本轮已扣减避免重复计次
                         state.ambientController.markPromoted(true);
                         state.responseLedger.resetForNewTurn();
@@ -1279,7 +1295,9 @@ public final class RealtimeRunner {
                                 "reason=" + promote.reason() + ",urgency=" + promote.urgency(),
                                 TurnActivityStage.THINKING_FAST);
                         state.turnEngine.armGenerationWatchdog(this::onGenerationWatchdogTimeout);
-                        sendCreateResponseWithCapabilityNegotiation(promote.responseDirective());
+                        if (!awaitInFlightAutoResponse) {
+                            sendCreateResponseWithCapabilityNegotiation(promote.responseDirective());
+                        }
                         publishSnapshot();
                     } else if (decision instanceof AmbientCoreArbiter.Decision.Drop drop) {
                         deleteAmbientServerItemInternal(itemId);
@@ -1390,6 +1408,7 @@ public final class RealtimeRunner {
     }
 
     private void attachMediaSourceInternal(@NonNull MediaInputSource source) {
+        state.ownedMediaSourceIds.add(source.descriptor().sourceId());
         mediaPerception.attachSource(source, this::onPerceivedMediaFrame);
     }
 
@@ -1406,6 +1425,16 @@ public final class RealtimeRunner {
                     || (frame.modality() == MediaModality.VIDEO && frame.mimeType().startsWith("image/"))) {
                 if (state.activeEndpoint == null
                         || !state.activeEndpoint.descriptor().supports(ModelCapability.VISION_IMAGE)) {
+                    return;
+                }
+                if (state.isAmbientCompanionMode()
+                        || state.channel.protocolProfile().toolImageDeliveryPolicy()
+                        != RealtimeProtocolProfile.ToolImageDeliveryPolicy.INLINE_ATTACH) {
+                    // Single Source of Truth: continuous ambient visual perception is owned by
+                    // ContinuousVisualObserver (MediaPerceptionHub.observerHook -> RollingSceneBuffer).
+                    // Do NOT passively flood unsolicited background frames into the Realtime WebSocket
+                    // during ambient observation or on input_image_buffer dialects, which pollutes
+                    // context with stale frames and causes image-vs-reply mismatch on tool calls.
                     return;
                 }
                 AudioGateState gate = state.currentAudioGate();
@@ -1618,11 +1647,19 @@ public final class RealtimeRunner {
             return;
         }
         state.enqueueSystem2Insight(insight);
-        drainPendingSystem2InsightIfIdle();
+        drainPendingDeliveriesIfIdle();
     }
 
-    private void drainPendingSystem2InsightIfIdle() {
-        if (state.pendingSystem2Insights.isEmpty()
+    private void handleDeliverProactiveCompanion(@NonNull SessionSignal.DeliverProactiveCompanion proactive) {
+        if (proactive.composedMessage().isBlank() || state.activePlugin == null) {
+            return;
+        }
+        state.enqueueProactiveCompanion(proactive);
+        drainPendingDeliveriesIfIdle();
+    }
+
+    private void drainPendingDeliveriesIfIdle() {
+        if ((state.pendingProactiveCompanions.isEmpty() && state.pendingSystem2Insights.isEmpty())
                 || !state.logicalSession.isRunning()
                 || state.logicalSession.isPaused()
                 || !state.isTransportOpened()
@@ -1633,8 +1670,50 @@ public final class RealtimeRunner {
                 || state.hasActiveDelegations()) {
             return;
         }
-        SessionSignal.DeliverSystem2Insight next = state.pendingSystem2Insights.pollFirst();
-        if (next == null) {
+        SessionSignal.DeliverProactiveCompanion nextProactive = state.pendingProactiveCompanions.pollFirst();
+        if (nextProactive != null) {
+            deliverProactiveCompanion(nextProactive);
+            return;
+        }
+        SessionSignal.DeliverSystem2Insight nextInsight = state.pendingSystem2Insights.pollFirst();
+        if (nextInsight != null) {
+            deliverSystem2Insight(nextInsight);
+        }
+    }
+
+    private void deliverProactiveCompanion(@NonNull SessionSignal.DeliverProactiveCompanion next) {
+        if (state.channel == null) {
+            return;
+        }
+        purgePendingAmbientServerItems(null);
+        state.resetTurnCountersAndLiveText();
+        state.activeProactiveImageBytes = next.triggerImageBytes();
+        state.activeProactiveImageMimeType = next.triggerImageMimeType();
+        state.responseLedger.clearExpirationFence();
+        state.responseLedger.clearLiveInterruptSuppression();
+        state.responseLedger.clearLiveAmbientSuppression();
+        logger.i(TAG, "Delivering proactive companion whisper eventId=" + next.eventId()
+                + " domain=" + next.domain() + " urgency=" + next.urgency());
+        if (state.channel.supportsLiveContextInjection()) {
+            String commentary = "Speak this pre-composed proactive companion whisper verbatim in the EXACT same language "
+                    + "(do NOT translate into another language) in ONE brief, calm sentence "
+                    + "(<= 40 Chinese chars / <= 22 English words), with no extra elaboration: "
+                    + next.composedMessage();
+            state.channel.appendCommentary(commentary, null);
+        } else {
+            String directive = "Speak the following pre-composed proactive companion whisper verbatim in the EXACT same language "
+                    + "(do NOT translate or switch language) in ONE brief, calm sentence "
+                    + "(strictly <= 40 Chinese characters or <= 22 English words). "
+                    + "Do NOT add extra advice, elaboration, or follow-up questions:\n" + next.composedMessage();
+            sendCreateResponseWithCapabilityNegotiation(directive);
+        }
+        state.turnEngine.beginProactiveCompanionDelivery(next.eventId());
+        state.turnEngine.armGenerationWatchdog(this::onGenerationWatchdogTimeout);
+        publishSnapshot();
+    }
+
+    private void deliverSystem2Insight(@NonNull SessionSignal.DeliverSystem2Insight next) {
+        if (state.channel == null) {
             return;
         }
         purgePendingAmbientServerItems(null);
@@ -1644,9 +1723,8 @@ public final class RealtimeRunner {
         state.responseLedger.clearLiveAmbientSuppression();
         logger.i(TAG, "Delivering System 2 insight cleanly taskId=" + next.taskId() + " source=" + next.source());
         if (state.channel.supportsLiveContextInjection()) {
-            state.channel.appendCommentary(
-                    "Background update from " + next.source() + ": " + next.summary(),
-                    null);
+            String commentary = "Background update from " + next.source() + ": " + next.summary();
+            state.channel.appendCommentary(commentary, null);
         } else {
             String directive = "Your background System 2 reasoning task (" + next.source()
                     + ") just completed. Concisely and naturally share this result with the user "
@@ -1830,6 +1908,9 @@ public final class RealtimeRunner {
     private void attachLatestVisualFrameIfFresh() {
         if (state.channel == null
                 || state.logicalSession.isPaused()
+                || state.isAmbientCompanionMode()
+                || state.channel.protocolProfile().toolImageDeliveryPolicy()
+                != RealtimeProtocolProfile.ToolImageDeliveryPolicy.INLINE_ATTACH
                 || state.activeEndpoint == null
                 || !state.activeEndpoint.descriptor().supports(ModelCapability.VISION_IMAGE)) {
             return;
@@ -1927,7 +2008,10 @@ public final class RealtimeRunner {
             state.channel.createResponse(null);
             return;
         }
-        boolean supportsOverride = state.activeEndpoint != null
+        boolean supportsOverride =
+                state.channel.protocolProfile().contextInjectionPolicy()
+                        == RealtimeProtocolProfile.ContextInjectionPolicy.PER_TURN_OVERRIDE
+                && state.activeEndpoint != null
                 && state.activeEndpoint.descriptor().supports(ModelCapability.PER_TURN_INSTRUCTION_OVERRIDE);
         if (supportsOverride) {
             state.channel.createResponse(instructionsOverride);
@@ -1988,14 +2072,39 @@ public final class RealtimeRunner {
         if (role == AgentMessage.Role.USER) {
             msg = state.upsertTurnUserTranscript(text, agentId, modelLabel, now);
         } else {
+            List<ContentPart> parts = new ArrayList<>(2);
+            parts.add(new ContentPart.AudioTranscript(text, true));
+            TurnEngine.TurnOrigin turnOrigin = state.turnEngine.origin();
+            AgentMessage.MessageOrigin messageOrigin;
+            if (turnOrigin == TurnEngine.TurnOrigin.PROACTIVE_COMPANION) {
+                messageOrigin = AgentMessage.MessageOrigin.PROACTIVE_COMPANION;
+                if (state.activeProactiveImageBytes != null && state.activeProactiveImageBytes.length > 0) {
+                    String mime = state.activeProactiveImageMimeType != null
+                            && !state.activeProactiveImageMimeType.isBlank()
+                            ? state.activeProactiveImageMimeType
+                            : "image/jpeg";
+                    parts.add(new ContentPart.Image(state.activeProactiveImageBytes, mime, now));
+                    state.activeProactiveImageBytes = null;
+                    state.activeProactiveImageMimeType = null;
+                }
+            } else if (turnOrigin == TurnEngine.TurnOrigin.SYSTEM2_INSIGHT) {
+                messageOrigin = AgentMessage.MessageOrigin.SYSTEM2_INSIGHT;
+            } else {
+                messageOrigin = AgentMessage.defaultOriginForRole(role);
+            }
             msg = new AgentMessage(
                     "rtm_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
                     role,
-                    List.of(new ContentPart.AudioTranscript(text, true)),
+                    parts,
                     AgentMessage.Status.COMPLETE,
                     agentId,
                     modelLabel,
-                    AgentUsage.EMPTY, null, AgentMessage.FinishReason.STOP, now, now);
+                    AgentUsage.EMPTY,
+                    null,
+                    AgentMessage.FinishReason.STOP,
+                    now,
+                    now,
+                    messageOrigin);
             state.appendSessionMessage(msg);
         }
         if (state.activePlugin.spec().memoryPolicy().recordEpisodes() && memoryService.isEnabled()) {
@@ -2015,11 +2124,7 @@ public final class RealtimeRunner {
         state.turnEngine.cancelAllWatchdogs();
         closeChannelOnly();
         audioPipeline.detach();
-        mediaPerception.detachAll();
-        if (perceptionResourceSub != null) {
-            perceptionResourceSub.cancel();
-            perceptionResourceSub = null;
-        }
+        detachOwnedMediaSources();
         if (toolEventSub != null) {
             toolEventSub.cancel();
             toolEventSub = null;
@@ -2066,11 +2171,7 @@ public final class RealtimeRunner {
         state.turnEngine.cancelAllWatchdogs();
         closeChannelOnly();
         audioPipeline.detach();
-        mediaPerception.detachAll();
-        if (perceptionResourceSub != null) {
-            perceptionResourceSub.cancel();
-            perceptionResourceSub = null;
-        }
+        detachOwnedMediaSources();
         if (toolEventSub != null) {
             toolEventSub.cancel();
             toolEventSub = null;
@@ -2101,6 +2202,16 @@ public final class RealtimeRunner {
         refreshRuntimeStateView();
         if (emitSnapshot) {
             callback.onRealtimeSnapshot(null);
+        }
+    }
+
+    private void detachOwnedMediaSources() {
+        mediaPerception.onAssistantSpeakingChanged(false);
+        mediaPerception.onUserCaptureActiveChanged(false);
+        if (!state.ownedMediaSourceIds.isEmpty()) {
+            List<String> owned = List.copyOf(state.ownedMediaSourceIds);
+            state.ownedMediaSourceIds.clear();
+            mediaPerception.detachSources(owned);
         }
     }
 

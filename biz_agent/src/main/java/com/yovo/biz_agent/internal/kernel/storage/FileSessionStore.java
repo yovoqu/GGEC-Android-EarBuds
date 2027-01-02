@@ -280,6 +280,7 @@ public final class FileSessionStore implements SessionStore {
         JSONObject o = new JSONObject();
         o.put("id", m.id());
         o.put("role", m.role().name());
+        o.put("origin", m.origin().name());
         o.put("status", m.status().name());
         o.put("agentId", m.agentId());
         o.put("modelLabel", m.modelLabel());
@@ -537,9 +538,14 @@ public final class FileSessionStore implements SessionStore {
                 }
             }
         }
+        AgentMessage.Role role = AgentMessage.Role.valueOf(o.getString("role"));
+        AgentMessage.MessageOrigin origin = parseEnumOrDefault(
+                AgentMessage.MessageOrigin.class,
+                o.isNull("origin") ? null : o.optString("origin", null),
+                AgentMessage.defaultOriginForRole(role));
         return new AgentMessage(
                 o.getString("id"),
-                AgentMessage.Role.valueOf(o.getString("role")),
+                role,
                 parts,
                 AgentMessage.Status.valueOf(o.getString("status")),
                 o.isNull("agentId") ? null : o.optString("agentId", null),
@@ -548,7 +554,8 @@ public final class FileSessionStore implements SessionStore {
                 error,
                 finish,
                 o.optLong("createdAtMs", 0L),
-                o.optLong("updatedAtMs", 0L));
+                o.optLong("updatedAtMs", 0L),
+                origin);
     }
 
     @NonNull

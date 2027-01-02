@@ -11,8 +11,18 @@ public record RealtimeRuntimeStateView(
         boolean activelyRunning,
         boolean paused,
         boolean turnInFlight,
-        @Nullable String activeSessionId) {
+        @Nullable String activeSessionId,
+        boolean visionUplinkActive) {
+
+    public RealtimeRuntimeStateView(
+            boolean running,
+            boolean activelyRunning,
+            boolean paused,
+            boolean turnInFlight,
+            @Nullable String activeSessionId) {
+        this(running, activelyRunning, paused, turnInFlight, activeSessionId, false);
+    }
 
     public static final RealtimeRuntimeStateView IDLE =
-            new RealtimeRuntimeStateView(false, false, false, false, null);
+            new RealtimeRuntimeStateView(false, false, false, false, null, false);
 }

@@ -52,9 +52,12 @@ import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.session.ExecutionChannel;
 import com.yovo.biz_agent.model.tool.ApprovalResolution;
 import com.yovo.biz_agent.model.tool.PendingApproval;
+import com.yovo.biz_agent.model.tool.ToolAnnotations;
 import com.yovo.biz_agent.model.tool.ToolBatchDispatchResult;
 import com.yovo.biz_agent.model.tool.ToolCallOutput;
 import com.yovo.biz_agent.model.tool.ToolCallRequest;
+import com.yovo.biz_agent.model.tool.ToolCategory;
+import com.yovo.biz_agent.model.tool.ToolExecutionClass;
 import com.yovo.biz_agent.model.tool.ToolHealthSnapshot;
 import com.yovo.biz_agent.model.tool.ToolInvocationState;
 import com.yovo.biz_agent.model.tool.ToolOrigin;
@@ -490,6 +493,144 @@ public final class ReasoningLoopAndHandoffTest {
                 .anyMatch(note -> note != null && note.contains("System loop warning")));
     }
 
+    @Test
+    public void textReasoningLoopClassifiesAudioRealtimeAgentAsTextAndNormalizesToolNames() {
+        AtomicLong now = new AtomicLong(200_000L);
+        ModelRouter router = createTwoEndpointRouter(now);
+        InMemoryAgentRegistry registry = new InMemoryAgentRegistry();
+        // Register an AUDIO_REALTIME agent (like YoBotAgentPlugin) and a BACKGROUND_WORKFLOW agent
+        ModelRequirement chatReq = new ModelRequirement(
+                ModelCapabilitySlot.DEFAULT_CHAT,
+                Set.of(ModelCapability.TEXT_STREAM),
+                Set.of(ModelCapability.TOOL_CALLING),
+                ModelTier.BALANCED,
+                0);
+        AgentSpec realtimePrimarySpec = new AgentSpec(
+                new AgentDescriptor("agent.realtime_capable", "Realtime Capable", "test",
+                        AgentArchetype.REALTIME_STREAM, ExecutionChannel.AUDIO_REALTIME, 80,
+                        Set.of(Modality.AUDIO, Modality.TEXT), Set.of(Modality.AUDIO, Modality.TEXT), Set.of("text_chat")),
+                caps -> "You are a personal companion.",
+                Map.of(ModelRole.PRIMARY, chatReq),
+                ToolPolicy.PERSONAL_AGENT_FULL,
+                List.of(),
+                List.of(),
+                MemoryPolicy.DISABLED,
+                List.of());
+        registry.register(() -> realtimePrimarySpec);
+
+        AgentSpec bgSpec = new AgentSpec(
+                new AgentDescriptor("agent.bg_wf", "BG Workflow", "test",
+                        AgentArchetype.BACKGROUND_WORKFLOW, ExecutionChannel.BACKGROUND_WORKFLOW, 20,
+                        Set.of(Modality.TEXT), Set.of(Modality.STRUCTURED), Set.of()),
+                caps -> "Background worker.",
+                Map.of(ModelRole.PRIMARY, chatReq),
+                ToolPolicy.NONE,
+                List.of(),
+                List.of(),
+                MemoryPolicy.DISABLED,
+                List.of());
+        registry.register(() -> bgSpec);
+
+        InMemorySessionStore sessionStore = new InMemorySessionStore();
+        RecordingContextPort contextPort = new RecordingContextPort();
+
+        List<AgentMessage> round2MessagesSeen = new ArrayList<>();
+        AtomicInteger callCount = new AtomicInteger(0);
+        ScriptedModelGateway gateway = new ScriptedModelGateway((ep, req, listener) -> {
+            int round = callCount.incrementAndGet();
+            if (round == 1) {
+                // Model emits unprefixed tool name "get_camera_image" while registered canonical name is "ep__wearable__get_camera_image"
+                listener.onToolCall("call_cam_1", "get_camera_image", "{}");
+                listener.onComplete(AgentMessage.FinishReason.TOOL_CALLS, new AgentUsage(10, 5, 15, 0));
+            } else {
+                round2MessagesSeen.addAll(req.messages());
+                listener.onTextDelta("I see a coffee cup on your desk.");
+                listener.onComplete(AgentMessage.FinishReason.STOP, new AgentUsage(20, 10, 30, 0));
+            }
+        });
+
+        ToolSpec canonicalCameraSpec = new ToolSpec(
+                "ep__wearable__get_camera_image",
+                "Inspect camera",
+                ToolSpec.EMPTY_OBJECT_SCHEMA,
+                ToolCategory.MEDIA_PERCEPTION,
+                ToolExecutionClass.INTERACTIVE_TURN,
+                ToolAnnotations.READ_ONLY_LOCAL,
+                ToolOrigin.HOST_ENDPOINT,
+                ToolRiskTier.TIER_0_READ_ONLY,
+                5_000L,
+                Set.of());
+        FakeToolPort toolPort = new FakeToolPort((calls, ctx, cb) -> {
+            List<ToolCallOutput> outs = new ArrayList<>();
+            for (ToolCallRequest call : calls) {
+                outs.add(new ToolCallOutput(
+                        call.callId(),
+                        "ep__wearable__get_camera_image",
+                        ToolInvocationState.SUCCEEDED,
+                        ToolOutcome.Respond.json("{\"ok\":true}"),
+                        "{\"ok\":true}",
+                        null,
+                        15L,
+                        0));
+            }
+            cb.accept(new ToolBatchDispatchResult.Completed(outs));
+        });
+        toolPort.visibleTools = List.of(canonicalCameraSpec);
+        toolPort.canonicalNameMap = Map.of("get_camera_image", "ep__wearable__get_camera_image");
+
+        ReasoningLoop loop = new ReasoningLoop(
+                contextPort, toolPort, gateway, router, registry, sessionStore, null,
+                now::get, AgentLogger.SILENT, GuardrailEvaluator.PASS_THROUGH, null, HostPersonaOverride.NONE);
+
+        RunResult res = loop.execute(
+                "run_norm_1",
+                RunRequest.ofText("sess_norm", "agent.realtime_capable", "What is in front of me?", now.get()),
+                CancellationScope.root("norm"),
+                new ReasoningLoop.ApprovalBridge(toolPort),
+                NO_OP_SINK);
+        assertEquals(AgentRunState.COMPLETED, res.finalState());
+
+        // 1. Text turn on AUDIO_REALTIME agent MUST use ContextPort.ChannelType.TEXT (NOT VOICE_REALTIME!)
+        assertFalse(contextPort.recordedChannels.isEmpty());
+        for (ContextPort.ChannelType ch : contextPort.recordedChannels) {
+            assertEquals("Text chat in ReasoningLoop must classify as TEXT, never VOICE_REALTIME",
+                    ContextPort.ChannelType.TEXT, ch);
+        }
+
+        // 2. Round 2 history MUST have matching canonical names on BOTH ToolInvocation and ToolOutput!
+        String invocationName = null;
+        String outputName = null;
+        for (AgentMessage m : round2MessagesSeen) {
+            for (ContentPart part : m.parts()) {
+                if (part instanceof ContentPart.ToolInvocation inv) {
+                    invocationName = inv.toolName();
+                } else if (part instanceof ContentPart.ToolOutput out) {
+                    outputName = out.toolName();
+                }
+            }
+        }
+        assertEquals("ep__wearable__get_camera_image", invocationName);
+        assertEquals("ep__wearable__get_camera_image", outputName);
+
+        // 3. BACKGROUND_WORKFLOW agent still classifies as BACKGROUND_STRUCTURED
+        contextPort.recordedChannels.clear();
+        ScriptedModelGateway bgGateway = new ScriptedModelGateway((ep, req, listener) -> {
+            listener.onTextDelta("{\"ok\":true}");
+            listener.onComplete(AgentMessage.FinishReason.STOP, AgentUsage.EMPTY);
+        });
+        ReasoningLoop bgLoop = new ReasoningLoop(
+                contextPort, toolPort, bgGateway, router, registry, sessionStore, null,
+                now::get, AgentLogger.SILENT, GuardrailEvaluator.PASS_THROUGH, null, HostPersonaOverride.NONE);
+        RunResult bgRes = bgLoop.execute(
+                "run_bg_1",
+                RunRequest.ofText("sess_bg", "agent.bg_wf", "extract", now.get()),
+                CancellationScope.root("bg"),
+                new ReasoningLoop.ApprovalBridge(toolPort),
+                NO_OP_SINK);
+        assertEquals(AgentRunState.COMPLETED, bgRes.finalState());
+        assertEquals(List.of(ContextPort.ChannelType.BACKGROUND_STRUCTURED), contextPort.recordedChannels);
+    }
+
     // ---- Test Fixtures ----
 
     private static final ReasoningLoop.RunSink NO_OP_SINK = new ReasoningLoop.RunSink() {
@@ -646,11 +787,13 @@ public final class ReasoningLoopAndHandoffTest {
 
     private static final class RecordingContextPort implements ContextPort {
         final List<String> dynamicNotes = new ArrayList<>();
+        final List<ChannelType> recordedChannels = new ArrayList<>();
 
         @NonNull
         @Override
         public AssembledPrompt assemble(@NonNull AssemblyRequest request) {
             dynamicNotes.add(request.dynamicContextNote());
+            recordedChannels.add(request.channelType());
             String sys = request.agentSpec().instructions().resolve(Set.of());
             List<PromptBlock> blocks = new ArrayList<>();
             blocks.add(new PromptBlock("sys.agent", PromptZone.ZONE_A_STATIC, true, sys));
@@ -738,6 +881,8 @@ public final class ReasoningLoopAndHandoffTest {
 
     private static final class FakeToolPort implements ToolPort {
         private final BatchHandler batchHandler;
+        List<ToolSpec> visibleTools = List.of();
+        Map<String, String> canonicalNameMap = Map.of();
         @Nullable
         BiConsumer<ApprovalResolution, Consumer<ToolCallOutput>> onApprovalCallback;
         @Nullable
@@ -779,11 +924,17 @@ public final class ReasoningLoopAndHandoffTest {
 
         @NonNull
         @Override
+        public String resolveCanonicalToolName(@NonNull String requestedToolName) {
+            return canonicalNameMap.getOrDefault(requestedToolName, requestedToolName);
+        }
+
+        @NonNull
+        @Override
         public List<ToolSpec> listVisibleTools(
                 @NonNull ToolPolicy policy,
                 @NonNull List<ToolExecutor> privateTools,
                 @Nullable Set<ModelCapability> modelCapabilities) {
-            return List.of();
+            return visibleTools;
         }
 
         @Override

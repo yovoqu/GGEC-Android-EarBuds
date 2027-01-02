@@ -36,6 +36,7 @@ import com.yovo.biz_agent.model.session.AgentUsage;
 import com.yovo.biz_agent.model.session.ContentPart;
 import com.yovo.biz_agent.model.tool.ToolCallOutput;
 import com.yovo.biz_agent.model.tool.ToolCallRequest;
+import com.yovo.biz_agent.model.tool.ToolOrigin;
 import com.yovo.biz_agent.model.tool.ToolOutcome;
 import com.yovo.biz_agent.model.tool.ToolPolicy;
 import com.yovo.biz_agent.model.tool.ToolSpec;
@@ -417,7 +418,7 @@ public final class DualBrainCoordinator {
             List<ToolSpec> safe = new ArrayList<>();
             for (ToolSpec spec : allVisible) {
                 if (spec.annotations().readOnly()
-                        && !"escalate_to_reasoner".equals(spec.name())) {
+                        && spec.origin() != ToolOrigin.AGENT_PRIVATE) {
                     safe.add(spec);
                 }
             }
