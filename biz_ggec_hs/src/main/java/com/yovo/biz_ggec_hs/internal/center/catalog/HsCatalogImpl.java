@@ -53,8 +53,12 @@ public final class HsCatalogImpl {
 
     /** HS01 机型标识（与扫描结果的 modelId 同源）。 */
     private static final String HS01 = "HS01";
+    /** HS01 对外展示型号名。 */
+    private static final String HS01_DISPLAY_NAME = "HS01";
     /** HS02 机型标识。 */
     private static final String HS02 = "HS02";
+    /** HS02 对外展示型号名。 */
+    private static final String HS02_DISPLAY_NAME = "AIClip 1";
 
     /** HS01 的 28 项能力。 */
     private static final Set<HsDevice.Capability> HS01_CAPABILITIES = Collections.unmodifiableSet(EnumSet.of(
@@ -159,6 +163,15 @@ public final class HsCatalogImpl {
         return Optional.empty();
     }
 
+    /** 按机型标识返回对外展示型号名；未登记时回退为原始 {@code modelId}，空白返回空串。 */
+    public String displayName(String modelId) {
+        if (modelId == null || modelId.isBlank()) {
+            return "";
+        }
+        String trimmed = modelId.trim();
+        return model(trimmed).map(HsDevice.Product::displayName).orElse(trimmed);
+    }
+
     public List<HsDevice.Type> deviceTypes() {
         Set<HsDevice.Type> seen = EnumSet.noneOf(HsDevice.Type.class);
         List<HsDevice.Type> ordered = new ArrayList<>();
@@ -208,9 +221,9 @@ public final class HsCatalogImpl {
         Set<HsDevice.Capability> hs02 = EnumSet.copyOf(HS01_CAPABILITIES);
         hs02.addAll(HS02_EXTRA);
         return List.of(
-                new HsDevice.Product(HS01, HS01, PROJECT_HS, HsDevice.Type.EARBUDS,
+                new HsDevice.Product(HS01, HS01_DISPLAY_NAME, PROJECT_HS, HsDevice.Type.EARBUDS,
                         Collections.unmodifiableSet(hs01)),
-                new HsDevice.Product(HS02, HS02, PROJECT_HS, HsDevice.Type.EARBUDS,
+                new HsDevice.Product(HS02, HS02_DISPLAY_NAME, PROJECT_HS, HsDevice.Type.EARBUDS,
                         Collections.unmodifiableSet(hs02)));
     }
 

@@ -26,7 +26,7 @@ public final class WyDevice {
         EARBUDS, SPEAKER, HEADBAND
     }
 
-    /** 产品型号。{@code modelId} 与扫描结果同源，例如 {@code WY01}。 */
+    /** 产品型号。{@code modelId} 与扫描结果同源（例如 {@code WY01}），{@code displayName} 为对外展示型号名（例如 {@code AIClip 2}）。 */
     public record Product(String modelId, String displayName, String projectId,
                           Type deviceType, Set<Capability> capabilities) {
     }

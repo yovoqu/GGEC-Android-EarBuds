@@ -22,7 +22,7 @@ public final class WyCatalogImpl {
     public static final String PROJECT_WY_NAME = "WY 系列";
 
     public static final String MODEL_WY01 = "WY01";
-    public static final String MODEL_WY01_NAME = "WY01";
+    public static final String MODEL_WY01_NAME = "AIClip 2";
 
     private static final Set<WyDevice.Capability> WY01_CAPABILITIES = Collections.unmodifiableSet(EnumSet.of(
             WyDevice.Capability.CONNECTION,
@@ -118,6 +118,17 @@ public final class WyCatalogImpl {
             return new WyDevice.Product(modelId, modelId, PROJECT_WY, WyDevice.Type.EARBUDS, Set.of());
         }
         return p;
+    }
+
+    /** 按机型标识返回对外展示型号名；未登记时回退为原始 {@code modelId}，空白返回空串。 */
+    @NonNull
+    public String displayName(@NonNull String modelId) {
+        Objects.requireNonNull(modelId, "modelId");
+        String trimmed = modelId.trim();
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        return product(trimmed).displayName();
     }
 
     public boolean supports(@NonNull String modelId, @NonNull WyDevice.Capability capability) {

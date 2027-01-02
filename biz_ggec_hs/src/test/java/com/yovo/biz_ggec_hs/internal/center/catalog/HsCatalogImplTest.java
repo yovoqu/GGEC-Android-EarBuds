@@ -37,6 +37,12 @@ public final class HsCatalogImplTest {
         assertEquals(2, catalog.models().size());
         HsDevice.Product hs01 = catalog.model("HS01").orElseThrow();
         HsDevice.Product hs02 = catalog.model("HS02").orElseThrow();
+        assertEquals("HS01", hs01.displayName());
+        assertEquals("AIClip 1", hs02.displayName());
+        assertEquals("AIClip 1", catalog.displayName("HS02"));
+        assertEquals("HS01", catalog.displayName("HS01"));
+        assertEquals("HS03", catalog.displayName("HS03"));
+        assertEquals("", catalog.displayName("   "));
         assertEquals(HsDevice.Type.EARBUDS, hs01.deviceType());
         assertEquals(HsDevice.Type.EARBUDS, hs02.deviceType());
         assertEquals("HS", hs01.projectId());

@@ -20,6 +20,11 @@ public class WyApiContractTest {
 
         WyDevice.Product product = catalog.product("WY01");
         assertEquals("WY01", product.modelId());
+        assertEquals("AIClip 2", product.displayName());
+        assertEquals("AIClip 2", catalog.displayName("WY01"));
+        assertEquals("AIClip 2", catalog.displayName("wy01"));
+        assertEquals("WY02", catalog.displayName("WY02"));
+        assertEquals("", catalog.displayName("   "));
         assertEquals("WY", product.projectId());
         assertEquals(WyDevice.Type.EARBUDS, product.deviceType());
 

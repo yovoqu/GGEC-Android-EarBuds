@@ -15,6 +15,7 @@ import com.yovo.biz_ggec_hs.internal.skill.HsDeviceSkill;
 import com.yovo.lib_device_skill.DeviceSkill;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * HS 的唯一入口。扫描、连接、读设备信息和按能力写入都从这里进。
@@ -93,6 +94,17 @@ public final class YoHsSdk {
     @NonNull
     public List<HsDevice.Product> products() {
         return graph.catalog().models();
+    }
+
+    @NonNull
+    public Optional<HsDevice.Product> product(@NonNull String modelId) {
+        return graph.catalog().model(modelId);
+    }
+
+    /** 返回 Biz 封装的对外展示型号名（例如 {@code HS02} → {@code AIClip 1}）。 */
+    @NonNull
+    public String modelDisplayName(@NonNull String modelId) {
+        return graph.catalog().displayName(modelId);
     }
 
     @NonNull

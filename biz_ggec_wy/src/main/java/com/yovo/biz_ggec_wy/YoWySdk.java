@@ -74,6 +74,17 @@ public final class YoWySdk {
     }
 
     @NonNull
+    public WyDevice.Product product(@NonNull String modelId) {
+        return graph.catalog().product(modelId);
+    }
+
+    /** 返回 Biz 封装的对外展示型号名（例如 {@code WY01} → {@code AIClip 2}）。 */
+    @NonNull
+    public String modelDisplayName(@NonNull String modelId) {
+        return graph.catalog().displayName(modelId);
+    }
+
+    @NonNull
     public WyDevice.Feature feature(@NonNull String modelId, @NonNull WyDevice.Capability capability) {
         return graph.catalog().feature(modelId, capability);
     }

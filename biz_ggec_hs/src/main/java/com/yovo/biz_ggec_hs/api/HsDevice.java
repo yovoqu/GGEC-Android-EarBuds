@@ -27,7 +27,7 @@ public final class HsDevice {
         EARBUDS, SPEAKER, HEADBAND
     }
 
-    /** 产品型号。{@code modelId} 与扫描结果同源，例如 {@code HS01}。 */
+    /** 产品型号。{@code modelId} 与扫描结果同源（例如 {@code HS02}），{@code displayName} 为对外展示型号名（例如 {@code AIClip 1}）。 */
     public record Product(String modelId, String displayName, String projectId,
                           Type deviceType, Set<Capability> capabilities) {
     }
