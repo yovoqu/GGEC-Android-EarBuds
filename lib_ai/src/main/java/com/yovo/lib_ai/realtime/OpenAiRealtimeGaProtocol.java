@@ -45,6 +45,9 @@ final class OpenAiRealtimeGaProtocol extends BaseRealtimeProtocol {
         output.put("format", RealtimeWireCodec.encodeGaFormat(config.outputWireFormat()));
         RealtimeWireCodec.putIfPresent(output, "voice", config.voice());
         session.put("audio", new JSONObject().put("input", input).put("output", output));
+        session.put("truncation", new JSONObject()
+                .put("type", "retention_ratio")
+                .put("retention_ratio", 0.8));
         putTools(session, config);
         return session;
     }

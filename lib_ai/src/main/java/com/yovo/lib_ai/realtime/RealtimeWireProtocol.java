@@ -29,6 +29,7 @@ sealed interface RealtimeWireProtocol
             case QWEN -> new QwenRealtimeProtocol();
             case OPENAI_LIVE -> OpenAiLiveProtocol.INSTANCE;
             case GEMINI_LIVE -> new GeminiLiveProtocol();
+            case XAI_GROK -> new XaiGrokRealtimeProtocol();
         };
     }
 

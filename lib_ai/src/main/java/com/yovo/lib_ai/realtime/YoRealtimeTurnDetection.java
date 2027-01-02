@@ -73,6 +73,7 @@ public sealed interface YoRealtimeTurnDetection {
             case QWEN -> new YoRealtimeTurnDetection.Qwen(
                     YoRealtimeTurnDetection.Qwen.SERVER_VAD, 0.5, 800, null, 300);
             case OPENAI_LIVE, GEMINI_LIVE -> new YoRealtimeTurnDetection.Native();
+            case XAI_GROK -> YoRealtimeTurnDetection.OpenAi.serverVad(0.5, 300, 800, null, null);
             case OPENAI_GA, OPENAI_BETA -> new YoRealtimeTurnDetection.OpenAi(
                     Kind.SERVER_VAD, 0.5, 300, 800, null, Boolean.TRUE, allowBargeIn);
         };
@@ -136,6 +137,7 @@ public sealed interface YoRealtimeTurnDetection {
                 yield new YoRealtimeTurnDetection.Qwen(qwenType, 0.5, silenceMs, null, 300);
             }
             case OPENAI_LIVE, GEMINI_LIVE -> new YoRealtimeTurnDetection.Native();
+            case XAI_GROK -> YoRealtimeTurnDetection.OpenAi.serverVad(0.5, 300, 800, null, null);
             case OPENAI_GA, OPENAI_BETA -> new YoRealtimeTurnDetection.OpenAi(
                     Kind.SEMANTIC_VAD, null, null, null, resolved, Boolean.TRUE, allowBargeIn);
         };

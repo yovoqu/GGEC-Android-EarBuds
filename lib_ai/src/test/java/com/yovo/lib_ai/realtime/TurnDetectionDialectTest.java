@@ -23,6 +23,7 @@ public final class TurnDetectionDialectTest {
             case OPENAI_GA -> "gpt-realtime";
             case OPENAI_BETA -> "gpt-4o-realtime-preview";
             case GEMINI_LIVE -> "gemini-2.5-flash-native-audio-preview";
+            case XAI_GROK -> "grok-voice-1";
         };
         return YoRealtimeConfig.builder()
                 .baseUrl("https://api.example.com")

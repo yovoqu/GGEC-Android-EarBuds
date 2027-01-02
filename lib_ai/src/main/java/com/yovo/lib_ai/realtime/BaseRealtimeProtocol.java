@@ -25,7 +25,10 @@ import java.util.Set;
  * 各子类仅定制自己那份 {@code session} schema 与端点/握手头。
  */
 abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
-        permits OpenAiRealtimeBetaProtocol, OpenAiRealtimeGaProtocol, QwenRealtimeProtocol {
+        permits OpenAiRealtimeBetaProtocol,
+                OpenAiRealtimeGaProtocol,
+                QwenRealtimeProtocol,
+                XaiGrokRealtimeProtocol {
 
     static final String TYPE_SESSION_UPDATE = "session.update";
     static final String TYPE_INPUT_APPEND = "input_audio_buffer.append";
@@ -52,6 +55,7 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
     static final String TYPE_TRANSLATION_DELTA = "response.translation.delta";
     static final String TYPE_OUTPUT_TRANSLATION_DELTA = "response.output_translation.delta";
     static final String TYPE_INPUT_TRANSCRIPT_DELTA = "conversation.item.input_audio_transcription.delta";
+    static final String TYPE_INPUT_TRANSCRIPT_UPDATED = "conversation.item.input_audio_transcription.updated";
     static final String TYPE_INPUT_TRANSCRIPT = "conversation.item.input_audio_transcription.completed";
     static final String TYPE_OUTPUT_ITEM_ADDED = "response.output_item.added";
     static final String TYPE_OUTPUT_ITEM_DONE = "response.output_item.done";
@@ -65,9 +69,18 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
     private final Object toolCallLock = new Object();
     private final Map<String, String> pendingFunctionNames = new HashMap<>();
     private final Set<String> emittedCallIds = new HashSet<>();
+    private final Object inputTranscriptLock = new Object();
+    private final Map<String, String> lastCumulativeInputTranscript = new HashMap<>();
 
     @Override
     public void reset() {
+        resetToolCallState();
+        synchronized (inputTranscriptLock) {
+            lastCumulativeInputTranscript.clear();
+        }
+    }
+
+    private void resetToolCallState() {
         synchronized (toolCallLock) {
             pendingFunctionNames.clear();
             emittedCallIds.clear();
@@ -121,7 +134,7 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
             case TYPE_INPUT_COMMITTED -> new InboundAction.Emit(
                     new YoRealtimeOutput.InputCommitted(RealtimeWireCodec.itemIdOf(frame)));
             case TYPE_RESPONSE_CREATED -> {
-                reset();
+                resetToolCallState();
                 yield new InboundAction.Emit(
                         new YoRealtimeOutput.ResponseCreated(RealtimeWireCodec.responseIdOf(frame)));
             }
@@ -154,12 +167,25 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
                         : new InboundAction.Emit(new YoRealtimeOutput.UserTranscriptDelta(
                                 delta, RealtimeWireCodec.itemIdOf(frame)));
             }
+            case TYPE_INPUT_TRANSCRIPT_UPDATED -> {
+                String itemId = RealtimeWireCodec.itemIdOf(frame);
+                String transcript = frame.optString("transcript", "");
+                if (transcript.isEmpty()) {
+                    transcript = frame.optString("delta", "");
+                }
+                String delta = resolveCumulativeInputTranscriptDelta(itemId, transcript);
+                yield delta == null || delta.isEmpty()
+                        ? InboundAction.Ignore.INSTANCE
+                        : new InboundAction.Emit(new YoRealtimeOutput.UserTranscriptDelta(delta, itemId));
+            }
             case TYPE_INPUT_TRANSCRIPT -> {
+                String itemId = RealtimeWireCodec.itemIdOf(frame);
+                clearCumulativeInputTranscript(itemId);
                 String transcript = frame.optString("transcript", "");
                 yield transcript.isEmpty()
                         ? InboundAction.Ignore.INSTANCE
                         : new InboundAction.Emit(new YoRealtimeOutput.UserTranscript(
-                                transcript, RealtimeWireCodec.itemIdOf(frame)));
+                                transcript, itemId));
             }
             case TYPE_TRANSLATION_DELTA, TYPE_OUTPUT_TRANSLATION_DELTA -> {
                 String delta = frame.optString("delta", "");
@@ -568,12 +594,56 @@ abstract sealed class BaseRealtimeProtocol implements RealtimeWireProtocol
             }
         }
         YoRealtimeOutput.ResponseDone done = responseDoneOf(frame);
-        reset();
+        resetToolCallState();
         if (events != null && !events.isEmpty()) {
             events.add(new InboundAction.Emit(done));
             return new InboundAction.EmitAll(events);
         }
         return new InboundAction.Emit(done);
+    }
+
+    @Nullable
+    private String resolveCumulativeInputTranscriptDelta(
+            @Nullable String itemId,
+            @NonNull String transcript) {
+        if (transcript.isEmpty()) {
+            return null;
+        }
+        String key = itemId == null ? "" : itemId;
+        synchronized (inputTranscriptLock) {
+            String prev = lastCumulativeInputTranscript.get(key);
+            if (prev == null || prev.isEmpty()) {
+                lastCumulativeInputTranscript.put(key, transcript);
+                return transcript;
+            }
+            if (transcript.equals(prev)) {
+                return null;
+            }
+            lastCumulativeInputTranscript.put(key, transcript);
+            if (transcript.startsWith(prev)) {
+                String suffix = transcript.substring(prev.length());
+                return suffix.isEmpty() ? null : suffix;
+            }
+            if (prev.startsWith(transcript)) {
+                return null;
+            }
+            int commonPrefix = 0;
+            int limit = Math.min(prev.length(), transcript.length());
+            while (commonPrefix < limit && prev.charAt(commonPrefix) == transcript.charAt(commonPrefix)) {
+                commonPrefix++;
+            }
+            if (commonPrefix > 0 && commonPrefix < transcript.length()) {
+                return transcript.substring(commonPrefix);
+            }
+            return transcript;
+        }
+    }
+
+    private void clearCumulativeInputTranscript(@Nullable String itemId) {
+        String key = itemId == null ? "" : itemId;
+        synchronized (inputTranscriptLock) {
+            lastCumulativeInputTranscript.remove(key);
+        }
     }
 
     @NonNull

@@ -48,7 +48,15 @@ public enum YoRealtimeDialect {
      * 建连后首发 {@code setup} 并等待 {@code setupComplete} 再放行缓存音频，
      * 支持工具调用、视觉帧、文本注入、手动轮次控制，以及 {@code sessionResumptionUpdate} 与 {@code goAway}。
      */
-    GEMINI_LIVE;
+    GEMINI_LIVE,
+
+    /**
+     * xAI Grok Voice Agent（{@code wss://api.x.ai/v1/realtime}）：
+     * 不发送 {@code OpenAI-Beta} 握手头；顶层 {@code voice} / {@code instructions} / {@code turn_detection} / {@code tools}，
+     * 嵌套 {@code audio.input/output.format} 与 {@code audio.input.transcription}；
+     * 纯音频 WebSocket（不支持图片帧），{@code server_vad} 始终自动触发回复，等待 {@code session.updated} 后再放行缓存音频。
+     */
+    XAI_GROK;
 
     /** 为单条实时连接创建独立的线协议策略实例。 */
     @NonNull
@@ -57,11 +65,15 @@ public enum YoRealtimeDialect {
     }
 
     /**
-     * GA 与通义 Omni-Realtime 需等待 {@code session.updated} 确认配置后再放行音频/图片，
+     * GA、通义 Omni-Realtime 与 xAI Grok 需等待 {@code session.updated} 确认配置后再放行音频/图片，
      * OpenAI Live 等待 {@code session.started}，Gemini Live 等待 {@code setupComplete}。
      */
     public boolean holdsAudioUntilConfigured() {
-        return this == OPENAI_GA || this == OPENAI_LIVE || this == QWEN || this == GEMINI_LIVE;
+        return this == OPENAI_GA
+                || this == OPENAI_LIVE
+                || this == QWEN
+                || this == GEMINI_LIVE
+                || this == XAI_GROK;
     }
 
     /** 是否由模型原生接管连续全双工对话流（不发射轮次 ResponseDone / SpeechStarted）。 */
@@ -104,7 +116,7 @@ public enum YoRealtimeDialect {
 
     /** 是否支持实时会话内注入图片帧上下文。 */
     public boolean supportsImageInput() {
-        return this != OPENAI_LIVE;
+        return this != OPENAI_LIVE && this != XAI_GROK;
     }
 
     /** 是否支持向实时会话注入文本消息或上下文（Realtime 走 {@code conversation.item.create}，Live 走 {@code session.commentary.append / session.instructions.append}）。 */
@@ -122,7 +134,7 @@ public enum YoRealtimeDialect {
         return switch (this) {
             case QWEN -> YoRealtimeConfig.DEFAULT_QWEN_INPUT_SAMPLE_RATE_HZ;
             case GEMINI_LIVE -> YoRealtimeConfig.DEFAULT_GEMINI_INPUT_SAMPLE_RATE_HZ;
-            case OPENAI_BETA, OPENAI_GA, OPENAI_LIVE -> YoRealtimeConfig.DEFAULT_WIRE_SAMPLE_RATE_HZ;
+            case OPENAI_BETA, OPENAI_GA, OPENAI_LIVE, XAI_GROK -> YoRealtimeConfig.DEFAULT_WIRE_SAMPLE_RATE_HZ;
         };
     }
 
@@ -132,6 +144,7 @@ public enum YoRealtimeDialect {
         return switch (this) {
             case QWEN -> "Tina";
             case GEMINI_LIVE -> "Puck";
+            case XAI_GROK -> "eve";
             case OPENAI_BETA, OPENAI_GA, OPENAI_LIVE -> "marin";
         };
     }
@@ -143,6 +156,7 @@ public enum YoRealtimeDialect {
             case OPENAI_GA -> YoRealtimeTranscription.of("gpt-4o-mini-transcribe");
             case OPENAI_BETA -> YoRealtimeTranscription.of("whisper-1");
             case QWEN -> YoRealtimeTranscription.of("qwen3-asr-flash-realtime");
+            case XAI_GROK -> YoRealtimeTranscription.of("grok-transcribe");
             case OPENAI_LIVE, GEMINI_LIVE -> null;
         };
     }
@@ -150,7 +164,7 @@ public enum YoRealtimeDialect {
     /** 该方言推荐的近场降噪配置；不支持时返回 {@code null}。 */
     @Nullable
     public YoRealtimeNoiseReduction defaultNoiseReduction() {
-        return this == QWEN || this == OPENAI_LIVE || this == GEMINI_LIVE
+        return this == QWEN || this == OPENAI_LIVE || this == GEMINI_LIVE || this == XAI_GROK
                 ? null
                 : YoRealtimeNoiseReduction.NEAR_FIELD;
     }
@@ -170,6 +184,12 @@ public enum YoRealtimeDialect {
         if (lowerBase.contains("dashscope") || lowerBase.contains("aliyuncs")
                 || lowerModel.contains("qwen")) {
             return QWEN;
+        }
+        if (lowerBase.contains("api.x.ai")
+                || lowerBase.contains("api.grok.com")
+                || lowerModel.startsWith("grok-voice")
+                || (lowerModel.contains("grok") && lowerModel.contains("realtime"))) {
+            return XAI_GROK;
         }
         if (YoModelInference.isLiveVoiceModel(model)) {
             return OPENAI_LIVE;

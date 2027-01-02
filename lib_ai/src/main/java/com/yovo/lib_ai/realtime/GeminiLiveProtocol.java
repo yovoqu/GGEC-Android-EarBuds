@@ -137,6 +137,8 @@ final class GeminiLiveProtocol implements RealtimeWireProtocol {
             resumption.put("handle", config.resumptionHandle());
         }
         setup.put("sessionResumption", resumption);
+        setup.put("contextWindowCompression", new JSONObject()
+                .put("slidingWindow", new JSONObject()));
 
         if (config.turnDetection() instanceof YoRealtimeTurnDetection.Disabled) {
             setup.put("realtimeInputConfig", new JSONObject().put(

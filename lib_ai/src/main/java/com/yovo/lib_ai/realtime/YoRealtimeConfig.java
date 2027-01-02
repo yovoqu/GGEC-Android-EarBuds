@@ -408,12 +408,14 @@ public final class YoRealtimeConfig {
                 case OPENAI_LIVE, GEMINI_LIVE -> turnDetection instanceof YoRealtimeTurnDetection.Native;
                 case QWEN -> turnDetection instanceof YoRealtimeTurnDetection.Qwen;
                 case OPENAI_GA, OPENAI_BETA -> turnDetection instanceof YoRealtimeTurnDetection.OpenAi;
+                case XAI_GROK -> turnDetection instanceof YoRealtimeTurnDetection.OpenAi openAi
+                        && (openAi.kind() == null || openAi.kind() == YoRealtimeTurnDetection.Kind.SERVER_VAD);
             };
             if (!valid) {
                 throw new IllegalArgumentException("turnDetection variant "
                         + turnDetection.getClass().getSimpleName()
                         + " does not match dialect " + dialect
-                        + "; use Native for OPENAI_LIVE/GEMINI_LIVE, Qwen for QWEN, and OpenAi otherwise");
+                        + "; use Native for OPENAI_LIVE/GEMINI_LIVE, Qwen for QWEN, OpenAi server_vad for XAI_GROK, and OpenAi otherwise");
             }
         }
 
