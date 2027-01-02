@@ -173,13 +173,12 @@ public final class RecordAgentEndpoint implements AgentEndpointPort {
 
     @Override
     public boolean isAmbientStreamActive() {
-        int status = client.avStatus().status();
-        return status == 1 || status == 2;
+        return client.isContinuousAvStreamActive();
     }
 
     @Override
     public boolean isVisualStreamActive() {
-        return isAmbientStreamActive() && client.avStatus().avType() == 0;
+        return client.isContinuousAvStreamActive() && client.avStatus().avType() == 0;
     }
 
     @NonNull

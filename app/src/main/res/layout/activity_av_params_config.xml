@@ -74,6 +74,39 @@
         android:textColorHint="@color/record_text_secondary"
         android:textSize="14sp" />
 
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:text="@string/record_av_params_fps_preset_label"
+        android:textColor="@color/record_text_secondary"
+        android:textSize="13sp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/av_params_preset_5s"
+            style="@style/Widget.Record.Secondary"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:text="@string/record_av_params_fps_preset_5s" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/av_params_preset_1s"
+            style="@style/Widget.Record.Secondary"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:text="@string/record_av_params_fps_preset_1s" />
+    </LinearLayout>
+
     <com.google.android.material.button.MaterialButton
         android:id="@+id/av_params_refresh"
         style="@style/Widget.Record.Secondary"

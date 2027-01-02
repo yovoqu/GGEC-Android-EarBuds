@@ -11,6 +11,7 @@ import com.ggec.iot.domain.device.model.DeviceInfoItem;
 import com.ggec.iot.domain.device.model.DeviceInfoKey;
 import com.ggec.iot.domain.device.model.DeviceInfoSnapshot;
 import com.ggec.iot.domain.device.model.DeviceInfoValue;
+import com.ggec.iot.domain.device.model.DeviceProfileView;
 import com.ggec.iot.ui.device.DeviceFormats;
 
 import java.util.ArrayList;
@@ -33,11 +34,20 @@ public final class AboutInfoRows {
 
     @NonNull
     public static List<DeviceSettingRow> build(@NonNull DeviceInfoSnapshot snapshot) {
+        return build(snapshot, snapshot.profile());
+    }
+
+    @NonNull
+    public static List<DeviceSettingRow> build(@NonNull DeviceInfoSnapshot snapshot,
+                                               @Nullable DeviceProfileView profile) {
         List<DeviceSettingRow> rows = new ArrayList<>();
         DeviceFacts facts = snapshot.facts();
         DeviceIdentity identity = snapshot.identity();
 
-        addIfPresent(rows, R.string.device_row_model, snapshot.id().modelId());
+        String modelDisplayName = (profile != null && !profile.displayName().isBlank())
+                ? profile.displayName()
+                : snapshot.modelDisplayName();
+        addIfPresent(rows, R.string.device_row_model, modelDisplayName);
         for (DeviceInfoItem attr : facts.attributes()) {
             rows.add(new DeviceSettingRow.Attribute(
                     labelRes(attr.key()), formatValue(attr.value())));

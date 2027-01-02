@@ -54,7 +54,7 @@ public final class DeviceSettingsUiMapper {
         DeviceProfileView description = profile.get();
         List<DeviceSettingRow> rows = new ArrayList<>();
         if (group == DeviceCapabilityGroup.ABOUT) {
-            rows.addAll(AboutInfoRows.build(snapshot));
+            rows.addAll(AboutInfoRows.build(snapshot, description));
         }
         rows.addAll(sections.rows(description, snapshot.state(), group));
         if (group == DeviceCapabilityGroup.ABOUT) {

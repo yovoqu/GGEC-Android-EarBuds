@@ -32,8 +32,10 @@ import com.yohu.youi.api.feedback.YoToast;
  */
 public final class AvParamsConfigActivity extends AppCompatActivity {
 
-    private static final int DEFAULT_AUDIO_RATE = 32;
-    private static final double DEFAULT_VIDEO_FPS = 0.5;
+    private static final int DEFAULT_AUDIO_RATE = 16;
+    private static final double DEFAULT_VIDEO_FPS = 0.2;
+    private static final double PRESET_FPS_5S = 0.2;
+    private static final double PRESET_FPS_1S = 1.0;
 
     private RecordControlPort control;
 
@@ -107,6 +109,8 @@ public final class AvParamsConfigActivity extends AppCompatActivity {
             linkStatusView.setText(R.string.record_av_params_need_connect);
         }
 
+        findViewById(R.id.av_params_preset_5s).setOnClickListener(v -> applyFpsPreset(PRESET_FPS_5S));
+        findViewById(R.id.av_params_preset_1s).setOnClickListener(v -> applyFpsPreset(PRESET_FPS_1S));
         findViewById(R.id.av_params_refresh).setOnClickListener(v -> {
             if (!ensureReady()) {
                 return;
@@ -114,6 +118,11 @@ public final class AvParamsConfigActivity extends AppCompatActivity {
             control.refreshAvParams();
         });
         findViewById(R.id.av_params_apply).setOnClickListener(v -> applyParams());
+    }
+
+    private void applyFpsPreset(double fps) {
+        videoFpsInput.setText(String.valueOf(fps));
+        applyParams();
     }
 
     private boolean ensureReady() {

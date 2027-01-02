@@ -43,7 +43,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
 /**
- * Record 录播挂件（AMBIQ / CG01）统一驱动实现（实现 {@link DeviceDriverPort}）。
+ * Record 录播挂件（AMBIQ）统一驱动实现（实现 {@link DeviceDriverPort}）。
  *
  * <p>消费 {@code biz_ggec_record} 规范化后的 {@code watch / fetchDeviceInfo / fetchRecordStatus / write / perform}，
  * 断连自动清空全部实时态，控制命令等待真实设备 ACK 回执。</p>

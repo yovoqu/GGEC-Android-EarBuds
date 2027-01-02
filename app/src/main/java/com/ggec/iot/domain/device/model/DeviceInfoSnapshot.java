@@ -87,6 +87,17 @@ public record DeviceInfoSnapshot(
     }
 
     /**
+     * 设备型号展示名：优先取 Biz 产品目录封装的 {@link DeviceProfileView#displayName()}，
+     * 目录缺失或为空白时回退至稳定机型标识 {@link DeviceId#modelId()}。
+     */
+    public String modelDisplayName() {
+        if (profile != null && !profile.displayName().isBlank()) {
+            return profile.displayName();
+        }
+        return id.modelId();
+    }
+
+    /**
      * 设备展示名唯一优先级：用户别名 > 经典蓝牙名 > BLE 广播名；均未获取时返回空串，由 UI 统一展示 {@code --}。
      */
     public String displayName() {

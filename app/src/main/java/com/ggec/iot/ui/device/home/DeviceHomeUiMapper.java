@@ -516,7 +516,7 @@ public final class DeviceHomeUiMapper {
     private String modelName(@NonNull String modelId) {
         for (DeviceProfileView profile : catalog.models()) {
             if (profile.modelId().equals(modelId)) {
-                return profile.displayName();
+                return profile.displayName().isBlank() ? modelId : profile.displayName();
             }
         }
         return modelId;

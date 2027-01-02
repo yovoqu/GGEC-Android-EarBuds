@@ -9,7 +9,7 @@ import com.ggec.iot.domain.device.model.SyncPhase;
 import java.util.Set;
 
 /**
- * Record 录播挂件（AMBIQ / CG01）同步策略：
+ * Record 录播挂件（AMBIQ）同步策略：
  * <ul>
  *   <li>首次连接就绪：拉取 {@link RefreshScope#CORE}（7 项 Dev.* 基础信息查询，含 1 次重试），
  *       随后补查 {@link RefreshScope#RECORD_STATUS}。</li>
